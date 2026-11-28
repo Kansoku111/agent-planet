@@ -237,25 +237,6 @@ fn aborted() -> CommandResult {
     CommandResult { aborted: true, ..CommandResult::default() }
 }
 
-/// Restores the "any lifetime" in the output callback's type.
-///
-/// `#[async_trait]` names every elided lifetime in a trait method, including the
-/// one inside `Box<dyn Fn(&str)>` in `CommandRunner::run`, so the type an
-/// implementation receives only accepts strings that outlive the whole call.
-/// ad-core should declare the callback through a type alias, which the macro
-/// leaves alone; this function then does nothing and can be removed.
-macro_rules! any_lifetime {
-    ($callback:expr) => {
-        // SAFETY: only the argument's lifetime differs, so the layout is the
-        // same. Callers build this from closures over `&str` of any lifetime,
-        // which copy what they keep; the strings passed live only for the call.
-        unsafe {
-            #[allow(clippy::useless_transmute, clippy::missing_transmute_annotations)]
-            std::mem::transmute::<_, Option<run::OnOutput>>($callback)
-        }
-    };
-}
-
 #[async_trait]
 impl CommandRunner for SandboxRunner {
     async fn run(
@@ -263,7 +244,7 @@ impl CommandRunner for SandboxRunner {
         request: CommandRequest,
         mode: PermissionMode,
         cancel: CancellationToken,
-        on_output: Option<Box<dyn Fn(&str) + Send + Sync>>,
+        on_output: Option<ad_core::OutputCallback>,
     ) -> Result<CommandResult> {
         if cancel.is_cancelled() {
             return Ok(aborted());
@@ -298,6 +279,6 @@ impl CommandRunner for SandboxRunner {
             max_output_bytes: self.options.max_output_bytes,
             kill_leftovers: mode != PermissionMode::FullAccess,
         };
-        run::follow(process, output, limits, cancel, any_lifetime!(on_output)).await
+        run::follow(process, output, limits, cancel, on_output).await
     }
 }

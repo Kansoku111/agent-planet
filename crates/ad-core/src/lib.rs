@@ -229,6 +229,11 @@ pub struct CommandResult {
     pub truncated: bool,
 }
 
+/// Receives command output as it arrives. A named alias on purpose: written
+/// inline in the trait, `async_trait` would tie the `&str` to one lifetime
+/// that outlives the call, and runners could not pass strings they build.
+pub type OutputCallback = Box<dyn Fn(&str) + Send + Sync>;
+
 /// Runs shell commands under a permission mode (OS sandbox where available).
 #[async_trait]
 pub trait CommandRunner: Send + Sync {
@@ -237,7 +242,7 @@ pub trait CommandRunner: Send + Sync {
         request: CommandRequest,
         mode: PermissionMode,
         cancel: CancellationToken,
-        on_output: Option<Box<dyn Fn(&str) + Send + Sync>>,
+        on_output: Option<OutputCallback>,
     ) -> anyhow::Result<CommandResult>;
 }
 

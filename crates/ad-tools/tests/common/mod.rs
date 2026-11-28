@@ -15,8 +15,6 @@ use serde_json::Value;
 pub struct FakeRunner {
     pub calls: Mutex<Vec<(CommandRequest, PermissionMode)>>,
     pub result: Mutex<Option<Result<CommandResult, String>>>,
-    /// `'static` because, as `CommandRunner` is declared today, `async_trait`
-    /// ties the `&str` of `on_output` to one lifetime that outlives the call.
     pub chunks: Vec<&'static str>,
 }
 
@@ -36,7 +34,7 @@ impl CommandRunner for FakeRunner {
         request: CommandRequest,
         mode: PermissionMode,
         _cancel: CancellationToken,
-        on_output: Option<Box<dyn Fn(&str) + Send + Sync>>,
+        on_output: Option<ad_core::OutputCallback>,
     ) -> anyhow::Result<CommandResult> {
         self.calls.lock().unwrap().push((request, mode));
         if let Some(on_output) = on_output {
