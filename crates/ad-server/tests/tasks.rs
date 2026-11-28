@@ -1,0 +1,787 @@
+//! Ordinary tasks through the WebSocket, with a scripted model instead of a real one.
+
+mod common;
+
+use std::collections::VecDeque;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use ad_core::{
+    AssistantMessage, CancellationToken, ContentBlock, Context, Message, ModelRef, Provider,
+    StopReason, StreamEvent, StreamOptions, Usage,
+};
+use ad_server::server::Running;
+use ad_server::setup::{Selection, Setup, empty_catalog, model_value};
+use async_trait::async_trait;
+use common::{Folder, TOKEN, Window, serve_with};
+use futures::StreamExt;
+use futures::stream::BoxStream;
+use serde_json::{Value, json};
+use tokio::sync::Notify;
+
+const MODEL: &str = r#"["local-llm","scripted"]"#;
+
+#[derive(Clone)]
+enum Step {
+    Text(&'static str),
+    /// A tool call with these arguments.
+    Tool(&'static str, Value),
+    /// Streams the start of an answer and waits to be stopped.
+    Hang,
+    /// Waits for the test, then answers with the step.
+    After(Arc<Notify>, Box<Step>),
+}
+
+#[derive(Default)]
+struct Script {
+    steps: Mutex<VecDeque<Step>>,
+    /// What the model was sent, request by request.
+    seen: Mutex<Vec<Vec<Message>>>,
+}
+
+impl Script {
+    fn new(steps: impl IntoIterator<Item = Step>) -> Arc<Self> {
+        let script = Script::default();
+        script.steps.lock().unwrap().extend(steps);
+        Arc::new(script)
+    }
+
+    fn push(&self, step: Step) {
+        self.steps.lock().unwrap().push_back(step);
+    }
+
+    fn requests(&self) -> usize {
+        self.seen.lock().unwrap().len()
+    }
+
+    /// The texts of the messages of one request, tool results included.
+    fn texts(&self, request: usize) -> Vec<String> {
+        self.seen.lock().unwrap()[request]
+            .iter()
+            .map(|message| {
+                let content = match message {
+                    Message::User(user) => &user.content,
+                    Message::Assistant(reply) => &reply.content,
+                    Message::ToolResult(result) => &result.content,
+                };
+                content
+                    .iter()
+                    .filter_map(|block| match block {
+                        ContentBlock::Text { text } => Some(text.clone()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .collect()
+    }
+}
+
+fn reply(content: Vec<ContentBlock>, stop_reason: StopReason) -> AssistantMessage {
+    AssistantMessage {
+        content,
+        provider: "local-llm".into(),
+        model: "scripted".into(),
+        usage: Usage {
+            input: 100,
+            output: 10,
+            ..Usage::default()
+        },
+        stop_reason,
+        error: None,
+        provider_state: None,
+        timestamp: ad_core::now_ms(),
+    }
+}
+
+fn answer(step: &Step, call: usize) -> Vec<StreamEvent> {
+    match step {
+        Step::Text(text) => vec![
+            StreamEvent::Start,
+            StreamEvent::TextDelta {
+                index: 0,
+                delta: text.to_string(),
+            },
+            StreamEvent::Done {
+                message: reply(vec![ContentBlock::text(*text)], StopReason::Stop),
+            },
+        ],
+        Step::Tool(name, arguments) => {
+            let id = format!("call-{call}");
+            vec![
+                StreamEvent::Start,
+                StreamEvent::ToolCallStart {
+                    index: 0,
+                    id: id.clone(),
+                    name: name.to_string(),
+                },
+                StreamEvent::ToolCallEnd { index: 0 },
+                StreamEvent::Done {
+                    message: reply(
+                        vec![ContentBlock::ToolCall {
+                            id,
+                            name: name.to_string(),
+                            arguments: arguments.clone(),
+                        }],
+                        StopReason::ToolUse,
+                    ),
+                },
+            ]
+        }
+        Step::Hang | Step::After(..) => unreachable!(),
+    }
+}
+
+#[async_trait]
+impl Provider for Script {
+    fn id(&self) -> &str {
+        "local-llm"
+    }
+
+    async fn stream(
+        &self,
+        _model: &ModelRef,
+        context: &Context,
+        _options: &StreamOptions,
+        cancel: CancellationToken,
+    ) -> anyhow::Result<BoxStream<'static, StreamEvent>> {
+        let call = {
+            let mut seen = self.seen.lock().unwrap();
+            seen.push(context.messages.clone());
+            seen.len()
+        };
+        let mut step = self
+            .steps
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or(Step::Text("（台本の終わり）"));
+        while let Step::After(gate, next) = step {
+            gate.notified().await;
+            step = *next;
+        }
+        if let Step::Hang = step {
+            let start = futures::stream::iter([
+                StreamEvent::Start,
+                StreamEvent::TextDelta {
+                    index: 0,
+                    delta: "考え中".into(),
+                },
+            ]);
+            let end = futures::stream::once(async move {
+                cancel.cancelled().await;
+                let mut message = reply(vec![ContentBlock::text("考え中")], StopReason::Aborted);
+                message.error = Some("aborted".into());
+                StreamEvent::Error { message }
+            });
+            return Ok(start.chain(end).boxed());
+        }
+        Ok(futures::stream::iter(answer(&step, call)).boxed())
+    }
+}
+
+struct ScriptSetup(Arc<Script>);
+
+impl Setup for ScriptSetup {
+    fn catalog(&self) -> Value {
+        let mut catalog = empty_catalog();
+        catalog["models"] = json!([{ "value": MODEL, "provider": "local-llm", "id": "scripted",
+            "name": "scripted", "description": null }]);
+        catalog
+    }
+
+    fn select(&self, model: &str, _effort: &str) -> anyhow::Result<Selection> {
+        anyhow::ensure!(model == MODEL, "このモデルは利用できません: {model}");
+        Ok(Selection {
+            provider: self.0.clone(),
+            model: ModelRef {
+                provider: "local-llm".into(),
+                id: "scripted".into(),
+                reasoning: None,
+                context_window: 100_000,
+                max_output: 0,
+                supports_images: false,
+            },
+        })
+    }
+}
+
+async fn start(folder: &Folder, script: &Arc<Script>) -> (Running, Window) {
+    let running = serve_with(folder, "s", TOKEN, Arc::new(ScriptSetup(script.clone()))).await;
+    let window = Window::open(&running).await;
+    (running, window)
+}
+
+fn workspace(folder: &Folder) -> std::path::PathBuf {
+    let path = folder.0.join("work");
+    std::fs::create_dir_all(&path).unwrap();
+    path
+}
+
+fn new_id() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
+fn create_params(work: &Path, mode: &str, text: &str, create_id: &str) -> Value {
+    json!({
+        "workspace": work.to_string_lossy(), "model": MODEL, "effort": "medium",
+        "permissionMode": mode, "toolMode": "ptc", "text": text, "images": [],
+        "createId": create_id,
+    })
+}
+
+async fn create(window: &mut Window, work: &Path, mode: &str, text: &str) -> String {
+    let created = window
+        .ok("thread.create", create_params(work, mode, text, &new_id()))
+        .await;
+    created["thread"]["id"].as_str().unwrap().to_string()
+}
+
+fn tool_items(turn: &Value) -> Vec<&Value> {
+    turn["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item["type"] == "tool")
+        .collect()
+}
+
+/// The turn frame in which a call waits for an answer, other than `answered`.
+async fn asking(window: &mut Window, thread: &str, answered: &[String]) -> (Value, String) {
+    let frame = window
+        .wait_for("approval card", |frame| {
+            frame["event"] == "turn"
+                && frame["threadId"] == thread
+                && tool_items(&frame["turn"]).iter().any(|item| {
+                    item["permission"]["requestId"]
+                        .as_str()
+                        .is_some_and(|id| !answered.iter().any(|old| old == id))
+                })
+        })
+        .await;
+    let item = tool_items(&frame["turn"])
+        .into_iter()
+        .find(|item| item["permission"].is_object())
+        .unwrap()
+        .clone();
+    let request = item["permission"]["requestId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    (item, request)
+}
+
+async fn busy(running: &Running) -> bool {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", running.port))
+        .await
+        .unwrap();
+    let request = format!(
+        "GET /api/ping HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n",
+        running.port
+    );
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut text = String::new();
+    stream.read_to_string(&mut text).await.unwrap();
+    let body = text.split_once("\r\n\r\n").unwrap().1;
+    serde_json::from_str::<Value>(body).unwrap()["busy"] == true
+}
+
+#[tokio::test]
+async fn a_task_runs_is_saved_and_continues_after_a_restart() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let script = Script::new([Step::Text("返事です")]);
+    let (running, mut window) = start(&folder, &script).await;
+    assert_eq!(window.hello["catalog"]["models"][0]["value"], MODEL);
+
+    let create_id = new_id();
+    let params = create_params(&work, "workspace-write", "  こんにちは\n本文", &create_id);
+    let created = window.ok("thread.create", params.clone()).await;
+    let thread = created["thread"]["id"].as_str().unwrap().to_string();
+    assert_eq!(created["thread"]["title"], "こんにちは");
+    assert_eq!(created["thread"]["toolMode"], "native");
+    let turn = window.turn_ended(&thread).await;
+    assert_eq!(turn["status"], "done", "{turn}");
+    assert_eq!(turn["stopReason"], "end_turn");
+    assert_eq!(turn["items"][0]["type"], "agent");
+    assert_eq!(turn["items"][0]["text"], "返事です");
+    assert_eq!(turn["usage"]["requests"], 1);
+    assert_eq!(turn["usage"]["input"], 100);
+    let notify = window
+        .wait_for("notification", |frame| frame["event"] == "notify")
+        .await;
+    assert_eq!(notify["kind"], "turn-finished");
+    assert_eq!(notify["status"], "done");
+
+    let got = window.ok("thread.get", json!({ "threadId": thread })).await;
+    assert_eq!(got["thread"]["status"], "idle");
+    assert_eq!(
+        got["thread"]["usage"],
+        json!({ "used": 110, "size": 100000 })
+    );
+    assert_eq!(got["turns"].as_array().unwrap().len(), 1);
+
+    // The same creation key: the same task, no second request to the model.
+    let again = window.ok("thread.create", params.clone()).await;
+    assert_eq!(again["thread"]["id"], thread.as_str());
+    let mut different = params;
+    different["text"] = "ほかの内容".into();
+    let refused = window
+        .request("thread.create", different)
+        .await
+        .unwrap_err();
+    assert_eq!(refused, "同じ初回作成キーに異なる内容は使えません");
+
+    let status = window
+        .ok(
+            "thread.messageStatus",
+            json!({ "threadId": thread, "messageId": create_id }),
+        )
+        .await;
+    assert_eq!(status["status"], "accepted");
+    assert_eq!(status["kind"], "send");
+    let replayed = window
+        .ok(
+            "thread.send",
+            json!({ "threadId": thread, "messageId": create_id.to_uppercase(),
+                    "text": "  こんにちは\n本文", "images": [] }),
+        )
+        .await;
+    assert_eq!(replayed, status);
+    let mismatch = window
+        .request(
+            "thread.send",
+            json!({ "threadId": thread, "messageId": create_id, "text": "x", "images": [] }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        mismatch,
+        "同じ messageId に異なるメッセージは送信できません"
+    );
+    assert_eq!(script.requests(), 1);
+    let missing = window
+        .ok(
+            "thread.messageStatus",
+            json!({ "threadId": thread, "messageId": new_id() }),
+        )
+        .await;
+    assert_eq!(missing, json!({ "status": "missing" }));
+    let planned = window
+        .request(
+            "thread.send",
+            json!({ "threadId": thread, "text": "x", "images": [], "plan": true }),
+        )
+        .await
+        .unwrap_err();
+    assert!(planned.contains("相談のみ"), "{planned}");
+
+    let home = folder.paths().home;
+    assert!(
+        home.join("threads")
+            .join(format!("{thread}.json"))
+            .is_file()
+    );
+    assert!(
+        !home
+            .join("threads")
+            .join(format!("{thread}.live.json"))
+            .exists()
+    );
+    running.stop().await.unwrap();
+
+    let script = Script::new([Step::Text("続きです")]);
+    let (running, mut window) = start(&folder, &script).await;
+    assert_eq!(window.hello["threads"][0]["id"], thread.as_str());
+    assert_eq!(window.hello["threads"][0]["status"], "idle");
+    let got = window.ok("thread.get", json!({ "threadId": thread })).await;
+    assert_eq!(got["turns"][0]["items"][0]["text"], "返事です");
+    window
+        .ok(
+            "thread.send",
+            json!({ "threadId": thread, "messageId": new_id(), "text": "続けて", "images": [] }),
+        )
+        .await;
+    let turn = window.turn_ended(&thread).await;
+    assert_eq!(turn["status"], "done", "{turn}");
+    // The model got the whole earlier conversation.
+    assert_eq!(
+        script.texts(0),
+        ["  こんにちは\n本文", "返事です", "続けて"]
+    );
+    // The title stays from the first message.
+    let got = window.ok("thread.get", json!({ "threadId": thread })).await;
+    assert_eq!(got["thread"]["title"], "こんにちは");
+    running.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn wider_access_needs_approval_for_that_call_only() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let write = |name: &str, escalate: bool| {
+        let mut arguments =
+            json!({ "file_path": work.join(name).to_string_lossy(), "content": "x" });
+        if escalate {
+            arguments["sandbox_permissions"] = "workspace-write".into();
+            arguments["justification"] = "ファイルを作るため".into();
+        }
+        Step::Tool("write", arguments)
+    };
+    let script = Script::new([
+        write("a.txt", false),
+        write("a.txt", true),
+        write("b.txt", true),
+        write("c.txt", false),
+        Step::Text("終わりました"),
+    ]);
+    let (running, mut window) = start(&folder, &script).await;
+    let thread = create(&mut window, &work, "read-only", "ファイルを作って").await;
+
+    let (item, first) = asking(&mut window, &thread, &[]).await;
+    assert_eq!(item["status"], "pending");
+    assert_eq!(item["name"], "write");
+    assert_eq!(item["input"]["justification"], "ファイルを作るため");
+    assert_eq!(item["permission"]["options"][0]["kind"], "allow_once");
+    let notify = window
+        .wait_for("approval notification", |frame| {
+            frame["kind"] == "approval-needed"
+        })
+        .await;
+    assert_eq!(notify["tool"], "write");
+    window
+        .wait_for("pending approval", |frame| {
+            frame["event"] == "thread" && frame["thread"]["pendingApproval"] == true
+        })
+        .await;
+    assert!(
+        !work.join("a.txt").exists(),
+        "nothing ran before the answer"
+    );
+    window
+        .ok(
+            "permission.respond",
+            json!({ "requestId": first, "optionId": "allow-once" }),
+        )
+        .await;
+
+    let (_, second) = asking(&mut window, &thread, std::slice::from_ref(&first)).await;
+    window
+        .ok(
+            "permission.respond",
+            json!({ "requestId": second, "optionId": "reject-once" }),
+        )
+        .await;
+    let gone = window
+        .request(
+            "permission.respond",
+            json!({ "requestId": first, "optionId": "allow-once" }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(gone, "この承認リクエストはすでに終了しています");
+
+    let turn = window.turn_ended(&thread).await;
+    assert_eq!(turn["status"], "done", "{turn}");
+    let tools = tool_items(&turn);
+    let output = |at: usize| tools[at]["output"].as_str().unwrap().to_string();
+    assert_eq!(tools[0]["status"], "failed");
+    assert!(output(0).contains("[sandbox: file access denied under read-only mode]"));
+    assert!(output(0).contains("escalation available"), "{}", output(0));
+    assert_eq!(tools[1]["status"], "completed", "{}", output(1));
+    assert_eq!(tools[1]["decision"], "allowed");
+    assert_eq!(tools[2]["status"], "failed");
+    assert_eq!(tools[2]["decision"], "rejected");
+    assert!(output(2).contains("the user rejected escalating this operation"));
+    // The approval did not widen the task.
+    assert_eq!(tools[3]["status"], "failed");
+    assert!(output(3).contains("read-only"));
+    assert!(work.join("a.txt").is_file());
+    assert!(!work.join("b.txt").exists());
+    assert!(!work.join("c.txt").exists());
+    let results = script.texts(4);
+    assert!(
+        results
+            .iter()
+            .any(|text| text.contains("the user rejected"))
+    );
+    running.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_running_turn_takes_steers_and_can_be_stopped() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let gate = Arc::new(Notify::new());
+    let read = Step::Tool(
+        "read",
+        json!({ "file_path": work.join("none.txt").to_string_lossy() }),
+    );
+    let script = Script::new([Step::After(gate.clone(), Box::new(read)), Step::Hang]);
+    let (running, mut window) = start(&folder, &script).await;
+    let thread = create(&mut window, &work, "workspace-write", "調べて").await;
+    assert!(busy(&running).await);
+
+    let busy_send = window
+        .request(
+            "thread.send",
+            json!({ "threadId": thread, "text": "別件", "images": [] }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(busy_send, "このタスクはまだ作業中です");
+    let widen = window
+        .request(
+            "thread.update",
+            json!({ "threadId": thread, "permissionMode": "danger-full-access" }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(widen, "実行中は権限モードを変更できません");
+    let renamed = window
+        .ok(
+            "thread.update",
+            json!({ "threadId": thread, "title": "調査", "pinned": true }),
+        )
+        .await;
+    assert_eq!(renamed["thread"]["title"], "調査");
+    assert_eq!(renamed["thread"]["pinned"], true);
+    assert_eq!(renamed["thread"]["status"], "running");
+
+    let steer_id = new_id();
+    let steer =
+        json!({ "threadId": thread, "messageId": steer_id, "text": "READMEも見て", "images": [] });
+    let steered = window.ok("thread.steer", steer.clone()).await;
+    assert_eq!(steered["steered"], true, "{steered}");
+    assert_eq!(steered["kind"], "steer");
+    assert_eq!(window.ok("thread.steer", steer).await, steered);
+    gate.notify_one();
+    // The steer reaches the model with the tool's result.
+    window
+        .wait_for("the second answer", |frame| {
+            frame["event"] == "turn"
+                && frame["turn"]["items"]
+                    .as_array()
+                    .is_some_and(|items| items.iter().any(|item| item["text"] == "考え中"))
+        })
+        .await;
+    assert!(script.texts(1).iter().any(|text| text == "READMEも見て"));
+
+    // A steer that arrives too late is reported, not lost silently.
+    window
+        .ok(
+            "thread.steer",
+            json!({ "threadId": thread, "messageId": new_id(), "text": "もう一つ", "images": [] }),
+        )
+        .await;
+    window
+        .ok("thread.cancel", json!({ "threadId": thread }))
+        .await;
+    let turn = window.turn_ended(&thread).await;
+    assert_eq!(turn["status"], "cancelled", "{turn}");
+    let items = turn["items"].as_array().unwrap();
+    assert!(items.iter().any(|item| item["type"] == "steer"));
+    assert!(
+        items.iter().any(|item| item["type"] == "notice"
+            && item["text"].as_str().unwrap().contains("追加の指示")),
+        "{turn}"
+    );
+    assert!(!busy(&running).await);
+    let idle = window
+        .ok(
+            "thread.steer",
+            json!({ "threadId": thread, "messageId": new_id(), "text": "x", "images": [] }),
+        )
+        .await;
+    assert_eq!(idle, json!({ "steered": false }));
+
+    script.push(Step::Text("再開しました"));
+    window
+        .ok(
+            "thread.send",
+            json!({ "threadId": thread, "text": "もう一度", "images": [] }),
+        )
+        .await;
+    let turn = window.turn_ended(&thread).await;
+    assert_eq!(turn["status"], "done", "{turn}");
+    let sent = script.texts(2);
+    assert_eq!(sent[0], "調べて");
+    assert_eq!(sent.last().unwrap(), "もう一度");
+    running.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn removing_a_task_deletes_its_files_and_keeps_the_creation_receipt() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let script = Script::new([Step::Hang]);
+    let (running, mut window) = start(&folder, &script).await;
+    let picture = window
+        .ok(
+            "attachment.add",
+            json!({ "name": "a.png", "mimeType": "image/png", "data": "iVBORw0KGgo=" }),
+        )
+        .await;
+    let document = window
+        .ok(
+            "attachment.add",
+            json!({ "name": "メモ.txt", "mimeType": "text/plain", "data": "aGVsbG8=" }),
+        )
+        .await;
+    let create_id = new_id();
+    let mut params = create_params(&work, "workspace-write", "", &create_id);
+    params["images"] = json!([picture, document]);
+    let created = window.ok("thread.create", params.clone()).await;
+    let thread = created["thread"]["id"].as_str().unwrap().to_string();
+    assert_eq!(created["thread"]["title"], "a.png");
+    window
+        .wait_for("the answer", |frame| {
+            frame["event"] == "turn"
+                && frame["turn"]["items"]
+                    .as_array()
+                    .is_some_and(|items| items.iter().any(|item| item["text"] == "考え中"))
+        })
+        .await;
+    // Not an image model: the user is told, the file's path is in the text.
+    let got = window.ok("thread.get", json!({ "threadId": thread })).await;
+    assert!(
+        got["turns"][0]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["type"] == "notice"),
+        "{got}"
+    );
+    assert!(
+        script.texts(0)[0].contains("メモ.txt"),
+        "{:?}",
+        script.texts(0)
+    );
+
+    let attachments = folder.paths().attachments;
+    let picture_file = attachments.join(picture["file"].as_str().unwrap());
+    let document_file = attachments.join(document["file"].as_str().unwrap());
+    assert!(picture_file.is_file() && document_file.is_file());
+    let removed = window
+        .ok("thread.remove", json!({ "threadId": thread }))
+        .await;
+    assert_eq!(removed, Value::Null);
+    window
+        .wait_for("removed", |frame| frame["event"] == "removed")
+        .await;
+    assert!(!picture_file.exists() && !document_file.exists());
+    let home = folder.paths().home;
+    assert!(!home.join("threads").join(format!("{thread}.json")).exists());
+    assert_eq!(std::fs::read_dir(home.join("sessions")).unwrap().count(), 0);
+    // Retrying the creation does not bring it back, even after a restart.
+    assert_eq!(
+        window.ok("thread.create", params.clone()).await,
+        json!({ "removed": true })
+    );
+    running.stop().await.unwrap();
+    let (running, mut window) = start(&folder, &script).await;
+    assert_eq!(window.hello["threads"], json!([]));
+    assert_eq!(
+        window.ok("thread.create", params).await,
+        json!({ "removed": true })
+    );
+    running.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_turn_stopped_by_the_shutdown_is_reported_as_cut_off() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let script = Script::new([Step::Hang]);
+    let (running, mut window) = start(&folder, &script).await;
+    let thread = create(&mut window, &work, "workspace-write", "長い作業").await;
+    window
+        .wait_for("the answer", |frame| {
+            frame["event"] == "turn"
+                && frame["turn"]["items"]
+                    .as_array()
+                    .is_some_and(|items| items.iter().any(|item| item["text"] == "考え中"))
+        })
+        .await;
+    drop(window);
+    running.stop().await.unwrap();
+
+    let (running, mut window) = start(&folder, &script).await;
+    let got = window.ok("thread.get", json!({ "threadId": thread })).await;
+    assert_eq!(got["turns"][0]["status"], "error", "{got}");
+    assert_eq!(
+        got["turns"][0]["error"]["message"],
+        "アプリの終了により中断されました。"
+    );
+    assert_eq!(got["turns"][0]["items"][0]["text"], "考え中");
+    running.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_missing_model_fails_instead_of_switching() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let script = Script::new([]);
+    let (running, mut window) = start(&folder, &script).await;
+    let nowhere = window
+        .request(
+            "thread.create",
+            create_params(&folder.0.join("none"), "read-only", "x", &new_id()),
+        )
+        .await
+        .unwrap_err();
+    assert!(nowhere.starts_with("フォルダが見つかりません"), "{nowhere}");
+
+    let mut params = create_params(&work, "read-only", "x", &new_id());
+    params["model"] = model_value("openai-codex", "gpt-5.5").into();
+    let created = window.ok("thread.create", params).await;
+    let thread = created["thread"]["id"].as_str().unwrap().to_string();
+    let turn = window.turn_ended(&thread).await;
+    assert_eq!(turn["status"], "error", "{turn}");
+    assert!(
+        turn["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("このモデルは利用できません")
+    );
+    assert_eq!(script.requests(), 0);
+    let got = window.ok("thread.get", json!({ "threadId": thread })).await;
+    assert_eq!(got["thread"]["status"], "error");
+    assert_eq!(
+        got["thread"]["model"],
+        model_value("openai-codex", "gpt-5.5")
+    );
+
+    // Changed by the user, the task works, with no false "history lost" notice.
+    window
+        .ok(
+            "thread.update",
+            json!({ "threadId": thread, "model": MODEL }),
+        )
+        .await;
+    script.push(Step::Text("ok"));
+    window
+        .ok(
+            "thread.send",
+            json!({ "threadId": thread, "text": "もう一度", "images": [] }),
+        )
+        .await;
+    let turn = window
+        .wait_for("second turn", |frame| {
+            frame["event"] == "turn"
+                && frame["turn"]["user"]["text"] == "もう一度"
+                && frame["turn"]["status"] != "running"
+        })
+        .await;
+    assert_eq!(turn["turn"]["status"], "done", "{turn}");
+    assert!(
+        !turn["turn"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["type"] == "notice"),
+        "{turn}"
+    );
+    running.stop().await.unwrap();
+}
