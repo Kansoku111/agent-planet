@@ -8,6 +8,7 @@
 use std::sync::LazyLock;
 use std::time::Duration;
 
+use ad_core::{AssistantMessage, StopReason};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -134,6 +135,26 @@ pub struct ErrorInfo {
     pub code: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_after_ms: Option<u64>,
+}
+
+/// What kind of failure a failed assistant message holds: the saved
+/// [`ErrorInfo`] when this crate wrote the message, else a reading of its text.
+/// `None` for a message that did not fail.
+pub fn error_info(message: &AssistantMessage) -> Option<ErrorInfo> {
+    if message.stop_reason != StopReason::Error && message.stop_reason != StopReason::Aborted {
+        return None;
+    }
+    let saved = message
+        .provider_state
+        .as_ref()
+        .and_then(|state| ErrorInfo::deserialize(&state["error"]).ok());
+    saved.or_else(|| {
+        let kind = match message.stop_reason {
+            StopReason::Aborted => ErrorKind::Aborted,
+            _ => classify_text(message.error.as_deref().unwrap_or_default()),
+        };
+        Some(ErrorInfo { kind, retryable: kind.is_retryable(), status: None, code: None, retry_after_ms: None })
+    })
 }
 
 fn pattern(source: &str) -> Regex {

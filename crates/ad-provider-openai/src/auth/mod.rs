@@ -16,6 +16,7 @@ use serde_json::Value;
 
 pub use login::{LoginOptions, LoginSession};
 pub use oauth::{AuthEndpoints, ChatGptAuth};
+pub(crate) use oauth::http_client;
 
 use crate::error::{ErrorKind, ProviderError};
 
