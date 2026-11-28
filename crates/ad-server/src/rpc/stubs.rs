@@ -25,6 +25,9 @@ use Stub::{Empty, Nothing, Unavailable};
 
 pub const STUBS: &[(&str, Stub)] = &[
     // Ordinary tasks.
+    // For whoever implements these (and the team methods): the UI still sends toolMode "ptc" in
+    // drafts. PTC is not part of this app, so accept it, run the task as "native" and report
+    // toolMode "native" in the summaries (docs/spec/protocol.md).
     ("thread.create", Nothing),
     ("thread.get", Empty(|| json!({ "turns": [] }))),
     ("thread.send", Unavailable),
@@ -65,27 +68,42 @@ pub const STUBS: &[(&str, Stub)] = &[
     ("account.verify", Empty(|| json!({ "check": null }))),
     ("account.setWorkspace", Unavailable),
     ("account.removeKey", Nothing),
-    ("commandCode.refresh", Nothing),
+    (
+        "commandCode.refresh",
+        Empty(|| json!({ "accounts": hello::accounts() })),
+    ),
     ("localLlm.set", Unavailable),
     ("localLlm.remove", Nothing),
     ("chatgpt.login", Nothing),
     ("chatgpt.cancel", Nothing),
     ("chatgpt.logout", Nothing),
-    ("chatgpt.usage", Nothing),
-    ("codex.account", Nothing),
+    (
+        "chatgpt.usage",
+        Empty(|| json!({ "usage": hello::chatgpt_usage() })),
+    ),
+    (
+        "codex.account",
+        Empty(|| json!({ "account": hello::accounts()["codex"] })),
+    ),
     ("codex.login", Nothing),
     ("codex.cancel", Nothing),
     ("codex.logout", Nothing),
     // Usage, updates and models.
-    ("usage.get", Nothing),
+    ("usage.get", Empty(|| json!({ "usage": hello::usage() }))),
     ("usage.setAdminKey", Unavailable),
     ("usage.removeAdminKey", Nothing),
     (
         "updates.check",
         Empty(|| json!({ "updates": hello::updates() })),
     ),
-    ("updates.updateClaude", Nothing),
-    ("updates.installApp", Nothing),
+    (
+        "updates.updateClaude",
+        Empty(|| json!({ "updates": hello::updates() })),
+    ),
+    (
+        "updates.installApp",
+        Empty(|| json!({ "updates": hello::updates() })),
+    ),
     (
         "modelUpdate.check",
         Empty(|| json!({ "modelUpdate": hello::model_update(), "busy": false })),
@@ -137,11 +155,6 @@ pub const STUBS: &[(&str, Stub)] = &[
     ("team.create", Nothing),
     ("team.update", Nothing),
     ("team.changeLeader", Nothing),
-    (
-        "team.observerTurns",
-        Empty(|| json!({ "segments": [], "running": false })),
-    ),
-    ("team.observerMessage", Nothing),
     ("team.childTurns", Empty(|| json!({ "turns": [] }))),
     ("team.approve", Nothing),
     ("team.dismissAsk", Nothing),

@@ -1,7 +1,7 @@
 //! The state a window starts from (`AppState` in web/src/types.ts), sent as the `hello` frame.
 //!
 //! Everything here is the empty state of a new installation. As features arrive, each section
-//! should come from its manager. `scripts/check-hello.mjs` type-checks this against the UI's types.
+//! should come from its manager. `npm run ui:smoke` type-checks this against the UI's types.
 
 use serde_json::{Value, json};
 
@@ -24,11 +24,11 @@ pub fn full_state(app: &App) -> Value {
         "codexModels": [],
         "terminals": [],
         "teams": [],
-        "runtime": PERMISSION_MODES.iter().map(|mode| (mode.to_string(), "stopped".into())).collect::<serde_json::Map<_, _>>(),
+        // The old app ran one dsh process per mode; here the agent runs in this process.
+        "runtime": PERMISSION_MODES.iter().map(|mode| (mode.to_string(), "ready".into())).collect::<serde_json::Map<_, _>>(),
         "login": { "phase": "idle" },
         "codexLogin": { "phase": "idle" },
-        // Not null, which the UI shows as "checking" forever.
-        "chatgptUsage": { "status": "signed-out" },
+        "chatgptUsage": chatgpt_usage(),
         "claudeLimits": null,
         // No "open in terminal" until `workspace.open` is implemented.
         "openTargets": { "terminal": false },
@@ -60,14 +60,26 @@ fn app_info(app: &App) -> Value {
         "uiBuild": app.ui_build,
         // Phones (remote access) are not implemented; every window is on this PC.
         "remote": false,
+        // Browser control is not ported. With no install command the UI shows no install hint,
+        // and the Browser Use choice stays disabled.
+        "browserUse": { "status": "unsupported", "installCommand": "" },
         "codeModeConsented": false,
     })
+}
+
+/// Not null, which the UI shows as "checking" forever.
+pub fn chatgpt_usage() -> Value {
+    json!({ "status": "signed-out" })
 }
 
 pub fn accounts() -> Value {
     let key = json!({ "configured": false, "masked": null });
     json!({
-        "chatgpt": { "signedIn": false },
+        // The old describeChatGpt() with no stored sign-in.
+        "chatgpt": {
+            "signedIn": false, "email": null, "plan": null, "official": true,
+            "planEnabled": false, "expiresAt": null, "needsOfficialLogin": false,
+        },
         "codex": { "signedIn": false, "email": null, "plan": null },
         "claude": { "configured": false, "masked": null, "workspaceId": null },
         "claudeAdmin": key,

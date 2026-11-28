@@ -229,20 +229,36 @@ fn content_type(file: &Path) -> &'static str {
     }
 }
 
-/// The file in `root` a request path names; `None` for a path that would leave it.
-fn within(root: &Path, request_path: &str) -> Option<PathBuf> {
-    let decoded = percent_decode_str(request_path).decode_utf8().ok()?;
+/// The file in `root` a request path names. The error is the status to answer with: 400 for a
+/// path that does not decode, 403 for one that would leave `root`.
+fn within(root: &Path, request_path: &str) -> Result<PathBuf, StatusCode> {
+    // `percent_decode_str` keeps a broken escape such as `%zz` as it is; the old app refused it.
+    let broken_escape = request_path.split('%').skip(1).any(|rest| {
+        !matches!(rest.as_bytes(), [a, b, ..] if a.is_ascii_hexdigit() && b.is_ascii_hexdigit())
+    });
+    if broken_escape {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let decoded = percent_decode_str(request_path)
+        .decode_utf8()
+        .map_err(|_| StatusCode::BAD_REQUEST)?;
     let relative = Path::new(decoded.trim_start_matches('/'));
     // Only plain names: no `..`, drive, root or (on Windows) a backslash that starts one.
-    relative
+    let plain = relative
         .components()
-        .all(|part| matches!(part, Component::Normal(_)))
-        .then(|| root.join(relative))
+        .all(|part| matches!(part, Component::Normal(_)));
+    if plain {
+        Ok(root.join(relative))
+    } else {
+        Err(StatusCode::FORBIDDEN)
+    }
 }
 
 async fn static_file(web_dist: &Path, path: &str) -> Response {
-    let Some(file) = within(web_dist, path) else {
-        return text(StatusCode::BAD_REQUEST, "bad request");
+    let file = match within(web_dist, path) {
+        Ok(file) => file,
+        Err(StatusCode::FORBIDDEN) => return text(StatusCode::FORBIDDEN, "forbidden"),
+        Err(status) => return text(status, "bad request"),
     };
     if file.is_file()
         && let Ok(bytes) = tokio::fs::read(&file).await
@@ -280,16 +296,16 @@ mod tests {
         let root = Path::new("/ui");
         assert_eq!(
             within(root, "/assets/a.js"),
-            Some(root.join("assets").join("a.js"))
+            Ok(root.join("assets").join("a.js"))
         );
-        assert_eq!(within(root, "/"), Some(root.join("")));
+        assert_eq!(within(root, "/"), Ok(root.join("")));
         for path in [
             "/../secret",
             "/assets/%2e%2e/%2e%2e/secret",
             "/%2Fetc/passwd/..",
             "/a/%2e%2e",
         ] {
-            assert_eq!(within(root, path), None, "{path}");
+            assert_eq!(within(root, path), Err(StatusCode::FORBIDDEN), "{path}");
         }
         if cfg!(windows) {
             for path in [
@@ -298,8 +314,11 @@ mod tests {
                 "/C:%5CWindows",
                 "/%5C%5Chost%5Cshare",
             ] {
-                assert_eq!(within(root, path), None, "{path}");
+                assert_eq!(within(root, path), Err(StatusCode::FORBIDDEN), "{path}");
             }
+        }
+        for path in ["/%zz", "/a%2", "/%", "/%ff%fe"] {
+            assert_eq!(within(root, path), Err(StatusCode::BAD_REQUEST), "{path}");
         }
     }
 }

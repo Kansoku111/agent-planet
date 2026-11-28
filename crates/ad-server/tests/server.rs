@@ -315,6 +315,42 @@ async fn requests_get_replies_after_hello() {
     let hello = next_frame(&mut socket).await;
     assert_eq!(hello["event"], "hello");
     let state = &hello["state"];
+    // Every key of docs/spec/protocol.md §3; the UI reads them without checking.
+    let mut keys: Vec<&str> = state
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        [
+            "accounts",
+            "app",
+            "catalog",
+            "chatgptUsage",
+            "claudeLimits",
+            "codexLogin",
+            "codexModels",
+            "codexTasks",
+            "login",
+            "modelUpdate",
+            "openTargets",
+            "permissionModes",
+            "remoteAccess",
+            "runtime",
+            "settings",
+            "taskPresets",
+            "teams",
+            "terminals",
+            "threads",
+            "updates",
+            "usage",
+        ]
+    );
+    assert_eq!(state["runtime"]["danger-full-access"], "ready");
+    assert_eq!(state["app"]["browserUse"]["status"], "unsupported");
     assert_eq!(
         state["app"]["dataDir"],
         folder.paths().home.to_string_lossy().as_ref()
