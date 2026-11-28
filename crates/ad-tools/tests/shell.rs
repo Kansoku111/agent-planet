@@ -297,4 +297,22 @@ fn describes_each_shell_by_its_own_name() {
         pwsh.parameters["required"],
         json!(["description", "command"])
     );
+    assert!(!pwsh.description.contains("5.1"));
+
+    // The name stays, so the UI shows the call the same way.
+    let legacy = ShellTool::new(ShellKind::Pwsh)
+        .windows_powershell(true)
+        .spec();
+    assert_eq!(legacy.name, "pwsh");
+    assert!(
+        legacy
+            .description
+            .starts_with("Execute a PowerShell command (`powershell -Command`)")
+    );
+    assert!(legacy.description.contains("Windows PowerShell 5.1"));
+    assert!(legacy.description.contains("`&&`"));
+    let unchanged = ShellTool::new(ShellKind::Bash)
+        .windows_powershell(true)
+        .spec();
+    assert_eq!(unchanged.description, bash.description);
 }

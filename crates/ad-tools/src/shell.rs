@@ -59,27 +59,55 @@ impl ShellKind {
         }
     }
 
-    fn description(self) -> String {
+    fn description(self, windows_powershell: bool) -> String {
         const SAFETY: &str = "Provide `description` before `command` in the arguments. Before any delete or move, verify that the resolved absolute target path is the intended one; never run it against a computed path you have not checked. ";
         const SANDBOX: &str = "Commands may run under a file sandbox; a file operation it blocks fails with an access error. That is a permission policy: do not retry another way.";
-        match self {
+        // Not in dsh, which only ran PowerShell 7. A model writes 7 syntax
+        // unless told otherwise.
+        const LEGACY: &str = " Here the shell is Windows PowerShell 5.1, not PowerShell 7: `&&`, `||`, `?:`, `??` and `?.` are parse errors, so chain with `;` and test `$?` or `$LASTEXITCODE`. Unless given `-Encoding utf8`, `>` and `Out-File` write UTF-16 and `Set-Content` writes the ANSI code page.";
+        let base = match self {
             ShellKind::Bash => format!(
                 "Execute a bash command (`bash -c`) and return its stdout/stderr. Each call runs in a fresh shell; pass `workdir` instead of using `cd`. Long output is truncated to its tail. {SAFETY}An unset variable expands to an empty string, so guard variables in such paths with `${{VAR:?}}`. {SANDBOX}"
             ),
-            ShellKind::Pwsh => format!(
-                "Execute a PowerShell command (`pwsh -Command`) and return its stdout/stderr. Each call runs in a fresh pwsh process; pass `workdir` instead of using `cd`. Paths use native Windows form (`C:\\...`); read environment variables with `$env:NAME`. Long output is truncated to its tail. On Windows a force-killed command settles as `[exit code: 1]` without a signal marker — treat it as an interruption, not a command failure. {SAFETY}Do not assign to automatic variables such as `$HOME`; variable names are case-insensitive, so `$home` is the same read-only variable. {SANDBOX}"
-            ),
+            ShellKind::Pwsh => {
+                let (program, process) = if windows_powershell {
+                    ("powershell", "PowerShell")
+                } else {
+                    ("pwsh", "pwsh")
+                };
+                format!(
+                    "Execute a PowerShell command (`{program} -Command`) and return its stdout/stderr. Each call runs in a fresh {process} process; pass `workdir` instead of using `cd`. Paths use native Windows form (`C:\\...`); read environment variables with `$env:NAME`. Long output is truncated to its tail. On Windows a force-killed command settles as `[exit code: 1]` without a signal marker — treat it as an interruption, not a command failure. {SAFETY}Do not assign to automatic variables such as `$HOME`; variable names are case-insensitive, so `$home` is the same read-only variable. {SANDBOX}"
+                )
+            }
+        };
+        if windows_powershell && self == ShellKind::Pwsh {
+            base + LEGACY
+        } else {
+            base
         }
     }
 }
 
 pub struct ShellTool {
     kind: ShellKind,
+    windows_powershell: bool,
 }
 
 impl ShellTool {
     pub fn new(kind: ShellKind) -> Self {
-        ShellTool { kind }
+        ShellTool {
+            kind,
+            windows_powershell: false,
+        }
+    }
+
+    /// Pass true when the runner's PowerShell is Windows PowerShell 5.1, which
+    /// can differ between permission modes. Only the description changes: the
+    /// tool stays `pwsh`, the name the UI and old conversations use. No effect
+    /// on `bash`.
+    pub fn windows_powershell(mut self, yes: bool) -> Self {
+        self.windows_powershell = yes;
+        self
     }
 }
 
@@ -92,7 +120,7 @@ impl Tool for ShellTool {
         };
         ToolSpec {
             name: self.kind.name().into(),
-            description: self.kind.description(),
+            description: self.kind.description(self.windows_powershell),
             parameters: json!({
                 "type": "object",
                 "properties": {
