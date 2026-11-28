@@ -30,6 +30,8 @@ pub const CHATGPT_PROVIDER_ID: &str = "openai-codex";
 pub const TRANSPORT_ENV: &str = "AGENT_DESK_SIWC_TRANSPORT";
 const CHATGPT_USER_AGENT: &str = "Agent-Desk-SIWC/0.1";
 const API_KEY_USER_AGENT: &str = "Agent-Desk/0.1";
+/// What OpenAI reads the session id from.
+const SESSION_HEADERS: [&str; 2] = ["session_id", "x-client-request-id"];
 /// A longer wait the service asks for ends the turn instead of stalling it.
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(60);
 
@@ -89,6 +91,10 @@ struct Core {
     http: reqwest::Client,
     retry: RetryPolicy,
     idle: Duration,
+    /// The headers that carry the session id.
+    session_headers: Vec<HeaderName>,
+    /// Added to every request.
+    extra_headers: HeaderMap,
     /// `None` for HTTP only.
     sockets: Option<Arc<SocketPool>>,
 }
@@ -107,6 +113,8 @@ impl Core {
             http: crate::auth::http_client()?,
             retry: RetryPolicy::default(),
             idle: IDLE_TIMEOUT,
+            session_headers: SESSION_HEADERS.map(HeaderName::from_static).to_vec(),
+            extra_headers: HeaderMap::new(),
             sockets,
         })
     }
@@ -139,8 +147,12 @@ impl Core {
         headers.insert("accept", HeaderValue::from_static("text/event-stream"));
         // Routes a session's requests to the same prompt cache.
         if let Some(session) = session.and_then(|s| HeaderValue::from_str(&cache_key(s)).ok()) {
-            headers.insert(HeaderName::from_static("session_id"), session.clone());
-            headers.insert("x-client-request-id", session);
+            for name in &self.session_headers {
+                headers.insert(name.clone(), session.clone());
+            }
+        }
+        for (name, value) in &self.extra_headers {
+            headers.insert(name.clone(), value.clone());
         }
         Ok(headers)
     }
@@ -258,6 +270,17 @@ impl Core {
             .boxed(),
         )
     }
+}
+
+/// A header name the caller chose. The credential header is not theirs to set.
+fn header_name(name: &str) -> anyhow::Result<HeaderName> {
+    let parsed = HeaderName::from_bytes(name.as_bytes())
+        .map_err(|_| anyhow::anyhow!("invalid header name: {name}"))?;
+    anyhow::ensure!(
+        parsed != reqwest::header::AUTHORIZATION,
+        "the authorization header comes from the key source only"
+    );
+    Ok(parsed)
 }
 
 fn socket_url(url: &str) -> String {
@@ -380,6 +403,29 @@ impl OpenAiProvider {
             "an API key is only sent over HTTPS"
         );
         self.core.base_url = base_url.to_owned();
+        Ok(self)
+    }
+
+    /// A header sent with every request, for a server that asks for one. The
+    /// credential comes from the key source only.
+    pub fn with_header(mut self, name: &str, value: &str) -> anyhow::Result<Self> {
+        let name = header_name(name)?;
+        // The value may be private, so the error does not quote it.
+        let mut value = HeaderValue::from_str(value)
+            .map_err(|_| anyhow::anyhow!("invalid value for header {name}"))?;
+        value.set_sensitive(true);
+        self.core.extra_headers.insert(name, value);
+        Ok(self)
+    }
+
+    /// The headers that carry the session id (cut like the prompt cache key), in
+    /// place of `session_id` and `x-client-request-id`: for a server that
+    /// routes a conversation by a header of its own.
+    pub fn with_session_headers(mut self, names: &[&str]) -> anyhow::Result<Self> {
+        self.core.session_headers = names
+            .iter()
+            .map(|name| header_name(name))
+            .collect::<anyhow::Result<_>>()?;
         Ok(self)
     }
 

@@ -276,10 +276,17 @@ async fn opencode_go_routes_each_model_by_its_protocol() {
     assert_eq!(request.header("x-opencode-session"), Some("session-1"));
     assert_eq!(request.header("x-api-key"), Some("fake-opencode-key"));
     assert_eq!(request.header("anthropic-workspace-id"), None);
+    // The OpenAI route itself keeps OpenAI's session header.
+    let (_, openai) = setup.turn("openai", "gpt-6-luna", Some("low")).await;
+    assert_eq!(openai.header("session_id"), Some("session-1"));
+    assert_eq!(openai.header("x-opencode-session"), None);
     only_key(&request, "fake-opencode-key");
 
     let (message, request) = setup.turn("opencode-go", "gpt-6-luna", Some("low")).await;
     assert_eq!(request.path, "/opencode/openai/v1/responses");
+    assert_eq!(request.header("x-opencode-session"), Some("session-1"));
+    assert_eq!(request.header("x-client-request-id"), Some("session-1"));
+    assert_eq!(request.header("session_id"), None);
     assert_eq!(
         request.header("authorization"),
         Some(bearer("fake-opencode-key").as_str())

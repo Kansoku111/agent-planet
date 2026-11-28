@@ -306,10 +306,14 @@ impl ProviderFactory {
                     }
                     Api::Responses => {
                         // The OpenAI crate serves `openai`; the replies are relabeled.
-                        let inner = self.openai_api(
-                            ApiKeyKind::OpencodeGo,
-                            Some(&self.endpoints.opencode_openai),
-                        )?;
+                        let inner = self
+                            .openai_api(
+                                ApiKeyKind::OpencodeGo,
+                                Some(&self.endpoints.opencode_openai),
+                            )?
+                            // As the old app: OpenCode routes a conversation by its
+                            // own header, and gets no OpenAI `session_id`.
+                            .with_session_headers(&["x-opencode-session", "x-client-request-id"])?;
                         Arc::new(Relabeled::new(Arc::new(inner), "opencode-go", "openai"))
                     }
                 }

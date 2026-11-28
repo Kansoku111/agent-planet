@@ -25,6 +25,13 @@
 - `extra.reasoning_efforts`: そのモデルが受ける推論レベル（`CodexModel::reasoning_efforts`）。渡すと、非対応のレベルは旧版と同じく「それ以下で最も高いもの」になる。渡さなければ、選ばれたレベルをそのまま送る。
 - `extra.reasoning_summary`（`auto` など。`none` で送らない）、`extra.tool_choice`。ほかのキーは要求に入れない。
 
+### ほかの Responses 互換サーバー（`OpenAiProvider`）
+
+- `with_base_url`: 宛先を替える（HTTPS か、この PC の `http://127.0.0.1`）。
+- `with_session_headers`: セッション id を送るヘッダー名を指定する。既定の `session_id` と `x-client-request-id` は、指定した名前に**置き換わる**（値は同じく先頭 64 文字）。
+- `with_header`: 毎回の要求に固定のヘッダーを足す。
+- どちらでも `authorization` は指定できない（認証情報は `ApiKeySource` からだけ）。
+
 要求の本文は決まった項目だけで組み立てる。`fallbacks`（pi-ai の `allowedFallbackModels`）のような、別のモデルに答えさせる指定は送らない。
 
 ## 再試行と時間切れ

@@ -992,6 +992,56 @@ async fn a_missing_key_fails_without_a_request() {
 }
 
 #[tokio::test]
+async fn another_server_can_name_its_session_headers_and_add_its_own() {
+    let server = serve(|incoming, _| async move {
+        let Incoming::Http(_, stream) = incoming else {
+            return;
+        };
+        sse(stream, &answer("ok")).await;
+    })
+    .await;
+    let provider = api_provider(&server)
+        .with_session_headers(&["X-Opencode-Session"])
+        .unwrap()
+        .with_header("x-extra", "1")
+        .unwrap();
+    done(
+        &run(
+            &provider,
+            &model("openai"),
+            &context(),
+            &options("session-1"),
+        )
+        .await,
+    );
+    let headers = &server.seen()[0].headers;
+    assert_eq!(headers["x-opencode-session"], "session-1");
+    assert_eq!(headers["x-extra"], "1");
+    assert_eq!(headers["authorization"], "Bearer test-api-key");
+    assert!(!headers.contains_key("session_id"), "{headers:?}");
+    assert!(!headers.contains_key("x-client-request-id"), "{headers:?}");
+
+    // The credential cannot be replaced through either.
+    assert!(
+        api_provider(&server)
+            .with_header("Authorization", "Bearer other")
+            .is_err()
+    );
+    assert!(
+        api_provider(&server)
+            .with_session_headers(&["authorization"])
+            .is_err()
+    );
+    assert!(api_provider(&server).with_header("a b", "1").is_err());
+    let error = api_provider(&server)
+        .with_header("x-extra", "private\nvalue")
+        .err()
+        .expect("a line break cannot be sent")
+        .to_string();
+    assert!(!error.contains("private"), "{error}");
+}
+
+#[tokio::test]
 async fn a_redirect_is_not_followed_with_the_credential() {
     let server = serve(|incoming, _| async move {
         let Incoming::Http(_, stream) = incoming else {
