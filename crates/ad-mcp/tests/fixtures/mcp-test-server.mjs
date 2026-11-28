@@ -4,7 +4,8 @@
 //   node mcp-test-server.mjs [--http [--port N] [--sse] [--require-header n:v]]
 //     [--exit-on-start] [--hang-init] [--fail-file PATH] [--pid-file PATH]
 //     [--noise] [--page-size N] [--instructions TEXT] [--no-tools]
-//     [--modern-only] [--grandchild] [--tool NAME]...
+//     [--modern-only] [--grandchild] [--grandchild-holds-stdout] [--ignore-eof]
+//     [--tool NAME]...
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync, writeFileSync } from 'node:fs'
@@ -27,9 +28,17 @@ if (option('--fail-file') && existsSync(option('--fail-file'))) {
 if (option('--pid-file')) writeFileSync(option('--pid-file'), String(process.pid))
 
 // Outlives its parent unless the whole process tree is killed. Ignoring stdio
-// keeps it from holding the protocol pipes open.
-const grandchild = flag('--grandchild')
-  ? spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' })
+// keeps it from holding the protocol pipes open, unless a test asks for that.
+const holdsStdout = flag('--grandchild-holds-stdout')
+const grandchild = flag('--grandchild') || holdsStdout
+  ? spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+    stdio: holdsStdout ? ['ignore', 'inherit', 'ignore'] : 'ignore',
+    // On Windows, Node kills attached children itself when it exits, which
+    // would hide whether the client kills the tree. Elsewhere `detached` would
+    // move the child out of the process group.
+    detached: process.platform === 'win32',
+    windowsHide: true,
+  })
   : null
 grandchild?.unref()
 
@@ -158,7 +167,10 @@ function serveStdio() {
     if (response) send(response)
   })
   // Per the stdio transport, closing stdin asks the server to exit.
-  lines.on('close', () => process.exit(0))
+  lines.on('close', () => {
+    if (flag('--ignore-eof')) setInterval(() => {}, 1000)
+    else process.exit(0)
+  })
 }
 
 function serveHttp() {

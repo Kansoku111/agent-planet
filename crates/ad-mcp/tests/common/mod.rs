@@ -54,7 +54,7 @@ impl CommandRunner for NoRunner {
         _request: CommandRequest,
         _mode: PermissionMode,
         _cancel: CancellationToken,
-        _on_output: Option<Box<dyn Fn(&str) + Send + Sync>>,
+        _on_output: Option<ad_core::OutputCallback>,
     ) -> anyhow::Result<CommandResult> {
         anyhow::bail!("MCP tools must not run commands")
     }

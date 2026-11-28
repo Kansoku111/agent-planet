@@ -358,6 +358,49 @@ async fn shutdown_and_drop_kill_the_whole_process_tree() {
 }
 
 #[tokio::test]
+async fn a_server_that_ignores_closed_stdin_is_killed() {
+    let server = start(stdio("test", &["--ignore-eof"])).await;
+    let pid: u32 = call_text(&server, "pid", json!({})).await.parse().unwrap();
+    let began = Instant::now();
+    server.shutdown().await;
+    assert!(
+        began.elapsed() < Duration::from_secs(8),
+        "{:?}",
+        began.elapsed()
+    );
+    assert_process_gone(pid).await;
+}
+
+/// The pipe never reaches end of file, so only the process exit shows the loss.
+#[tokio::test]
+async fn notices_a_dead_server_whose_stdout_a_grandchild_keeps_open() {
+    let mut config = stdio("test", &["--grandchild-holds-stdout"]);
+    config.reconnect.initial_delay = Duration::from_millis(100);
+    let server = start(config).await;
+    let orphan: u32 = call_text(&server, "grandchild", json!({}))
+        .await
+        .parse()
+        .unwrap();
+    let began = Instant::now();
+    let crashed = run(&server, "crash", json!({})).await;
+    assert!(
+        text(&crashed).contains("connection closed during the call"),
+        "{}",
+        text(&crashed)
+    );
+    // Only after the grace period for the pipe, yet well before the 20 s call
+    // timeout of these tests.
+    let elapsed = began.elapsed();
+    assert!(
+        elapsed >= Duration::from_secs(4) && elapsed < Duration::from_secs(15),
+        "{elapsed:?}"
+    );
+    wait_connected(&server, 2).await;
+    assert_process_gone(orphan).await;
+    server.shutdown().await;
+}
+
+#[tokio::test]
 async fn exposes_bounded_server_instructions() {
     let manager = McpManager::start(
         vec![

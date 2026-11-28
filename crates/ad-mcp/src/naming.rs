@@ -123,6 +123,43 @@ mod tests {
         assert!(long.chars().all(is_name_char));
     }
 
+    /// Values computed with the old app's own functions (dsh 0.2.2-rc.2).
+    #[test]
+    fn names_match_the_old_app() {
+        let long_tool = "x".repeat(100);
+        for (server, tool, expected) in [
+            ("files", "read.file", "mcp__files__read_file_97875296cb6d"),
+            (
+                "files",
+                long_tool.as_str(),
+                "mcp__files__xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx_6f3d2aa1ea21",
+            ),
+            (
+                "browser_use",
+                "click at",
+                "mcp__browser_use__click_at_1f18fd5ad7e7",
+            ),
+            ("s", "画像を生成", "mcp__s________b45b40a48cda"),
+            ("s", "emoji 🎨 tool", "mcp__s__emoji____tool_41b5d2563934"),
+        ] {
+            assert_eq!(public_tool_name(server, tool), expected);
+        }
+        let long_server = "a".repeat(40);
+        for (name, expected) in [
+            ("my server", "my_server_b129874b"),
+            ("My.Server!!", "My_Server_52c71b0a"),
+            ("画像サーバー", "server_49337cc8"),
+            ("ｆｕｌｌｗｉｄｔｈ", "fullwidth_bdf56fd0"),
+            ("café ① menu", "cafe_1_menu_edcc7dc7"),
+            (long_server.as_str(), "aaaaaaaaaaaaaaaaaaaa_e33cdf9c"),
+            ("--x--", "--x--"),
+            ("  padded  ", "padded_3d4a5571"),
+            ("_/_", "server_36164c17"),
+        ] {
+            assert_eq!(normalize_server_name(name).unwrap(), expected, "{name}");
+        }
+    }
+
     #[test]
     fn rejects_blank_or_control_server_names() {
         assert!(normalize_server_name("  ").is_err());
