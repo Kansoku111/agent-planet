@@ -1,0 +1,431 @@
+use std::path::Path;
+
+use ad_config::settings::{SETTINGS_FILE, Settings, SettingsError, SettingsStore};
+use ad_core::PermissionMode;
+use serde_json::{Value, json};
+
+fn open(home: &Path) -> (SettingsStore, Option<ad_config::settings::Recovery>) {
+    SettingsStore::open(home, Settings::for_new_install(&home.join("my-pc"))).unwrap()
+}
+
+fn saved(home: &Path) -> Value {
+    serde_json::from_slice(&std::fs::read(home.join(SETTINGS_FILE)).unwrap()).unwrap()
+}
+
+fn files(home: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(home)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_new_install_has_the_old_apps_shape() {
+    let home = tempfile::tempdir().unwrap();
+    let (store, recovery) = open(home.path());
+    assert_eq!(recovery, None);
+    assert!(files(home.path()).is_empty(), "reading writes nothing");
+    let value = serde_json::to_value(&*store.get()).unwrap();
+    for key in [
+        "theme",
+        "usageCurrency",
+        "usdJpyRate",
+        "defaultModel",
+        "defaultEffort",
+        "usageFallbackRoutes",
+        "defaultPermissionMode",
+        "codexDefaults",
+        "workspaces",
+        "hiddenProjects",
+        "lastWorkspace",
+        "notifications",
+        "anthropicWorkspaceId",
+        "modelVisibility",
+        "browserTool",
+        "browserBackend",
+        "browserHeadless",
+        "desktopTool",
+        "imageTool",
+        "historyTool",
+        "claudeCodeMode",
+        "projectNames",
+        "projectColors",
+        "skillButtons",
+        "contextLimits",
+        "taskPresets",
+        "subagentsEnabled",
+        "subagentRoutes",
+        "dshUpdateChannel",
+        "modelAutoUpdate",
+        "remoteAccess",
+        "customInstructionItems",
+        "localLlm",
+        "commandCodeZdr",
+        "agentTeams",
+        "tmParentHarness",
+        "tmChildHarness",
+        "tmParentHarnessEnabled",
+        "tmChildHarnessEnabled",
+    ] {
+        assert!(value.get(key).is_some(), "{key}");
+    }
+    assert_eq!(value["theme"], "dark");
+    assert_eq!(value["usageCurrency"], "USD");
+    assert_eq!(value["browserBackend"], "chrome");
+    assert_eq!(value["defaultPermissionMode"], "workspace-write");
+    assert_eq!(value["localLlm"], json!({"baseURL": null, "models": []}));
+    assert_eq!(
+        value["contextLimits"],
+        json!({"openai-codex": null, "anthropic": null})
+    );
+    assert_eq!(
+        value["subagentRoutes"]["cl"],
+        json!({"target": "cl", "model": null, "effort": null})
+    );
+    assert_eq!(value["agentTeams"]["toolMode"], "native");
+    assert_eq!(
+        value["agentTeams"]["claude"]["low"],
+        json!({"enabled": true, "model": "haiku", "effort": null})
+    );
+    assert_eq!(value["agentTeams"]["maxChildren"], 6);
+    assert_eq!(value["projectColors"].as_object().unwrap().len(), 1);
+}
+
+#[test]
+fn updates_are_saved_and_read_back() {
+    let home = tempfile::tempdir().unwrap();
+    let (store, _) = open(home.path());
+    let base = serde_json::to_value(&store.get().custom_instruction_items).unwrap();
+    let change = store
+        .update(&json!({
+            "theme": "light",
+            "defaultModel": r#"["deepseek-official","deepseek-v4-pro"]"#,
+            "defaultPermissionMode": "danger-full-access",
+            "usageCurrency": "JPY", "usdJpyRate": 150,
+            "contextLimits": {"anthropic": 200000},
+            "modelVisibility": {r#"["anthropic","claude-opus-5"]"#: false},
+            "skillButtons": ["review", "docs"],
+            "customInstructionItemsBase": base,
+            "customInstructionItems": [{"id": "a", "title": " 題 ", "body": "本文", "enabled": true,
+                "targets": {"dsh": true, "claude": false}}],
+            "localLlm": {"baseURL": "http://127.0.0.1:11434/v1/", "models": [{"id": "qwen3:8b", "contextWindow": 8000}]},
+            "agentTeams": {"maxChildren": 3, "deepseek": {"enabled": true, "low": {"model": "deepseek-flash"}}},
+            "subagentRoutes": {"cl": {"target": "gp", "model": "codex:gpt-6-luna", "effort": "low"}},
+            "tmChildHarness": "短く",
+            "unknownKey": 1,
+        }))
+        .unwrap();
+    assert_eq!(change.previous.agent_teams.max_children, 6);
+    assert_eq!(change.current.agent_teams.max_children, 3);
+
+    let (reopened, recovery) = open(home.path());
+    assert_eq!(recovery, None);
+    assert_eq!(*reopened.get(), *store.get());
+    let settings = reopened.get();
+    assert_eq!(
+        settings.default_model.as_deref(),
+        Some(r#"["deepseek","deepseek-v4-pro"]"#)
+    );
+    assert_eq!(settings.default_permission_mode, PermissionMode::FullAccess);
+    assert_eq!(settings.context_limits.anthropic, Some(200_000));
+    assert_eq!(settings.custom_instruction_items[0].title, "題");
+    assert_eq!(settings.custom_instructions(false), "本文");
+    assert_eq!(settings.custom_instructions(true), "");
+    assert_eq!(
+        settings.local_llm.base_url.as_deref(),
+        Some("http://127.0.0.1:11434/v1")
+    );
+    assert_eq!(
+        settings.agent_teams.deepseek.low.model.as_deref(),
+        Some("deepseek-flash")
+    );
+    assert_eq!(settings.subagent_routes.cl.target, "gp");
+    assert!(settings.other.is_empty(), "unknown patch keys are ignored");
+    assert_eq!(
+        files(home.path()),
+        [SETTINGS_FILE],
+        "no temporary files left"
+    );
+    assert_eq!(saved(home.path())["usageCurrency"], "JPY");
+}
+
+#[test]
+fn a_rejected_update_changes_nothing() {
+    let home = tempfile::tempdir().unwrap();
+    let (store, _) = open(home.path());
+    store.update(&json!({"theme": "light"})).unwrap();
+    let before = std::fs::read(home.path().join(SETTINGS_FILE)).unwrap();
+    for (patch, message) in [
+        (
+            json!({"theme": "system", "contextLimits": {"anthropic": 1}}),
+            "選べないコンテキストサイズです",
+        ),
+        (
+            json!({"usageCurrency": "JPY"}),
+            "JPY表示には1 USDあたりの円を設定してください",
+        ),
+        (
+            json!({"customInstructionItems": [], "customInstructionItemsBase": [1]}),
+            "別の画面で更新されました",
+        ),
+        (
+            json!({"usageFallbackRoutes": []}),
+            "別の画面で更新されました",
+        ),
+        (
+            json!({"notifications": "yes"}),
+            "notifications は boolean で指定してください",
+        ),
+        (
+            json!({"agentTeams": {"maxChildren": 25}}),
+            "子の上限は 1〜24 で指定してください",
+        ),
+        (
+            json!({"agentTeams": {"openscale": {"enabled": true}}}),
+            "OpenScale は廃止されました",
+        ),
+        (
+            json!({"agentTeams": {"leaderProvider": "deepseek"}}),
+            "リーダーのプロバイダーとモデルが一致しません",
+        ),
+        (
+            json!({"skillButtons": ["a", "a"]}),
+            "同じ skill が重複しています",
+        ),
+        (
+            json!({"localLlm": {"baseURL": "ftp://x", "models": []}}),
+            "http",
+        ),
+        (
+            json!({"subagentRoutes": {"gp": {"model": "claude:opus"}}}),
+            "この種類では使えないモデルです",
+        ),
+        (
+            json!({"customInstructions": "x"}),
+            "カスタム指示の設定形式が変わりました",
+        ),
+        (
+            json!({"tmChildHarness": "あ".repeat(2001)}),
+            "2,000 文字までです",
+        ),
+        (json!([1]), "patch はオブジェクトで指定してください"),
+    ] {
+        match store.update(&patch) {
+            Err(SettingsError::Invalid(text)) => {
+                assert!(text.contains(message), "{text} / {message}")
+            }
+            other => panic!("{patch} was not rejected: {other:?}"),
+        }
+    }
+    assert_eq!(
+        std::fs::read(home.path().join(SETTINGS_FILE)).unwrap(),
+        before
+    );
+    assert_eq!(store.get().theme, ad_config::settings::Theme::Light);
+}
+
+#[test]
+fn usage_fallback_routes_follow_the_old_rules() {
+    let home = tempfile::tempdir().unwrap();
+    let (store, _) = open(home.path());
+    let routes = json!([{"model": "claude:opus", "effort": ""}, {"model": r#"["openai-codex","gpt-6-luna"]"#, "effort": "low"}]);
+    store
+        .update(&json!({"usageFallbackRoutes": routes, "usageFallbackRoutesBase": null}))
+        .unwrap();
+    let base = serde_json::to_value(&store.get().usage_fallback_routes).unwrap();
+    let same = json!([{"model": "claude:a", "effort": ""}, {"model": "claude:b", "effort": ""}]);
+    let error = store
+        .update(&json!({"usageFallbackRoutes": same, "usageFallbackRoutesBase": base}))
+        .unwrap_err();
+    assert!(error.to_string().contains("同じ接続先"));
+}
+
+#[test]
+fn an_old_save_is_moved_to_the_current_keys() {
+    let home = tempfile::tempdir().unwrap();
+    let old = json!({
+        "customInstructions": "いつも日本語", "customInstructionsEnabled": false,
+        "fastMode": {"anthropic": true}, "checkpoints": true, "observerModel": {"model": "x", "effort": null},
+        "abParentHarness": "a", "ecoChildHarness": "b", "ecoChildHarnessEnabled": true,
+        "favoriteSkills": {"b": true, "a": true, "c": false},
+        "subagentModels": {"openai-codex": "gpt-6-luna"}, "subagentEfforts": {"openai-codex": "low"},
+        "defaultModel": r#"["deepseek-official","deepseek-flash"]"#,
+        "modelVisibility": {r#"["deepseek-official","deepseek-flash"]"#: false},
+        "taskPresets": {"delegate": {"model": r#"["deepseek-official","deepseek-v4-pro"]"#, "effort": "high"}},
+        "defaultPermissionMode": "chat-web",
+        "codexDefaults": {"model": "gpt-6-luna", "effort": "low", "permissionMode": "chat-web"},
+        "agentTeams": {"toolMode": "ptc", "openscale": {"enabled": true}, "leader": {"model": "sonnet"}},
+        "teamPolicies": [{"name": "方針", "text": "短く"}],
+        "fastModePeriods": {"anthropic": []},
+        "somethingNewer": {"kept": true},
+    });
+    std::fs::write(home.path().join(SETTINGS_FILE), old.to_string()).unwrap();
+    let (store, recovery) = open(home.path());
+    assert_eq!(recovery, None);
+    let settings = store.get();
+    let item = &settings.custom_instruction_items[0];
+    assert_eq!(
+        (item.id.as_str(), item.title.as_str(), item.enabled),
+        ("legacy", "既存のカスタム指示", false)
+    );
+    assert_eq!(settings.skill_buttons.len(), 2);
+    assert_eq!(
+        settings.subagent_routes.dsh.model.as_deref(),
+        Some(r#"["openai-codex","gpt-6-luna"]"#)
+    );
+    assert_eq!(settings.subagent_routes.cl.target, "dsh");
+    assert_eq!(
+        settings.default_model.as_deref(),
+        Some(r#"["deepseek","deepseek-flash"]"#)
+    );
+    assert_eq!(
+        settings
+            .model_visibility
+            .get(r#"["deepseek","deepseek-flash"]"#),
+        Some(&false)
+    );
+    assert_eq!(
+        settings.task_presets["delegate"].model.as_deref(),
+        Some(r#"["deepseek","deepseek-v4-pro"]"#)
+    );
+    // A removed mode never widens permissions.
+    assert_eq!(settings.default_permission_mode, PermissionMode::ReadOnly);
+    assert_eq!(
+        settings.codex_defaults.as_ref().unwrap().permission_mode,
+        PermissionMode::ReadOnly
+    );
+    assert_eq!(settings.agent_teams.tool_mode, "native");
+    assert_eq!(settings.agent_teams.retired_providers, ["openscale"]);
+    assert_eq!(settings.agent_teams.leader.model.as_deref(), Some("sonnet"));
+    assert_eq!(settings.agent_teams.max_children, 6);
+    assert_eq!(settings.tm_parent_harness, "短く");
+
+    store.update(&json!({"notifications": false})).unwrap();
+    let written = saved(home.path());
+    for dropped in [
+        "customInstructions",
+        "customInstructionsEnabled",
+        "fastMode",
+        "checkpoints",
+        "observerModel",
+        "abParentHarness",
+        "ecoChildHarness",
+        "ecoChildHarnessEnabled",
+        "favoriteSkills",
+        "subagentModels",
+        "subagentEfforts",
+    ] {
+        assert!(written.get(dropped).is_none(), "{dropped}");
+    }
+    assert_eq!(written["somethingNewer"], json!({"kept": true}));
+    assert_eq!(written["fastModePeriods"], json!({"anthropic": []}));
+    assert_eq!(written["teamPolicies"][0]["text"], "短く");
+}
+
+#[test]
+fn a_damaged_file_is_set_aside_before_defaults_are_used() {
+    for damaged in [
+        vec![0u8; 512],
+        Vec::new(),
+        b"[1,2]".to_vec(),
+        b"{\"theme\":".to_vec(),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(home.path().join(SETTINGS_FILE), &damaged).unwrap();
+        let (store, recovery) = open(home.path());
+        let recovery = recovery.expect("the damage is reported");
+        assert_eq!(recovery.reset_keys, None);
+        assert_eq!(std::fs::read(&recovery.backup).unwrap(), damaged);
+        assert!(recovery.message().contains("退避"));
+        assert!(
+            !home.path().join(SETTINGS_FILE).exists(),
+            "nothing is written by reading"
+        );
+        store.update(&json!({"theme": "light"})).unwrap();
+        assert_eq!(std::fs::read(&recovery.backup).unwrap(), damaged);
+        assert_eq!(saved(home.path())["theme"], "light");
+    }
+}
+
+#[test]
+fn one_unusable_value_resets_only_its_key_and_keeps_the_original() {
+    let home = tempfile::tempdir().unwrap();
+    let original = json!({"theme": "purple", "workspaces": "x", "notifications": false, "defaultEffort": "high"});
+    std::fs::write(home.path().join(SETTINGS_FILE), original.to_string()).unwrap();
+    let (store, recovery) = open(home.path());
+    let recovery = recovery.unwrap();
+    let mut keys = recovery.reset_keys.clone().unwrap();
+    keys.sort();
+    assert_eq!(keys, ["theme", "workspaces"]);
+    assert_eq!(
+        std::fs::read_to_string(&recovery.backup).unwrap(),
+        original.to_string()
+    );
+    assert!(!store.get().notifications);
+    assert_eq!(store.get().default_effort, "high");
+    assert_eq!(saved(home.path())["theme"], "dark");
+}
+
+#[test]
+fn a_file_that_cannot_be_read_is_an_error_and_stays() {
+    let home = tempfile::tempdir().unwrap();
+    // A folder in the file's place cannot be read as a file.
+    std::fs::create_dir(home.path().join(SETTINGS_FILE)).unwrap();
+    let result = SettingsStore::open(home.path(), Settings::default());
+    assert!(
+        matches!(result, Err(SettingsError::Io { .. })),
+        "{result:?}"
+    );
+    assert!(home.path().join(SETTINGS_FILE).is_dir());
+    assert_eq!(files(home.path()), [SETTINGS_FILE]);
+}
+
+#[test]
+fn a_byte_order_mark_is_accepted() {
+    let home = tempfile::tempdir().unwrap();
+    let mut bytes = b"\xef\xbb\xbf".to_vec();
+    bytes.extend_from_slice(br#"{"theme":"system"}"#);
+    std::fs::write(home.path().join(SETTINGS_FILE), bytes).unwrap();
+    let (store, recovery) = open(home.path());
+    assert_eq!(recovery, None);
+    assert_eq!(store.get().theme, ad_config::settings::Theme::System);
+}
+
+#[test]
+fn a_change_that_cannot_be_saved_does_not_take_effect() {
+    let home = tempfile::tempdir().unwrap();
+    let (store, _) = open(home.path());
+    std::fs::create_dir(home.path().join(SETTINGS_FILE)).unwrap();
+    let result = store.update(&json!({"theme": "light"}));
+    assert!(
+        matches!(result, Err(SettingsError::Io { .. })),
+        "{result:?}"
+    );
+    assert_eq!(store.get().theme, ad_config::settings::Theme::Dark);
+    assert_eq!(files(home.path()), [SETTINGS_FILE]);
+}
+
+#[test]
+fn team_choices_of_a_retired_provider_stay_as_saved() {
+    use ad_config::settings::TeamSettings;
+    let saved = json!({
+        "leaderProvider": "openscale",
+        "dshLeader": {"provider": "openscale", "model": "m", "effort": null},
+        "modelMode": "free",
+        "freeModels": [{"provider": "openscale", "model": "m", "effort": null}],
+    });
+    let team = TeamSettings::from_saved(&saved);
+    assert_eq!(team.leader_provider, "openscale");
+    assert!(team.check_children().unwrap_err().contains("OpenScale"));
+    // Keeping it is allowed; picking it anew is not.
+    let kept = team
+        .merged(&json!({"freeModels": saved["freeModels"]}))
+        .unwrap();
+    assert_eq!(kept.free_models.len(), 1);
+    let fresh = TeamSettings::default()
+        .merged(&json!({"freeModels": saved["freeModels"]}))
+        .unwrap_err();
+    assert!(fresh.contains("廃止"));
+}

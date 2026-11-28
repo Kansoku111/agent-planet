@@ -1,0 +1,39 @@
+[package]
+name = "ad-config"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ad-core.workspace = true
+ad-provider-anthropic = { path = "../ad-provider-anthropic" }
+ad-provider-chat = { path = "../ad-provider-chat" }
+ad-provider-openai = { path = "../ad-provider-openai" }
+anyhow.workspace = true
+async-trait.workspace = true
+chrono.workspace = true
+futures.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+# MIT OR Apache-2.0. Model lists only; the same TLS setup as the providers.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "http2", "stream", "system-proxy"] }
+# MIT OR Apache-2.0. Reads the old app's credential file (YAML), only on an explicit import.
+yaml-rust2 = { version = "0.10", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+# MIT OR Apache-2.0. Owner-only access to the credential file.
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+tempfile = "3"

@@ -1,0 +1,658 @@
+//! A `settings.update` patch from the UI (the old app's `planSettingsUpdate`).
+//! Only the fields in the patch are checked, so older saved values stay usable.
+
+use std::collections::HashSet;
+
+use ad_core::PermissionMode;
+use ad_provider_chat::local::{LocalModel, is_model_id, normalize_base_url};
+use serde_json::{Map, Value};
+
+use super::team::is_claude_model;
+use super::{
+    BrowserBackend, CustomInstructionItem, FallbackRoute, InstructionTargets, LocalLlmSettings,
+    Settings, SubagentRoute, SubagentRoutes, Theme, UsageCurrency,
+};
+use crate::model_value::{current_model_value, parse_model_value};
+
+pub const SKILL_BUTTONS_MAX: usize = 5;
+pub const INSTRUCTIONS_MAX: usize = 10_000;
+pub const INSTRUCTION_TITLE_MAX: usize = 100;
+pub const TM_PARENT_HARNESS_MAX: usize = 4000;
+pub const TM_CHILD_HARNESS_MAX: usize = 2000;
+pub const CONTEXT_CHOICES: [u64; 7] = [
+    64_000, 128_000, 200_000, 272_000, 400_000, 500_000, 1_000_000,
+];
+const LOCAL_MODELS_MAX: usize = 100;
+
+type Result<T> = std::result::Result<T, String>;
+
+/// The length the UI counts (JavaScript's), in UTF-16 units.
+fn length(text: &str) -> usize {
+    text.encode_utf16().count()
+}
+
+fn record<'a>(value: &'a Value, name: &str) -> Result<&'a Map<String, Value>> {
+    value
+        .as_object()
+        .ok_or_else(|| format!("{name} はオブジェクトで指定してください"))
+}
+
+fn boolean(value: &Value, name: &str) -> Result<bool> {
+    value
+        .as_bool()
+        .ok_or_else(|| format!("{name} は boolean で指定してください"))
+}
+
+/// A workspace id of the Anthropic Console, or none. Empty text clears it.
+pub fn anthropic_workspace_id(text: &str) -> Result<Option<String>> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Ok(None);
+    }
+    let rest = text.strip_prefix("wrkspc_").unwrap_or_default();
+    if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return Err("ワークスペース ID は wrkspc_ で始まる英数字です".into());
+    }
+    Ok(Some(text.to_owned()))
+}
+
+pub(super) fn apply(settings: &mut Settings, patch: &Value) -> Result<()> {
+    let patch = record(patch, "patch")?;
+    let current = settings.clone();
+    let next = settings;
+
+    if let Some(value) = patch.get("usageFallbackRoutes") {
+        // A stale editor must not overwrite another window's billing choices.
+        let latest =
+            serde_json::to_value(&current.usage_fallback_routes).map_err(|e| e.to_string())?;
+        if patch.get("usageFallbackRoutesBase") != Some(&latest) {
+            return Err("フォールバック設定が別の画面で更新されました。編集内容を控え、最新の設定を読み直してください。".into());
+        }
+        next.usage_fallback_routes = Some(fallback_routes(value)?);
+    }
+    if let Some(value) = patch.get("modelVisibility") {
+        // Merged per model, so quick toggles cannot undo each other.
+        for (model, visible) in record(value, "modelVisibility")? {
+            if model.trim().is_empty() {
+                return Err("モデルの値は空にできません".into());
+            }
+            let visible = boolean(visible, "modelVisibility の値")?;
+            next.model_visibility
+                .insert(current_model_value(model), visible);
+        }
+    }
+    skills(next, patch)?;
+    if let Some(value) = patch.get("contextLimits") {
+        let value = record(value, "contextLimits")?;
+        for (provider, limit) in [
+            ("openai-codex", &mut next.context_limits.openai_codex),
+            ("anthropic", &mut next.context_limits.anthropic),
+        ] {
+            let Some(choice) = value.get(provider) else {
+                continue;
+            };
+            *limit = match choice {
+                Value::Null => None,
+                _ => Some(
+                    choice
+                        .as_u64()
+                        .filter(|choice| CONTEXT_CHOICES.contains(choice))
+                        .ok_or("選べないコンテキストサイズです")?,
+                ),
+            };
+        }
+    }
+    if let Some(value) = patch.get("taskPresets") {
+        task_presets(next, record(value, "taskPresets")?)?;
+    }
+    if let Some(value) = patch.get("subagentRoutes") {
+        next.subagent_routes = merge_routes(&current.subagent_routes, value)?;
+    }
+    if patch.contains_key("customInstructions") || patch.contains_key("customInstructionsEnabled") {
+        return Err("カスタム指示の設定形式が変わりました。画面を開き直してください。".into());
+    }
+    if let Some(value) = patch.get("customInstructionItems") {
+        let latest =
+            serde_json::to_value(&current.custom_instruction_items).map_err(|e| e.to_string())?;
+        if patch.get("customInstructionItemsBase") != Some(&latest) {
+            return Err(
+                "カスタム指示が別の画面で更新されました。最新の内容を確認してください。".into(),
+            );
+        }
+        next.custom_instruction_items = instructions(value)?;
+    }
+    if let Some(value) = patch.get("localLlm") {
+        next.local_llm = local_llm(value)?;
+    }
+    if let Some(value) = patch.get("agentTeams") {
+        next.agent_teams = current.agent_teams.merged(value)?;
+    }
+    for (key, enabled_key, side, max, text, enabled) in [
+        (
+            "tmParentHarness",
+            "tmParentHarnessEnabled",
+            "親",
+            TM_PARENT_HARNESS_MAX,
+            &mut next.tm_parent_harness,
+            &mut next.tm_parent_harness_enabled,
+        ),
+        (
+            "tmChildHarness",
+            "tmChildHarnessEnabled",
+            "子",
+            TM_CHILD_HARNESS_MAX,
+            &mut next.tm_child_harness,
+            &mut next.tm_child_harness_enabled,
+        ),
+    ] {
+        if let Some(value) = patch.get(key) {
+            let value = value
+                .as_str()
+                .ok_or_else(|| format!("TMの{side}ハーネスは文字列で指定してください"))?;
+            if length(value) > max {
+                return Err(format!(
+                    "TMの{side}ハーネスは {} 文字までです",
+                    thousands(max)
+                ));
+            }
+            *text = value.to_owned();
+        }
+        if let Some(value) = patch.get(enabled_key) {
+            *enabled = boolean(value, enabled_key)?;
+        }
+    }
+    for (key, field) in [
+        ("notifications", &mut next.notifications),
+        ("browserTool", &mut next.browser_tool),
+        ("browserHeadless", &mut next.browser_headless),
+        ("desktopTool", &mut next.desktop_tool),
+        ("imageTool", &mut next.image_tool),
+        ("historyTool", &mut next.history_tool),
+        ("modelAutoUpdate", &mut next.model_auto_update),
+        ("subagentsEnabled", &mut next.subagents_enabled),
+        ("commandCodeZdr", &mut next.command_code_zdr),
+        ("claudeCodeMode", &mut next.claude_code_mode),
+    ] {
+        if let Some(value) = patch.get(key) {
+            *field = boolean(value, key)?;
+        }
+    }
+    if let Some(value) = patch.get("theme") {
+        next.theme = choose::<Theme>(value, "theme")?;
+    }
+    if let Some(value) = patch.get("browserBackend") {
+        next.browser_backend = choose::<BrowserBackend>(value, "browserBackend")?;
+    }
+    if let Some(value) = patch.get("usageCurrency") {
+        next.usage_currency = choose::<UsageCurrency>(value, "usageCurrency")?;
+    }
+    if let Some(value) = patch.get("defaultPermissionMode") {
+        next.default_permission_mode = choose::<PermissionMode>(value, "defaultPermissionMode")?;
+    }
+    if let Some(value) = patch.get("dshUpdateChannel") {
+        next.dsh_update_channel = value
+            .as_str()
+            .filter(|channel| ["latest", "next", "alpha"].contains(channel))
+            .ok_or("dshUpdateChannel の値が不正です")?
+            .to_owned();
+    }
+    if let Some(value) = patch.get("usdJpyRate") {
+        next.usd_jpy_rate = match value {
+            Value::Null => None,
+            _ => Some(
+                value
+                    .as_f64()
+                    .filter(|rate| rate.is_finite() && *rate > 0.0)
+                    .ok_or("1 USDあたりの円は正の数で指定してください")?,
+            ),
+        };
+    }
+    if (patch.contains_key("usageCurrency") || patch.contains_key("usdJpyRate"))
+        && next.usage_currency == UsageCurrency::Jpy
+        && next.usd_jpy_rate.is_none()
+    {
+        return Err("JPY表示には1 USDあたりの円を設定してください".into());
+    }
+    // Model values are opaque here; effort names come from the catalog.
+    for (key, field) in [
+        ("defaultModel", &mut next.default_model),
+        ("lastWorkspace", &mut next.last_workspace),
+    ] {
+        match patch.get(key) {
+            None => {}
+            Some(Value::Null) => *field = None,
+            Some(Value::String(text)) => {
+                *field = Some(if key == "defaultModel" {
+                    current_model_value(text)
+                } else {
+                    text.clone()
+                })
+            }
+            Some(_) => return Err(format!("{key} は文字列または null で指定してください")),
+        }
+    }
+    if let Some(value) = patch.get("defaultEffort") {
+        next.default_effort = value
+            .as_str()
+            .ok_or("defaultEffort は文字列で指定してください")?
+            .to_owned();
+    }
+    Ok(())
+}
+
+fn choose<T: serde::de::DeserializeOwned>(value: &Value, key: &str) -> Result<T> {
+    serde_json::from_value(value.clone()).map_err(|_| format!("{key} の値が不正です"))
+}
+
+fn thousands(number: usize) -> String {
+    if number >= 1000 {
+        format!("{},{:03}", number / 1000, number % 1000)
+    } else {
+        number.to_string()
+    }
+}
+
+fn fallback_routes(value: &Value) -> Result<Vec<FallbackRoute>> {
+    let list = value
+        .as_array()
+        .filter(|list| list.len() <= 20)
+        .ok_or("フォールバックは20件以内で指定してください")?;
+    let mut providers = HashSet::new();
+    list.iter()
+        .map(|route| {
+            let invalid = "フォールバックのモデル・推論レベルが不正です";
+            let model = route["model"]
+                .as_str()
+                .filter(|m| length(m) <= 1000)
+                .ok_or(invalid)?;
+            let model = current_model_value(model);
+            // Claude Code and the Anthropic API are separate sign-in and billing routes.
+            let provider = match model.strip_prefix("claude:") {
+                Some("") => return Err(invalid.to_owned()),
+                Some(_) => "claude-code".to_owned(),
+                None => parse_model_value(&model).ok_or(invalid)?.0,
+            };
+            let effort = route["effort"]
+                .as_str()
+                .filter(|e| length(e) <= 100)
+                .ok_or(invalid)?;
+            if !providers.insert(provider) {
+                return Err("同じ接続先には1つのフォールバックモデルを選んでください".to_owned());
+            }
+            Ok(FallbackRoute {
+                model,
+                effort: effort.to_owned(),
+            })
+        })
+        .collect()
+}
+
+fn skill_name(name: &str) -> Result<()> {
+    if name.trim().is_empty() || length(name) > 1000 {
+        return Err("skill の名前が不正です".into());
+    }
+    Ok(())
+}
+
+fn skills(next: &mut Settings, patch: &Map<String, Value>) -> Result<()> {
+    let too_many = || format!("お気に入りの skill は{SKILL_BUTTONS_MAX}個までです");
+    if let Some(value) = patch.get("skillButtons") {
+        let list = value
+            .as_array()
+            .filter(|list| list.len() <= SKILL_BUTTONS_MAX)
+            .ok_or_else(too_many)?;
+        let mut names = Vec::new();
+        for name in list {
+            let name = name.as_str().ok_or("skill の名前が不正です")?;
+            skill_name(name)?;
+            if names.iter().any(|kept| kept == name) {
+                return Err("同じ skill が重複しています".into());
+            }
+            names.push(name.to_owned());
+        }
+        next.skill_buttons = names;
+    }
+    // Toggles by name, from a page older than the ordered list.
+    if let Some(value) = patch.get("favoriteSkills") {
+        for (name, favorite) in record(value, "favoriteSkills")? {
+            skill_name(name)?;
+            let favorite = boolean(favorite, "favoriteSkills の値")?;
+            let position = next.skill_buttons.iter().position(|kept| kept == name);
+            match (favorite, position) {
+                (true, None) => next.skill_buttons.push(name.clone()),
+                (false, Some(at)) => {
+                    next.skill_buttons.remove(at);
+                }
+                _ => {}
+            }
+        }
+        if next.skill_buttons.len() > SKILL_BUTTONS_MAX {
+            return Err(too_many());
+        }
+    }
+    Ok(())
+}
+
+fn task_presets(next: &mut Settings, patch: &Map<String, Value>) -> Result<()> {
+    for role in ["delegate", "review"] {
+        next.task_presets.entry(role.to_owned()).or_default();
+    }
+    for role in [
+        "delegate",
+        "review",
+        "reviewDsh",
+        "reviewClaude",
+        "reviewSelected",
+    ] {
+        let Some(value) = patch.get(role) else {
+            continue;
+        };
+        let value = record(value, &format!("taskPresets.{role}"))?;
+        let mut choice = next.task_presets.get(role).cloned().unwrap_or_default();
+        for (key, field, max) in [
+            ("model", &mut choice.model, 1000),
+            ("effort", &mut choice.effort, 100),
+        ] {
+            match value.get(key) {
+                None => {}
+                Some(Value::Null) => *field = None,
+                Some(Value::String(text)) if length(text) <= max => {
+                    *field = Some(if key == "model" {
+                        current_model_value(text)
+                    } else {
+                        text.clone()
+                    });
+                }
+                Some(_) => return Err("プリセットのモデル・推論設定が不正です".into()),
+            }
+        }
+        if let Some(model) = choice.model.as_deref().filter(|m| !m.is_empty()) {
+            let claude = model.starts_with("claude:");
+            if (role == "reviewDsh" && claude) || (role == "reviewClaude" && !claude) {
+                return Err("選択したハーネスのモデルを指定してください".into());
+            }
+        }
+        next.task_presets.insert(role.to_owned(), choice);
+    }
+    Ok(())
+}
+
+fn instructions(value: &Value) -> Result<Vec<CustomInstructionItem>> {
+    let list = value
+        .as_array()
+        .ok_or("カスタム指示は配列で指定してください")?;
+    let mut ids = HashSet::new();
+    let mut total = 0;
+    list.iter()
+        .map(|item| {
+            let item = record(item, "カスタム指示")?;
+            let text = |key: &str| item.get(key).and_then(Value::as_str);
+            let id = text("id")
+                .filter(|id| {
+                    (1..=64).contains(&id.len())
+                        && id
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                })
+                .ok_or("カスタム指示のIDが不正です")?;
+            if !ids.insert(id.to_owned()) {
+                return Err("カスタム指示のIDが不正です".to_owned());
+            }
+            let title = text("title")
+                .filter(|title| {
+                    !title.trim().is_empty()
+                        && length(title) <= INSTRUCTION_TITLE_MAX
+                        && !title.contains(['\r', '\n'])
+                })
+                .ok_or_else(|| format!("題名は1行・{INSTRUCTION_TITLE_MAX}文字までです"))?;
+            let body = text("body").ok_or("指示は文字列で指定してください")?;
+            total += length(body);
+            if total > INSTRUCTIONS_MAX {
+                return Err(format!(
+                    "本文は合計 {} 文字までです",
+                    thousands(INSTRUCTIONS_MAX)
+                ));
+            }
+            let enabled = boolean(
+                item.get("enabled").unwrap_or(&Value::Null),
+                "カスタム指示のオン・オフ",
+            )?;
+            let targets = record(item.get("targets").unwrap_or(&Value::Null), "適用先")?;
+            let target =
+                |key: &str, name: &str| boolean(targets.get(key).unwrap_or(&Value::Null), name);
+            let targets = InstructionTargets {
+                dsh: target("dsh", "dsh・Codexの適用先")?,
+                claude: target("claude", "Claude Codeの適用先")?,
+            };
+            if !targets.dsh && !targets.claude {
+                return Err("適用先を1つ以上選んでください".into());
+            }
+            Ok(CustomInstructionItem {
+                id: id.to_owned(),
+                title: title.trim().to_owned(),
+                body: body.to_owned(),
+                enabled,
+                targets,
+            })
+        })
+        .collect()
+}
+
+fn local_llm(value: &Value) -> Result<LocalLlmSettings> {
+    let value = record(value, "localLlm")?;
+    let base_url = match value.get("baseURL") {
+        Some(Value::Null) => None,
+        other => {
+            let text = other.and_then(Value::as_str).unwrap_or_default();
+            Some(normalize_base_url(text).map_err(|error| error.to_string())?)
+        }
+    };
+    let list = value
+        .get("models")
+        .and_then(Value::as_array)
+        .filter(|list| list.len() <= LOCAL_MODELS_MAX)
+        .ok_or_else(|| {
+            format!("localLlm.models は {LOCAL_MODELS_MAX} 件までの配列で指定してください")
+        })?;
+    let mut models = Vec::new();
+    for model in list {
+        let id = model["id"]
+            .as_str()
+            .filter(|id| is_model_id(id))
+            .ok_or("使えないモデル ID です")?;
+        let positive = |key: &str, message: &str| match &model[key] {
+            Value::Null => Ok(None),
+            value => value
+                .as_u64()
+                .filter(|number| *number > 0)
+                .map(Some)
+                .ok_or_else(|| message.to_owned()),
+        };
+        let context_window = positive(
+            "contextWindow",
+            "contextWindow は正の整数で指定してください",
+        )?;
+        let message = "maxTokens はコンテキスト長以下の正の整数で指定してください";
+        let max_tokens = positive("maxTokens", message)?;
+        if max_tokens
+            .zip(context_window)
+            .is_some_and(|(max, context)| max > context)
+        {
+            return Err(message.into());
+        }
+        models.push(LocalModel {
+            id: id.to_owned(),
+            context_window,
+            max_tokens,
+        });
+    }
+    // No server means no models either.
+    if base_url.is_none() {
+        models.clear();
+    }
+    Ok(LocalLlmSettings { base_url, models })
+}
+
+// ------------------------------------------------------------ subagent routes
+
+const ROUTE_KINDS: [&str; 3] = ["dsh", "cl", "gp"];
+
+/// Providers whose models this app's own agent can run as a subagent.
+const SUBAGENT_PROVIDERS: [&str; 8] = [
+    "anthropic",
+    "openai",
+    "openai-codex",
+    "deepseek",
+    "opencode-go",
+    "command-code",
+    "command-code-claude",
+    "local-llm",
+];
+
+fn route_model_ok(target: &str, model: &str) -> bool {
+    match target {
+        "dsh" => parse_model_value(model).is_some_and(|(provider, id)| {
+            SUBAGENT_PROVIDERS.contains(&provider.as_str()) && is_model_id(&id)
+        }),
+        "cl" => model.strip_prefix("claude:").is_some_and(is_claude_model),
+        "gp" => model.strip_prefix("codex:").is_some_and(|id| {
+            id.len() <= 100
+                && id.starts_with(|c: char| c.is_ascii_alphanumeric())
+                && id
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+        }),
+        _ => false,
+    }
+}
+
+fn checked_route(target: &Value, model: &Value, effort: &Value) -> Result<SubagentRoute> {
+    let target = target
+        .as_str()
+        .filter(|target| ROUTE_KINDS.contains(target))
+        .ok_or("サブエージェントの種類が不正です")?;
+    let model = match model {
+        Value::Null => None,
+        Value::String(model)
+            if length(model) <= 1000 && route_model_ok(target, &current_model_value(model)) =>
+        {
+            Some(current_model_value(model))
+        }
+        _ => return Err("この種類では使えないモデルです".into()),
+    };
+    let effort = match effort {
+        Value::Null => None,
+        Value::String(effort) if length(effort) <= 100 => Some(effort.clone()),
+        _ => return Err("使えない推論レベルです".into()),
+    };
+    Ok(SubagentRoute {
+        target: target.to_owned(),
+        effort: effort.filter(|_| model.is_some()),
+        model,
+    })
+}
+
+fn route_mut<'a>(routes: &'a mut SubagentRoutes, parent: &str) -> &'a mut SubagentRoute {
+    match parent {
+        "dsh" => &mut routes.dsh,
+        "cl" => &mut routes.cl,
+        _ => &mut routes.gp,
+    }
+}
+
+/// The routes after a patch of `{dsh?, cl?, gp?}`, each a partial route. A new
+/// target clears the model the patch does not replace: it belongs to one kind.
+fn merge_routes(current: &SubagentRoutes, patch: &Value) -> Result<SubagentRoutes> {
+    let patch = patch
+        .as_object()
+        .ok_or("subagentRoutes はオブジェクトで指定してください")?;
+    let mut next = current.clone();
+    for parent in ROUTE_KINDS {
+        let Some(change) = patch.get(parent) else {
+            continue;
+        };
+        let change = change
+            .as_object()
+            .ok_or("サブエージェントの設定が不正です")?;
+        let base = route_mut(&mut next, parent).clone();
+        let moved = change
+            .get("target")
+            .is_some_and(|target| target.as_str() != Some(&base.target));
+        let kept = |value: Option<String>| value.map_or(Value::Null, Value::String);
+        let pick = |key: &str, value: Option<String>| match change.get(key) {
+            Some(value) => value.clone(),
+            None if moved => Value::Null,
+            None => kept(value),
+        };
+        let target = change
+            .get("target")
+            .cloned()
+            .unwrap_or_else(|| Value::String(base.target.clone()));
+        *route_mut(&mut next, parent) = checked_route(
+            &target,
+            &pick("model", base.model.clone()),
+            &pick("effort", base.effort.clone()),
+        )?;
+    }
+    Ok(next)
+}
+
+/// Saved routes, or the ones a save from before routes implies. A damaged route
+/// falls back to the kind's own subagents.
+pub(super) fn saved_routes(saved: &Map<String, Value>) -> SubagentRoutes {
+    let mut routes = SubagentRoutes::default();
+    let Some(stored) = saved.get("subagentRoutes").filter(|v| !v.is_null()) else {
+        return routes_from_legacy(saved);
+    };
+    for parent in ROUTE_KINDS {
+        let route = &stored[parent];
+        let model = route["model"].as_str();
+        // A retired provider's route stays visible: resetting it would change
+        // the billing route without the user knowing.
+        if route["target"] == "dsh"
+            && model
+                .and_then(parse_model_value)
+                .is_some_and(|(p, _)| p == "openscale")
+        {
+            *route_mut(&mut routes, parent) = SubagentRoute {
+                target: "dsh".into(),
+                model: model.map(str::to_owned),
+                effort: route["effort"].as_str().map(str::to_owned),
+            };
+        } else if route.is_object()
+            && let Ok(checked) = checked_route(&route["target"], &route["model"], &route["effort"])
+        {
+            *route_mut(&mut routes, parent) = checked;
+        }
+    }
+    routes
+}
+
+/// Saves from before routes kept a model per provider. A GPT model keeps working
+/// where it did. With both set, GPT wins: its route is covered by the ChatGPT
+/// subscription, so no billing route changes unnoticed.
+fn routes_from_legacy(saved: &Map<String, Value>) -> SubagentRoutes {
+    let defaults = SubagentRoutes::default();
+    let Some((provider, model)) = ["openai-codex", "anthropic"].iter().find_map(|provider| {
+        let model = saved.get("subagentModels")?.get(*provider)?.as_str()?;
+        (!model.is_empty()).then_some((*provider, model))
+    }) else {
+        return defaults;
+    };
+    let effort = saved
+        .get("subagentEfforts")
+        .and_then(|efforts| efforts.get(provider))
+        .cloned()
+        .unwrap_or(Value::Null);
+    let value = Value::String(crate::model_value::model_value(provider, model));
+    let Ok(route) = checked_route(&Value::String("dsh".into()), &value, &effort) else {
+        return defaults;
+    };
+    let mut routes = defaults;
+    // Claude Code only ever had the GPT route.
+    if provider == "openai-codex" {
+        routes.cl = route.clone();
+    }
+    routes.dsh = route;
+    routes
+}
