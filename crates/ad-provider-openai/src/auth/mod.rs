@@ -28,8 +28,12 @@ pub const SIWC_PLAN_SCOPE: &str = "chatgpt.tokens.use.direct";
 /// The client id that asks the issuer to register a new client.
 pub const SIWC_DYNAMIC_CLIENT_ID: &str = "dynamic_agent_client";
 
-/// The saved ChatGPT sign-in. Field names match the old app's
-/// `agent-desk/chatgpt-siwc` grant so it can be imported as it is. Signing out
+/// The saved ChatGPT sign-in. The field names are those of the old app's
+/// `agent-desk/chatgpt-siwc` grant. Never copy that grant silently: the issuer
+/// rotates the refresh token, so two apps sharing one would sign each other
+/// out; signing in again is preferred (docs/spec/data-formats.md 4.2).
+///
+/// Signing out
 /// keeps the identity and clears the three tokens.
 #[derive(Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct ChatGptCredential {
