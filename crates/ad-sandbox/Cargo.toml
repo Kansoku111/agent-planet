@@ -1,0 +1,39 @@
+[package]
+name = "ad-sandbox"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Parts of src/windows/ are derived from OpenAI Codex (Apache-2.0); see
+# THIRD_PARTY_NOTICES.md. They are copied rather than used as a git dependency
+# because codex-windows-sandbox pulls in the whole Codex API client and needs
+# [patch] entries (a tungstenite fork) in the workspace root.
+[dependencies]
+ad-core.workspace = true
+anyhow.workspace = true
+async-trait.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# Derives stable capability SIDs from folder paths (MIT OR Apache-2.0).
+sha2 = "0.10"
+
+[target.'cfg(windows)'.dependencies.windows-sys]
+# MIT OR Apache-2.0
+version = "0.61"
+features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_JobObjects",
+    "Win32_System_Pipes",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+]
+
+[target.'cfg(unix)'.dependencies]
+# MIT OR Apache-2.0
+libc = "0.2"
