@@ -84,20 +84,29 @@ pub fn parse_model_list(body: &Value) -> Vec<LocalModel> {
     let mut models: Vec<LocalModel> = Vec::new();
     for (key, entry) in entries {
         let id = key.or_else(|| entry.as_str()).or_else(|| {
-            ["id", "model", "name"].iter().find_map(|field| entry.get(*field).and_then(Value::as_str))
+            ["id", "model", "name"]
+                .iter()
+                .find_map(|field| entry.get(*field).and_then(Value::as_str))
         });
-        let Some(id) = id.filter(|id| is_model_id(id)) else { continue };
+        let Some(id) = id.filter(|id| is_model_id(id)) else {
+            continue;
+        };
         if models.iter().any(|m| m.id == id) {
             continue;
         }
         // llama.cpp's meta.n_ctx is the window the server allocated (-c); it
         // comes before n_ctx_train, which can exceed what the server holds.
         let meta = entry.get("meta");
-        let context_window = ["context_length", "max_model_len", "context_window", "max_context_length"]
-            .iter()
-            .find_map(|field| positive(entry.get(*field)))
-            .or_else(|| positive(meta.and_then(|m| m.get("n_ctx"))))
-            .or_else(|| positive(meta.and_then(|m| m.get("n_ctx_train"))));
+        let context_window = [
+            "context_length",
+            "max_model_len",
+            "context_window",
+            "max_context_length",
+        ]
+        .iter()
+        .find_map(|field| positive(entry.get(*field)))
+        .or_else(|| positive(meta.and_then(|m| m.get("n_ctx"))))
+        .or_else(|| positive(meta.and_then(|m| m.get("n_ctx_train"))));
         let max_tokens = [
             entry.get("max_output_tokens"),
             entry.get("maxOutputTokens"),
@@ -107,7 +116,11 @@ pub fn parse_model_list(body: &Value) -> Vec<LocalModel> {
         .into_iter()
         .filter_map(positive)
         .find(|max| context_window.is_none_or(|context| *max <= context));
-        models.push(LocalModel { id: id.to_owned(), context_window, max_tokens });
+        models.push(LocalModel {
+            id: id.to_owned(),
+            context_window,
+            max_tokens,
+        });
         if models.len() >= MAX_MODELS {
             break;
         }
@@ -165,7 +178,10 @@ mod tests {
 
     #[test]
     fn normalizes_base_urls() {
-        assert_eq!(normalize_base_url(" http://localhost:11434/v1/// ").unwrap(), "http://localhost:11434/v1");
+        assert_eq!(
+            normalize_base_url(" http://localhost:11434/v1/// ").unwrap(),
+            "http://localhost:11434/v1"
+        );
         assert_eq!(normalize_base_url("https://host/v1?x=1#y").unwrap(), "https://host/v1");
         assert!(normalize_base_url("localhost:11434").is_err());
         assert!(normalize_base_url("http://user:pw@host/v1").is_err());
@@ -186,13 +202,20 @@ mod tests {
         assert_eq!(models[1].max_tokens, None, "a limit above the window is ignored");
         assert_eq!(models[2].context_window, Some(8192));
         assert_eq!(parse_model_list(&json!({ "models": ["a", { "name": "b" }] })).len(), 2);
-        assert_eq!(parse_model_list(&json!({ "models": { "org/m": { "context_length": 4096 } } }))[0].id, "org/m");
+        assert_eq!(
+            parse_model_list(&json!({ "models": { "org/m": { "context_length": 4096 } } }))[0].id,
+            "org/m"
+        );
         assert!(parse_model_list(&json!([])).is_empty());
     }
 
     #[test]
     fn budgets_the_reply_like_the_previous_app() {
-        let model = |context_window, max_tokens| LocalModel { id: "m".into(), context_window, max_tokens };
+        let model = |context_window, max_tokens| LocalModel {
+            id: "m".into(),
+            context_window,
+            max_tokens,
+        };
         assert_eq!(model(None, None).max_output(), 8192);
         assert_eq!(model(Some(2048), None).max_output(), 1024);
         assert_eq!(model(Some(16384), None).max_output(), 4096);

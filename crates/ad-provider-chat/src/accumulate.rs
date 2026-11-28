@@ -86,10 +86,10 @@ impl Accumulator {
                 }
             }
         }
-        if let Some(reason) = choice.get("finish_reason").and_then(Value::as_str) {
-            if !reason.is_empty() {
-                self.finish_reason = Some(reason.to_owned());
-            }
+        if let Some(reason) = choice.get("finish_reason").and_then(Value::as_str)
+            && !reason.is_empty()
+        {
+            self.finish_reason = Some(reason.to_owned());
         }
         Ok(())
     }
@@ -110,9 +110,13 @@ impl Accumulator {
             .or_else(|| number(usage.get("cached_tokens")))
             .unwrap_or(0);
         let cache_write = number(details.and_then(|d| d.get("cache_write_tokens"))).unwrap_or(0);
-        let reasoning = number(usage.get("completion_tokens_details").and_then(|d| d.get("reasoning_tokens")))
-            .or_else(|| number(usage.get("reasoning_tokens")))
-            .unwrap_or(0);
+        let reasoning = number(
+            usage
+                .get("completion_tokens_details")
+                .and_then(|d| d.get("reasoning_tokens")),
+        )
+        .or_else(|| number(usage.get("reasoning_tokens")))
+        .unwrap_or(0);
         self.usage = Usage {
             input: prompt.saturating_sub(cache_read).saturating_sub(cache_write),
             // Already includes the reasoning tokens.
@@ -135,14 +139,20 @@ impl Accumulator {
         let index = match self.thinking {
             Some(index) => index,
             None => {
-                self.content.push(ContentBlock::Thinking { text: String::new(), signature: None });
+                self.content.push(ContentBlock::Thinking {
+                    text: String::new(),
+                    signature: None,
+                });
                 *self.thinking.insert(self.content.len() - 1)
             }
         };
         if let ContentBlock::Thinking { text: thinking, .. } = &mut self.content[index] {
             thinking.push_str(text);
         }
-        out.push(StreamEvent::ThinkingDelta { index, delta: text.to_owned() });
+        out.push(StreamEvent::ThinkingDelta {
+            index,
+            delta: text.to_owned(),
+        });
     }
 
     fn read_text(&mut self, delta: &Value, out: &mut Vec<StreamEvent>) {
@@ -173,9 +183,24 @@ impl Accumulator {
 
     /// Finds the call a fragment belongs to, or adds one.
     fn tool_slot(&mut self, stream_index: Option<u64>, id: &str, name: &str) -> usize {
-        let by_id = || (!id.is_empty()).then(|| self.tools.iter().rposition(|t| t.id == id)).flatten();
+        let by_id = || {
+            (!id.is_empty())
+                .then(|| self.tools.iter().rposition(|t| t.id == id))
+                .flatten()
+        };
         let found = match stream_index {
-            Some(index) => self.tools.iter().rposition(|t| t.stream_index == Some(index)).or_else(by_id),
+            // A call known only without an index may get one later. A call
+            // with another index is never the same call, even with the same id.
+            Some(index) => self
+                .tools
+                .iter()
+                .rposition(|t| t.stream_index == Some(index))
+                .or_else(|| {
+                    self.tools.iter().rposition(|t| {
+                        t.stream_index.is_none()
+                            && ((id.is_empty() && name.is_empty()) || (!id.is_empty() && t.id == id))
+                    })
+                }),
             None if !id.is_empty() => by_id(),
             None => self.tools.len().checked_sub(1),
         };
@@ -184,20 +209,25 @@ impl Accumulator {
             // Some servers number every parallel call 0 (or not at all): a new
             // id together with a name starts another call.
             let other_id = !id.is_empty() && !tool.id.is_empty() && tool.id != id;
-            let other_name =
-                stream_index.is_none() && id.is_empty() && !tool.name.is_empty() && tool.name != name;
+            let other_name = stream_index.is_none() && id.is_empty() && !tool.name.is_empty() && tool.name != name;
             if name.is_empty() || !(other_id || other_name) {
                 return at;
             }
         }
-        self.tools.push(ToolState { stream_index, ..ToolState::default() });
+        self.tools.push(ToolState {
+            stream_index,
+            ..ToolState::default()
+        });
         self.tools.len() - 1
     }
 
     fn read_tool_call(&mut self, call: &Value, out: &mut Vec<StreamEvent>) {
         let id = call.get("id").and_then(Value::as_str).unwrap_or_default();
         let function = call.get("function");
-        let name = function.and_then(|f| f.get("name")).and_then(Value::as_str).unwrap_or_default();
+        let name = function
+            .and_then(|f| f.get("name"))
+            .and_then(Value::as_str)
+            .unwrap_or_default();
         let fragment = match function.and_then(|f| f.get("arguments")) {
             Some(Value::String(text)) => text.clone(),
             None | Some(Value::Null) => String::new(),
@@ -252,9 +282,16 @@ impl Accumulator {
             name: tool.name.clone(),
             arguments: Value::Object(Map::new()),
         });
-        out.push(StreamEvent::ToolCallStart { index, id, name: tool.name.clone() });
+        out.push(StreamEvent::ToolCallStart {
+            index,
+            id,
+            name: tool.name.clone(),
+        });
         if !tool.arguments.is_empty() {
-            out.push(StreamEvent::ToolCallDelta { index, delta: tool.arguments.clone() });
+            out.push(StreamEvent::ToolCallDelta {
+                index,
+                delta: tool.arguments.clone(),
+            });
         }
     }
 
@@ -288,17 +325,20 @@ impl Accumulator {
         let stopped = if has_calls { Ending::ToolUse } else { Ending::Stop };
         let ending = match self.finish_reason.as_deref() {
             // Some servers say "stop" after tool calls.
-            Some("stop" | "end" | "eos" | "tool_calls" | "function_call") => stopped,
+            Some("stop" | "end" | "eos" | "tool_calls" | "tool_use" | "function_call") => stopped,
             Some("length" | "max_tokens") => Ending::Length,
-            Some(reason @ ("insufficient_system_resource" | "network_error")) => {
-                return Err(Failure::transient(format!("finish_reason: {reason}")));
+            Some("insufficient_system_resource") => {
+                return Err(Failure::transient(
+                    "server error: finish_reason: insufficient_system_resource",
+                ));
             }
+            Some("network_error") => return Err(Failure::transient("finish_reason: network_error")),
             Some(reason) => return Err(Failure::fatal(format!("finish_reason: {reason}"))),
             None if !require_finish_reason && (saw_done || self.has_output()) => stopped,
             None => return Err(Failure::transient("stream ended without finish_reason")),
         };
         if ending == Ending::Stop && !self.has_output() {
-            return Err(Failure::transient("empty response from the model"));
+            return Err(Failure::transient("the model returned an empty response"));
         }
         // Some servers cut an oversized prompt to fit and leave no room to reply.
         let prompt = self.usage.input + self.usage.cache_read;
@@ -326,10 +366,14 @@ impl Accumulator {
             state.insert(REASONING_FIELD_KEY.into(), json!(field));
         }
         // Keeps a record when the server answers as a different model.
-        if let Some(model) = self.response_model.as_deref().filter(|m| !m.is_empty() && *m != requested_model) {
+        if let Some(model) = self
+            .response_model
+            .as_deref()
+            .filter(|m| !m.is_empty() && *m != requested_model)
+        {
             state.insert("response_model".into(), json!(model));
         }
-        (!state.is_empty()).then(|| Value::Object(state))
+        (!state.is_empty()).then_some(Value::Object(state))
     }
 }
 
@@ -401,7 +445,10 @@ mod tests {
         assert_eq!(parse_arguments(""), json!({}));
         assert_eq!(parse_arguments(r#"{"a":1}"#), json!({ "a": 1 }));
         assert_eq!(parse_arguments("{\"a\":\"x\ny\"}"), json!({ "a": "x\ny" }));
-        assert_eq!(parse_arguments(r#"{"p":"C:\Work\dir"}"#), json!({ "p": "C:\\Work\\dir" }));
+        assert_eq!(
+            parse_arguments(r#"{"p":"C:\Work\dir"}"#),
+            json!({ "p": "C:\\Work\\dir" })
+        );
         // Truncated text is never completed.
         assert_eq!(parse_arguments(r#"{"content":"half"#), json!(r#"{"content":"half"#));
     }

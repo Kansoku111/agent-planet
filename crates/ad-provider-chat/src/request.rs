@@ -57,7 +57,10 @@ pub(crate) fn build_body(
 ) -> anyhow::Result<Value> {
     let mut body = Map::new();
     body.insert("model".into(), json!(model.id));
-    body.insert("messages".into(), Value::Array(convert_messages(provider_id, compat, model, context)));
+    body.insert(
+        "messages".into(),
+        Value::Array(convert_messages(provider_id, compat, model, context)),
+    );
     body.insert("stream".into(), json!(true));
     if compat.stream_usage {
         body.insert("stream_options".into(), json!({ "include_usage": true }));
@@ -99,11 +102,11 @@ pub(crate) fn build_body(
         body.insert("tools".into(), json!([]));
     }
     apply_reasoning(&mut body, compat, model)?;
-    if compat.prompt_cache_key {
-        if let Some(session) = &options.session_id {
-            let key: String = session.chars().take(64).collect();
-            body.insert("prompt_cache_key".into(), json!(key));
-        }
+    if compat.prompt_cache_key
+        && let Some(session) = &options.session_id
+    {
+        let key: String = session.chars().take(64).collect();
+        body.insert("prompt_cache_key".into(), json!(key));
     }
     match &options.extra {
         Value::Null => {}
@@ -137,13 +140,19 @@ fn apply_reasoning(body: &mut Map<String, Value>, compat: &Compat, model: &Model
     match compat.thinking {
         ThinkingParam::None => {}
         ThinkingParam::Deepseek => {
-            body.insert("thinking".into(), json!({ "type": if enabled { "enabled" } else { "disabled" } }));
+            body.insert(
+                "thinking".into(),
+                json!({ "type": if enabled { "enabled" } else { "disabled" } }),
+            );
         }
         ThinkingParam::Qwen => {
             body.insert("enable_thinking".into(), json!(enabled));
         }
         ThinkingParam::QwenChatTemplate => {
-            body.insert("chat_template_kwargs".into(), json!({ "enable_thinking": enabled, "preserve_thinking": true }));
+            body.insert(
+                "chat_template_kwargs".into(),
+                json!({ "enable_thinking": enabled, "preserve_thinking": true }),
+            );
         }
     }
     if compat.reasoning_effort {
@@ -181,7 +190,9 @@ fn reply_budget(model: &ModelRef, context: &Context, options: &StreamOptions) ->
     if model.context_window == 0 {
         return Some(wanted);
     }
-    let available = model.context_window.saturating_sub(estimate_tokens(context) + CONTEXT_SAFETY_TOKENS);
+    let available = model
+        .context_window
+        .saturating_sub(estimate_tokens(context) + CONTEXT_SAFETY_TOKENS);
     Some(wanted.min(available.max(MIN_REPLY_TOKENS)))
 }
 
@@ -296,7 +307,12 @@ fn pair_tool_calls<'a>(provider_id: &str, model: &ModelRef, messages: &'a [Messa
                 }
                 turns.push(Turn::Assistant(m));
             }
-            Message::ToolResult(ToolResultMessage { tool_call_id, tool_name, content, .. }) => {
+            Message::ToolResult(ToolResultMessage {
+                tool_call_id,
+                tool_name,
+                content,
+                ..
+            }) => {
                 // A result without a pending call (its turn was dropped, or it
                 // is a duplicate) would make the request invalid.
                 if let Some(at) = open.0.iter().position(|(id, _, _)| id == tool_call_id) {
@@ -328,7 +344,9 @@ fn sent_call_id(id: &str, same_model: bool) -> String {
         return clean;
     }
     // FNV-1a keeps two long ids with a shared prefix apart.
-    let hash = id.bytes().fold(0x811c_9dc5_u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193));
+    let hash = id
+        .bytes()
+        .fold(0x811c_9dc5_u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193));
     format!("{}_{hash:08x}", &clean[..31])
 }
 
@@ -337,14 +355,20 @@ fn convert_messages(provider_id: &str, compat: &Compat, model: &ModelRef, contex
     let mut out = Vec::new();
     if !context.system_prompt.is_empty() {
         let reasoning = matches!(requested(model), Reasoning::Level(_));
-        let role = if compat.developer_role && reasoning { "developer" } else { "system" };
+        let role = if compat.developer_role && reasoning {
+            "developer"
+        } else {
+            "system"
+        };
         out.push(json!({ "role": role, "content": context.system_prompt }));
     }
     let mut after_tool_result = false;
     for turn in pair_tool_calls(provider_id, model, &context.messages) {
         match turn {
             Turn::User(content) => {
-                let Some(content) = user_content(content, images) else { continue };
+                let Some(content) = user_content(content, images) else {
+                    continue;
+                };
                 if compat.assistant_after_tool_result && after_tool_result {
                     out.push(bridge_message());
                 }
@@ -383,7 +407,12 @@ fn convert_messages(provider_id: &str, compat: &Compat, model: &ModelRef, contex
                     }
                     let mut text = text.join("\n");
                     if text.is_empty() {
-                        text = if has_image { "(see attached image)" } else { "(no tool output)" }.into();
+                        text = if has_image {
+                            "(see attached image)"
+                        } else {
+                            "(no tool output)"
+                        }
+                        .into();
                     }
                     let mut entry = json!({ "role": "tool", "tool_call_id": call_id, "content": text });
                     if compat.tool_result_name && !name.is_empty() {
@@ -474,8 +503,11 @@ fn assistant_message(
             ContentBlock::ToolCall { id, name, arguments } => {
                 // Unparsable arguments are kept as a string in the history, but
                 // servers that parse them would reject every later request.
-                let arguments =
-                    if arguments.is_object() { arguments.to_string() } else { "{}".to_owned() };
+                let arguments = if arguments.is_object() {
+                    arguments.to_string()
+                } else {
+                    "{}".to_owned()
+                };
                 calls.push(json!({
                     "id": sent_call_id(id, same),
                     "type": "function",

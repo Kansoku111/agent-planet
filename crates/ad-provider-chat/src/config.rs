@@ -233,7 +233,7 @@ impl Default for Timeouts {
 }
 
 /// One endpoint: where requests go and how to speak to it.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct ChatConfig {
     /// `ModelRef::provider` of the models served here.
@@ -253,23 +253,6 @@ pub struct ChatConfig {
     pub models: BTreeMap<String, CompatOverride>,
     pub retry: RetryPolicy,
     pub timeouts: Timeouts,
-}
-
-impl Default for ChatConfig {
-    fn default() -> Self {
-        ChatConfig {
-            id: String::new(),
-            name: String::new(),
-            base_url: String::new(),
-            api_key_required: false,
-            headers: BTreeMap::new(),
-            session_headers: Vec::new(),
-            compat: Compat::default(),
-            models: BTreeMap::new(),
-            retry: RetryPolicy::default(),
-            timeouts: Timeouts::default(),
-        }
-    }
 }
 
 impl ChatConfig {
@@ -311,6 +294,10 @@ impl ApiKey {
 
 impl fmt::Debug for ApiKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(if self.0.is_some() { "ApiKey(<hidden>)" } else { "ApiKey(none)" })
+        f.write_str(if self.0.is_some() {
+            "ApiKey(<hidden>)"
+        } else {
+            "ApiKey(none)"
+        })
     }
 }

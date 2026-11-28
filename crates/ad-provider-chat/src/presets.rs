@@ -19,8 +19,7 @@ pub const OPENCODE_GO_BASE_URL: &str = "https://opencode.ai/zen/go/v1";
 pub const COMMAND_CODE_BASE_URL: &str = "https://api.commandcode.ai/provider/v1";
 
 /// Command Code lists no modalities; images only for explicitly announced models.
-const COMMAND_CODE_IMAGE_MODELS: [&str; 2] =
-    ["deepseek/deepseek-v4.1-flash", "deepseek/deepseek-v4-flash-vision-exp"];
+const COMMAND_CODE_IMAGE_MODELS: [&str; 2] = ["deepseek/deepseek-v4.1-flash", "deepseek/deepseek-v4-flash-vision-exp"];
 
 /// Strata's local gateway accepts `reasoning_effort`; most local servers do not.
 const STRATA_BASE_URL: &str = "http://127.0.0.1:47831/v1";
@@ -31,7 +30,10 @@ fn efforts(unsupported: &[&str], wire: &[(&str, &str)]) -> BTreeMap<String, Opti
     unsupported
         .iter()
         .map(|level| ((*level).to_owned(), None))
-        .chain(wire.iter().map(|(level, value)| ((*level).to_owned(), Some((*value).to_owned()))))
+        .chain(
+            wire.iter()
+                .map(|(level, value)| ((*level).to_owned(), Some((*value).to_owned()))),
+        )
         .collect()
 }
 
@@ -56,7 +58,12 @@ pub fn deepseek() -> ChatConfig {
 
 /// Any other OpenAI-compatible endpoint, in the plain dialect.
 pub fn openai_compatible(id: impl Into<String>, name: impl Into<String>, base_url: impl Into<String>) -> ChatConfig {
-    ChatConfig { id: id.into(), name: name.into(), base_url: base_url.into(), ..ChatConfig::default() }
+    ChatConfig {
+        id: id.into(),
+        name: name.into(),
+        base_url: base_url.into(),
+        ..ChatConfig::default()
+    }
 }
 
 /// A local or self-hosted server. No key is needed. As in the previous app,
@@ -66,8 +73,14 @@ pub fn local_llm(base_url: impl Into<String>) -> ChatConfig {
     let base_url = base_url.into();
     let strata = crate::local::normalize_base_url(&base_url).is_ok_and(|url| url == STRATA_BASE_URL);
     let mut config = ChatConfig {
-        compat: Compat { images: false, ..Compat::default() },
-        retry: RetryPolicy { max_retries: 2, ..RetryPolicy::default() },
+        compat: Compat {
+            images: false,
+            ..Compat::default()
+        },
+        retry: RetryPolicy {
+            max_retries: 2,
+            ..RetryPolicy::default()
+        },
         ..openai_compatible(LOCAL_LLM, "ローカル LLM", base_url)
     };
     if strata {
@@ -116,14 +129,32 @@ pub fn opencode_go() -> ChatConfig {
                 ..CompatOverride::default()
             },
         ),
-        ("qwen3.6-plus", CompatOverride { thinking: Some(ThinkingParam::Qwen), ..CompatOverride::default() }),
+        (
+            "qwen3.6-plus",
+            CompatOverride {
+                thinking: Some(ThinkingParam::Qwen),
+                ..CompatOverride::default()
+            },
+        ),
         ("glm-5.2", levels(&["off", "minimal", "low", "medium", "xhigh"], &[])),
         ("glm-5.3", levels(&["off", "minimal", "medium", "xhigh"], &[])),
         ("glm-5.3-flash", levels(&["off", "minimal", "medium", "xhigh"], &[])),
-        ("hy3", levels(&["minimal", "medium", "xhigh", "max"], &[("off", "none")])),
-        ("hy4", levels(&["minimal", "low", "medium", "xhigh", "max"], &[("off", "none")])),
-        ("hy4-preview", levels(&["minimal", "low", "medium", "xhigh", "max"], &[("off", "none")])),
-        ("kimi-k3", levels(&["off", "minimal", "low", "medium", "high", "xhigh"], &[])),
+        (
+            "hy3",
+            levels(&["minimal", "medium", "xhigh", "max"], &[("off", "none")]),
+        ),
+        (
+            "hy4",
+            levels(&["minimal", "low", "medium", "xhigh", "max"], &[("off", "none")]),
+        ),
+        (
+            "hy4-preview",
+            levels(&["minimal", "low", "medium", "xhigh", "max"], &[("off", "none")]),
+        ),
+        (
+            "kimi-k3",
+            levels(&["off", "minimal", "low", "medium", "high", "xhigh"], &[]),
+        ),
         ("kimi-k3.1-pro", levels(&["off", "minimal", "medium", "xhigh"], &[])),
         ("minimax-m3.1-flash", levels(&["off"], &[])),
         ("beam-free", levels(&["off", "minimal"], &[])),
@@ -151,10 +182,22 @@ pub fn opencode_go() -> ChatConfig {
 pub fn command_code(zdr: bool) -> ChatConfig {
     let mut config = ChatConfig {
         api_key_required: true,
-        compat: Compat { reasoning_effort: true, images: false, ..Compat::default() },
+        compat: Compat {
+            reasoning_effort: true,
+            images: false,
+            ..Compat::default()
+        },
         models: COMMAND_CODE_IMAGE_MODELS
             .iter()
-            .map(|id| ((*id).to_owned(), CompatOverride { images: Some(true), ..CompatOverride::default() }))
+            .map(|id| {
+                (
+                    (*id).to_owned(),
+                    CompatOverride {
+                        images: Some(true),
+                        ..CompatOverride::default()
+                    },
+                )
+            })
             .collect(),
         ..openai_compatible(COMMAND_CODE, "Command Code", COMMAND_CODE_BASE_URL)
     };
@@ -170,9 +213,26 @@ mod tests {
 
     #[test]
     fn configs_survive_a_settings_round_trip() {
-        for config in [deepseek(), local_llm(STRATA_BASE_URL), opencode_go(), command_code(true)] {
+        for config in [
+            deepseek(),
+            local_llm(STRATA_BASE_URL),
+            opencode_go(),
+            command_code(true),
+        ] {
             let json = serde_json::to_string(&config).unwrap();
             assert_eq!(serde_json::from_str::<ChatConfig>(&json).unwrap(), config, "{json}");
+        }
+    }
+
+    #[test]
+    fn every_preset_makes_a_provider() {
+        for config in [
+            deepseek(),
+            local_llm(STRATA_BASE_URL),
+            opencode_go(),
+            command_code(false),
+        ] {
+            crate::ChatProvider::new(config, crate::ApiKey::none()).unwrap();
         }
     }
 
@@ -187,10 +247,9 @@ mod tests {
 
     #[test]
     fn a_partial_saved_config_keeps_the_defaults() {
-        let config: ChatConfig = serde_json::from_str(
-            r#"{"id":"x","base_url":"http://h/v1","models":{"m":{"reasoning_effort":true}}}"#,
-        )
-        .unwrap();
+        let config: ChatConfig =
+            serde_json::from_str(r#"{"id":"x","base_url":"http://h/v1","models":{"m":{"reasoning_effort":true}}}"#)
+                .unwrap();
         assert!(config.compat.stream_usage);
         assert!(config.compat_for("m").reasoning_effort);
         assert!(!config.compat_for("n").reasoning_effort);

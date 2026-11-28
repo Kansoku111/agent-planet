@@ -86,7 +86,10 @@ impl SseDecoder {
     fn dispatch(&mut self, events: &mut Vec<SseEvent>) {
         let event = self.event.take();
         if std::mem::take(&mut self.has_data) {
-            events.push(SseEvent { event, data: std::mem::take(&mut self.data) });
+            events.push(SseEvent {
+                event,
+                data: std::mem::take(&mut self.data),
+            });
         }
     }
 }

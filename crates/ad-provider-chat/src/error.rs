@@ -35,7 +35,10 @@ pub enum ErrorKind {
 impl ErrorKind {
     /// Whether the same request may succeed when sent again.
     pub fn is_transient(self) -> bool {
-        matches!(self, ErrorKind::RateLimit | ErrorKind::Server | ErrorKind::Timeout | ErrorKind::Network)
+        matches!(
+            self,
+            ErrorKind::RateLimit | ErrorKind::Server | ErrorKind::Timeout | ErrorKind::Network
+        )
     }
 }
 
@@ -77,8 +80,14 @@ static OVERFLOW: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// Throttling text that would otherwise match the broad overflow wording.
-static NOT_OVERFLOW: LazyLock<Regex> =
-    LazyLock::new(|| pattern(&[r"rate.?limit", r"too many requests", r"tokens per (?:minute|day)", r"\bHTTP 429\b"]));
+static NOT_OVERFLOW: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(&[
+        r"rate.?limit",
+        r"too many requests",
+        r"tokens per (?:minute|day)",
+        r"\bHTTP 429\b",
+    ])
+});
 
 static QUOTA: LazyLock<Regex> = LazyLock::new(|| {
     pattern(&[
@@ -212,27 +221,55 @@ mod tests {
 
     #[test]
     fn throttling_is_not_overflow() {
-        assert_eq!(classify_error("HTTP 429: Too many tokens, please wait"), ErrorKind::RateLimit);
-        assert_eq!(classify_error("HTTP 400: rate limit: too many tokens per minute"), ErrorKind::InvalidRequest);
-        assert_eq!(classify_error("Too many requests: too many tokens"), ErrorKind::RateLimit);
+        assert_eq!(
+            classify_error("HTTP 429: Too many tokens, please wait"),
+            ErrorKind::RateLimit
+        );
+        assert_eq!(
+            classify_error("HTTP 400: rate limit: too many tokens per minute"),
+            ErrorKind::InvalidRequest
+        );
+        assert_eq!(
+            classify_error("Too many requests: too many tokens"),
+            ErrorKind::RateLimit
+        );
     }
 
     #[test]
     fn separates_quota_from_rate_limits() {
         assert_eq!(classify_error("HTTP 402: Insufficient Balance"), ErrorKind::Quota);
-        assert_eq!(classify_error("HTTP 429: limit (type=GoUsageLimitError)"), ErrorKind::Quota);
-        assert_eq!(classify_error("HTTP 429: You exceeded your current quota"), ErrorKind::Quota);
+        assert_eq!(
+            classify_error("HTTP 429: limit (type=GoUsageLimitError)"),
+            ErrorKind::Quota
+        );
+        assert_eq!(
+            classify_error("HTTP 429: You exceeded your current quota"),
+            ErrorKind::Quota
+        );
         assert_eq!(classify_error("HTTP 429: slow down"), ErrorKind::RateLimit);
     }
 
     #[test]
     fn judges_status_before_words() {
         assert_eq!(classify_error("HTTP 401: invalid key"), ErrorKind::Auth);
-        assert_eq!(classify_error("HTTP 400: connection error in your tool schema"), ErrorKind::InvalidRequest);
+        assert_eq!(
+            classify_error("HTTP 400: connection error in your tool schema"),
+            ErrorKind::InvalidRequest
+        );
         assert_eq!(classify_error("HTTP 503: busy"), ErrorKind::Server);
-        assert_eq!(classify_error("no data for 300s (idle timeout)"), ErrorKind::Timeout);
+        assert_eq!(
+            classify_error("idle timeout: no data from the server for 450ms"),
+            ErrorKind::Timeout
+        );
         assert_eq!(classify_error("stream ended without finish_reason"), ErrorKind::Network);
-        assert_eq!(classify_error("finish_reason: insufficient_system_resource"), ErrorKind::Server);
+        assert_eq!(
+            classify_error("server error: finish_reason: insufficient_system_resource"),
+            ErrorKind::Server
+        );
+        assert_eq!(
+            classify_error("the model returned an empty response"),
+            ErrorKind::Server
+        );
         assert_eq!(classify_error("finish_reason: content_filter"), ErrorKind::Other);
     }
 }

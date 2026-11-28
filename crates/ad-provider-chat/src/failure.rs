@@ -20,11 +20,19 @@ pub(crate) struct Failure {
 
 impl Failure {
     pub fn transient(message: impl Into<String>) -> Self {
-        Failure { message: message.into(), retryable: true, retry_after: None }
+        Failure {
+            message: message.into(),
+            retryable: true,
+            retry_after: None,
+        }
     }
 
     pub fn fatal(message: impl Into<String>) -> Self {
-        Failure { message: message.into(), retryable: false, retry_after: None }
+        Failure {
+            message: message.into(),
+            retryable: false,
+            retry_after: None,
+        }
     }
 
     /// An error object delivered inside a successful response.
@@ -39,7 +47,11 @@ impl Failure {
             None => format!("stream error: {detail}"),
         };
         let retryable = classify_error(&message).is_transient();
-        Failure { message, retryable, retry_after: None }
+        Failure {
+            message,
+            retryable,
+            retry_after: None,
+        }
     }
 
     /// A non-2xx response.
@@ -51,7 +63,10 @@ impl Failure {
         };
         let message = if status.is_redirection() {
             // Following it could hand the key and conversation to another host.
-            format!("HTTP {}: the server redirected the request, which is not followed. Check the base URL", status.as_u16())
+            format!(
+                "HTTP {}: the server redirected the request, which is not followed. Check the base URL",
+                status.as_u16()
+            )
         } else {
             format!("HTTP {}: {detail}", status.as_u16())
         };
@@ -64,14 +79,21 @@ impl Failure {
                 Some("false") => false,
                 _ => by_status,
             };
-        Failure { message, retryable, retry_after: retry_after(headers) }
+        Failure {
+            message,
+            retryable,
+            retry_after: retry_after(headers),
+        }
     }
 
     /// The text stored in `AssistantMessage::error`.
     pub fn render(&self, provider_name: &str, key: Option<&str>) -> String {
         let (overflow, detail) = match self.message.strip_prefix(CONTEXT_OVERFLOW_MARKER) {
             Some(rest) => (true, rest.trim_start_matches([':', ' '])),
-            None => (classify_error(&self.message) == ErrorKind::ContextOverflow, self.message.as_str()),
+            None => (
+                classify_error(&self.message) == ErrorKind::ContextOverflow,
+                self.message.as_str(),
+            ),
         };
         let mut text = if overflow {
             format!("{CONTEXT_OVERFLOW_MARKER}: {provider_name}: {detail}")

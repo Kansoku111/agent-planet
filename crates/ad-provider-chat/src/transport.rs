@@ -42,9 +42,16 @@ impl ChatProvider {
             bail!("プロバイダー ID がありません");
         }
         let base = crate::local::normalize_base_url(&config.base_url)?;
-        let url: reqwest::Url = format!("{base}/chat/completions").parse().context("base URL が不正です")?;
+        let url: reqwest::Url = format!("{base}/chat/completions")
+            .parse()
+            .context("base URL が不正です")?;
         let client = client_for(&url, Duration::from_millis(config.timeouts.connect_ms))?;
-        Ok(ChatProvider { config: Arc::new(config), key, url, client })
+        Ok(ChatProvider {
+            config: Arc::new(config),
+            key,
+            url,
+            client,
+        })
     }
 
     pub fn config(&self) -> &ChatConfig {
@@ -87,10 +94,12 @@ pub(crate) fn client_for(url: &reqwest::Url, connect: Duration) -> anyhow::Resul
     let mut builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(connect);
-    let host = url.host_str().unwrap_or_default().trim_start_matches('[').trim_end_matches(']');
-    if host.eq_ignore_ascii_case("localhost")
-        || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
-    {
+    let host = url
+        .host_str()
+        .unwrap_or_default()
+        .trim_start_matches('[')
+        .trim_end_matches(']');
+    if host.eq_ignore_ascii_case("localhost") || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback()) {
         builder = builder.no_proxy();
     }
     builder.build().context("HTTP クライアントを作れませんでした")
@@ -179,9 +188,10 @@ impl Request {
             Outcome::Complete(Ending::Stop) => (StopReason::Stop, None),
             Outcome::Complete(Ending::Length) => (StopReason::Length, None),
             Outcome::Complete(Ending::ToolUse) => (StopReason::ToolUse, None),
-            Outcome::Failed(failure) => {
-                (StopReason::Error, Some(failure.render(&self.config.name, self.key.as_deref())))
-            }
+            Outcome::Failed(failure) => (
+                StopReason::Error,
+                Some(failure.render(&self.config.name, self.key.as_deref())),
+            ),
             Outcome::Aborted => (StopReason::Aborted, None),
         };
         reply.parse_arguments();
@@ -221,8 +231,8 @@ impl Request {
             let delay = match failure.retry_after {
                 Some(asked) if asked.as_millis() > u128::from(policy.max_server_delay_ms) => {
                     failure.message.push_str(&format!(
-                        " (the server asked to wait {} s before retrying)",
-                        asked.as_secs()
+                        " (the server asked to wait {}ms before retrying)",
+                        asked.as_millis()
                     ));
                     return Err(failure);
                 }
@@ -236,14 +246,16 @@ impl Request {
 
     /// One request. Everything that changes `reply` happens between awaits, so
     /// dropping this future on cancel leaves a consistent partial reply.
-    async fn attempt(
-        &self,
-        reply: &mut Accumulator,
-        events: &UnboundedSender<StreamEvent>,
-    ) -> Result<Ending, Failure> {
+    async fn attempt(&self, reply: &mut Accumulator, events: &UnboundedSender<StreamEvent>) -> Result<Ending, Failure> {
         let idle = Duration::from_millis(self.config.timeouts.idle_ms);
         let grace = idle.min(Duration::from_millis(self.config.timeouts.finish_grace_ms));
-        let idle_failure = || Failure::transient(format!("no data for {} s (idle timeout)", idle.as_secs_f64()));
+        // The unit is glued on: a bare "450" reads as an HTTP status to text classifiers.
+        let idle_failure = || {
+            Failure::transient(format!(
+                "idle timeout: no data from the server for {}ms",
+                idle.as_millis()
+            ))
+        };
         let send = self
             .client
             .post(self.url.clone())
@@ -299,7 +311,12 @@ impl Request {
             }
         }
         let mut out = Vec::new();
-        let ending = reply.complete(self.compat.require_finish_reason, saw_done, self.context_window, &mut out)?;
+        let ending = reply.complete(
+            self.compat.require_finish_reason,
+            saw_done,
+            self.context_window,
+            &mut out,
+        )?;
         send_all(events, out);
         Ok(ending)
     }
@@ -311,11 +328,21 @@ fn apply_event(
     events: &UnboundedSender<StreamEvent>,
 ) -> Result<(), Failure> {
     let is_error = event.event.as_deref() == Some("error");
+    // Some proxies send empty `data:` lines as a heartbeat.
+    if event.data.trim().is_empty() && !is_error {
+        return Ok(());
+    }
     let chunk: Value = match serde_json::from_str(&event.data) {
         Ok(chunk) => chunk,
         Err(_) if is_error => return Err(Failure::in_stream(&Value::String(event.data.clone()))),
+        // A named event such as `ping` is not part of the reply.
+        Err(_) if event.event.as_deref().is_some_and(|name| name != "message") => return Ok(()),
         // Skipping an unreadable chunk would silently drop part of the reply.
-        Err(_) => return Err(Failure::transient("stream ended without a readable chunk (invalid JSON)")),
+        Err(_) => {
+            return Err(Failure::transient(
+                "stream ended without a readable chunk (invalid JSON)",
+            ));
+        }
     };
     if is_error {
         let error = chunk.get("error").unwrap_or(&chunk);
