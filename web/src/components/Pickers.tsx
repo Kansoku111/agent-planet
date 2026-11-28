@@ -243,7 +243,7 @@ export function PermissionPicker({ value, onChange, existing, disabled }: {
               </div>
             )
           })}
-          {existing && <div className="menu-footnote">変更すると新しいセッションに切り替わります。会話の要点は自動で引き継ぎます。</div>}
+          {existing && <div className="menu-footnote">次の依頼から適用します。会話はそのまま引き継ぎます。</div>}
         </>
       )}
     </Dropdown>
