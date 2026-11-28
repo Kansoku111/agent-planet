@@ -15,7 +15,7 @@ pub const OPENCODE_GO: &str = "opencode-go";
 pub const COMMAND_CODE: &str = "command-code";
 
 pub const DEEPSEEK_BASE_URL: &str = "https://api.deepseek.com";
-pub const OPENCODE_GO_BASE_URL: &str = "https://opencode.ai/zen/go/v1";
+pub const OPENCODE_GO_BASE_URL: &str = "https://opencode.ai/inference/go/openai/v1";
 pub const COMMAND_CODE_BASE_URL: &str = "https://api.commandcode.ai/provider/v1";
 
 /// Command Code lists no modalities; images only for explicitly announced models.

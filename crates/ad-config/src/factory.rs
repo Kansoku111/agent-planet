@@ -31,7 +31,6 @@ use routes::{AnthropicRoute, ChatGptRoute, Relabeled};
 /// fails at once).
 pub const PROVIDER_RETRIES: u32 = 2;
 
-const OPENCODE_OPENAI_URL: &str = "https://opencode.ai/inference/go/openai/v1";
 const OPENCODE_ANTHROPIC_URL: &str = "https://opencode.ai/inference/go/anthropic";
 const COMMAND_CODE_CHAT_URL: &str = "https://api.commandcode.ai/provider/v1";
 const COMMAND_CODE_MESSAGES_URL: &str = "https://api.commandcode.ai/provider";
@@ -44,7 +43,8 @@ pub struct ProviderEndpoints {
     openai: Option<String>,
     anthropic: Option<String>,
     deepseek: String,
-    opencode_openai: String,
+    /// `None`: the preset's official address (Chat and Responses models).
+    opencode_openai: Option<String>,
     opencode_anthropic: String,
     command_code_chat: String,
     command_code_messages: String,
@@ -58,7 +58,7 @@ impl Default for ProviderEndpoints {
             openai: None,
             anthropic: None,
             deepseek: presets::DEEPSEEK_BASE_URL.into(),
-            opencode_openai: OPENCODE_OPENAI_URL.into(),
+            opencode_openai: None,
             opencode_anthropic: OPENCODE_ANTHROPIC_URL.into(),
             command_code_chat: COMMAND_CODE_CHAT_URL.into(),
             command_code_messages: COMMAND_CODE_MESSAGES_URL.into(),
@@ -83,7 +83,7 @@ impl ProviderEndpoints {
             openai: Some(at("/openai/v1")),
             anthropic: Some(at("/anthropic")),
             deepseek: at("/deepseek"),
-            opencode_openai: at("/opencode/openai/v1"),
+            opencode_openai: Some(at("/opencode/openai/v1")),
             opencode_anthropic: at("/opencode/anthropic"),
             command_code_chat: at("/command-code/provider/v1"),
             command_code_messages: at("/command-code/provider"),
@@ -274,7 +274,9 @@ impl ProviderFactory {
                 match definition.api {
                     Api::Chat => {
                         let mut config = presets::opencode_go();
-                        config.base_url = self.endpoints.opencode_openai.clone();
+                        if let Some(base) = &self.endpoints.opencode_openai {
+                            config.base_url = base.clone();
+                        }
                         // Models newer than the preset get their levels from the catalog.
                         if let Some(map) = &definition.thinking_level_map {
                             config
@@ -306,10 +308,11 @@ impl ProviderFactory {
                     }
                     Api::Responses => {
                         // The OpenAI crate serves `openai`; the replies are relabeled.
+                        let base = self.endpoints.opencode_openai.as_deref();
                         let inner = self
                             .openai_api(
                                 ApiKeyKind::OpencodeGo,
-                                Some(&self.endpoints.opencode_openai),
+                                Some(base.unwrap_or(presets::OPENCODE_GO_BASE_URL)),
                             )?
                             // As the old app: OpenCode routes a conversation by its
                             // own header, and gets no OpenAI `session_id`.
