@@ -53,8 +53,11 @@ impl CodexModel {
             .flatten()
             .filter_map(|level| level["effort"].as_str())
             .collect();
-        let mut efforts: Vec<String> =
-            EFFORTS.iter().filter(|e| offered.contains(e)).map(|e| (*e).to_owned()).collect();
+        let mut efforts: Vec<String> = EFFORTS
+            .iter()
+            .filter(|e| offered.contains(e))
+            .map(|e| (*e).to_owned())
+            .collect();
         if efforts.is_empty() {
             efforts = DEFAULT_EFFORTS.map(String::from).to_vec();
         }
@@ -77,10 +80,17 @@ impl CodexProvider {
     /// The account's model list, best first.
     pub async fn list_models(&self) -> Result<Vec<CodexModel>, ProviderError> {
         let (http, base_url, auth) = self.chatgpt();
-        let auth = auth.ok_or_else(|| ProviderError::new(ErrorKind::Auth, "not a ChatGPT provider"))?;
-        let credential = auth.credential().await.map_err(|error| error.to_provider_error())?;
+        let auth =
+            auth.ok_or_else(|| ProviderError::new(ErrorKind::Auth, "not a ChatGPT provider"))?;
+        let credential = auth
+            .credential()
+            .await
+            .map_err(|error| error.to_provider_error())?;
         let network = |error: reqwest::Error| {
-            ProviderError::new(ErrorKind::Transport, format!("ChatGPT models network error: {}", error.without_url()))
+            ProviderError::new(
+                ErrorKind::Transport,
+                format!("ChatGPT models network error: {}", error.without_url()),
+            )
         };
         let response = http
             .get(format!("{base_url}/models"))
@@ -93,11 +103,18 @@ impl CodexProvider {
         let status = response.status();
         let text = response.text().await.map_err(network)?;
         if !status.is_success() {
-            return Err(ProviderError::from_http("ChatGPT models", status.as_u16(), &text));
+            return Err(ProviderError::from_http(
+                "ChatGPT models",
+                status.as_u16(),
+                &text,
+            ));
         }
         let body: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
         let models = body["models"].as_array().ok_or_else(|| {
-            ProviderError::new(ErrorKind::Other, "ChatGPT model catalog did not contain models[]")
+            ProviderError::new(
+                ErrorKind::Other,
+                "ChatGPT model catalog did not contain models[]",
+            )
         })?;
         Ok(models.iter().filter_map(CodexModel::parse).collect())
     }

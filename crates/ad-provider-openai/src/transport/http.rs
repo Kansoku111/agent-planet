@@ -26,7 +26,11 @@ fn network_error(label: &str, error: reqwest::Error) -> ProviderError {
 
 /// How long the service asked to wait (`retry-after-ms`, `retry-after`).
 pub(crate) fn retry_after(header: impl Fn(&str) -> Option<String>) -> Option<Duration> {
-    let number = |name| header(name).and_then(|v| v.trim().parse::<f64>().ok()).filter(|n| n.is_finite() && *n >= 0.0);
+    let number = |name| {
+        header(name)
+            .and_then(|v| v.trim().parse::<f64>().ok())
+            .filter(|n| n.is_finite() && *n >= 0.0)
+    };
     if let Some(ms) = number("retry-after-ms") {
         return Some(Duration::from_millis(ms.min(1e12) as u64));
     }
@@ -34,8 +38,12 @@ pub(crate) fn retry_after(header: impl Fn(&str) -> Option<String>) -> Option<Dur
         return Some(Duration::from_secs_f64(seconds.min(1e9)));
     }
     let date = header("retry-after")?;
-    let until = chrono::DateTime::parse_from_rfc2822(date.trim()).ok()?.timestamp_millis();
-    Some(Duration::from_millis((until - ad_core::now_ms()).max(0) as u64))
+    let until = chrono::DateTime::parse_from_rfc2822(date.trim())
+        .ok()?
+        .timestamp_millis();
+    Some(Duration::from_millis(
+        (until - ad_core::now_ms()).max(0) as u64
+    ))
 }
 
 pub(crate) struct HttpEvents {
@@ -63,7 +71,14 @@ pub(crate) async fn post(
         .map_err(|error| network_error(label, error))?;
     let status = response.status();
     if !status.is_success() {
-        let wait = retry_after(|name| response.headers().get(name)?.to_str().ok().map(str::to_owned));
+        let wait = retry_after(|name| {
+            response
+                .headers()
+                .get(name)?
+                .to_str()
+                .ok()
+                .map(str::to_owned)
+        });
         let mut response = response;
         let mut body = Vec::new();
         while body.len() < MAX_ERROR_BODY {
@@ -72,11 +87,19 @@ pub(crate) async fn post(
                 _ => break,
             }
         }
-        let mut error = ProviderError::from_http(label, status.as_u16(), &String::from_utf8_lossy(&body));
+        let mut error =
+            ProviderError::from_http(label, status.as_u16(), &String::from_utf8_lossy(&body));
         error.retry_after = wait;
         return Err(error);
     }
-    Ok(HttpEvents { response, decoder: SseDecoder::default(), ready: VecDeque::new(), ended: false, idle, label })
+    Ok(HttpEvents {
+        response,
+        decoder: SseDecoder::default(),
+        ready: VecDeque::new(),
+        ended: false,
+        idle,
+        label,
+    })
 }
 
 impl HttpEvents {
@@ -98,7 +121,10 @@ impl HttpEvents {
             match chunk {
                 Some(chunk) => {
                     let events = self.decoder.feed(&chunk).ok_or_else(|| {
-                        ProviderError::new(ErrorKind::Other, format!("{} sent an oversized event", self.label))
+                        ProviderError::new(
+                            ErrorKind::Other,
+                            format!("{} sent an oversized event", self.label),
+                        )
                     })?;
                     self.ready.extend(events);
                 }

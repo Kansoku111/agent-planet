@@ -47,7 +47,11 @@ impl ErrorKind {
     pub fn is_retryable(self) -> bool {
         matches!(
             self,
-            ErrorKind::RateLimit | ErrorKind::Server | ErrorKind::Timeout | ErrorKind::Transport | ErrorKind::EmptyResponse
+            ErrorKind::RateLimit
+                | ErrorKind::Server
+                | ErrorKind::Timeout
+                | ErrorKind::Transport
+                | ErrorKind::EmptyResponse
         )
     }
 }
@@ -67,11 +71,22 @@ pub struct ProviderError {
 
 impl ProviderError {
     pub fn new(kind: ErrorKind, message: impl Into<String>) -> Self {
-        ProviderError { kind, status: None, code: None, message: message.into(), retry_after: None }
+        ProviderError {
+            kind,
+            status: None,
+            code: None,
+            message: message.into(),
+            retry_after: None,
+        }
     }
 
     /// A failure described by the service: `prefix`, then status, code and text.
-    pub(crate) fn from_service(prefix: &str, status: Option<u16>, code: Option<&str>, detail: &str) -> Self {
+    pub(crate) fn from_service(
+        prefix: &str,
+        status: Option<u16>,
+        code: Option<&str>,
+        detail: &str,
+    ) -> Self {
         let mut message = String::new();
         if !prefix.is_empty() {
             message.push_str(prefix);
@@ -80,31 +95,60 @@ impl ProviderError {
         if let Some(status) = status {
             message.push_str(&format!("{status}: "));
         }
-        let detail = if code == Some(USAGE_LIMIT_CODE) { USAGE_LIMIT_MESSAGE } else { detail };
+        let detail = if code == Some(USAGE_LIMIT_CODE) {
+            USAGE_LIMIT_MESSAGE
+        } else {
+            detail
+        };
         match code {
             Some(code) => message.push_str(&format!("{code}: {detail}")),
             None => message.push_str(detail),
         }
+        // The text is shown, logged and saved with the session.
+        let message = redact(&message);
         let kind = classify(status, code, &message);
-        ProviderError { kind, status, code: code.map(str::to_owned), message, retry_after: None }
+        ProviderError {
+            kind,
+            status,
+            code: code.map(str::to_owned),
+            message,
+            retry_after: None,
+        }
     }
 
     /// An HTTP error response (also a refused WebSocket request).
     pub(crate) fn from_http(label: &str, status: u16, body: &str) -> Self {
         let parsed: Option<Value> = serde_json::from_str(body).ok();
-        let error = parsed.as_ref().map(|v| v.get("error").filter(|e| !e.is_null()).unwrap_or(v));
+        let error = parsed
+            .as_ref()
+            .map(|v| v.get("error").filter(|e| !e.is_null()).unwrap_or(v));
         let text = |key: &str| error.and_then(|e| e.get(key)).and_then(Value::as_str);
         let code = text("code").or_else(|| text("type"));
         let detail = text("message")
-            .or_else(|| parsed.as_ref().and_then(|v| v.get("detail")).and_then(Value::as_str))
+            .or_else(|| {
+                parsed
+                    .as_ref()
+                    .and_then(|v| v.get("detail"))
+                    .and_then(Value::as_str)
+            })
             // The OAuth-style shape: {"error": "invalid_token"}.
-            .or_else(|| parsed.as_ref().and_then(|v| v.get("error")).and_then(Value::as_str))
+            .or_else(|| {
+                parsed
+                    .as_ref()
+                    .and_then(|v| v.get("error"))
+                    .and_then(Value::as_str)
+            })
             .map(str::to_owned)
             .unwrap_or_else(|| {
                 let trimmed = body.trim();
-                if trimmed.is_empty() { "no error body".to_owned() } else { trimmed.chars().take(2000).collect() }
+                if trimmed.is_empty() {
+                    "no error body".to_owned()
+                } else {
+                    trimmed.chars().take(2000).collect()
+                }
             });
-        let mut failure = Self::from_service(&format!("{label} HTTP error"), Some(status), code, &detail);
+        let mut failure =
+            Self::from_service(&format!("{label} HTTP error"), Some(status), code, &detail);
         // The type ("invalid_request_error") says more than a missing code, but
         // it must not hide a quota or overflow wording in the message.
         failure.code = code.map(str::to_owned);
@@ -137,6 +181,15 @@ pub struct ErrorInfo {
     pub retry_after_ms: Option<u64>,
 }
 
+/// Hides anything shaped like a credential: a server or a proxy may echo the
+/// request it refused.
+fn redact(text: &str) -> String {
+    static SECRET: LazyLock<Regex> = LazyLock::new(|| {
+        pattern(r"eyJ[\w-]+\.[\w-]+\.[\w-]+|\bbearer\s+[\w.~+/=-]{8,}|\bsk-[\w-]{16,}")
+    });
+    SECRET.replace_all(text, "[REDACTED]").into_owned()
+}
+
 /// What kind of failure a failed assistant message holds: the saved
 /// [`ErrorInfo`] when this crate wrote the message, else a reading of its text.
 /// `None` for a message that did not fail.
@@ -153,7 +206,13 @@ pub fn error_info(message: &AssistantMessage) -> Option<ErrorInfo> {
             StopReason::Aborted => ErrorKind::Aborted,
             _ => classify_text(message.error.as_deref().unwrap_or_default()),
         };
-        Some(ErrorInfo { kind, retryable: kind.is_retryable(), status: None, code: None, retry_after_ms: None })
+        Some(ErrorInfo {
+            kind,
+            retryable: kind.is_retryable(),
+            status: None,
+            code: None,
+            retry_after_ms: None,
+        })
     })
 }
 
@@ -188,7 +247,9 @@ static QUOTA: LazyLock<Regex> = LazyLock::new(|| {
 });
 /// pi-ai's wording for limits that a 429 reports but waiting does not lift.
 static PERMANENT_LIMIT: LazyLock<Regex> = LazyLock::new(|| {
-    pattern("GoUsageLimitError|FreeUsageLimitError|Monthly usage limit reached|available balance|insufficient_quota|out of budget|quota exceeded|billing")
+    pattern(
+        "GoUsageLimitError|FreeUsageLimitError|Monthly usage limit reached|available balance|insufficient_quota|out of budget|quota exceeded|billing",
+    )
 });
 static TRANSIENT: LazyLock<Regex> = LazyLock::new(|| {
     pattern(concat!(
@@ -208,7 +269,9 @@ fn code_kind(code: &str) -> Option<ErrorKind> {
         "insufficient_quota" | "billing_hard_limit_reached" | USAGE_LIMIT_CODE => ErrorKind::Quota,
         "rate_limit_exceeded" | "rate_limit_error" => ErrorKind::RateLimit,
         "invalid_api_key" | "invalid_authentication" | "token_expired" => ErrorKind::Auth,
-        "server_error" | "internal_error" | "server_is_overloaded" | "overloaded_error" => ErrorKind::Server,
+        "server_error" | "internal_error" | "server_is_overloaded" | "overloaded_error" => {
+            ErrorKind::Server
+        }
         _ => return None,
     })
 }
@@ -255,14 +318,17 @@ pub fn classify(status: Option<u16>, code: Option<&str>, message: &str) -> Error
 
 static AUTH_STATUS: LazyLock<Regex> = LazyLock::new(|| pattern(r"\b(?:401|403)\b"));
 static TOO_MANY: LazyLock<Regex> = LazyLock::new(|| pattern(r"\b429\b|rate.?limit"));
-static INVALID: LazyLock<Regex> =
-    LazyLock::new(|| pattern(r"invalid.?request|payload too large|request body too large|length limit exceeded"));
+static INVALID: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(r"invalid.?request|payload too large|request body too large|length limit exceeded")
+});
 static CLIENT_STATUS: LazyLock<Regex> = LazyLock::new(|| pattern(r"\b4\d\d\b"));
 static SERVER_STATUS: LazyLock<Regex> = LazyLock::new(|| pattern(r"\b5\d\d\b"));
 static TIMEOUT: LazyLock<Regex> = LazyLock::new(|| pattern(r"\btime(?:d)?\s*out\b|timeout"));
 static TOO_BIG: LazyLock<Regex> = LazyLock::new(|| pattern(r"\b1009\b|message too big"));
 static TRANSPORT: LazyLock<Regex> = LazyLock::new(|| {
-    pattern(r"stream ended (?:before|without)\b|stream was interrupted|did not complete \(interrupted\)|\b(?:network|connection|socket|fetch)\b|\bECONN[A-Z]+\b|premature close")
+    pattern(
+        r"stream ended (?:before|without)\b|stream was interrupted|did not complete \(interrupted\)|\b(?:network|connection|socket|fetch)\b|\bECONN[A-Z]+\b|premature close",
+    )
 });
 
 /// Classifies from the error text alone, for a message that was saved without
@@ -283,7 +349,8 @@ pub fn classify_text(message: &str) -> ErrorKind {
     if AUTH_STATUS.is_match(message) {
         return ErrorKind::Auth;
     }
-    if QUOTA.is_match(message) || (TOO_MANY.is_match(message) && PERMANENT_LIMIT.is_match(message)) {
+    if QUOTA.is_match(message) || (TOO_MANY.is_match(message) && PERMANENT_LIMIT.is_match(message))
+    {
         return ErrorKind::Quota;
     }
     if TOO_MANY.is_match(message) {
@@ -324,16 +391,40 @@ mod tests {
     fn classifies_http_errors_by_status_and_code() {
         let kind = |status, body: &str| ProviderError::from_http("OpenAI", status, body).kind;
         assert_eq!(
-            kind(400, r#"{"error":{"code":"context_length_exceeded","message":"Your input exceeds the context window of this model."}}"#),
+            kind(
+                400,
+                r#"{"error":{"code":"context_length_exceeded","message":"Your input exceeds the context window of this model."}}"#
+            ),
             ErrorKind::ContextOverflow
         );
-        assert_eq!(kind(400, r#"{"error":{"type":"invalid_request_error","message":"bad field"}}"#), ErrorKind::InvalidRequest);
+        assert_eq!(
+            kind(
+                400,
+                r#"{"error":{"type":"invalid_request_error","message":"bad field"}}"#
+            ),
+            ErrorKind::InvalidRequest
+        );
         assert_eq!(kind(401, r#"{"detail":"Unauthorized"}"#), ErrorKind::Auth);
         assert_eq!(kind(403, ""), ErrorKind::Auth);
-        assert_eq!(kind(429, r#"{"error":{"code":"rate_limit_exceeded","message":"slow down"}}"#), ErrorKind::RateLimit);
-        assert_eq!(kind(429, r#"{"error":{"code":"insufficient_quota","message":"You exceeded your current quota"}}"#), ErrorKind::Quota);
+        assert_eq!(
+            kind(
+                429,
+                r#"{"error":{"code":"rate_limit_exceeded","message":"slow down"}}"#
+            ),
+            ErrorKind::RateLimit
+        );
+        assert_eq!(
+            kind(
+                429,
+                r#"{"error":{"code":"insufficient_quota","message":"You exceeded your current quota"}}"#
+            ),
+            ErrorKind::Quota
+        );
         assert_eq!(kind(500, "oops"), ErrorKind::Server);
-        assert_eq!(kind(503, r#"{"error":{"message":"overloaded"}}"#), ErrorKind::Server);
+        assert_eq!(
+            kind(503, r#"{"error":{"message":"overloaded"}}"#),
+            ErrorKind::Server
+        );
     }
 
     #[test]
@@ -342,7 +433,11 @@ mod tests {
         let error = ProviderError::from_http("SIWC", 429, &body);
         assert_eq!(error.kind, ErrorKind::Quota);
         assert!(!error.kind.is_retryable());
-        assert!(error.message.contains("利用上限に達しました"), "{}", error.message);
+        assert!(
+            error.message.contains("利用上限に達しました"),
+            "{}",
+            error.message
+        );
     }
 
     #[test]
@@ -359,7 +454,11 @@ mod tests {
             "SIWC stream was interrupted: a tool call never finished",
             "model \"gpt\" returned an empty response (completed with no content)",
         ] {
-            assert!(classify_text(text).is_retryable(), "{text} -> {:?}", classify_text(text));
+            assert!(
+                classify_text(text).is_retryable(),
+                "{text} -> {:?}",
+                classify_text(text)
+            );
         }
         for text in [
             "SIWC_TOOL_ARGUMENT_RUNAWAY: padding",
@@ -370,13 +469,33 @@ mod tests {
             "SIWC stream did not complete (response.incomplete): content_filter",
             "something unknown",
         ] {
-            assert!(!classify_text(text).is_retryable(), "{text} -> {:?}", classify_text(text));
+            assert!(
+                !classify_text(text).is_retryable(),
+                "{text} -> {:?}",
+                classify_text(text)
+            );
         }
     }
 
     #[test]
+    fn echoed_credentials_are_hidden() {
+        let body = "proxy refused: Authorization: Bearer abcdefgh12345678 token eyJhbGciOi.eyJzdWIiOi.c2lnbmF0 key sk-proj-abcdefghijklmnop";
+        let message = ProviderError::from_http("SIWC", 403, body).message;
+        for secret in ["abcdefgh12345678", "eyJhbGciOi", "sk-proj-abcdefghijklmnop"] {
+            assert!(!message.contains(secret), "{message}");
+        }
+        assert!(message.contains("403"));
+    }
+
+    #[test]
     fn throttling_about_tokens_is_not_an_overflow() {
-        assert_eq!(classify_text("429: Rate limit reached: too many tokens per minute"), ErrorKind::RateLimit);
-        assert_eq!(classify_text("Your input exceeds the context window of this model"), ErrorKind::ContextOverflow);
+        assert_eq!(
+            classify_text("429: Rate limit reached: too many tokens per minute"),
+            ErrorKind::RateLimit
+        );
+        assert_eq!(
+            classify_text("Your input exceeds the context window of this model"),
+            ErrorKind::ContextOverflow
+        );
     }
 }

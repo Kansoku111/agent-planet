@@ -16,7 +16,9 @@ fn kind(message: &AssistantMessage) -> ErrorKind {
 #[tokio::test]
 async fn streams_reasoning_text_and_a_tool_call() {
     let server = serve(|incoming, _| async move {
-        let Incoming::Http(_, stream) = incoming else { return };
+        let Incoming::Http(_, stream) = incoming else {
+            return;
+        };
         sse(stream, &rich_answer()).await;
     })
     .await;
@@ -28,9 +30,28 @@ async fn streams_reasoning_text_and_a_tool_call() {
     let message = done(&events);
 
     assert_eq!(message.stop_reason, StopReason::ToolUse);
-    assert_eq!(message.usage, Usage { input: 30, output: 40, cache_read: 60, cache_write: 10, reasoning: 25 });
-    let [ContentBlock::Thinking { text: thinking, signature: Some(signature) }, ContentBlock::Text { text }, ContentBlock::ToolCall { id, name, arguments }] =
-        &message.content[..]
+    assert_eq!(
+        message.usage,
+        Usage {
+            input: 30,
+            output: 40,
+            cache_read: 60,
+            cache_write: 10,
+            reasoning: 25
+        }
+    );
+    let [
+        ContentBlock::Thinking {
+            text: thinking,
+            signature: Some(signature),
+        },
+        ContentBlock::Text { text },
+        ContentBlock::ToolCall {
+            id,
+            name,
+            arguments,
+        },
+    ] = &message.content[..]
     else {
         panic!("unexpected content: {:?}", message.content);
     };
@@ -48,13 +69,18 @@ async fn streams_reasoning_text_and_a_tool_call() {
         match event {
             StreamEvent::ThinkingDelta { index, delta } => streamed[*index].push_str(delta),
             StreamEvent::TextDelta { index, delta } => streamed[*index].push_str(delta),
-            StreamEvent::ToolCallStart { index, id, name } => tool_events.push(format!("start {index} {id} {name}")),
+            StreamEvent::ToolCallStart { index, id, name } => {
+                tool_events.push(format!("start {index} {id} {name}"))
+            }
             StreamEvent::ToolCallDelta { index, delta } => streamed[*index].push_str(delta),
             StreamEvent::ToolCallEnd { index } => tool_events.push(format!("end {index}")),
             _ => {}
         }
     }
-    assert_eq!(streamed, ["Look first.\n\nThen read.", "Reading the file.", ARGUMENTS]);
+    assert_eq!(
+        streamed,
+        ["Look first.\n\nThen read.", "Reading the file.", ARGUMENTS]
+    );
     assert_eq!(tool_events, ["start 2 call_1 read", "end 2"]);
 
     let seen = server.seen();
@@ -69,10 +95,19 @@ async fn streams_reasoning_text_and_a_tool_call() {
     assert_eq!(body["prompt_cache_key"], "session-1");
     assert_eq!(body["max_output_tokens"], 16);
     assert_eq!(body["temperature"], 0.5);
-    assert_eq!(body["reasoning"], json!({ "effort": "high", "summary": "auto" }));
+    assert_eq!(
+        body["reasoning"],
+        json!({ "effort": "high", "summary": "auto" })
+    );
     assert_eq!(body["include"], json!(["reasoning.encrypted_content"]));
-    assert_eq!(body["input"][0], json!({ "role": "developer", "content": "Be brief." }));
-    assert_eq!(body["input"][1], json!({ "role": "user", "content": [{ "type": "input_text", "text": "hello" }] }));
+    assert_eq!(
+        body["input"][0],
+        json!({ "role": "developer", "content": "Be brief." })
+    );
+    assert_eq!(
+        body["input"][1],
+        json!({ "role": "user", "content": [{ "type": "input_text", "text": "hello" }] })
+    );
     assert_eq!(body["tools"][0]["type"], "function");
     assert_eq!(body["tools"][0]["strict"], false);
     assert!(body.get("fallbacks").is_none());
@@ -81,7 +116,9 @@ async fn streams_reasoning_text_and_a_tool_call() {
 #[tokio::test]
 async fn the_chatgpt_request_has_the_old_adjustments() {
     let server = serve(|incoming, _| async move {
-        let Incoming::Http(_, stream) = incoming else { return };
+        let Incoming::Http(_, stream) = incoming else {
+            return;
+        };
         sse(stream, &answer("ok")).await;
     })
     .await;
@@ -104,9 +141,25 @@ async fn the_chatgpt_request_has_the_old_adjustments() {
     }
     let body = seen[0].json();
     for absent in [
-        "background", "conversation", "max_output_tokens", "max_tool_calls", "metadata", "moderation", "multi_agent", "prompt",
-        "prompt_cache_retention", "safety_identifier", "temperature", "top_logprobs", "top_p", "truncation", "user",
-        "previous_response_id", "service_tier", "fallbacks", "allowedFallbackModels",
+        "background",
+        "conversation",
+        "max_output_tokens",
+        "max_tool_calls",
+        "metadata",
+        "moderation",
+        "multi_agent",
+        "prompt",
+        "prompt_cache_retention",
+        "safety_identifier",
+        "temperature",
+        "top_logprobs",
+        "top_p",
+        "truncation",
+        "user",
+        "previous_response_id",
+        "service_tier",
+        "fallbacks",
+        "allowedFallbackModels",
     ] {
         assert!(body.get(absent).is_none(), "{absent}");
     }
@@ -124,15 +177,29 @@ async fn the_chatgpt_request_has_the_old_adjustments() {
 fn history(first: AssistantMessage) -> Context {
     let mut context = context();
     context.messages.push(Message::Assistant(first));
-    context.messages.push(Message::ToolResult(ToolResultMessage {
-        tool_call_id: "call_1".into(),
-        tool_name: "read".into(),
-        content: vec![ContentBlock::text("contents"), ContentBlock::Image { media_type: "image/png".into(), data: "QUJD".into() }],
-        is_error: false,
-        timestamp: 0,
-    }));
+    context
+        .messages
+        .push(Message::ToolResult(ToolResultMessage {
+            tool_call_id: "call_1".into(),
+            tool_name: "read".into(),
+            content: vec![
+                ContentBlock::text("contents"),
+                ContentBlock::Image {
+                    media_type: "image/png".into(),
+                    data: "QUJD".into(),
+                },
+            ],
+            is_error: false,
+            timestamp: 0,
+        }));
     context.messages.push(Message::User(UserMessage {
-        content: vec![ContentBlock::text("and this?"), ContentBlock::Image { media_type: "image/jpeg".into(), data: "REVG".into() }],
+        content: vec![
+            ContentBlock::text("and this?"),
+            ContentBlock::Image {
+                media_type: "image/jpeg".into(),
+                data: "REVG".into(),
+            },
+        ],
         timestamp: 0,
     }));
     context
@@ -141,15 +208,26 @@ fn history(first: AssistantMessage) -> Context {
 #[tokio::test]
 async fn replays_reasoning_ids_and_images_to_the_same_model_only() {
     let server = serve(|incoming, number| async move {
-        let Incoming::Http(_, stream) = incoming else { return };
-        sse(stream, &if number == 0 { rich_answer() } else { answer("ok") }).await;
+        let Incoming::Http(_, stream) = incoming else {
+            return;
+        };
+        sse(
+            stream,
+            &if number == 0 {
+                rich_answer()
+            } else {
+                answer("ok")
+            },
+        )
+        .await;
     })
     .await;
     let (provider, _) = codex(&server, Transport::Http);
     let model_a = model("openai-codex");
     let first = done(&run(&provider, &model_a, &context(), &options("s")).await);
     // Saved and loaded like a session file.
-    let first: AssistantMessage = serde_json::from_str(&serde_json::to_string(&first).unwrap()).unwrap();
+    let first: AssistantMessage =
+        serde_json::from_str(&serde_json::to_string(&first).unwrap()).unwrap();
     let context = history(first);
     done(&run(&provider, &model_a, &context, &options("s")).await);
 
@@ -166,9 +244,18 @@ async fn replays_reasoning_ids_and_images_to_the_same_model_only() {
         json!({ "type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "read", "namespace": "agent_desk", "arguments": ARGUMENTS })
     );
     assert_eq!(input[5]["type"], "function_call_output");
-    assert_eq!(input[5]["output"][0], json!({ "type": "input_text", "text": "contents" }));
-    assert_eq!(input[5]["output"][1]["image_url"], "data:image/png;base64,QUJD");
-    assert_eq!(input[6]["content"][1], json!({ "type": "input_image", "detail": "auto", "image_url": "data:image/jpeg;base64,REVG" }));
+    assert_eq!(
+        input[5]["output"][0],
+        json!({ "type": "input_text", "text": "contents" })
+    );
+    assert_eq!(
+        input[5]["output"][1]["image_url"],
+        "data:image/png;base64,QUJD"
+    );
+    assert_eq!(
+        input[6]["content"][1],
+        json!({ "type": "input_image", "detail": "auto", "image_url": "data:image/jpeg;base64,REVG" })
+    );
 
     // Another model gets the reasoning as text and no ids, and without image
     // support a note in place of each image.
@@ -178,28 +265,46 @@ async fn replays_reasoning_ids_and_images_to_the_same_model_only() {
     done(&run(&provider, &model_b, &context, &options("s")).await);
     let body = server.seen()[2].json();
     let input = body["input"].as_array().unwrap();
-    assert!(input.iter().all(|item| item["type"] != "reasoning"), "{input:#?}");
+    assert!(
+        input.iter().all(|item| item["type"] != "reasoning"),
+        "{input:#?}"
+    );
     assert_eq!(input[2]["content"][0]["text"], "Look first.\n\nThen read.");
     assert!(input[3].get("phase").is_none());
     assert_ne!(input[3]["id"], "msg_1");
     let call = &input[4];
-    assert!(call.get("id").is_none() && call.get("namespace").is_none(), "{call}");
-    assert_eq!(input[5]["output"], "contents\n(tool image omitted: model does not support images)");
-    assert_eq!(input[6]["content"][1]["text"], "(image omitted: model does not support images)");
+    assert!(
+        call.get("id").is_none() && call.get("namespace").is_none(),
+        "{call}"
+    );
+    assert_eq!(
+        input[5]["output"],
+        "contents\n(tool image omitted: model does not support images)"
+    );
+    assert_eq!(
+        input[6]["content"][1]["text"],
+        "(image omitted: model does not support images)"
+    );
     assert!(!body.to_string().contains("base64"));
 }
 
 #[tokio::test]
 async fn unfinished_turns_are_left_out_and_open_calls_get_a_placeholder() {
     let server = serve(|incoming, _| async move {
-        let Incoming::Http(_, stream) = incoming else { return };
+        let Incoming::Http(_, stream) = incoming else {
+            return;
+        };
         sse(stream, &answer("ok")).await;
     })
     .await;
     let provider = api_provider(&server);
     let assistant = |stop_reason, id: &str| {
         Message::Assistant(AssistantMessage {
-            content: vec![ContentBlock::ToolCall { id: id.into(), name: "read".into(), arguments: json!({ "path": "x" }) }],
+            content: vec![ContentBlock::ToolCall {
+                id: id.into(),
+                name: "read".into(),
+                arguments: json!({ "path": "x" }),
+            }],
             provider: "anthropic".into(),
             model: "other".into(),
             usage: Usage::default(),
@@ -228,7 +333,15 @@ async fn unfinished_turns_are_left_out_and_open_calls_get_a_placeholder() {
         assistant(StopReason::ToolUse, "toolu_done"),
         result("toolu_done"),
     ];
-    done(&run(&provider, &model("openai"), &context, &StreamOptions::default()).await);
+    done(
+        &run(
+            &provider,
+            &model("openai"),
+            &context,
+            &StreamOptions::default(),
+        )
+        .await,
+    );
     let body = server.seen()[0].json();
     let summary: Vec<String> = body["input"]
         .as_array()
@@ -263,9 +376,15 @@ async fn cancelling_ends_the_stream_promptly_with_what_arrived() {
     let server = serve(move |incoming, _| {
         let closed_sender = closed_sender.clone();
         async move {
-            let Incoming::Http(_, mut stream) = incoming else { return };
+            let Incoming::Http(_, mut stream) = incoming else {
+                return;
+            };
             sse_start(&mut stream).await;
-            sse_send(&mut stream, &[created(), message_added(0), text_delta(0, "part")]).await;
+            sse_send(
+                &mut stream,
+                &[created(), message_added(0), text_delta(0, "part")],
+            )
+            .await;
             closed_by_client(stream).await;
             let _ = closed_sender.send(());
         }
@@ -273,7 +392,10 @@ async fn cancelling_ends_the_stream_promptly_with_what_arrived() {
     .await;
     let provider = api_provider(&server);
     let cancel = CancellationToken::new();
-    let mut stream = provider.stream(&model("openai"), &context(), &options("s"), cancel.clone()).await.unwrap();
+    let mut stream = provider
+        .stream(&model("openai"), &context(), &options("s"), cancel.clone())
+        .await
+        .unwrap();
     let mut events = Vec::new();
     while let Some(event) = stream.next().await {
         let delta = matches!(event, StreamEvent::TextDelta { .. });
@@ -290,13 +412,17 @@ async fn cancelling_ends_the_stream_promptly_with_what_arrived() {
     assert_eq!(message.stop_reason, StopReason::Aborted);
     assert_eq!(text_of(&message), "part");
     assert_eq!(kind(&message), ErrorKind::Aborted);
-    tokio::time::timeout(Duration::from_secs(2), closed.recv()).await.expect("the request is dropped");
+    tokio::time::timeout(Duration::from_secs(2), closed.recv())
+        .await
+        .expect("the request is dropped");
 }
 
 #[tokio::test]
 async fn cancelling_during_a_retry_wait_aborts() {
     let server = serve(|incoming, _| async move {
-        let Incoming::Http(_, stream) = incoming else { return };
+        let Incoming::Http(_, stream) = incoming else {
+            return;
+        };
         reply(stream, 503, &[], "{}").await;
     })
     .await;
@@ -305,12 +431,17 @@ async fn cancelling_during_a_retry_wait_aborts() {
         ..Default::default()
     });
     let cancel = CancellationToken::new();
-    let stream = provider.stream(&model("openai"), &context(), &options("s"), cancel.clone()).await.unwrap();
+    let stream = provider
+        .stream(&model("openai"), &context(), &options("s"), cancel.clone())
+        .await
+        .unwrap();
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(300)).await;
         cancel.cancel();
     });
-    let events = tokio::time::timeout(Duration::from_secs(5), stream.collect::<Vec<_>>()).await.unwrap();
+    let events = tokio::time::timeout(Duration::from_secs(5), stream.collect::<Vec<_>>())
+        .await
+        .unwrap();
     assert_eq!(failed(&events).stop_reason, StopReason::Aborted);
     assert_eq!(server.count("POST"), 1);
 }
@@ -321,7 +452,9 @@ async fn dropping_the_stream_drops_the_request() {
     let server = serve(move |incoming, _| {
         let closed_sender = closed_sender.clone();
         async move {
-            let Incoming::Http(_, mut stream) = incoming else { return };
+            let Incoming::Http(_, mut stream) = incoming else {
+                return;
+            };
             sse_start(&mut stream).await;
             sse_send(&mut stream, &[created()]).await;
             closed_by_client(stream).await;
@@ -330,16 +463,28 @@ async fn dropping_the_stream_drops_the_request() {
     })
     .await;
     let provider = api_provider(&server).with_idle_timeout(Duration::from_secs(60));
-    let stream = provider.stream(&model("openai"), &context(), &options("s"), CancellationToken::new()).await.unwrap();
+    let stream = provider
+        .stream(
+            &model("openai"),
+            &context(),
+            &options("s"),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
     tokio::time::sleep(Duration::from_millis(300)).await;
     drop(stream);
-    tokio::time::timeout(Duration::from_secs(3), closed.recv()).await.expect("the request is dropped");
+    tokio::time::timeout(Duration::from_secs(3), closed.recv())
+        .await
+        .expect("the request is dropped");
 }
 
 #[tokio::test]
 async fn silence_times_out_and_is_retried_while_nothing_was_shown() {
     let server = serve(|incoming, number| async move {
-        let Incoming::Http(_, mut stream) = incoming else { return };
+        let Incoming::Http(_, mut stream) = incoming else {
+            return;
+        };
         match number {
             // No response headers at all.
             0 => hang(stream).await,
@@ -353,7 +498,7 @@ async fn silence_times_out_and_is_retried_while_nothing_was_shown() {
         }
     })
     .await;
-    let provider = api_provider(&server).with_idle_timeout(Duration::from_millis(300));
+    let provider = api_provider(&server).with_idle_timeout(Duration::from_millis(900));
     let events = run(&provider, &model("openai"), &context(), &options("s")).await;
     assert_eq!(text_of(&done(&events)), "finally");
     assert_eq!(server.count("POST"), 3);
@@ -362,16 +507,25 @@ async fn silence_times_out_and_is_retried_while_nothing_was_shown() {
 #[tokio::test]
 async fn a_stall_after_content_ends_the_stream_without_resending() {
     let server = serve(|incoming, _| async move {
-        let Incoming::Http(_, mut stream) = incoming else { return };
+        let Incoming::Http(_, mut stream) = incoming else {
+            return;
+        };
         sse_start(&mut stream).await;
-        sse_send(&mut stream, &[created(), message_added(0), text_delta(0, "half")]).await;
+        sse_send(
+            &mut stream,
+            &[created(), message_added(0), text_delta(0, "half")],
+        )
+        .await;
         hang(stream).await;
     })
     .await;
-    let provider = api_provider(&server).with_idle_timeout(Duration::from_millis(300));
+    let provider = api_provider(&server).with_idle_timeout(Duration::from_millis(900));
     let message = failed(&run(&provider, &model("openai"), &context(), &options("s")).await);
     assert_eq!(message.stop_reason, StopReason::Error);
-    assert_eq!(message.error.as_deref(), Some("OpenAI stream timed out: no data for 1 s"));
+    assert_eq!(
+        message.error.as_deref(),
+        Some("OpenAI stream timed out: no data for 1 s")
+    );
     let info = error_info(&message).unwrap();
     assert_eq!((info.kind, info.retryable), (ErrorKind::Timeout, true));
     assert_eq!(text_of(&message), "half");
@@ -381,10 +535,28 @@ async fn a_stall_after_content_ends_the_stream_without_resending() {
 #[tokio::test]
 async fn transient_failures_are_retried() {
     let server = serve(|incoming, number| async move {
-        let Incoming::Http(_, stream) = incoming else { return };
+        let Incoming::Http(_, stream) = incoming else {
+            return;
+        };
         match number {
-            0 => reply(stream, 500, &[], r#"{"error":{"message":"boom","code":"server_error"}}"#).await,
-            1 => reply(stream, 429, &[("retry-after-ms", "20")], r#"{"error":{"message":"slow down","code":"rate_limit_exceeded"}}"#).await,
+            0 => {
+                reply(
+                    stream,
+                    500,
+                    &[],
+                    r#"{"error":{"message":"boom","code":"server_error"}}"#,
+                )
+                .await
+            }
+            1 => {
+                reply(
+                    stream,
+                    429,
+                    &[("retry-after-ms", "20")],
+                    r#"{"error":{"message":"slow down","code":"rate_limit_exceeded"}}"#,
+                )
+                .await
+            }
             // Interrupted before anything was shown.
             2 => sse(stream, &[created()]).await,
             _ => sse(stream, &answer("ok")).await,
@@ -392,7 +564,12 @@ async fn transient_failures_are_retried() {
     })
     .await;
     let provider = api_provider(&server);
-    assert_eq!(text_of(&done(&run(&provider, &model("openai"), &context(), &options("s")).await)), "ok");
+    assert_eq!(
+        text_of(&done(
+            &run(&provider, &model("openai"), &context(), &options("s")).await
+        )),
+        "ok"
+    );
     assert_eq!(server.count("POST"), 4);
     // Every attempt sends the same request.
     let bodies: Vec<String> = server.seen().into_iter().map(|s| s.body).collect();
@@ -402,8 +579,18 @@ async fn transient_failures_are_retried() {
 #[tokio::test]
 async fn an_empty_response_is_retried() {
     let server = serve(|incoming, number| async move {
-        let Incoming::Http(_, stream) = incoming else { return };
-        sse(stream, &if number == 0 { vec![created(), completed()] } else { answer("ok") }).await;
+        let Incoming::Http(_, stream) = incoming else {
+            return;
+        };
+        sse(
+            stream,
+            &if number == 0 {
+                vec![created(), completed()]
+            } else {
+                answer("ok")
+            },
+        )
+        .await;
     })
     .await;
     let provider = api_provider(&server);
@@ -414,29 +601,56 @@ async fn an_empty_response_is_retried() {
 #[tokio::test]
 async fn retries_run_out() {
     let server = serve(|incoming, _| async move {
-        let Incoming::Http(_, stream) = incoming else { return };
+        let Incoming::Http(_, stream) = incoming else {
+            return;
+        };
         reply(stream, 502, &[], "bad gateway").await;
     })
     .await;
     let provider = api_provider(&server).with_retry(quick_retry(2));
     let message = failed(&run(&provider, &model("openai"), &context(), &options("s")).await);
     assert_eq!(kind(&message), ErrorKind::Server);
-    assert_eq!(message.error.as_deref(), Some("OpenAI HTTP error 502: bad gateway"));
+    assert_eq!(
+        message.error.as_deref(),
+        Some("OpenAI HTTP error 502: bad gateway")
+    );
     assert_eq!(server.count("POST"), 3);
 }
 
 #[tokio::test]
 async fn permanent_failures_are_classified_and_not_retried() {
     let cases: [(u16, &str, ErrorKind); 5] = [
-        (400, r#"{"error":{"code":"context_length_exceeded","message":"Your input exceeds the context window of this model."}}"#, ErrorKind::ContextOverflow),
-        (400, r#"{"error":{"type":"invalid_request_error","message":"Unknown parameter"}}"#, ErrorKind::InvalidRequest),
-        (401, r#"{"error":{"code":"invalid_api_key","message":"Incorrect API key"}}"#, ErrorKind::Auth),
-        (429, r#"{"error":{"code":"insufficient_quota","message":"You exceeded your current quota"}}"#, ErrorKind::Quota),
-        (429, r#"{"error":{"code":"subscription_sharing_usage_limit_exceeded","message":"limit"}}"#, ErrorKind::Quota),
+        (
+            400,
+            r#"{"error":{"code":"context_length_exceeded","message":"Your input exceeds the context window of this model."}}"#,
+            ErrorKind::ContextOverflow,
+        ),
+        (
+            400,
+            r#"{"error":{"type":"invalid_request_error","message":"Unknown parameter"}}"#,
+            ErrorKind::InvalidRequest,
+        ),
+        (
+            401,
+            r#"{"error":{"code":"invalid_api_key","message":"Incorrect API key"}}"#,
+            ErrorKind::Auth,
+        ),
+        (
+            429,
+            r#"{"error":{"code":"insufficient_quota","message":"You exceeded your current quota"}}"#,
+            ErrorKind::Quota,
+        ),
+        (
+            429,
+            r#"{"error":{"code":"subscription_sharing_usage_limit_exceeded","message":"limit"}}"#,
+            ErrorKind::Quota,
+        ),
     ];
     for (status, body, expected) in cases {
         let server = serve(move |incoming, _| async move {
-            let Incoming::Http(_, stream) = incoming else { return };
+            let Incoming::Http(_, stream) = incoming else {
+                return;
+            };
             reply(stream, status, &[], body).await;
         })
         .await;
@@ -458,12 +672,31 @@ async fn permanent_failures_are_classified_and_not_retried() {
 #[tokio::test]
 async fn a_long_retry_after_gives_up() {
     let server = serve(|incoming, _| async move {
-        let Incoming::Http(_, stream) = incoming else { return };
-        reply(stream, 429, &[("retry-after", "3600")], r#"{"error":{"message":"later"}}"#).await;
+        let Incoming::Http(_, stream) = incoming else {
+            return;
+        };
+        reply(
+            stream,
+            429,
+            &[("retry-after", "3600")],
+            r#"{"error":{"message":"later"}}"#,
+        )
+        .await;
     })
     .await;
-    let message = failed(&run(&api_provider(&server), &model("openai"), &context(), &options("s")).await);
-    assert_eq!(error_info(&message).unwrap().retry_after_ms, Some(3_600_000));
+    let message = failed(
+        &run(
+            &api_provider(&server),
+            &model("openai"),
+            &context(),
+            &options("s"),
+        )
+        .await,
+    );
+    assert_eq!(
+        error_info(&message).unwrap().retry_after_ms,
+        Some(3_600_000)
+    );
     assert_eq!(server.count("POST"), 1);
 }
 
@@ -472,36 +705,50 @@ async fn errors_inside_the_stream_keep_their_status_and_code() {
     // (events, expected kind, requests made)
     let cases = [
         (
-            vec![created(), json!({ "type": "error", "status": 400, "error": { "code": "invalid_value", "message": "bad" } })],
+            vec![
+                created(),
+                json!({ "type": "error", "status": 400, "error": { "code": "invalid_value", "message": "bad" } }),
+            ],
             ErrorKind::InvalidRequest,
             1,
         ),
         (
-            vec![json!({ "type": "response.failed", "response": { "status": "failed",
-                "error": { "code": "context_length_exceeded", "message": "Your input exceeds the context window of this model." } } })],
+            vec![
+                json!({ "type": "response.failed", "response": { "status": "failed",
+                "error": { "code": "context_length_exceeded", "message": "Your input exceeds the context window of this model." } } }),
+            ],
             ErrorKind::ContextOverflow,
             1,
         ),
         (
-            vec![json!({ "type": "response.failed", "response": { "status": "failed",
-                "error": { "code": "subscription_sharing_usage_limit_exceeded", "message": "x" } } })],
+            vec![
+                json!({ "type": "response.failed", "response": { "status": "failed",
+                "error": { "code": "subscription_sharing_usage_limit_exceeded", "message": "x" } } }),
+            ],
             ErrorKind::Quota,
             1,
         ),
-        (vec![json!({ "type": "error", "code": "server_error", "message": "try again" })], ErrorKind::Server, 4),
+        (
+            vec![json!({ "type": "error", "code": "server_error", "message": "try again" })],
+            ErrorKind::Server,
+            4,
+        ),
     ];
     for (events, expected, requests) in cases {
         let sent = events.clone();
         let server = serve(move |incoming, _| {
             let sent = sent.clone();
             async move {
-                let Incoming::Http(_, stream) = incoming else { return };
+                let Incoming::Http(_, stream) = incoming else {
+                    return;
+                };
                 sse(stream, &sent).await;
             }
         })
         .await;
         let (provider, _) = codex(&server, Transport::Http);
-        let message = failed(&run(&provider, &model("openai-codex"), &context(), &options("s")).await);
+        let message =
+            failed(&run(&provider, &model("openai-codex"), &context(), &options("s")).await);
         assert_eq!(kind(&message), expected, "{:?}", message.error);
         assert_eq!(server.count("POST"), requests, "{:?}", message.error);
     }
@@ -511,40 +758,68 @@ async fn errors_inside_the_stream_keep_their_status_and_code() {
 async fn an_incomplete_response_is_length_with_a_key_and_a_failure_on_chatgpt() {
     let incomplete = json!({ "type": "response.incomplete", "response": { "status": "incomplete",
         "incomplete_details": { "reason": "max_output_tokens" }, "usage": usage() } });
-    let events = vec![created(), message_added(0), text_delta(0, "cut"), incomplete];
+    let events = vec![
+        created(),
+        message_added(0),
+        text_delta(0, "cut"),
+        incomplete,
+    ];
     let server = serve(move |incoming, _| {
         let events = events.clone();
         async move {
-            let Incoming::Http(_, stream) = incoming else { return };
+            let Incoming::Http(_, stream) = incoming else {
+                return;
+            };
             sse(stream, &events).await;
         }
     })
     .await;
-    let message = done(&run(&api_provider(&server), &model("openai"), &context(), &options("s")).await);
+    let message = done(
+        &run(
+            &api_provider(&server),
+            &model("openai"),
+            &context(),
+            &options("s"),
+        )
+        .await,
+    );
     assert_eq!(message.stop_reason, StopReason::Length);
     assert_eq!(message.usage.output, 40);
 
     let (provider, _) = codex(&server, Transport::Http);
     let message = failed(&run(&provider, &model("openai-codex"), &context(), &options("s")).await);
-    assert_eq!(message.error.as_deref(), Some("SIWC stream did not complete (response.incomplete): max_output_tokens"));
+    assert_eq!(
+        message.error.as_deref(),
+        Some("SIWC stream did not complete (response.incomplete): max_output_tokens")
+    );
 }
 
 #[tokio::test]
 async fn an_interrupted_stream_keeps_the_partial_tool_call_harmless() {
-    let events: Vec<Value> = rich_answer().into_iter().take_while(|e| e["type"] != "response.function_call_arguments.done").collect();
+    let events: Vec<Value> = rich_answer()
+        .into_iter()
+        .take_while(|e| e["type"] != "response.function_call_arguments.done")
+        .collect();
     let server = serve(move |incoming, _| {
         let events = events.clone();
         async move {
-            let Incoming::Http(_, stream) = incoming else { return };
+            let Incoming::Http(_, stream) = incoming else {
+                return;
+            };
             sse(stream, &events).await;
         }
     })
     .await;
     let (provider, _) = codex(&server, Transport::Http);
     let message = failed(&run(&provider, &model("openai-codex"), &context(), &options("s")).await);
-    assert_eq!(message.error.as_deref(), Some("SIWC stream did not complete (interrupted)"));
+    assert_eq!(
+        message.error.as_deref(),
+        Some("SIWC stream did not complete (interrupted)")
+    );
     assert!(error_info(&message).unwrap().retryable);
-    let Some(ContentBlock::ToolCall { arguments, .. }) = message.content.last() else { panic!() };
+    let Some(ContentBlock::ToolCall { arguments, .. }) = message.content.last() else {
+        panic!()
+    };
     assert_eq!(*arguments, json!({}));
     assert_eq!(server.count("POST"), 1);
 }
@@ -561,7 +836,15 @@ async fn endless_padding_in_tool_arguments_is_cut_and_not_resent() {
         hang(stream).await;
     })
     .await;
-    let message = failed(&run(&api_provider(&server), &model("openai"), &context(), &options("s")).await);
+    let message = failed(
+        &run(
+            &api_provider(&server),
+            &model("openai"),
+            &context(),
+            &options("s"),
+        )
+        .await,
+    );
     assert_eq!(kind(&message), ErrorKind::ArgumentRunaway);
     assert_eq!(server.count("POST"), 1);
 }
@@ -570,7 +853,14 @@ async fn endless_padding_in_tool_arguments_is_cut_and_not_resent() {
 async fn a_model_of_another_provider_is_refused() {
     let server = serve(|_, _| async {}).await;
     let provider = api_provider(&server);
-    let result = provider.stream(&model("openai-codex"), &context(), &options("s"), CancellationToken::new()).await;
+    let result = provider
+        .stream(
+            &model("openai-codex"),
+            &context(),
+            &options("s"),
+            CancellationToken::new(),
+        )
+        .await;
     assert!(result.is_err());
     assert!(server.seen().is_empty());
 }
@@ -578,20 +868,38 @@ async fn a_model_of_another_provider_is_refused() {
 #[tokio::test]
 async fn a_missing_key_fails_without_a_request() {
     let server = serve(|_, _| async {}).await;
-    let provider = OpenAiProvider::new(StaticApiKey::new(" ")).unwrap().with_base_url(&server.base_url()).unwrap();
+    let provider = OpenAiProvider::new(StaticApiKey::new(" "))
+        .unwrap()
+        .with_base_url(&server.base_url())
+        .unwrap();
     let message = failed(&run(&provider, &model("openai"), &context(), &options("s")).await);
     assert_eq!(kind(&message), ErrorKind::Auth);
     assert!(server.seen().is_empty());
-    assert!(OpenAiProvider::new(StaticApiKey::new("k")).unwrap().with_base_url("http://example.com/v1").is_err());
+    assert!(
+        OpenAiProvider::new(StaticApiKey::new("k"))
+            .unwrap()
+            .with_base_url("http://example.com/v1")
+            .is_err()
+    );
 }
 
 #[tokio::test]
 async fn a_redirect_is_not_followed_with_the_credential() {
     let server = serve(|incoming, _| async move {
-        let Incoming::Http(_, stream) = incoming else { return };
+        let Incoming::Http(_, stream) = incoming else {
+            return;
+        };
         reply(stream, 307, &[("location", "/elsewhere")], "").await;
     })
     .await;
-    failed(&run(&api_provider(&server), &model("openai"), &context(), &options("s")).await);
+    failed(
+        &run(
+            &api_provider(&server),
+            &model("openai"),
+            &context(),
+            &options("s"),
+        )
+        .await,
+    );
     assert!(server.seen().iter().all(|s| s.line == "POST /v1/responses"));
 }

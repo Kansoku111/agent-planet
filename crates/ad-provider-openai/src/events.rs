@@ -13,9 +13,17 @@ use crate::state::{API, ProviderState, TextMeta, ToolCallMeta};
 
 /// An output item that is still being received.
 enum Slot {
-    Reasoning { index: usize },
-    Text { index: usize },
-    Tool { index: usize, call_id: String, arguments: String },
+    Reasoning {
+        index: usize,
+    },
+    Text {
+        index: usize,
+    },
+    Tool {
+        index: usize,
+        call_id: String,
+        arguments: String,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -87,7 +95,12 @@ fn parse_arguments(text: &str) -> Value {
 }
 
 fn joined(parts: &Value) -> String {
-    let texts: Vec<&str> = parts.as_array().into_iter().flatten().filter_map(|p| p["text"].as_str()).collect();
+    let texts: Vec<&str> = parts
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| p["text"].as_str())
+        .collect();
     texts.join("\n\n")
 }
 
@@ -115,7 +128,11 @@ impl Processor {
     }
 
     /// Handles one event, appending what the consumer should see to `out`.
-    pub fn handle(&mut self, event: &Value, out: &mut Vec<StreamEvent>) -> Result<Flow, ProviderError> {
+    pub fn handle(
+        &mut self,
+        event: &Value,
+        out: &mut Vec<StreamEvent>,
+    ) -> Result<Flow, ProviderError> {
         let kind = event["type"].as_str().unwrap_or_default();
         let output_index = event["output_index"].as_u64().unwrap_or(0);
         let delta = event["delta"].as_str().unwrap_or_default();
@@ -130,7 +147,8 @@ impl Processor {
             "response.reasoning_summary_part.added" => {
                 if let Some(Slot::Reasoning { index }) = self.slots.get(&output_index) {
                     let index = *index;
-                    if matches!(&self.content[index], ContentBlock::Thinking { text, .. } if !text.is_empty()) {
+                    if matches!(&self.content[index], ContentBlock::Thinking { text, .. } if !text.is_empty())
+                    {
                         self.append_text(index, "\n\n", out);
                     }
                 }
@@ -146,21 +164,39 @@ impl Processor {
                 }
             }
             "response.function_call_arguments.delta" => {
-                if let Some(Slot::Tool { index, arguments, .. }) = self.slots.get_mut(&output_index) {
+                if let Some(Slot::Tool {
+                    index, arguments, ..
+                }) = self.slots.get_mut(&output_index)
+                {
                     self.guard.observe(output_index, delta)?;
                     arguments.push_str(delta);
                     if !delta.is_empty() {
-                        out.push(StreamEvent::ToolCallDelta { index: *index, delta: delta.to_owned() });
+                        out.push(StreamEvent::ToolCallDelta {
+                            index: *index,
+                            delta: delta.to_owned(),
+                        });
                     }
                 }
             }
             "response.function_call_arguments.done" => {
                 self.guard.finish(output_index);
-                if let (Some(Slot::Tool { index, arguments, .. }), Some(complete)) =
-                    (self.slots.get_mut(&output_index), event["arguments"].as_str())
-                {
-                    if let Some(rest) = complete.strip_prefix(arguments.as_str()).filter(|r| !r.is_empty()) {
-                        out.push(StreamEvent::ToolCallDelta { index: *index, delta: rest.to_owned() });
+                if let (
+                    Some(Slot::Tool {
+                        index, arguments, ..
+                    }),
+                    Some(complete),
+                ) = (
+                    self.slots.get_mut(&output_index),
+                    event["arguments"].as_str(),
+                ) {
+                    if let Some(rest) = complete
+                        .strip_prefix(arguments.as_str())
+                        .filter(|r| !r.is_empty())
+                    {
+                        out.push(StreamEvent::ToolCallDelta {
+                            index: *index,
+                            delta: rest.to_owned(),
+                        });
                     }
                     *arguments = complete.to_owned();
                 }
@@ -181,8 +217,13 @@ impl Processor {
                     let code = error["code"].as_str().unwrap_or("unknown");
                     return Err(ProviderError::from_service("", None, Some(code), message));
                 }
-                let reason = response["incomplete_details"]["reason"].as_str().unwrap_or("no error details");
-                return Err(ProviderError::new(ErrorKind::Other, format!("{} response failed: {reason}", label(self.route))));
+                let reason = response["incomplete_details"]["reason"]
+                    .as_str()
+                    .unwrap_or("no error details");
+                return Err(ProviderError::new(
+                    ErrorKind::Other,
+                    format!("{} response failed: {reason}", label(self.route)),
+                ));
             }
             "error" => return Err(self.stream_error(event)),
             _ => {}
@@ -194,8 +235,15 @@ impl Processor {
     /// status inside the event; keeping it stops a permanent 4xx from being
     /// retried as an interruption.
     fn stream_error(&self, event: &Value) -> ProviderError {
-        let error = if event["error"].is_object() { &event["error"] } else { event };
-        let status = event["status"].as_u64().filter(|s| (400..=599).contains(s)).map(|s| s as u16);
+        let error = if event["error"].is_object() {
+            &event["error"]
+        } else {
+            event
+        };
+        let status = event["status"]
+            .as_u64()
+            .filter(|s| (400..=599).contains(s))
+            .map(|s| s as u16);
         let code = error["code"].as_str().unwrap_or("unknown");
         let message = error["message"].as_str().unwrap_or("provider error");
         let prefix = format!("{} stream error", label(self.route));
@@ -209,11 +257,17 @@ impl Processor {
         match &mut self.content[index] {
             ContentBlock::Thinking { text, .. } => {
                 text.push_str(delta);
-                out.push(StreamEvent::ThinkingDelta { index, delta: delta.to_owned() });
+                out.push(StreamEvent::ThinkingDelta {
+                    index,
+                    delta: delta.to_owned(),
+                });
             }
             ContentBlock::Text { text } => {
                 text.push_str(delta);
-                out.push(StreamEvent::TextDelta { index, delta: delta.to_owned() });
+                out.push(StreamEvent::TextDelta {
+                    index,
+                    delta: delta.to_owned(),
+                });
             }
             _ => {}
         }
@@ -228,16 +282,26 @@ impl Processor {
         };
         if let Some(rest) = complete.strip_prefix(current).map(str::to_owned) {
             self.append_text(index, &rest, out);
-        } else if let ContentBlock::Thinking { text, .. } | ContentBlock::Text { text } = &mut self.content[index] {
+        } else if let ContentBlock::Thinking { text, .. } | ContentBlock::Text { text } =
+            &mut self.content[index]
+        {
             *text = complete;
         }
     }
 
-    fn open_slot(&mut self, output_index: u64, item: &Value, out: &mut Vec<StreamEvent>) -> Result<(), ProviderError> {
+    fn open_slot(
+        &mut self,
+        output_index: u64,
+        item: &Value,
+        out: &mut Vec<StreamEvent>,
+    ) -> Result<(), ProviderError> {
         let index = self.content.len();
         let slot = match item["type"].as_str() {
             Some("reasoning") => {
-                self.content.push(ContentBlock::Thinking { text: String::new(), signature: None });
+                self.content.push(ContentBlock::Thinking {
+                    text: String::new(),
+                    signature: None,
+                });
                 Slot::Reasoning { index }
             }
             Some("message") => {
@@ -251,17 +315,35 @@ impl Processor {
                 if call_id.is_empty() || name.is_empty() {
                     return Err(ProviderError::new(
                         ErrorKind::Other,
-                        format!("{} sent a tool call without an id or a name", label(self.route)),
+                        format!(
+                            "{} sent a tool call without an id or a name",
+                            label(self.route)
+                        ),
                     ));
                 }
-                self.content.push(ContentBlock::ToolCall { id: call_id.clone(), name: name.clone(), arguments: Value::Null });
-                out.push(StreamEvent::ToolCallStart { index, id: call_id.clone(), name });
+                self.content.push(ContentBlock::ToolCall {
+                    id: call_id.clone(),
+                    name: name.clone(),
+                    arguments: Value::Null,
+                });
+                out.push(StreamEvent::ToolCallStart {
+                    index,
+                    id: call_id.clone(),
+                    name,
+                });
                 let arguments = item["arguments"].as_str().unwrap_or_default().to_owned();
                 if !arguments.is_empty() {
                     self.guard.observe(output_index, &arguments)?;
-                    out.push(StreamEvent::ToolCallDelta { index, delta: arguments.clone() });
+                    out.push(StreamEvent::ToolCallDelta {
+                        index,
+                        delta: arguments.clone(),
+                    });
                 }
-                Slot::Tool { index, call_id, arguments }
+                Slot::Tool {
+                    index,
+                    call_id,
+                    arguments,
+                }
             }
             // Item types this app never asks for (hosted tools, custom tools).
             _ => return Ok(()),
@@ -270,7 +352,12 @@ impl Processor {
         Ok(())
     }
 
-    fn close_slot(&mut self, output_index: u64, item: &Value, out: &mut Vec<StreamEvent>) -> Result<(), ProviderError> {
+    fn close_slot(
+        &mut self,
+        output_index: u64,
+        item: &Value,
+        out: &mut Vec<StreamEvent>,
+    ) -> Result<(), ProviderError> {
         if !self.slots.contains_key(&output_index) {
             let mut opened = item.clone();
             // The arguments are delivered below, as one final delta.
@@ -286,7 +373,9 @@ impl Processor {
         match slot {
             Slot::Reasoning { index } => {
                 let finished = Some(joined(&item["summary"])).filter(|s| !s.is_empty());
-                if let Some(text) = finished.or_else(|| Some(joined(&item["content"])).filter(|s| !s.is_empty())) {
+                if let Some(text) =
+                    finished.or_else(|| Some(joined(&item["content"])).filter(|s| !s.is_empty()))
+                {
                     self.finish_text(index, text, out);
                 }
                 if let ContentBlock::Thinking { signature, .. } = &mut self.content[index] {
@@ -298,7 +387,10 @@ impl Processor {
             }
             Slot::Text { index } => {
                 if let Some(parts) = item["content"].as_array() {
-                    let text: String = parts.iter().filter_map(|p| p["text"].as_str().or_else(|| p["refusal"].as_str())).collect();
+                    let text: String = parts
+                        .iter()
+                        .filter_map(|p| p["text"].as_str().or_else(|| p["refusal"].as_str()))
+                        .collect();
                     self.finish_text(index, text, out);
                 }
                 let meta = TextMeta {
@@ -307,10 +399,24 @@ impl Processor {
                 };
                 self.texts.insert(index, meta);
             }
-            Slot::Tool { index, call_id, arguments } => {
-                let complete = item["arguments"].as_str().filter(|a| !a.is_empty()).map(str::to_owned);
-                if let Some(rest) = complete.as_deref().and_then(|c| c.strip_prefix(arguments.as_str())).filter(|r| !r.is_empty()) {
-                    out.push(StreamEvent::ToolCallDelta { index, delta: rest.to_owned() });
+            Slot::Tool {
+                index,
+                call_id,
+                arguments,
+            } => {
+                let complete = item["arguments"]
+                    .as_str()
+                    .filter(|a| !a.is_empty())
+                    .map(str::to_owned);
+                if let Some(rest) = complete
+                    .as_deref()
+                    .and_then(|c| c.strip_prefix(arguments.as_str()))
+                    .filter(|r| !r.is_empty())
+                {
+                    out.push(StreamEvent::ToolCallDelta {
+                        index,
+                        delta: rest.to_owned(),
+                    });
                 }
                 let raw = complete.unwrap_or(arguments);
                 if let ContentBlock::ToolCall { arguments, .. } = &mut self.content[index] {
@@ -355,11 +461,18 @@ impl Processor {
         self.read_usage(&response["usage"]);
         // Some backends put the encrypted reasoning only in the final output.
         for item in response["output"].as_array().into_iter().flatten() {
-            let (Some(id), Some(encrypted)) = (item["id"].as_str(), item["encrypted_content"].as_str()) else {
+            let (Some(id), Some(encrypted)) =
+                (item["id"].as_str(), item["encrypted_content"].as_str())
+            else {
                 continue;
             };
-            let Some(&index) = self.reasoning.get(id) else { continue };
-            if let ContentBlock::Thinking { signature: Some(signature), .. } = &mut self.content[index]
+            let Some(&index) = self.reasoning.get(id) else {
+                continue;
+            };
+            if let ContentBlock::Thinking {
+                signature: Some(signature),
+                ..
+            } = &mut self.content[index]
                 && let Ok(mut stored) = serde_json::from_str::<Value>(signature)
                 && !stored["encrypted_content"].is_string()
             {
@@ -381,18 +494,31 @@ impl Processor {
         }
         if failed || (incomplete && reason != Some("max_output_tokens")) {
             let reason = reason.unwrap_or("without a provider reason");
-            return Err(ProviderError::new(ErrorKind::Other, format!("OpenAI response incomplete: {reason}")));
+            return Err(ProviderError::new(
+                ErrorKind::Other,
+                format!("OpenAI response incomplete: {reason}"),
+            ));
         }
         if !self.slots.is_empty() && !incomplete {
             // An item that never finished has no complete arguments.
-            if self.slots.values().any(|slot| matches!(slot, Slot::Tool { .. })) {
+            if self
+                .slots
+                .values()
+                .any(|slot| matches!(slot, Slot::Tool { .. }))
+            {
                 return Err(ProviderError::new(
                     ErrorKind::Transport,
-                    format!("{} stream was interrupted: a tool call never finished", label(self.route)),
+                    format!(
+                        "{} stream was interrupted: a tool call never finished",
+                        label(self.route)
+                    ),
                 ));
             }
         }
-        let calls = self.content.iter().any(|b| matches!(b, ContentBlock::ToolCall { .. }));
+        let calls = self
+            .content
+            .iter()
+            .any(|b| matches!(b, ContentBlock::ToolCall { .. }));
         let stop = if incomplete {
             StopReason::Length
         } else if calls {
@@ -403,7 +529,10 @@ impl Processor {
         if stop == StopReason::Stop && self.content.is_empty() {
             return Err(ProviderError::new(
                 ErrorKind::EmptyResponse,
-                format!("model \"{}\" returned an empty response (completed with no content)", self.model),
+                format!(
+                    "model \"{}\" returned an empty response (completed with no content)",
+                    self.model
+                ),
             ));
         }
         self.stop = Some(stop);
@@ -429,7 +558,13 @@ impl Processor {
         }
     }
 
-    fn message(&self, content: Vec<ContentBlock>, stop_reason: StopReason, error: Option<String>, state: Value) -> AssistantMessage {
+    fn message(
+        &self,
+        content: Vec<ContentBlock>,
+        stop_reason: StopReason,
+        error: Option<String>,
+        state: Value,
+    ) -> AssistantMessage {
         AssistantMessage {
             content,
             provider: self.provider.clone(),
@@ -445,7 +580,12 @@ impl Processor {
     /// The message of a response that ended successfully.
     pub fn completed(&self) -> AssistantMessage {
         let state = serde_json::to_value(self.state()).unwrap_or(Value::Null);
-        self.message(self.content.clone(), self.stop.unwrap_or(StopReason::Stop), None, state)
+        self.message(
+            self.content.clone(),
+            self.stop.unwrap_or(StopReason::Stop),
+            None,
+            state,
+        )
     }
 
     /// What arrived before a failure or a cancellation. Unfinished tool calls
@@ -453,8 +593,12 @@ impl Processor {
     pub fn failed(&self, stop_reason: StopReason, error: &ProviderError) -> AssistantMessage {
         let mut content = self.content.clone();
         for slot in self.slots.values() {
-            if let Slot::Tool { index, arguments, .. } = slot
-                && let ContentBlock::ToolCall { arguments: target, .. } = &mut content[*index]
+            if let Slot::Tool {
+                index, arguments, ..
+            } = slot
+                && let ContentBlock::ToolCall {
+                    arguments: target, ..
+                } = &mut content[*index]
             {
                 *target = serde_json::from_str(arguments).unwrap_or_else(|_| json!({}));
             }

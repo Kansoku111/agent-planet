@@ -20,7 +20,13 @@ mod tests {
     #[test]
     fn only_loopback_http_is_a_test_address() {
         assert!(is_loopback_http("http://127.0.0.1:8080/v1"));
-        for url in ["http://127.0.0.1.example.com/v1", "http://user@127.0.0.1/v1", "https://127.0.0.1/v1", "http://localhost/v1", "http://example.com"] {
+        for url in [
+            "http://127.0.0.1.example.com/v1",
+            "http://user@127.0.0.1/v1",
+            "https://127.0.0.1/v1",
+            "http://localhost/v1",
+            "http://example.com",
+        ] {
             assert!(!is_loopback_http(url), "{url}");
         }
     }

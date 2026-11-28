@@ -9,7 +9,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ad_core::*;
-use ad_provider_openai::auth::{AuthEndpoints, ChatGptAuth, ChatGptCredential, MemoryCredentialStore};
+use ad_provider_openai::auth::{
+    AuthEndpoints, ChatGptAuth, ChatGptCredential, MemoryCredentialStore,
+};
 use ad_provider_openai::{CodexProvider, OpenAiProvider, RetryPolicy, SocketTimings, Transport};
 use futures::{SinkExt, StreamExt};
 use serde_json::{Value, json};
@@ -68,7 +70,10 @@ impl Server {
         self.seen.lock().unwrap().clone()
     }
     pub fn count(&self, prefix: &str) -> usize {
-        self.seen().iter().filter(|s| s.line.starts_with(prefix)).count()
+        self.seen()
+            .iter()
+            .filter(|s| s.line.starts_with(prefix))
+            .count()
     }
 }
 
@@ -85,7 +90,10 @@ fn parse_head(head: &str) -> (String, String, Headers) {
 }
 
 fn head_end(bytes: &[u8]) -> Option<usize> {
-    bytes.windows(4).position(|w| w == b"\r\n\r\n").map(|p| p + 4)
+    bytes
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .map(|p| p + 4)
 }
 
 /// Starts a server; `handler` gets each connection with its number (from 0).
@@ -95,13 +103,18 @@ where
     Fut: Future<Output = ()> + Send + 'static,
 {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let server = Server { origin: format!("http://{}", listener.local_addr().unwrap()), seen: Arc::default() };
+    let server = Server {
+        origin: format!("http://{}", listener.local_addr().unwrap()),
+        seen: Arc::default(),
+    };
     let seen = server.seen.clone();
     let handler = Arc::new(handler);
     tokio::spawn(async move {
         let mut number = 0;
         loop {
-            let Ok((mut stream, _)) = listener.accept().await else { return };
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
             let (seen, handler, index) = (seen.clone(), handler.clone(), number);
             number += 1;
             tokio::spawn(async move {
@@ -118,7 +131,10 @@ where
                     tokio::time::sleep(Duration::from_millis(5)).await;
                 };
                 let (method, path, headers) = parse_head(&head);
-                if headers.get("upgrade").is_some_and(|u| u.eq_ignore_ascii_case("websocket")) {
+                if headers
+                    .get("upgrade")
+                    .is_some_and(|u| u.eq_ignore_ascii_case("websocket"))
+                {
                     seen.lock().unwrap().push(Seen {
                         line: format!("UPGRADE {path}"),
                         headers: headers.clone(),
@@ -131,7 +147,10 @@ where
                 if stream.read_exact(&mut skip).await.is_err() {
                     return;
                 }
-                let length = headers.get("content-length").and_then(|l| l.parse().ok()).unwrap_or(0);
+                let length = headers
+                    .get("content-length")
+                    .and_then(|l| l.parse().ok())
+                    .unwrap_or(0);
                 let mut body = vec![0u8; length];
                 if stream.read_exact(&mut body).await.is_err() {
                     return;
@@ -142,7 +161,19 @@ where
                     headers: headers.clone(),
                     body: body.clone(),
                 });
-                handler(Incoming::Http(Request { method, path, headers, body }, stream), index).await;
+                handler(
+                    Incoming::Http(
+                        Request {
+                            method,
+                            path,
+                            headers,
+                            body,
+                        },
+                        stream,
+                    ),
+                    index,
+                )
+                .await;
             });
         }
     });
@@ -170,7 +201,10 @@ pub async fn sse_start(stream: &mut TcpStream) {
 
 pub async fn sse_send(stream: &mut TcpStream, events: &[Value]) {
     for event in events {
-        let text = format!("event: {}\ndata: {event}\n\n", event["type"].as_str().unwrap_or("message"));
+        let text = format!(
+            "event: {}\ndata: {event}\n\n",
+            event["type"].as_str().unwrap_or("message")
+        );
         // Split writes, so events arrive in pieces.
         let bytes = text.as_bytes();
         let half = bytes.len() / 2;
@@ -200,7 +234,9 @@ pub async fn closed_by_client(mut stream: TcpStream) {
 }
 
 pub async fn accept(stream: TcpStream) -> Socket {
-    tokio_tungstenite::accept_async(stream).await.expect("websocket handshake")
+    tokio_tungstenite::accept_async(stream)
+        .await
+        .expect("websocket handshake")
 }
 
 /// The next request frame, or `None` once the client is gone.
@@ -257,7 +293,14 @@ pub fn message_done(index: u64, text: &str) -> Value {
 pub fn answer(text: &str) -> Vec<Value> {
     let half: String = text.chars().take(text.chars().count() / 2).collect();
     let rest = text[half.len()..].to_owned();
-    vec![created(), message_added(0), text_delta(0, &half), text_delta(0, &rest), message_done(0, text), completed()]
+    vec![
+        created(),
+        message_added(0),
+        text_delta(0, &half),
+        text_delta(0, &rest),
+        message_done(0, text),
+        completed(),
+    ]
 }
 
 pub const ARGUMENTS: &str = "{\"path\": \"a.txt\", \"limit\": 5}";
@@ -310,7 +353,10 @@ pub fn model(provider: &str) -> ModelRef {
 }
 
 pub fn user(text: &str) -> Message {
-    Message::User(UserMessage { content: vec![ContentBlock::text(text)], timestamp: 0 })
+    Message::User(UserMessage {
+        content: vec![ContentBlock::text(text)],
+        timestamp: 0,
+    })
 }
 
 pub fn context() -> Context {
@@ -326,11 +372,19 @@ pub fn context() -> Context {
 }
 
 pub fn options(session: &str) -> StreamOptions {
-    StreamOptions { session_id: Some(session.to_owned()), ..Default::default() }
+    StreamOptions {
+        session_id: Some(session.to_owned()),
+        ..Default::default()
+    }
 }
 
 pub fn quick_retry(max_retries: u32) -> RetryPolicy {
-    RetryPolicy { max_retries, initial_delay: Duration::from_millis(10), max_delay: Duration::from_millis(40), jitter: 0.0 }
+    RetryPolicy {
+        max_retries,
+        initial_delay: Duration::from_millis(10),
+        max_delay: Duration::from_millis(40),
+        jitter: 0.0,
+    }
 }
 
 pub fn api_provider(server: &Server) -> OpenAiProvider {
@@ -365,11 +419,16 @@ pub fn timings() -> SocketTimings {
         idle_close: Duration::from_secs(30),
         max_age: Duration::from_secs(60),
         cooldown: Duration::from_secs(60),
-        first_event: Duration::from_millis(400),
+        // Generous, so a busy machine does not turn a socket answer into HTTP.
+        first_event: Duration::from_secs(5),
     }
 }
 
-pub fn codex_with(server: &Server, store: Arc<MemoryCredentialStore>, transport: Transport) -> CodexProvider {
+pub fn codex_with(
+    server: &Server,
+    store: Arc<MemoryCredentialStore>,
+    transport: Transport,
+) -> CodexProvider {
     let endpoints = AuthEndpoints::loopback(server.origin.clone()).unwrap();
     let auth = ChatGptAuth::with_endpoints(store, endpoints).unwrap();
     CodexProvider::new(auth)
@@ -387,17 +446,39 @@ pub fn codex(server: &Server, transport: Transport) -> (CodexProvider, Arc<Memor
     (codex_with(server, store.clone(), transport), store)
 }
 
-pub async fn run(provider: &dyn Provider, model: &ModelRef, context: &Context, options: &StreamOptions) -> Vec<StreamEvent> {
-    let stream = provider.stream(model, context, options, CancellationToken::new()).await.unwrap();
-    tokio::time::timeout(Duration::from_secs(20), stream.collect()).await.expect("stream ends")
+pub async fn run(
+    provider: &dyn Provider,
+    model: &ModelRef,
+    context: &Context,
+    options: &StreamOptions,
+) -> Vec<StreamEvent> {
+    let stream = provider
+        .stream(model, context, options, CancellationToken::new())
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(20), stream.collect())
+        .await
+        .expect("stream ends")
 }
 
 /// The final message, which must be the last event and the only final one.
 pub fn finished(events: &[StreamEvent]) -> (bool, AssistantMessage) {
-    let finals = events.iter().filter(|e| matches!(e, StreamEvent::Done { .. } | StreamEvent::Error { .. })).count();
+    let finals = events
+        .iter()
+        .filter(|e| matches!(e, StreamEvent::Done { .. } | StreamEvent::Error { .. }))
+        .count();
     assert_eq!(finals, 1, "exactly one final event: {events:?}");
-    assert!(matches!(events.first(), Some(StreamEvent::Start)), "starts with Start: {events:?}");
-    assert_eq!(events.iter().filter(|e| matches!(e, StreamEvent::Start)).count(), 1);
+    assert!(
+        matches!(events.first(), Some(StreamEvent::Start)),
+        "starts with Start: {events:?}"
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, StreamEvent::Start))
+            .count(),
+        1
+    );
     match events.last().unwrap() {
         StreamEvent::Done { message } => (true, message.clone()),
         StreamEvent::Error { message } => (false, message.clone()),

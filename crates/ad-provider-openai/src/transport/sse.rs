@@ -63,12 +63,21 @@ mod tests {
 
     #[test]
     fn events_survive_any_chunking() {
-        let stream = "event: a\r\ndata: {\"t\":\"あい\"}\r\n\r\n: ping\n\ndata: one\ndata:two\n\ndata: last";
+        let stream =
+            "event: a\r\ndata: {\"t\":\"あい\"}\r\n\r\n: ping\n\ndata: one\ndata:two\n\ndata: last";
         for size in 1..12 {
             let mut decoder = SseDecoder::default();
-            let mut events: Vec<String> = stream.as_bytes().chunks(size).flat_map(|c| decoder.feed(c).unwrap()).collect();
+            let mut events: Vec<String> = stream
+                .as_bytes()
+                .chunks(size)
+                .flat_map(|c| decoder.feed(c).unwrap())
+                .collect();
             events.extend(decoder.finish());
-            assert_eq!(events, ["{\"t\":\"あい\"}", "one\ntwo", "last"], "chunk size {size}");
+            assert_eq!(
+                events,
+                ["{\"t\":\"あい\"}", "one\ntwo", "last"],
+                "chunk size {size}"
+            );
         }
     }
 }

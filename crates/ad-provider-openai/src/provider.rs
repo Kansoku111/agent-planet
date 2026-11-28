@@ -17,7 +17,9 @@ use crate::auth::{ApiKeySource, ChatGptAuth};
 use crate::error::{ErrorKind, ProviderError};
 use crate::events::{Flow, Processor, label};
 use crate::request::{Route, build_body, cache_key};
-use crate::transport::{Events, IDLE_TIMEOUT, Opened, SocketPool, SocketRequest, SocketTimings, post};
+use crate::transport::{
+    Events, IDLE_TIMEOUT, Opened, SocketPool, SocketRequest, SocketTimings, post,
+};
 use crate::url_policy::{OFFICIAL_RESOURCE, is_loopback_http};
 
 pub const API_KEY_PROVIDER_ID: &str = "openai";
@@ -57,7 +59,10 @@ impl Default for RetryPolicy {
 impl RetryPolicy {
     /// For a caller that does all retrying itself.
     pub fn none() -> Self {
-        RetryPolicy { max_retries: 0, ..Default::default() }
+        RetryPolicy {
+            max_retries: 0,
+            ..Default::default()
+        }
     }
 
     /// The wait before retry number `retry` (from 1), or `None` to give up.
@@ -65,12 +70,19 @@ impl RetryPolicy {
         if retry > self.max_retries || retry_after.is_some_and(|wait| wait > MAX_RETRY_AFTER) {
             return None;
         }
-        let doubled = self.initial_delay.saturating_mul(1 << retry.saturating_sub(1).min(20));
+        let doubled = self
+            .initial_delay
+            .saturating_mul(1 << retry.saturating_sub(1).min(20));
         let mut random = [0u8; 4];
         // Without a random source the delay is simply not varied.
-        let unit = getrandom::fill(&mut random).map_or(0.5, |()| f64::from(u32::from_le_bytes(random)) / f64::from(u32::MAX));
+        let unit = getrandom::fill(&mut random).map_or(0.5, |()| {
+            f64::from(u32::from_le_bytes(random)) / f64::from(u32::MAX)
+        });
         let factor = 1.0 - self.jitter + 2.0 * self.jitter * unit;
-        let delay = doubled.min(self.max_delay).mul_f64(factor.max(0.0)).min(self.max_delay);
+        let delay = doubled
+            .min(self.max_delay)
+            .mul_f64(factor.max(0.0))
+            .min(self.max_delay);
         Some(delay.max(retry_after.unwrap_or_default()))
     }
 }
@@ -133,8 +145,18 @@ impl Core {
         }
     }
 
-    fn headers(&self, authorization: &str, user_agent: &'static str, session: Option<&str>) -> Result<HeaderMap, ProviderError> {
-        let invalid = || ProviderError::new(ErrorKind::Auth, "the credential contains characters a header cannot carry");
+    fn headers(
+        &self,
+        authorization: &str,
+        user_agent: &'static str,
+        session: Option<&str>,
+    ) -> Result<HeaderMap, ProviderError> {
+        let invalid = || {
+            ProviderError::new(
+                ErrorKind::Auth,
+                "the credential contains characters a header cannot carry",
+            )
+        };
         let mut authorization = HeaderValue::from_str(authorization).map_err(|_| invalid())?;
         authorization.set_sensitive(true);
         let mut headers = HeaderMap::new();
@@ -157,17 +179,35 @@ impl Core {
         match &self.credentials {
             Credentials::ApiKey(keys) => {
                 let key = keys.api_key().await.map_err(|error| {
-                    ProviderError::new(ErrorKind::Auth, format!("OpenAI API key unavailable: {error}"))
+                    ProviderError::new(
+                        ErrorKind::Auth,
+                        format!("OpenAI API key unavailable: {error}"),
+                    )
                 })?;
-                let key = key
-                    .filter(|key| !key.trim().is_empty())
-                    .ok_or_else(|| ProviderError::new(ErrorKind::Auth, "OpenAI API key is not set"))?;
-                let headers = self.headers(&format!("Bearer {}", key.trim()), API_KEY_USER_AGENT, session)?;
-                let events = post(&self.http, &url, headers, request.body.to_string(), self.idle, label).await?;
+                let key = key.filter(|key| !key.trim().is_empty()).ok_or_else(|| {
+                    ProviderError::new(ErrorKind::Auth, "OpenAI API key is not set")
+                })?;
+                let headers = self.headers(
+                    &format!("Bearer {}", key.trim()),
+                    API_KEY_USER_AGENT,
+                    session,
+                )?;
+                let events = post(
+                    &self.http,
+                    &url,
+                    headers,
+                    request.body.to_string(),
+                    self.idle,
+                    label,
+                )
+                .await?;
                 Ok(Events::Http(events))
             }
             Credentials::ChatGpt(auth) => {
-                let credential = auth.credential().await.map_err(|error| error.to_provider_error())?;
+                let credential = auth
+                    .credential()
+                    .await
+                    .map_err(|error| error.to_provider_error())?;
                 let access_token = credential.access_token.as_deref().unwrap_or_default();
                 let authorization = format!("Bearer {access_token}");
                 // Without a session there is no next request to speed up.
@@ -194,7 +234,15 @@ impl Core {
                     }
                 }
                 let headers = self.headers(&authorization, CHATGPT_USER_AGENT, session)?;
-                let events = post(&self.http, &url, headers, request.body.to_string(), self.idle, label).await?;
+                let events = post(
+                    &self.http,
+                    &url,
+                    headers,
+                    request.body.to_string(),
+                    self.idle,
+                    label,
+                )
+                .await?;
                 Ok(Events::Http(events))
             }
         }
@@ -220,11 +268,23 @@ impl Core {
             session: options.session_id.clone().filter(|s| !s.is_empty()),
         };
         let (sender, receiver) = mpsc::unbounded_channel();
-        tokio::spawn(run(self.clone(), model.clone(), prepared, cancel, Output { sender, started: false, visible: false }));
-        Ok(futures::stream::unfold(receiver, |mut receiver| async move {
-            receiver.recv().await.map(|event| (event, receiver))
-        })
-        .boxed())
+        tokio::spawn(run(
+            self.clone(),
+            model.clone(),
+            prepared,
+            cancel,
+            Output {
+                sender,
+                started: false,
+                visible: false,
+            },
+        ));
+        Ok(
+            futures::stream::unfold(receiver, |mut receiver| async move {
+                receiver.recv().await.map(|event| (event, receiver))
+            })
+            .boxed(),
+        )
     }
 }
 
@@ -278,7 +338,13 @@ async fn attempt(
     Err(processor.interrupted())
 }
 
-async fn run(core: Core, model: ModelRef, request: Prepared, cancel: CancellationToken, mut output: Output) {
+async fn run(
+    core: Core,
+    model: ModelRef,
+    request: Prepared,
+    cancel: CancellationToken,
+    mut output: Output,
+) {
     let closed = output.sender.clone();
     let mut retries = 0;
     let aborted = || ProviderError::new(ErrorKind::Aborted, "Request was aborted");
@@ -296,7 +362,11 @@ async fn run(core: Core, model: ModelRef, request: Prepared, cancel: Cancellatio
                 let message = processor.failed(ad_core::StopReason::Aborted, &aborted());
                 return output.emit(StreamEvent::Error { message });
             }
-            Some(Ok(())) => return output.emit(StreamEvent::Done { message: processor.completed() }),
+            Some(Ok(())) => {
+                return output.emit(StreamEvent::Done {
+                    message: processor.completed(),
+                });
+            }
             Some(Err(error)) => error,
         };
         let delay = (!output.visible && error.kind.is_retryable())
@@ -328,7 +398,9 @@ pub struct OpenAiProvider {
 
 impl OpenAiProvider {
     pub fn new(keys: Arc<dyn ApiKeySource>) -> anyhow::Result<Self> {
-        Ok(OpenAiProvider { core: Core::new(Credentials::ApiKey(keys), None)? })
+        Ok(OpenAiProvider {
+            core: Core::new(Credentials::ApiKey(keys), None)?,
+        })
     }
 
     /// Another server that speaks the Responses API (HTTPS, or this machine).
@@ -366,7 +438,8 @@ impl Provider for OpenAiProvider {
         options: &StreamOptions,
         cancel: CancellationToken,
     ) -> anyhow::Result<BoxStream<'static, StreamEvent>> {
-        self.core.stream(API_KEY_PROVIDER_ID, model, context, options, cancel)
+        self.core
+            .stream(API_KEY_PROVIDER_ID, model, context, options, cancel)
     }
 }
 
@@ -382,7 +455,10 @@ impl CodexProvider {
     pub fn new(auth: ChatGptAuth) -> anyhow::Result<Self> {
         let timings = SocketTimings::default();
         let sockets = (Transport::from_env() == Transport::Auto).then(|| SocketPool::new(timings));
-        Ok(CodexProvider { core: Core::new(Credentials::ChatGpt(auth), sockets)?, timings })
+        Ok(CodexProvider {
+            core: Core::new(Credentials::ChatGpt(auth), sockets)?,
+            timings,
+        })
     }
 
     /// A fake server on this machine. The ChatGPT token goes nowhere else but
@@ -455,7 +531,8 @@ impl Provider for CodexProvider {
         options: &StreamOptions,
         cancel: CancellationToken,
     ) -> anyhow::Result<BoxStream<'static, StreamEvent>> {
-        self.core.stream(CHATGPT_PROVIDER_ID, model, context, options, cancel)
+        self.core
+            .stream(CHATGPT_PROVIDER_ID, model, context, options, cancel)
     }
 }
 
@@ -465,21 +542,42 @@ mod tests {
 
     #[test]
     fn retry_delays_double_up_to_the_cap_and_honor_retry_after() {
-        let policy = RetryPolicy { jitter: 0.0, ..Default::default() };
+        let policy = RetryPolicy {
+            jitter: 0.0,
+            ..Default::default()
+        };
         let seconds = |retry| policy.delay(retry, None).map(|d| d.as_secs());
-        assert_eq!([seconds(1), seconds(2), seconds(5), seconds(6), seconds(8)], [Some(1), Some(2), Some(16), Some(30), Some(30)]);
+        assert_eq!(
+            [seconds(1), seconds(2), seconds(5), seconds(6), seconds(8)],
+            [Some(1), Some(2), Some(16), Some(30), Some(30)]
+        );
         assert_eq!(seconds(9), None);
-        assert_eq!(policy.delay(1, Some(Duration::from_secs(7))), Some(Duration::from_secs(7)));
+        assert_eq!(
+            policy.delay(1, Some(Duration::from_secs(7))),
+            Some(Duration::from_secs(7))
+        );
         assert_eq!(policy.delay(1, Some(Duration::from_secs(61))), None);
         let jittered = RetryPolicy::default().delay(3, None).unwrap();
-        assert!((3200..=4800).contains(&(jittered.as_millis() as u64)), "{jittered:?}");
+        assert!(
+            (3200..=4800).contains(&(jittered.as_millis() as u64)),
+            "{jittered:?}"
+        );
     }
 
     #[test]
     fn the_token_cannot_be_sent_elsewhere() {
         let store = Arc::new(crate::auth::MemoryCredentialStore::default());
         let provider = CodexProvider::new(ChatGptAuth::new(store).unwrap()).unwrap();
-        assert!(provider.clone().with_loopback_base_url("https://example.com/v1").is_err());
-        assert!(provider.with_loopback_base_url("http://127.0.0.1:9/v1").is_ok());
+        assert!(
+            provider
+                .clone()
+                .with_loopback_base_url("https://example.com/v1")
+                .is_err()
+        );
+        assert!(
+            provider
+                .with_loopback_base_url("http://127.0.0.1:9/v1")
+                .is_ok()
+        );
     }
 }

@@ -24,7 +24,9 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
-use tokio_tungstenite::{Connector, MaybeTlsStream, WebSocketStream, connect_async_tls_with_config};
+use tokio_tungstenite::{
+    Connector, MaybeTlsStream, WebSocketStream, connect_async_tls_with_config,
+};
 
 use super::http::retry_after;
 use super::idle_error;
@@ -64,7 +66,10 @@ impl Default for SocketTimings {
 }
 
 enum Command {
-    Send { payload: String, events: mpsc::UnboundedSender<Inbound> },
+    Send {
+        payload: String,
+        events: mpsc::UnboundedSender<Inbound>,
+    },
     /// The response is complete; start the idle countdown.
     Release,
 }
@@ -160,11 +165,16 @@ enum First {
 
 impl SocketPool {
     pub fn new(timings: SocketTimings) -> Arc<Self> {
-        Arc::new(SocketPool { state: Mutex::default(), timings })
+        Arc::new(SocketPool {
+            state: Mutex::default(),
+            timings,
+        })
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     fn remove(&self, key: &str, id: u64) {
@@ -175,7 +185,12 @@ impl SocketPool {
     }
 
     fn release(&self, key: &str, id: u64) {
-        if let Some(slot) = self.state().sessions.get_mut(key).filter(|slot| slot.id == id) {
+        if let Some(slot) = self
+            .state()
+            .sessions
+            .get_mut(key)
+            .filter(|slot| slot.id == id)
+        {
             slot.busy = false;
             if let Some(connection) = &slot.connection {
                 let _ = connection.commands.send(Command::Release);
@@ -196,7 +211,10 @@ impl SocketPool {
     }
 
     /// Sends one request; returns at its first event.
-    pub async fn send(self: &Arc<Self>, request: SocketRequest<'_>) -> Result<Opened, ProviderError> {
+    pub async fn send(
+        self: &Arc<Self>,
+        request: SocketRequest<'_>,
+    ) -> Result<Opened, ProviderError> {
         // Past this limit the whole request is a timeout; the caller's own
         // limit also covers connecting and writing.
         let started = Instant::now();
@@ -204,11 +222,16 @@ impl SocketPool {
         loop {
             let (mut claim, reused) = {
                 let mut state = self.state();
-                if state.too_large.is_some_and(|limit| request.payload.len() >= limit) {
+                if state
+                    .too_large
+                    .is_some_and(|limit| request.payload.len() >= limit)
+                {
                     return Ok(Opened::UseHttp);
                 }
                 state.sessions.retain(|_, slot| {
-                    slot.connection.as_ref().is_none_or(|c| c.alive.load(Ordering::SeqCst))
+                    slot.connection
+                        .as_ref()
+                        .is_none_or(|c| c.alive.load(Ordering::SeqCst))
                 });
                 if let Some(slot) = state.sessions.get(request.key) {
                     // An overlapping call in the same session goes over HTTP.
@@ -243,16 +266,32 @@ impl SocketPool {
                         }
                         state.next_id += 1;
                         let id = state.next_id;
-                        state.sessions.insert(request.key.to_owned(), Slot { id, busy: true, connection: None });
+                        state.sessions.insert(
+                            request.key.to_owned(),
+                            Slot {
+                                id,
+                                busy: true,
+                                connection: None,
+                            },
+                        );
                         (id, false)
                     }
                 };
-                (Claim { pool: self.clone(), key: request.key.to_owned(), id, armed: true }, reused)
+                (
+                    Claim {
+                        pool: self.clone(),
+                        key: request.key.to_owned(),
+                        id,
+                        armed: true,
+                    },
+                    reused,
+                )
             };
 
             if !reused {
                 let connecting = connect(request.url, request.authorization, request.user_agent);
-                let socket = match timeout(self.timings.connect.min(request.idle), connecting).await {
+                let socket = match timeout(self.timings.connect.min(request.idle), connecting).await
+                {
                     Ok(Ok(socket)) => socket,
                     Ok(Err(error)) => {
                         tracing::warn!(%error, "ChatGPT WebSocket connection failed; using HTTP");
@@ -267,7 +306,12 @@ impl SocketPool {
                 };
                 let (commands, receiver) = mpsc::unbounded_channel();
                 let alive = Arc::new(AtomicBool::new(true));
-                let task = tokio::spawn(run_connection(socket, receiver, alive.clone(), self.timings.idle_close));
+                let task = tokio::spawn(run_connection(
+                    socket,
+                    receiver,
+                    alive.clone(),
+                    self.timings.idle_close,
+                ));
                 let connection = Connection {
                     commands,
                     task: task.abort_handle(),
@@ -276,7 +320,12 @@ impl SocketPool {
                     opened_at: Instant::now(),
                     alive,
                 };
-                if let Some(slot) = self.state().sessions.get_mut(request.key).filter(|s| s.id == claim.id) {
+                if let Some(slot) = self
+                    .state()
+                    .sessions
+                    .get_mut(request.key)
+                    .filter(|s| s.id == claim.id)
+                {
                     slot.connection = Some(connection);
                 }
             }
@@ -294,8 +343,14 @@ impl SocketPool {
             };
 
             let (events, mut inbound) = mpsc::unbounded_channel();
-            let first = match commands.send(Command::Send { payload: request.payload.to_owned(), events }) {
-                Ok(()) => self.first_event(&mut inbound, started, request.idle).await?,
+            let first = match commands.send(Command::Send {
+                payload: request.payload.to_owned(),
+                events,
+            }) {
+                Ok(()) => {
+                    self.first_event(&mut inbound, started, request.idle)
+                        .await?
+                }
                 Err(_) => First::Closed(None),
             };
             match first {
@@ -309,7 +364,11 @@ impl SocketPool {
                     // handshake token expired, but that was observed, not
                     // documented: if the service refuses it, send once more on
                     // a connection opened with the current token.
-                    if reused && !retried && handshake_token != request.authorization && matches!(status, Some(401 | 403)) {
+                    if reused
+                        && !retried
+                        && handshake_token != request.authorization
+                        && matches!(status, Some(401 | 403))
+                    {
                         retried = true;
                         continue;
                     }
@@ -337,7 +396,8 @@ impl SocketPool {
                     if code == Some(1009) {
                         let mut state = self.state();
                         let size = request.payload.len();
-                        state.too_large = Some(state.too_large.map_or(size, |limit| limit.min(size)));
+                        state.too_large =
+                            Some(state.too_large.map_or(size, |limit| limit.min(size)));
                     } else if !reused {
                         // A reused socket may simply have gone stale; a new one
                         // failing says more.
@@ -391,16 +451,26 @@ impl SocketPool {
 
 /// A request the service refused over the socket, as the HTTP error it is.
 fn refused(event: &Value) -> ProviderError {
-    let status = event["status"].as_u64().filter(|s| (400..=599).contains(s)).unwrap_or(500) as u16;
+    let status = event["status"]
+        .as_u64()
+        .filter(|s| (400..=599).contains(s))
+        .unwrap_or(500) as u16;
     let error = match &event["error"] {
         Value::Null => json!({ "message": "SIWC WebSocket request failed" }),
         error => error.clone(),
     };
-    let mut failure = ProviderError::from_http(LABEL, status, &json!({ "error": error }).to_string());
+    let mut failure =
+        ProviderError::from_http(LABEL, status, &json!({ "error": error }).to_string());
     failure.retry_after = retry_after(|name| {
         let headers = event["headers"].as_object()?;
-        let value = headers.iter().find(|(key, _)| key.eq_ignore_ascii_case(name))?.1;
-        value.as_str().map(str::to_owned).or_else(|| value.is_number().then(|| value.to_string()))
+        let value = headers
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))?
+            .1;
+        value
+            .as_str()
+            .map(str::to_owned)
+            .or_else(|| value.is_number().then(|| value.to_string()))
     });
     failure
 }
@@ -486,13 +556,20 @@ fn tls_config() -> Result<Arc<rustls::ClientConfig>, String> {
 }
 
 async fn connect(url: &str, authorization: &str, user_agent: &str) -> Result<Socket, String> {
-    let mut request = url.into_client_request().map_err(|error| error.to_string())?;
-    let mut token = HeaderValue::from_str(authorization).map_err(|_| "invalid authorization value".to_owned())?;
+    let mut request = url
+        .into_client_request()
+        .map_err(|error| error.to_string())?;
+    let mut token = HeaderValue::from_str(authorization)
+        .map_err(|_| "invalid authorization value".to_owned())?;
     token.set_sensitive(true);
     request.headers_mut().insert("authorization", token);
     let agent = HeaderValue::from_str(user_agent).map_err(|_| "invalid user agent".to_owned())?;
     request.headers_mut().insert("user-agent", agent);
-    let connector = if url.starts_with("wss:") { Connector::Rustls(tls_config()?) } else { Connector::Plain };
+    let connector = if url.starts_with("wss:") {
+        Connector::Rustls(tls_config()?)
+    } else {
+        Connector::Plain
+    };
     let config = WebSocketConfig::default()
         .max_message_size(Some(MAX_MESSAGE_BYTES))
         .max_frame_size(Some(MAX_MESSAGE_BYTES));

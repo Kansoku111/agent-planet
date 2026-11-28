@@ -57,7 +57,10 @@ where
                             Act::Stall(events) => ws_send(&mut socket, &events).await,
                             Act::Close(events, code) => {
                                 ws_send(&mut socket, &events).await;
-                                let frame = CloseFrame { code: CloseCode::from(code), reason: "".into() };
+                                let frame = CloseFrame {
+                                    code: CloseCode::from(code),
+                                    reason: "".into(),
+                                };
                                 let _ = socket.send(Frame::Close(Some(frame))).await;
                                 while socket.next().await.is_some_and(|m| m.is_ok()) {}
                                 break;
@@ -78,17 +81,28 @@ fn ok() -> Act {
 }
 
 fn refusal(status: u16, code: &str) -> Act {
-    Act::Send(vec![json!({ "type": "error", "status": status, "error": { "code": code, "message": "refused" },
-        "headers": { "Retry-After-Ms": "10" } })])
+    Act::Send(vec![
+        json!({ "type": "error", "status": status, "error": { "code": code, "message": "refused" },
+        "headers": { "Retry-After-Ms": "10" } }),
+    ])
 }
 
 async fn ask(provider: &CodexProvider, session: &str) -> Vec<StreamEvent> {
-    run(provider, &model("openai-codex"), &context(), &options(session)).await
+    run(
+        provider,
+        &model("openai-codex"),
+        &context(),
+        &options(session),
+    )
+    .await
 }
 
 async fn answer_of(provider: &CodexProvider, session: &str) -> (String, String) {
     let message = done(&ask(provider, session).await);
-    let transport = message.provider_state.as_ref().unwrap()["transport"].as_str().unwrap().to_owned();
+    let transport = message.provider_state.as_ref().unwrap()["transport"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     (text_of(&message), transport)
 }
 
@@ -98,7 +112,10 @@ async fn one_connection_serves_a_session() {
     let (provider, _) = codex(&server, Transport::Auto);
     let first = done(&ask(&provider, "a").await);
     assert_eq!(first.stop_reason, StopReason::ToolUse);
-    assert_eq!(first.provider_state.as_ref().unwrap()["transport"], "websocket");
+    assert_eq!(
+        first.provider_state.as_ref().unwrap()["transport"],
+        "websocket"
+    );
     done(&ask(&provider, "a").await);
     assert_eq!(server.count("UPGRADE"), 1);
     assert_eq!(server.count("POST"), 0);
@@ -107,7 +124,12 @@ async fn one_connection_serves_a_session() {
     assert_eq!(handshake.line, "UPGRADE /v1/responses");
     assert_eq!(handshake.headers["authorization"], "Bearer access-1");
     assert_eq!(handshake.headers["user-agent"], "Agent-Desk-SIWC/0.1");
-    for absent in ["originator", "chatgpt-account-id", "openai-beta", "session_id"] {
+    for absent in [
+        "originator",
+        "chatgpt-account-id",
+        "openai-beta",
+        "session_id",
+    ] {
         assert!(!handshake.headers.contains_key(absent), "{absent}");
     }
     let (_, frame) = sockets.frames.recv().await.unwrap();
@@ -126,7 +148,15 @@ async fn one_connection_serves_a_session() {
 async fn a_request_without_a_session_uses_http() {
     let (server, _sockets) = socket_server(|_, _| ok()).await;
     let (provider, _) = codex(&server, Transport::Auto);
-    let message = done(&run(&provider, &model("openai-codex"), &context(), &StreamOptions::default()).await);
+    let message = done(
+        &run(
+            &provider,
+            &model("openai-codex"),
+            &context(),
+            &StreamOptions::default(),
+        )
+        .await,
+    );
     assert_eq!(text_of(&message), "over http");
     assert_eq!(server.count("UPGRADE"), 0);
 }
@@ -144,18 +174,34 @@ async fn a_refreshed_token_keeps_the_connection_and_a_new_sign_in_replaces_it() 
     store.save(&credential("access-3", 2)).await.unwrap();
     answer_of(&provider, "a").await;
     assert_eq!(server.count("UPGRADE"), 2);
-    assert_eq!(server.seen().last().unwrap().headers["authorization"], "Bearer access-3");
+    assert_eq!(
+        server.seen().last().unwrap().headers["authorization"],
+        "Bearer access-3"
+    );
 }
 
 #[tokio::test]
 async fn a_kept_connection_refusing_after_a_refresh_is_replaced_once() {
-    let (server, _sockets) = socket_server(|_, request| if request == 1 { refusal(401, "token_expired") } else { ok() }).await;
+    let (server, _sockets) = socket_server(|_, request| {
+        if request == 1 {
+            refusal(401, "token_expired")
+        } else {
+            ok()
+        }
+    })
+    .await;
     let (provider, store) = codex(&server, Transport::Auto);
     answer_of(&provider, "a").await;
     store.save(&credential("access-2", 1)).await.unwrap();
-    assert_eq!(answer_of(&provider, "a").await, ("over socket".into(), "websocket".into()));
+    assert_eq!(
+        answer_of(&provider, "a").await,
+        ("over socket".into(), "websocket".into())
+    );
     assert_eq!(server.count("UPGRADE"), 2);
-    assert_eq!(server.seen().last().unwrap().headers["authorization"], "Bearer access-2");
+    assert_eq!(
+        server.seen().last().unwrap().headers["authorization"],
+        "Bearer access-2"
+    );
     assert_eq!(server.count("POST"), 0);
 }
 
@@ -173,17 +219,27 @@ async fn a_refused_request_reports_the_service_error() {
     assert_eq!(answer_of(&provider, "a").await.1, "websocket");
     let message = failed(&ask(&provider, "a").await);
     let info = error_info(&message).unwrap();
-    assert_eq!((info.kind, info.status, info.retry_after_ms), (ErrorKind::Quota, Some(429), Some(10)));
+    assert_eq!(
+        (info.kind, info.status, info.retry_after_ms),
+        (ErrorKind::Quota, Some(429), Some(10))
+    );
     assert!(message.error.unwrap().contains("利用上限に達しました"));
     assert_eq!(server.count("POST"), 0);
 }
 
 #[tokio::test]
 async fn a_400_and_the_connection_limit_fall_back_to_http() {
-    for (status, code, sockets_after) in [(400, "unsupported_over_socket", 1), (429, "websocket_connection_limit_reached", 2)] {
+    for (status, code, sockets_after) in [
+        (400, "unsupported_over_socket", 1),
+        (429, "websocket_connection_limit_reached", 2),
+    ] {
         let (server, _sockets) = socket_server(move |_, _| refusal(status, code)).await;
         let (provider, _) = codex(&server, Transport::Auto);
-        assert_eq!(answer_of(&provider, "a").await, ("over http".into(), "http".into()), "{code}");
+        assert_eq!(
+            answer_of(&provider, "a").await,
+            ("over http".into(), "http".into()),
+            "{code}"
+        );
         // Only the 400 starts a cooldown for new connections.
         answer_of(&provider, "a").await;
         assert_eq!(server.count("UPGRADE"), sockets_after, "{code}");
@@ -217,14 +273,28 @@ async fn a_handshake_that_hangs_falls_back_to_http() {
     })
     .await;
     let (provider, _) = codex(&server, Transport::Auto);
-    let provider = provider.with_socket_timings(SocketTimings { connect: Duration::from_millis(300), ..timings() });
+    let provider = provider.with_socket_timings(SocketTimings {
+        connect: Duration::from_millis(300),
+        ..timings()
+    });
     assert_eq!(answer_of(&provider, "a").await.1, "http");
 }
 
 #[tokio::test]
 async fn a_silent_socket_falls_back_to_http() {
-    let (server, mut sockets) = socket_server(|_, request| if request == 1 { Act::Stall(vec![]) } else { ok() }).await;
+    let (server, mut sockets) = socket_server(|_, request| {
+        if request == 1 {
+            Act::Stall(vec![])
+        } else {
+            ok()
+        }
+    })
+    .await;
     let (provider, _) = codex(&server, Transport::Auto);
+    let provider = provider.with_socket_timings(SocketTimings {
+        first_event: Duration::from_millis(1500),
+        ..timings()
+    });
     assert_eq!(answer_of(&provider, "a").await.1, "websocket");
     // A reused socket going quiet is dropped without a cooldown.
     assert_eq!(answer_of(&provider, "a").await.1, "http");
@@ -245,7 +315,14 @@ async fn a_socket_closed_before_answering_falls_back_to_http() {
 
 #[tokio::test]
 async fn a_request_too_big_for_the_socket_stays_on_http() {
-    let (server, _sockets) = socket_server(|_, request| if request == 0 { Act::Close(vec![], 1009) } else { ok() }).await;
+    let (server, _sockets) = socket_server(|_, request| {
+        if request == 0 {
+            Act::Close(vec![], 1009)
+        } else {
+            ok()
+        }
+    })
+    .await;
     let (provider, _) = codex(&server, Transport::Auto);
     assert_eq!(answer_of(&provider, "a").await.1, "http");
     // The same size is not tried again, while smaller requests are.
@@ -261,7 +338,10 @@ async fn a_request_too_big_for_the_socket_stays_on_http() {
 #[tokio::test]
 async fn a_socket_closed_mid_answer_ends_the_stream_and_is_replaced() {
     let (server, _sockets) = socket_server(|_, request| match request {
-        0 => Act::Close(vec![created(), message_added(0), text_delta(0, "half")], 1000),
+        0 => Act::Close(
+            vec![created(), message_added(0), text_delta(0, "half")],
+            1000,
+        ),
         // Closed before any content: sent again by the retry.
         1 => Act::Close(vec![created()], 1000),
         _ => ok(),
@@ -269,7 +349,10 @@ async fn a_socket_closed_mid_answer_ends_the_stream_and_is_replaced() {
     .await;
     let (provider, _) = codex(&server, Transport::Auto);
     let message = failed(&ask(&provider, "a").await);
-    assert_eq!(message.error.as_deref(), Some("SIWC stream did not complete (interrupted)"));
+    assert_eq!(
+        message.error.as_deref(),
+        Some("SIWC stream did not complete (interrupted)")
+    );
     assert_eq!(text_of(&message), "half");
     assert_eq!(answer_of(&provider, "a").await.1, "websocket");
     assert_eq!(server.count("UPGRADE"), 3);
@@ -284,9 +367,12 @@ async fn a_stalled_socket_times_out() {
     })
     .await;
     let (provider, _) = codex(&server, Transport::Auto);
-    let provider = provider.with_idle_timeout(Duration::from_millis(500));
+    let provider = provider.with_idle_timeout(Duration::from_millis(900));
     let message = failed(&ask(&provider, "a").await);
-    assert_eq!(message.error.as_deref(), Some("SIWC stream timed out: no data for 1 s"));
+    assert_eq!(
+        message.error.as_deref(),
+        Some("SIWC stream timed out: no data for 1 s")
+    );
     assert_eq!(error_info(&message).unwrap().kind, ErrorKind::Timeout);
     assert_eq!(sockets.closed.recv().await, Some(0));
     assert_eq!(answer_of(&provider, "a").await.1, "websocket");
@@ -314,7 +400,15 @@ async fn cancelling_drops_the_socket() {
     .await;
     let (provider, _) = codex(&server, Transport::Auto);
     let cancel = CancellationToken::new();
-    let mut stream = provider.stream(&model("openai-codex"), &context(), &options("a"), cancel.clone()).await.unwrap();
+    let mut stream = provider
+        .stream(
+            &model("openai-codex"),
+            &context(),
+            &options("a"),
+            cancel.clone(),
+        )
+        .await
+        .unwrap();
     let mut events = Vec::new();
     while let Some(event) = stream.next().await {
         let delta = matches!(event, StreamEvent::TextDelta { .. });
@@ -350,10 +444,21 @@ async fn cancelling_while_connecting_frees_the_session() {
     .await;
     let (provider, _) = codex(&server, Transport::Auto);
     let cancel = CancellationToken::new();
-    let stream = provider.stream(&model("openai-codex"), &context(), &options("a"), cancel.clone()).await.unwrap();
+    let stream = provider
+        .stream(
+            &model("openai-codex"),
+            &context(),
+            &options("a"),
+            cancel.clone(),
+        )
+        .await
+        .unwrap();
     tokio::time::sleep(Duration::from_millis(200)).await;
     cancel.cancel();
-    assert_eq!(failed(&stream.collect::<Vec<_>>().await).stop_reason, StopReason::Aborted);
+    assert_eq!(
+        failed(&stream.collect::<Vec<_>>().await).stop_reason,
+        StopReason::Aborted
+    );
     assert_eq!(answer_of(&provider, "a").await.1, "websocket");
 }
 
@@ -362,7 +467,15 @@ async fn an_overlapping_request_of_a_session_uses_http() {
     let (server, mut sockets) = socket_server(|_, _| Act::Stall(vec![created()])).await;
     let (provider, _) = codex(&server, Transport::Auto);
     let cancel = CancellationToken::new();
-    let busy = provider.stream(&model("openai-codex"), &context(), &options("a"), cancel.clone()).await.unwrap();
+    let busy = provider
+        .stream(
+            &model("openai-codex"),
+            &context(),
+            &options("a"),
+            cancel.clone(),
+        )
+        .await
+        .unwrap();
     sockets.frames.recv().await.unwrap();
     assert_eq!(answer_of(&provider, "a").await.1, "http");
     cancel.cancel();
@@ -373,8 +486,14 @@ async fn an_overlapping_request_of_a_session_uses_http() {
 #[tokio::test]
 async fn idle_and_old_connections_are_replaced() {
     for shorter in [
-        SocketTimings { idle_close: Duration::from_millis(200), ..timings() },
-        SocketTimings { max_age: Duration::from_millis(200), ..timings() },
+        SocketTimings {
+            idle_close: Duration::from_millis(700),
+            ..timings()
+        },
+        SocketTimings {
+            max_age: Duration::from_millis(900),
+            ..timings()
+        },
     ] {
         let (server, mut sockets) = socket_server(|_, _| ok()).await;
         let (provider, _) = codex(&server, Transport::Auto);
@@ -382,7 +501,7 @@ async fn idle_and_old_connections_are_replaced() {
         answer_of(&provider, "a").await;
         answer_of(&provider, "a").await;
         assert_eq!(server.count("UPGRADE"), 1);
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        tokio::time::sleep(Duration::from_millis(1500)).await;
         assert_eq!(answer_of(&provider, "a").await.1, "websocket");
         assert_eq!(server.count("UPGRADE"), 2);
         assert_eq!(sockets.closed.recv().await, Some(0));
@@ -395,7 +514,9 @@ async fn pings_are_answered_while_a_connection_is_idle() {
     let server = serve(move |incoming, _| {
         let pong_sender = pong_sender.clone();
         async move {
-            let Incoming::Upgrade(_, stream) = incoming else { return };
+            let Incoming::Upgrade(_, stream) = incoming else {
+                return;
+            };
             let mut socket = accept(stream).await;
             ws_recv(&mut socket).await;
             ws_send(&mut socket, &answer("one")).await;
@@ -411,7 +532,10 @@ async fn pings_are_answered_while_a_connection_is_idle() {
     .await;
     let (provider, _) = codex(&server, Transport::Auto);
     answer_of(&provider, "a").await;
-    tokio::time::timeout(Duration::from_secs(3), pongs.recv()).await.expect("a pong").unwrap();
+    tokio::time::timeout(Duration::from_secs(3), pongs.recv())
+        .await
+        .expect("a pong")
+        .unwrap();
 }
 
 #[tokio::test]

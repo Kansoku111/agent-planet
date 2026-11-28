@@ -18,7 +18,10 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 
 use super::oauth::{credential_from, store_error};
-use super::{AuthError, ChatGptAuth, ChatGptCredential, ClientRegistration, SIWC_DYNAMIC_CLIENT_ID, SIWC_SCOPES};
+use super::{
+    AuthError, ChatGptAuth, ChatGptCredential, ClientRegistration, SIWC_DYNAMIC_CLIENT_ID,
+    SIWC_SCOPES,
+};
 
 #[derive(Clone, Debug)]
 pub struct LoginOptions {
@@ -30,7 +33,10 @@ pub struct LoginOptions {
 
 impl Default for LoginOptions {
     fn default() -> Self {
-        LoginOptions { agent_name: "Agent Desk".into(), timeout: Duration::from_secs(600) }
+        LoginOptions {
+            agent_name: "Agent Desk".into(),
+            timeout: Duration::from_secs(600),
+        }
     }
 }
 
@@ -67,7 +73,11 @@ fn random(bytes: usize) -> Result<String, AuthError> {
 }
 
 fn same(a: &str, b: &str) -> bool {
-    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0, |diff, (x, y)| diff | (x ^ y)) == 0
+    a.len() == b.len()
+        && a.bytes()
+            .zip(b.bytes())
+            .fold(0, |diff, (x, y)| diff | (x ^ y))
+            == 0
 }
 
 impl ChatGptAuth {
@@ -81,7 +91,10 @@ impl ChatGptAuth {
                 None => {
                     let id = format!("urn:uuid:{}", uuid::Uuid::new_v4());
                     registration.ext_agent_host_id = Some(id.clone());
-                    store.save_registration(&registration).await.map_err(store_error)?;
+                    store
+                        .save_registration(&registration)
+                        .await
+                        .map_err(store_error)?;
                     id
                 }
             };
@@ -99,15 +112,22 @@ impl ChatGptAuth {
         let nonce = random(32)?;
         let verifier = random(64)?;
 
-        let listener = TcpListener::bind(("127.0.0.1", 0)).await.map_err(|e| AuthError::Network(e.to_string()))?;
-        let port = listener.local_addr().map_err(|e| AuthError::Network(e.to_string()))?.port();
+        let listener = TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .map_err(|e| AuthError::Network(e.to_string()))?;
+        let port = listener
+            .local_addr()
+            .map_err(|e| AuthError::Network(e.to_string()))?
+            .port();
         let redirect_uri = format!("http://127.0.0.1:{port}/auth/callback");
 
         let mut url = reqwest::Url::parse(&self.inner.endpoints.authorize_url())
             .map_err(|_| AuthError::Invalid("invalid issuer"))?;
         {
             let mut query = url.query_pairs_mut();
-            query.append_pair("client_id", &client_id).append_pair("ext_agent_host_id", &host_id);
+            query
+                .append_pair("client_id", &client_id)
+                .append_pair("ext_agent_host_id", &host_id);
             if fresh {
                 query.append_pair("agent_name_hint", &options.agent_name);
             } else if let Some(hint) = previous.as_ref().and_then(|p| p.id_token.as_deref()) {
@@ -121,7 +141,10 @@ impl ChatGptAuth {
                 .append_pair("state", &state)
                 .append_pair("nonce", &nonce)
                 .append_pair("code_challenge_method", "S256")
-                .append_pair("code_challenge", &URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes())));
+                .append_pair(
+                    "code_challenge",
+                    &URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes())),
+                );
         }
         Ok(LoginSession {
             auth: self.clone(),
@@ -130,7 +153,11 @@ impl ChatGptAuth {
             redirect_uri,
             verifier,
             nonce,
-            expected: Arc::new(Expected { state, client_id, consumed: AtomicBool::new(false) }),
+            expected: Arc::new(Expected {
+                state,
+                client_id,
+                consumed: AtomicBool::new(false),
+            }),
             previous,
             host_id,
             timeout: options.timeout,
@@ -188,10 +215,18 @@ impl LoginSession {
                 ("redirect_uri", &self.redirect_uri),
             ])
             .await?;
-        let id_token = tokens.id_token.clone().ok_or(AuthError::Invalid("missing ID token"))?;
+        let id_token = tokens
+            .id_token
+            .clone()
+            .ok_or(AuthError::Invalid("missing ID token"))?;
         let identity = self
             .auth
-            .verify_id_token(&id_token, &callback.client_id, Some(&self.nonce), self.previous.as_ref())
+            .verify_id_token(
+                &id_token,
+                &callback.client_id,
+                Some(&self.nonce),
+                self.previous.as_ref(),
+            )
             .await?;
         let _lock = store.lock().await.map_err(store_error)?;
         let current = store.load().await.map_err(store_error)?;
@@ -200,7 +235,9 @@ impl LoginSession {
                 previous.subject == current.subject && previous.client_id == current.client_id
             });
             if !unchanged {
-                return Err(AuthError::Invalid("selected account changed during sign-in"));
+                return Err(AuthError::Invalid(
+                    "selected account changed during sign-in",
+                ));
             }
         }
         let credential = credential_from(
@@ -228,9 +265,15 @@ async fn read_head(socket: &mut TcpStream) -> Option<String> {
     String::from_utf8(head).ok()
 }
 
-async fn serve(mut socket: TcpStream, expected: Arc<Expected>, sender: mpsc::Sender<Result<Callback, AuthError>>) {
+async fn serve(
+    mut socket: TcpStream,
+    expected: Arc<Expected>,
+    sender: mpsc::Sender<Result<Callback, AuthError>>,
+) {
     // A connection that never sends its request must not linger.
-    let Ok(Some(head)) = tokio::time::timeout(Duration::from_secs(10), read_head(&mut socket)).await else {
+    let Ok(Some(head)) =
+        tokio::time::timeout(Duration::from_secs(10), read_head(&mut socket)).await
+    else {
         return;
     };
     let (status, body, outcome) = answer(&head, &expected);
@@ -259,7 +302,11 @@ fn answer(head: &str, expected: &Expected) -> (&'static str, &'static str, Outco
     if url.path() != "/auth/callback" {
         return ("404 Not Found", "Not found", None);
     }
-    let param = |name: &str| url.query_pairs().find(|(k, _)| k == name).map(|(_, v)| v.into_owned());
+    let param = |name: &str| {
+        url.query_pairs()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.into_owned())
+    };
     // Only a GET carrying this attempt's state answers it; anything else is
     // refused without consuming it.
     if method != "GET" || !param("state").is_some_and(|state| same(&state, &expected.state)) {
@@ -270,7 +317,11 @@ fn answer(head: &str, expected: &Expected) -> (&'static str, &'static str, Outco
     }
     if param("error").is_some() {
         let denied = AuthError::Invalid("authorization denied");
-        return ("400 Bad Request", "Authorization was not completed", Some(Err(denied)));
+        return (
+            "400 Bad Request",
+            "Authorization was not completed",
+            Some(Err(denied)),
+        );
     }
     let fresh = expected.client_id == SIWC_DYNAMIC_CLIENT_ID;
     let issued = param("client_id").or_else(|| (!fresh).then(|| expected.client_id.clone()));
@@ -287,6 +338,10 @@ fn answer(head: &str, expected: &Expected) -> (&'static str, &'static str, Outco
                 Some(Ok(Callback { code, client_id })),
             )
         }
-        _ => ("400 Bad Request", "Incomplete registration", Some(Err(AuthError::Invalid("client mismatch")))),
+        _ => (
+            "400 Bad Request",
+            "Incomplete registration",
+            Some(Err(AuthError::Invalid("client mismatch"))),
+        ),
     }
 }

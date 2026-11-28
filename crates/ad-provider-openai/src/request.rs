@@ -8,7 +8,9 @@
 
 use std::collections::HashSet;
 
-use ad_core::{AssistantMessage, ContentBlock, Context, Message, ModelRef, StopReason, StreamOptions, ToolSpec};
+use ad_core::{
+    AssistantMessage, ContentBlock, Context, Message, ModelRef, StopReason, StreamOptions, ToolSpec,
+};
 use serde_json::{Value, json};
 
 use crate::state::{API, ProviderState};
@@ -40,7 +42,11 @@ pub(crate) enum Route {
 /// and unset become the lowest level, never an unsupported `none`.
 pub(crate) fn chatgpt_effort(effort: Option<&str>, supported: &[String]) -> String {
     let rank = |level: &str| CHATGPT_EFFORTS.iter().position(|known| *known == level);
-    let mut supported: Vec<&str> = supported.iter().map(String::as_str).filter(|l| rank(l).is_some()).collect();
+    let mut supported: Vec<&str> = supported
+        .iter()
+        .map(String::as_str)
+        .filter(|l| rank(l).is_some())
+        .collect();
     supported.sort_by_key(|level| rank(level));
     supported.dedup();
     let requested = effort.and_then(rank);
@@ -48,13 +54,22 @@ pub(crate) fn chatgpt_effort(effort: Option<&str>, supported: &[String]) -> Stri
         return CHATGPT_EFFORTS[requested.unwrap_or(0)].to_owned();
     }
     let chosen = requested.and_then(|requested| {
-        supported.iter().rev().find(|level| rank(level).is_some_and(|r| r <= requested))
+        supported
+            .iter()
+            .rev()
+            .find(|level| rank(level).is_some_and(|r| r <= requested))
     });
     chosen.copied().unwrap_or(supported[0]).to_owned()
 }
 
 fn string_list(value: &Value) -> Vec<String> {
-    value.as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect()
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect()
 }
 
 pub(crate) fn cache_key(session_id: &str) -> String {
@@ -64,7 +79,12 @@ pub(crate) fn cache_key(session_id: &str) -> String {
 /// The request body. `options.extra` may carry `reasoning_efforts` (the levels
 /// the model supports), `reasoning_summary` and `tool_choice`; other keys are
 /// ignored.
-pub(crate) fn build_body(route: Route, model: &ModelRef, context: &Context, options: &StreamOptions) -> Value {
+pub(crate) fn build_body(
+    route: Route,
+    model: &ModelRef,
+    context: &Context,
+    options: &StreamOptions,
+) -> Value {
     // Every ChatGPT model reasons. With an API key, no effort means the model
     // may not reason at all, and would reject the reasoning fields.
     let effort = match route {
@@ -72,9 +92,16 @@ pub(crate) fn build_body(route: Route, model: &ModelRef, context: &Context, opti
             model.reasoning.as_deref(),
             &string_list(&options.extra["reasoning_efforts"]),
         )),
-        Route::ApiKey => model.reasoning.as_deref().map(|e| if e == "off" { "none" } else { e }.to_owned()),
+        Route::ApiKey => model
+            .reasoning
+            .as_deref()
+            .map(|e| if e == "off" { "none" } else { e }.to_owned()),
     };
-    let instruction_role = if effort.is_some() { "developer" } else { "system" };
+    let instruction_role = if effort.is_some() {
+        "developer"
+    } else {
+        "system"
+    };
 
     let mut input = Vec::new();
     if !context.system_prompt.is_empty() {
@@ -159,7 +186,13 @@ fn split_call_id(id: &str) -> (String, Option<&str>) {
     };
     let mut clean: String = call
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     if clean.len() > 64 {
         clean = format!("{}_{:016x}", &clean[..47], fnv1a(call));
@@ -169,7 +202,9 @@ fn split_call_id(id: &str) -> (String, Option<&str>) {
 
 /// A stable short name for an id that is too long (not security relevant).
 fn fnv1a(text: &str) -> u64 {
-    text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3))
+    text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
 }
 
 fn image_part(media_type: &str, data: &str) -> Value {
@@ -181,7 +216,9 @@ fn user_content(model: &ModelRef, content: &[ContentBlock]) -> Vec<Value> {
     let mut omitted = false;
     for block in content {
         match block {
-            ContentBlock::Text { text } => parts.push(json!({ "type": "input_text", "text": text })),
+            ContentBlock::Text { text } => {
+                parts.push(json!({ "type": "input_text", "text": text }))
+            }
             ContentBlock::Image { media_type, data } if model.supports_images => {
                 parts.push(image_part(media_type, data));
             }
@@ -219,7 +256,11 @@ fn tool_output(model: &ModelRef, content: &[ContentBlock]) -> Value {
     }
     let text = texts.join("\n");
     if images.is_empty() {
-        return json!(if text.is_empty() { "(no tool output)" } else { text.as_str() });
+        return json!(if text.is_empty() {
+            "(no tool output)"
+        } else {
+            text.as_str()
+        });
     }
     if !text.is_empty() {
         images.insert(0, json!({ "type": "input_text", "text": text }));
@@ -236,7 +277,9 @@ impl OpenCalls {
     /// a placeholder.
     fn close(&mut self, input: &mut Vec<Value>) {
         for call_id in self.0.drain(..) {
-            input.push(json!({ "type": "function_call_output", "call_id": call_id, "output": NO_RESULT }));
+            input.push(
+                json!({ "type": "function_call_output", "call_id": call_id, "output": NO_RESULT }),
+            );
         }
     }
 }
@@ -257,7 +300,10 @@ fn push_messages(input: &mut Vec<Value>, model: &ModelRef, messages: &[Message])
                 open.close(input);
                 // An unfinished turn (reasoning without what follows it, half a
                 // tool call) is rejected on replay; the model starts over.
-                if matches!(assistant.stop_reason, StopReason::Error | StopReason::Aborted) {
+                if matches!(
+                    assistant.stop_reason,
+                    StopReason::Error | StopReason::Aborted
+                ) {
                     continue;
                 }
                 for call_id in push_assistant(input, model, assistant, index) {
@@ -275,7 +321,9 @@ fn push_messages(input: &mut Vec<Value>, model: &ModelRef, messages: &[Message])
                 }
                 open.0.retain(|id| *id != call_id);
                 let output = tool_output(model, &result.content);
-                input.push(json!({ "type": "function_call_output", "call_id": call_id, "output": output }));
+                input.push(
+                    json!({ "type": "function_call_output", "call_id": call_id, "output": output }),
+                );
             }
         }
     }
@@ -286,12 +334,20 @@ fn push_messages(input: &mut Vec<Value>, model: &ModelRef, messages: &[Message])
 /// stored it.
 fn replayable_reasoning(signature: &str) -> Option<Value> {
     let item: Value = serde_json::from_str(signature).ok()?;
-    let usable = item["type"] == "reasoning" && item["encrypted_content"].as_str().is_some_and(|c| !c.is_empty());
+    let usable = item["type"] == "reasoning"
+        && item["encrypted_content"]
+            .as_str()
+            .is_some_and(|c| !c.is_empty());
     usable.then_some(item)
 }
 
 /// Appends one assistant message and returns the ids of its tool calls.
-fn push_assistant(input: &mut Vec<Value>, model: &ModelRef, message: &AssistantMessage, index: usize) -> Vec<String> {
+fn push_assistant(
+    input: &mut Vec<Value>,
+    model: &ModelRef,
+    message: &AssistantMessage,
+    index: usize,
+) -> Vec<String> {
     let state = message
         .provider_state
         .as_ref()
@@ -314,7 +370,9 @@ fn push_assistant(input: &mut Vec<Value>, model: &ModelRef, message: &AssistantM
             ContentBlock::Thinking { text, signature } => {
                 if own.is_some() {
                     input.extend(signature.as_deref().and_then(replayable_reasoning));
-                } else if (message.provider != model.provider || message.model != model.id) && !text.trim().is_empty() {
+                } else if (message.provider != model.provider || message.model != model.id)
+                    && !text.trim().is_empty()
+                {
                     // Another model's reasoning is kept as plain text.
                     let id = format!("msg_ad_{index}_r{}", input.len());
                     input.push(assistant_text(&id, text, None));
@@ -327,16 +385,26 @@ fn push_assistant(input: &mut Vec<Value>, model: &ModelRef, message: &AssistantM
                     .filter(|id| !id.is_empty() && id.len() <= 64)
                     .unwrap_or_else(|| format!("msg_ad_{index}_{text_number}"));
                 text_number += 1;
-                input.push(assistant_text(&id, text, saved.and_then(|meta| meta.phase.as_deref())));
+                input.push(assistant_text(
+                    &id,
+                    text,
+                    saved.and_then(|meta| meta.phase.as_deref()),
+                ));
             }
-            ContentBlock::ToolCall { id, name, arguments } => {
+            ContentBlock::ToolCall {
+                id,
+                name,
+                arguments,
+            } => {
                 let (call_id, _) = split_call_id(id);
                 let saved = own.as_ref().and_then(|s| s.tool_calls.get(id));
                 // The service's own spelling keeps the prompt prefix identical,
                 // as long as the arguments still mean the same.
                 let raw = saved
                     .and_then(|meta| meta.arguments.as_deref())
-                    .filter(|raw| serde_json::from_str::<Value>(raw).is_ok_and(|v| v == *arguments));
+                    .filter(|raw| {
+                        serde_json::from_str::<Value>(raw).is_ok_and(|v| v == *arguments)
+                    });
                 let arguments = match (raw, arguments) {
                     (Some(raw), _) => raw.to_owned(),
                     // Arguments that never parsed are kept as the model wrote them.
@@ -345,7 +413,11 @@ fn push_assistant(input: &mut Vec<Value>, model: &ModelRef, message: &AssistantM
                 };
                 let mut call = json!({ "type": "function_call", "call_id": call_id, "name": name, "arguments": arguments });
                 if let Some(meta) = saved {
-                    if let Some(item_id) = meta.item_id.as_deref().filter(|i| i.starts_with("fc_") && !lost_reasoning) {
+                    if let Some(item_id) = meta
+                        .item_id
+                        .as_deref()
+                        .filter(|i| i.starts_with("fc_") && !lost_reasoning)
+                    {
                         call["id"] = json!(item_id);
                     }
                     if let Some(namespace) = &meta.namespace {
@@ -381,7 +453,9 @@ mod tests {
 
     #[test]
     fn effort_follows_the_supported_list() {
-        let all: Vec<String> = ["low", "medium", "high", "xhigh"].map(String::from).to_vec();
+        let all: Vec<String> = ["low", "medium", "high", "xhigh"]
+            .map(String::from)
+            .to_vec();
         assert_eq!(chatgpt_effort(Some("max"), &all), "xhigh");
         assert_eq!(chatgpt_effort(Some("high"), &all), "high");
         assert_eq!(chatgpt_effort(Some("minimal"), &all), "low");
@@ -395,7 +469,10 @@ mod tests {
 
     #[test]
     fn long_and_foreign_call_ids_are_made_valid_and_stay_distinct() {
-        assert_eq!(split_call_id("call_abc|fc_1"), ("call_abc".to_owned(), Some("fc_1")));
+        assert_eq!(
+            split_call_id("call_abc|fc_1"),
+            ("call_abc".to_owned(), Some("fc_1"))
+        );
         assert_eq!(split_call_id("a.b:c").0, "a_b_c");
         let a = split_call_id(&format!("{}a", "x".repeat(80))).0;
         let b = split_call_id(&format!("{}b", "x".repeat(80))).0;

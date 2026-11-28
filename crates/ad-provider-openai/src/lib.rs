@@ -23,7 +23,8 @@ mod url_policy;
 pub use error::{ErrorInfo, ErrorKind, ProviderError, classify_text, error_info};
 pub use models::CodexModel;
 pub use provider::{
-    API_KEY_PROVIDER_ID, CHATGPT_PROVIDER_ID, CodexProvider, OpenAiProvider, RetryPolicy, TRANSPORT_ENV, Transport,
+    API_KEY_PROVIDER_ID, CHATGPT_PROVIDER_ID, CodexProvider, OpenAiProvider, RetryPolicy,
+    TRANSPORT_ENV, Transport,
 };
 pub use request::TOOL_NAMESPACE;
 pub use transport::{IDLE_TIMEOUT, SocketTimings};

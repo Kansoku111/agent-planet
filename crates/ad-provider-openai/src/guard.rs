@@ -47,7 +47,12 @@ pub struct ArgumentGuard {
 }
 
 fn mismatches(tail: &[u16], period: usize) -> usize {
-    tail.iter().skip(period).zip(tail.iter()).filter(|(a, b)| a != b).take(SLIPS + 1).count()
+    tail.iter()
+        .skip(period)
+        .zip(tail.iter())
+        .filter(|(a, b)| a != b)
+        .take(SLIPS + 1)
+        .count()
 }
 
 /// The repeating unit's length when `tail` is one short unit repeated, else 0.
@@ -56,7 +61,9 @@ fn repeating_period(tail: &[u16]) -> usize {
     if mismatches(tail, 1) <= SLIPS {
         return 0;
     }
-    (2..=MAX_PERIOD).find(|&period| mismatches(tail, period) <= SLIPS).unwrap_or(0)
+    (2..=MAX_PERIOD)
+        .find(|&period| mismatches(tail, period) <= SLIPS)
+        .unwrap_or(0)
 }
 
 impl ArgumentGuard {
@@ -81,7 +88,9 @@ impl ArgumentGuard {
                 if call.padding > ARGUMENT_WHITESPACE_LIMIT {
                     return Err(ProviderError::new(
                         ErrorKind::ArgumentRunaway,
-                        format!("{ARGUMENT_RUNAWAY}: ツール引数で空白のみの出力が続いたため停止しました。自動再送は行いません。"),
+                        format!(
+                            "{ARGUMENT_RUNAWAY}: ツール引数で空白のみの出力が続いたため停止しました。自動再送は行いません。"
+                        ),
                     ));
                 }
             } else {
@@ -104,7 +113,9 @@ impl ArgumentGuard {
                 ErrorKind::Transport,
                 // The English part lets a reader that only has the text (the
                 // agent loop's rules) see that this one is retried.
-                format!("{ARGUMENT_REPEAT}: ツール引数で{period}文字の同じ並びが繰り返されたため、この応答を止めて再試行します。(stream was interrupted)"),
+                format!(
+                    "{ARGUMENT_REPEAT}: ツール引数で{period}文字の同じ並びが繰り返されたため、この応答を止めて再試行します。(stream was interrupted)"
+                ),
             )),
         }
     }
@@ -128,7 +139,11 @@ mod tests {
 
     #[test]
     fn whitespace_padding_outside_strings_is_a_runaway() {
-        let error = feed(&mut ArgumentGuard::default(), &format!("{{{}", " \n".repeat(5000))).unwrap_err();
+        let error = feed(
+            &mut ArgumentGuard::default(),
+            &format!("{{{}", " \n".repeat(5000)),
+        )
+        .unwrap_err();
         assert_eq!(error.kind, ErrorKind::ArgumentRunaway);
     }
 
@@ -149,7 +164,15 @@ mod tests {
 
     #[test]
     fn ordinary_long_arguments_pass() {
-        let text: String = (0..6000).map(|i| format!("line {i} = {}; ", i * 7919 % 10007)).collect();
-        assert!(feed(&mut ArgumentGuard::default(), &format!("{{\"content\":\"{text}\"}}")).is_ok());
+        let text: String = (0..6000)
+            .map(|i| format!("line {i} = {}; ", i * 7919 % 10007))
+            .collect();
+        assert!(
+            feed(
+                &mut ArgumentGuard::default(),
+                &format!("{{\"content\":\"{text}\"}}")
+            )
+            .is_ok()
+        );
     }
 }

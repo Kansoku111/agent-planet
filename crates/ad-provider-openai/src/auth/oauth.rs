@@ -6,7 +6,8 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::{
-    AuthError, ChatGptCredential, CredentialStore, SIWC_DYNAMIC_CLIENT_ID, SIWC_ISSUER, TOKEN_TIMEOUT,
+    AuthError, ChatGptCredential, CredentialStore, SIWC_DYNAMIC_CLIENT_ID, SIWC_ISSUER,
+    TOKEN_TIMEOUT,
 };
 use crate::url_policy::{OFFICIAL_RESOURCE, is_loopback_http};
 
@@ -32,7 +33,10 @@ pub struct AuthEndpoints {
 
 impl Default for AuthEndpoints {
     fn default() -> Self {
-        AuthEndpoints { issuer: SIWC_ISSUER.into(), resource: OFFICIAL_RESOURCE.into() }
+        AuthEndpoints {
+            issuer: SIWC_ISSUER.into(),
+            resource: OFFICIAL_RESOURCE.into(),
+        }
     }
 }
 
@@ -40,8 +44,14 @@ impl AuthEndpoints {
     /// A fake issuer on this machine.
     pub fn loopback(issuer: impl Into<String>) -> anyhow::Result<Self> {
         let issuer = issuer.into();
-        anyhow::ensure!(is_loopback_http(&issuer), "only a 127.0.0.1 issuer can replace the official one");
-        Ok(AuthEndpoints { issuer, ..Default::default() })
+        anyhow::ensure!(
+            is_loopback_http(&issuer),
+            "only a 127.0.0.1 issuer can replace the official one"
+        );
+        Ok(AuthEndpoints {
+            issuer,
+            ..Default::default()
+        })
     }
 
     pub fn issuer(&self) -> &str {
@@ -99,7 +109,9 @@ pub struct ChatGptAuth {
 
 pub(crate) fn http_client() -> anyhow::Result<reqwest::Client> {
     // A redirect would carry the credential somewhere else.
-    Ok(reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build()?)
+    Ok(reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?)
 }
 
 fn network(error: reqwest::Error) -> AuthError {
@@ -116,7 +128,10 @@ impl ChatGptAuth {
         Self::with_endpoints(store, AuthEndpoints::default())
     }
 
-    pub fn with_endpoints(store: Arc<dyn CredentialStore>, endpoints: AuthEndpoints) -> anyhow::Result<Self> {
+    pub fn with_endpoints(
+        store: Arc<dyn CredentialStore>,
+        endpoints: AuthEndpoints,
+    ) -> anyhow::Result<Self> {
         Ok(ChatGptAuth {
             inner: Arc::new(Inner {
                 store,
@@ -137,7 +152,13 @@ impl ChatGptAuth {
     pub async fn credential(&self) -> Result<ChatGptCredential, AuthError> {
         let current = self.inner.store.load().await.map_err(store_error)?;
         let mut current = match current {
-            Some(c) if c.access_token.is_some() && !c.client_id.is_empty() && c.client_id != SIWC_DYNAMIC_CLIENT_ID => c,
+            Some(c)
+                if c.access_token.is_some()
+                    && !c.client_id.is_empty()
+                    && c.client_id != SIWC_DYNAMIC_CLIENT_ID =>
+            {
+                c
+            }
             _ => return Err(AuthError::SignInRequired),
         };
         if !usable(&current) {
@@ -147,7 +168,9 @@ impl ChatGptAuth {
             let auth = self.clone();
             current = tokio::spawn(async move { auth.refresh_locked().await })
                 .await
-                .map_err(|error| AuthError::Network(format!("token refresh task failed: {error}")))??;
+                .map_err(|error| {
+                    AuthError::Network(format!("token refresh task failed: {error}"))
+                })??;
         }
         if !current.plan_enabled() {
             return Err(AuthError::PlanNotEnabled);
@@ -159,7 +182,13 @@ impl ChatGptAuth {
         let _serial = self.inner.refresh.lock().await;
         let _store = self.inner.store.lock().await.map_err(store_error)?;
         // Someone else may have refreshed while this waited.
-        let latest = self.inner.store.load().await.map_err(store_error)?.ok_or(AuthError::SignInRequired)?;
+        let latest = self
+            .inner
+            .store
+            .load()
+            .await
+            .map_err(store_error)?
+            .ok_or(AuthError::SignInRequired)?;
         let Some(refresh_token) = latest.refresh_token.clone() else {
             return Err(AuthError::SignInRequired);
         };
@@ -176,14 +205,22 @@ impl ChatGptAuth {
         let tokens = match tokens {
             Ok(tokens) => tokens,
             Err(error) => {
-                if matches!(&error, AuthError::Token { code, .. } if DEAD_REFRESH_CODES.contains(&code.as_str())) {
-                    self.inner.store.save(&latest.without_tokens()).await.map_err(store_error)?;
+                if matches!(&error, AuthError::Token { code, .. } if DEAD_REFRESH_CODES.contains(&code.as_str()))
+                {
+                    self.inner
+                        .store
+                        .save(&latest.without_tokens())
+                        .await
+                        .map_err(store_error)?;
                 }
                 return Err(error);
             }
         };
         let identity = match &tokens.id_token {
-            Some(id_token) => self.verify_id_token(id_token, &latest.client_id, None, Some(&latest)).await?,
+            Some(id_token) => {
+                self.verify_id_token(id_token, &latest.client_id, None, Some(&latest))
+                    .await?
+            }
             None => Identity {
                 subject: latest.subject.clone(),
                 issuer: latest.issuer.clone(),
@@ -191,7 +228,13 @@ impl ChatGptAuth {
             },
         };
         let host = latest.ext_agent_host_id.clone();
-        let updated = credential_from(tokens, latest.client_id.clone(), host, identity, Some(&latest))?;
+        let updated = credential_from(
+            tokens,
+            latest.client_id.clone(),
+            host,
+            identity,
+            Some(&latest),
+        )?;
         self.inner.store.save(&updated).await.map_err(store_error)?;
         Ok(updated)
     }
@@ -218,15 +261,30 @@ impl ChatGptAuth {
         if !status.is_success() {
             // Only the code is kept: even an OAuth error body may hold secrets.
             let error = &body["error"];
-            let code = error.as_str().or_else(|| error["code"].as_str()).unwrap_or("token_request_failed");
-            return Err(AuthError::Token { status: status.as_u16(), code: code.to_owned() });
+            let code = error
+                .as_str()
+                .or_else(|| error["code"].as_str())
+                .unwrap_or("token_request_failed");
+            return Err(AuthError::Token {
+                status: status.as_u16(),
+                code: code.to_owned(),
+            });
         }
-        let tokens: Tokens =
-            serde_json::from_value(body).map_err(|_| AuthError::Invalid("ChatGPT returned an invalid token set"))?;
-        let complete = tokens.access_token.as_deref().is_some_and(|t| !t.is_empty())
-            && tokens.refresh_token.as_deref().is_some_and(|t| !t.is_empty())
+        let tokens: Tokens = serde_json::from_value(body)
+            .map_err(|_| AuthError::Invalid("ChatGPT returned an invalid token set"))?;
+        let complete = tokens
+            .access_token
+            .as_deref()
+            .is_some_and(|t| !t.is_empty())
+            && tokens
+                .refresh_token
+                .as_deref()
+                .is_some_and(|t| !t.is_empty())
             && tokens.expires_in.is_some_and(|s| s.is_finite() && s > 0.0)
-            && tokens.token_type.as_deref().is_some_and(|t| t.eq_ignore_ascii_case("bearer"));
+            && tokens
+                .token_type
+                .as_deref()
+                .is_some_and(|t| t.eq_ignore_ascii_case("bearer"));
         if !complete {
             return Err(AuthError::Invalid("ChatGPT returned an invalid token set"));
         }
@@ -272,7 +330,8 @@ impl ChatGptAuth {
         nonce: Option<&str>,
         previous: Option<&ChatGptCredential>,
     ) -> Result<Identity, AuthError> {
-        let header = jsonwebtoken::decode_header(id_token).map_err(|_| AuthError::Invalid("malformed ID token"))?;
+        let header = jsonwebtoken::decode_header(id_token)
+            .map_err(|_| AuthError::Invalid("malformed ID token"))?;
         if !matches!(header.alg, Algorithm::RS256 | Algorithm::ES256) {
             return Err(AuthError::Invalid("ID token algorithm not allowed"));
         }
@@ -293,7 +352,9 @@ impl ChatGptAuth {
             return Err(AuthError::Invalid("ID token nonce mismatch"));
         }
         let subject = claims["sub"].as_str().filter(|s| !s.is_empty());
-        let subject = subject.ok_or(AuthError::Invalid("ID token missing subject"))?.to_owned();
+        let subject = subject
+            .ok_or(AuthError::Invalid("ID token missing subject"))?
+            .to_owned();
         let authorized = claims.get("azp");
         let many_audiences = claims["aud"].as_array().is_some_and(|a| a.len() > 1);
         if (many_audiences && authorized.and_then(Value::as_str) != Some(client_id))
@@ -303,11 +364,19 @@ impl ChatGptAuth {
         }
         let issuer = claims["iss"].as_str().unwrap_or_default().to_owned();
         if let Some(previous) = previous.filter(|p| !p.subject.is_empty())
-            && (previous.subject != subject || previous.issuer != issuer || previous.client_id != client_id)
+            && (previous.subject != subject
+                || previous.issuer != issuer
+                || previous.client_id != client_id)
         {
-            return Err(AuthError::Invalid("account identity changed; previous connection preserved"));
+            return Err(AuthError::Invalid(
+                "account identity changed; previous connection preserved",
+            ));
         }
-        Ok(Identity { subject, issuer, email: claims["email"].as_str().map(str::to_owned) })
+        Ok(Identity {
+            subject,
+            issuer,
+            email: claims["email"].as_str().map(str::to_owned),
+        })
     }
 
     /// Revokes the refresh token and clears the tokens, keeping the identity
@@ -363,17 +432,24 @@ impl ChatGptAuth {
                 });
             }
         }
-        self.inner.store.save(&old.without_tokens()).await.map_err(store_error)
+        self.inner
+            .store
+            .save(&old.without_tokens())
+            .await
+            .map_err(store_error)
     }
 }
 
 fn usable(credential: &ChatGptCredential) -> bool {
     credential.access_token.is_some()
-        && credential.expires_at_ms().is_some_and(|at| at > ad_core::now_ms() + REFRESH_MARGIN_MS)
+        && credential
+            .expires_at_ms()
+            .is_some_and(|at| at > ad_core::now_ms() + REFRESH_MARGIN_MS)
 }
 
 fn timestamp(ms: i64) -> Option<String> {
-    chrono::DateTime::from_timestamp_millis(ms).map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+    chrono::DateTime::from_timestamp_millis(ms)
+        .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
 }
 
 pub(super) fn credential_from(
@@ -389,17 +465,22 @@ pub(super) fn credential_from(
     };
     let now = ad_core::now_ms();
     let lifetime_ms = (tokens.expires_in.unwrap_or_default() * 1000.0) as i64;
-    let expires_at = timestamp(now.saturating_add(lifetime_ms))
-        .ok_or(AuthError::Invalid("ChatGPT returned an invalid token lifetime"))?;
+    let expires_at = timestamp(now.saturating_add(lifetime_ms)).ok_or(AuthError::Invalid(
+        "ChatGPT returned an invalid token lifetime",
+    ))?;
     Ok(ChatGptCredential {
         issuer: identity.issuer,
         subject: identity.subject,
-        email: identity.email.or_else(|| previous.and_then(|p| p.email.clone())),
+        email: identity
+            .email
+            .or_else(|| previous.and_then(|p| p.email.clone())),
         client_id,
         ext_agent_host_id: host_id,
         access_token: tokens.access_token,
         refresh_token: tokens.refresh_token,
-        id_token: tokens.id_token.or_else(|| previous.and_then(|p| p.id_token.clone())),
+        id_token: tokens
+            .id_token
+            .or_else(|| previous.and_then(|p| p.id_token.clone())),
         token_type: tokens.token_type,
         expires_in: tokens.expires_in,
         saved_at: timestamp(now),

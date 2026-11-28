@@ -23,7 +23,10 @@ pub const IDLE_TIMEOUT: Duration = Duration::from_secs(600);
 
 pub(crate) fn idle_error(label: &str, idle: Duration) -> ProviderError {
     let seconds = (idle.as_millis() as u64).div_ceil(1000);
-    ProviderError::new(ErrorKind::Timeout, format!("{label} stream timed out: no data for {seconds} s"))
+    ProviderError::new(
+        ErrorKind::Timeout,
+        format!("{label} stream timed out: no data for {seconds} s"),
+    )
 }
 
 pub(crate) enum Events {

@@ -15,13 +15,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub use login::{LoginOptions, LoginSession};
-pub use oauth::{AuthEndpoints, ChatGptAuth};
 pub(crate) use oauth::http_client;
+pub use oauth::{AuthEndpoints, ChatGptAuth};
 
 use crate::error::{ErrorKind, ProviderError};
 
 pub const SIWC_ISSUER: &str = "https://auth.openai.com";
-pub const SIWC_SCOPES: &str = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct";
+pub const SIWC_SCOPES: &str =
+    "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct";
 /// Without this scope the sign-in cannot spend the ChatGPT plan.
 pub const SIWC_PLAN_SCOPE: &str = "chatgpt.tokens.use.direct";
 /// The client id that asks the issuer to register a new client.
@@ -64,7 +65,9 @@ pub struct ChatGptCredential {
 impl ChatGptCredential {
     pub fn expires_at_ms(&self) -> Option<i64> {
         let text = self.expires_at.as_deref()?;
-        chrono::DateTime::parse_from_rfc3339(text).ok().map(|t| t.timestamp_millis())
+        chrono::DateTime::parse_from_rfc3339(text)
+            .ok()
+            .map(|t| t.timestamp_millis())
     }
 
     pub fn plan_enabled(&self) -> bool {
@@ -73,7 +76,12 @@ impl ChatGptCredential {
 
     /// A copy without tokens (signed out or the refresh token was rejected).
     pub fn without_tokens(&self) -> Self {
-        ChatGptCredential { access_token: None, refresh_token: None, id_token: None, ..self.clone() }
+        ChatGptCredential {
+            access_token: None,
+            refresh_token: None,
+            id_token: None,
+            ..self.clone()
+        }
     }
 
     /// Who a kept WebSocket connection belongs to. A refresh keeps the id
@@ -90,7 +98,11 @@ impl ChatGptCredential {
             .id_token
             .as_deref()
             .and_then(|token| token.split('.').nth(1))
-            .and_then(|part| base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(part.trim_end_matches('=')).ok())
+            .and_then(|part| {
+                base64::engine::general_purpose::URL_SAFE_NO_PAD
+                    .decode(part.trim_end_matches('='))
+                    .ok()
+            })
             .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
             .and_then(|claims| claims.get("auth_time").map(|v| v.to_string()))
             .unwrap_or_default();
@@ -154,7 +166,9 @@ pub struct MemoryCredentialStore {
 
 impl MemoryCredentialStore {
     pub fn new(credential: Option<ChatGptCredential>) -> Self {
-        MemoryCredentialStore { state: std::sync::Mutex::new((credential, ClientRegistration::default())) }
+        MemoryCredentialStore {
+            state: std::sync::Mutex::new((credential, ClientRegistration::default())),
+        }
     }
 
     pub fn credential(&self) -> Option<ChatGptCredential> {
