@@ -38,6 +38,7 @@
 | `attachments/` | 添付と生成画像のプレビュー | `rpc-handlers-threads.js`、`attachments.js`、`imagegen-mcp.js` | 必要 |
 | `my-pc/` | プロジェクトなしのタスクの作業フォルダ。**利用者のファイルが入る** | `index.js`、各タスク | 必要（4.1） |
 | `dsh-home/skills/` | 利用者のスキル（dsh 用の場所） | `skills.js`、`skill-filesystem-plugin.js` | 必要 |
+| `dsh-home/AGENTS.md` | 利用者全体向けの指示（利用者が置いた場合だけある）。dsh の `agent-instructions` が読む | dsh | 必要（あれば。3.11） |
 | `codex-tasks.json`、`codex-tasks/<id>.json` | GP タスク | `codex-runner.js`、`history.js` | GP を移すとき必要 |
 | `codex-home/` | 同梱 Codex の `CODEX_HOME`（認証、スレッドの記録） | `codex-app-server.js`、`codex-work-server.js`、`imagegen.js` | 確認（4.2） |
 | `terminals.json` | CL タスクの一覧 | `terminals.js`、`history.js` | CL を移すとき必要 |
@@ -298,6 +299,7 @@ Run = { id, requestId, fingerprint, source, sourceSession, sourceModel, kind: "d
   3. 利用者: `<home>/dsh-home/skills`、`~/.agents/skills`
   4. 利用者: `~/.codex/skills`（510）、`~/.claude/skills`（511）
   5. dsh の同梱スキル
+- `AGENTS.md`（任意）: 利用者全体向けの指示。dsh は `$DSH_HOME/AGENTS.md`、`~/.agents/AGENTS.md`（`DSH_AGENTS_HOME` で変更可）の順に読み、続けてプロジェクトの指示ファイルを読む（[features.md](features.md) の 3 章）。
 - `sessions/<cwd を符号化した名前>/<sessionId>/session.v4.jsonl.zstd`: zstd フレームを連結した JSON Lines。使用量の集計とサブエージェントの表示が読む。
 
 ### 3.12 使用量などの小さなファイル
