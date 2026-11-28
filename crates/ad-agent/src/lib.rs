@@ -22,6 +22,14 @@
 //!
 //! `MessageEnd` を配るのは履歴に入れたメッセージだけで、送り直しのために捨てた
 //! 応答は [`Event::Retrying`] で終わる。
+//!
+//! # プロジェクトの指示ファイル
+//!
+//! ループは指示ファイルを読まない。呼び出し側が [`ProjectInstructions::load`]
+//! で集め、[`ProjectInstructions::system_prompt`] の結果を [`Agent`] に渡す。
+//! 深いフォルダの指示は、`after_tool_call` で [`touched_file`] が返すパスを
+//! [`ProjectInstructions::additions_for`] に渡し、結果の末尾に足す。
+//! [`Event::Compacted`] を受けたら [`ProjectInstructions::forget_additions`] を呼ぶ。
 
 mod agent;
 mod argument_guard;
@@ -29,6 +37,7 @@ mod compaction;
 mod events;
 mod history;
 mod hooks;
+mod instructions;
 mod repetition;
 mod request;
 mod retry;
@@ -51,6 +60,7 @@ pub use hooks::{
     ContextPurpose, EndDecision, EndInfo, Hooks, NoHooks, ToolCallInfo, ToolDecision, TurnDecision,
     TurnInfo,
 };
+pub use instructions::{InstructionSettings, ProjectInstructions, touched_file};
 pub use repetition::RepetitionPolicy;
 pub use retry::{
     EMPTY_RESPONSE_ERROR, ErrorKind, IDLE_TIMEOUT_ERROR, RetryPolicy, TRUNCATED_STREAM_ERROR,

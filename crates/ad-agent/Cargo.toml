@@ -20,4 +20,6 @@ tracing.workspace = true
 regex = "1"
 
 [dev-dependencies]
+# テスト用の一時フォルダ (MIT OR Apache-2.0)。
+tempfile = "3"
 tokio = { workspace = true, features = ["test-util"] }
