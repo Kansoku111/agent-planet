@@ -1,0 +1,109 @@
+import { ChevronDown } from 'lucide-react'
+import type { ReactNode } from 'react'
+import type { AppState } from '../types'
+import { CLAUDE_CODE_ALIASES, claudeCodeModels, providerReady, visibleModels } from '../model-selection'
+import { commandCodeEmptyHint, commandCodeStatus } from '../command-code-status'
+import { effortLabel, parseModel } from '../util'
+import { byNewest, providerHeading, PROVIDER_NOTE, PROVIDER_ORDER } from './Pickers'
+import { Dropdown, MenuDivider, MenuHeading, MenuItem } from './Popover'
+import { useWheelSelect } from './useWheelSelect'
+
+export const CLAUDE_CODE = CLAUDE_CODE_ALIASES
+
+interface ModelGroup { id: string; heading: string; note: string; models: { value: string; name: string }[]; empty?: string; status?: string }
+
+/** The models a field offers, grouped and named as in the composer's model menu. */
+export function modelGroups(server: AppState, allowCodex = false): ModelGroup[] {
+  const byProvider = new Map<string, { value: string; name: string; id: string }[]>()
+  for (const model of visibleModels(server)) {
+    if ((!allowCodex && model.provider === 'codex') || model.retired || !providerReady(server, model.provider)) continue
+    byProvider.set(model.provider, [...(byProvider.get(model.provider) ?? []), model])
+  }
+  const order = [...new Set([...PROVIDER_ORDER, ...byProvider.keys()])].filter((provider) => byProvider.has(provider))
+  const hasCommand = byProvider.has('command-code') || byProvider.has('command-code-claude')
+  const command = commandCodeStatus(Boolean(server.accounts.commandCode?.configured), server.settings.modelAutoUpdate !== false, server.modelUpdate?.commandCode)
+  const commandNotice = ['checking', 'pending', 'error', 'apply-error'].includes(command.kind) ? command.label : undefined
+  const placeholder: ModelGroup[] = hasCommand ? [] : [{
+    id: 'command-code', heading: 'Command Code', note: PROVIDER_NOTE['command-code'], models: [],
+    empty: commandCodeEmptyHint(Boolean(server.accounts.commandCode?.configured), server.settings.modelAutoUpdate !== false, server.modelUpdate?.commandCode),
+  }]
+  return [
+    { id: 'claude-code', heading: 'Claude Code', note: '', models: claudeCodeModels(server) },
+    ...order.map((provider) => ({
+      id: provider, heading: providerHeading(server, provider), note: PROVIDER_NOTE[provider] ?? '',
+      models: byProvider.get(provider)!.sort(byNewest),
+      ...(['command-code', 'command-code-claude'].includes(provider) && commandNotice ? { status: commandNotice } : {}),
+    })),
+    ...placeholder,
+  ].filter((group) => group.models.length || ('empty' in group && group.empty))
+}
+
+/** The model name alone: the provider prefix truncated it in narrow pickers, and the menu already groups by provider. */
+function selectedName(groups: ModelGroup[], value: string | null) {
+  return groups.flatMap((group) => group.models).find((entry) => entry.value === value)?.name ?? 'モデルを選択'
+}
+
+/** Provider and model, for the tooltip and screen readers where the same name can exist on several routes. */
+function routeName(groups: ModelGroup[], value: string | null) {
+  const model = groups.flatMap((group) => group.models).find((entry) => entry.value === value)
+  if (!model) return 'モデルを選択'
+  if (value?.startsWith('claude:')) return model.name === 'Claude Code の既定' ? model.name : `Claude Code / ${model.name}`
+  if (parseModel(value)?.provider === 'anthropic') return `Claude（API） / ${model.name}`
+  if (['command-code', 'command-code-claude'].includes(parseModel(value)?.provider ?? '')) return `Command Code / ${model.name}`
+  return model.name
+}
+
+export function ModelField({ label, labelAction, value, groups, disabled, onChange, effort, efforts, effortsKnown = true, onEffort, allowClearUnavailableEffort = false, allowDefaultEffort = false, unavailableEfforts = [] }: {
+  label: string; labelAction?: ReactNode; value: string; groups: ModelGroup[]; disabled: boolean; onChange: (value: string) => void
+  effort: string; efforts: string[]; effortsKnown?: boolean; onEffort: (value: string) => void; allowClearUnavailableEffort?: boolean; allowDefaultEffort?: boolean; unavailableEfforts?: string[]
+}) {
+  const clearUnavailableEffort = allowClearUnavailableEffort && !efforts.length && Boolean(effort)
+  const effortChoices = (clearUnavailableEffort ? [''] : allowDefaultEffort && efforts.length ? ['', ...efforts] : efforts)
+    .filter((level) => !unavailableEfforts.includes(level))
+  const effortName = !effortsKnown ? effort ? `${effortLabel(effort)}（未確認）` : '未確認' : clearUnavailableEffort ? `${effortLabel(effort)}（非対応）` : !efforts.length ? '指定不可' : effort ? `${effortLabel(effort)}${efforts.includes(effort) ? '' : '（非対応）'}` : allowDefaultEffort ? '既定' : '中'
+  const name = routeName(groups, value)
+  const modelWheel = useWheelSelect<HTMLButtonElement>(disabled ? [] : groups.flatMap((group) => group.models.map((model) => model.value)), value, onChange)
+  const effortWheel = useWheelSelect<HTMLButtonElement>(disabled || !value ? [] : effortChoices, effortChoices.includes(effort) ? effort : null, onEffort)
+  const wheelName = selectedName(groups, modelWheel.shown ?? value)
+  const shownEffort = effortWheel.pending && effortWheel.shown ? effortLabel(effortWheel.shown) : effortName
+  return <div className="ab-field">
+    <span>{labelAction ? <>{label}{labelAction}</> : label}</span>
+    <div className="ab-model-controls"><Dropdown
+      placement="bottom"
+      portal
+      width={300}
+      trigger={({ toggle, open }) => (
+        <button ref={modelWheel.ref} type="button" className={`ab-picker ${open ? 'active' : ''} ${modelWheel.pending ? 'wheeling' : ''}`} aria-label={`${label}: ${name}`} title={name} aria-haspopup="menu" aria-expanded={open} disabled={disabled} onClick={toggle}>
+          <span>{wheelName}</span>
+          <ChevronDown size={13} />
+        </button>
+      )}
+    >
+      {(close) => (
+        <div className="menu-scroll">
+          {groups.map((group, index) => (
+            <div key={group.id}>
+              {index > 0 && <MenuDivider />}
+              <MenuHeading>{group.heading}<span className="menu-heading-note">{group.note}</span></MenuHeading>
+              {group.status && <MenuItem label={group.status} disabled onSelect={() => {}} />}
+              {group.empty && <MenuItem label={group.empty} disabled onSelect={() => {}} />}
+              {group.models.map((model) => (
+                <MenuItem key={model.value} label={model.name} selected={model.value === value} onSelect={() => { onChange(model.value); close() }} />
+              ))}
+            </div>
+          ))}
+        </div>
+      )}
+    </Dropdown>
+    <Dropdown portal width={160} className="ab-effort-menu" trigger={({ toggle, open }) => (
+      <button ref={effortWheel.ref} type="button" className={`ab-effort ${effortWheel.pending ? 'wheeling' : ''}`} aria-label={`${label}の推論レベル: ${effortName}`} aria-haspopup="menu" aria-expanded={open} disabled={disabled || !value || !effortChoices.length} onClick={toggle}>
+        <span>{shownEffort}</span><ChevronDown size={12} />
+      </button>
+    )}>
+      {(close) => <>
+        {(clearUnavailableEffort || (allowDefaultEffort && efforts.length > 0)) && !unavailableEfforts.includes('') && <MenuItem key="none" label={allowDefaultEffort ? '既定' : '指定なし'} selected={!effort} onSelect={() => { onEffort(''); close() }} />}
+        {efforts.filter((value) => !unavailableEfforts.includes(value)).map((value) => <MenuItem key={value} label={effortLabel(value)} selected={effort === value} onSelect={() => { onEffort(value); close() }} />)}
+      </>}
+    </Dropdown></div>
+  </div>
+}
