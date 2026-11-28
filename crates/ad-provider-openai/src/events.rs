@@ -577,20 +577,9 @@ impl Processor {
         }
     }
 
-    /// The message of a response that ended successfully.
-    pub fn completed(&self) -> AssistantMessage {
-        let state = serde_json::to_value(self.state()).unwrap_or(Value::Null);
-        self.message(
-            self.content.clone(),
-            self.stop.unwrap_or(StopReason::Stop),
-            None,
-            state,
-        )
-    }
-
-    /// What arrived before a failure or a cancellation. Unfinished tool calls
-    /// get whatever parses, else `{}`; such a message must not run tools.
-    pub fn failed(&self, stop_reason: StopReason, error: &ProviderError) -> AssistantMessage {
+    /// The blocks so far. A tool call that never finished gets whatever
+    /// parses, else `{}`.
+    fn blocks(&self) -> Vec<ContentBlock> {
         let mut content = self.content.clone();
         for slot in self.slots.values() {
             if let Slot::Tool {
@@ -603,6 +592,25 @@ impl Processor {
                 *target = serde_json::from_str(arguments).unwrap_or_else(|_| json!({}));
             }
         }
+        content
+    }
+
+    /// The message of a response that ended successfully. With stop reason
+    /// `Length` a tool call may be unfinished.
+    pub fn completed(&self) -> AssistantMessage {
+        let state = serde_json::to_value(self.state()).unwrap_or(Value::Null);
+        self.message(
+            self.blocks(),
+            self.stop.unwrap_or(StopReason::Stop),
+            None,
+            state,
+        )
+    }
+
+    /// What arrived before a failure or a cancellation. Such a message must not
+    /// run tools.
+    pub fn failed(&self, stop_reason: StopReason, error: &ProviderError) -> AssistantMessage {
+        let content = self.blocks();
         let mut state = serde_json::to_value(self.state()).unwrap_or(Value::Null);
         state["error"] = serde_json::to_value(error.info()).unwrap_or(Value::Null);
         self.message(content, stop_reason, Some(error.message.clone()), state)

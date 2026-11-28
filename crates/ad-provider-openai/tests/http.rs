@@ -289,6 +289,57 @@ async fn replays_reasoning_ids_and_images_to_the_same_model_only() {
 }
 
 #[tokio::test]
+async fn a_saved_turn_without_state_still_replays_its_reasoning() {
+    let server = serve(|incoming, _| async move {
+        let Incoming::Http(_, stream) = incoming else {
+            return;
+        };
+        sse(stream, &answer("ok")).await;
+    })
+    .await;
+    let provider = api_provider(&server);
+    let reasoning = r#"{"type":"reasoning","id":"rs_old","encrypted_content":"OLD","summary":[]}"#;
+    // A reasoning item the service never stored and cannot be told about.
+    let unusable = r#"{"type":"reasoning","id":"rs_bare","summary":[]}"#;
+    let assistant = |signature: &str| {
+        Message::Assistant(AssistantMessage {
+            content: vec![
+                ContentBlock::Thinking {
+                    text: "t".into(),
+                    signature: Some(signature.into()),
+                },
+                ContentBlock::text("answer"),
+            ],
+            provider: "openai".into(),
+            model: "gpt-test".into(),
+            usage: Usage::default(),
+            stop_reason: StopReason::Stop,
+            error: None,
+            provider_state: None,
+            timestamp: 0,
+        })
+    };
+    let mut context = context();
+    context.messages = vec![
+        user("a"),
+        assistant(reasoning),
+        user("b"),
+        assistant(unusable),
+        user("c"),
+    ];
+    done(&run(&provider, &model("openai"), &context, &options("s")).await);
+    let body = server.seen()[0].json();
+    let sent: Vec<&Value> = body["input"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["type"] == "reasoning")
+        .collect();
+    assert_eq!(sent.len(), 1, "{body}");
+    assert_eq!(sent[0]["encrypted_content"], "OLD");
+}
+
+#[tokio::test]
 async fn unfinished_turns_are_left_out_and_open_calls_get_a_placeholder() {
     let server = serve(|incoming, _| async move {
         let Incoming::Http(_, stream) = incoming else {
@@ -792,6 +843,42 @@ async fn an_incomplete_response_is_length_with_a_key_and_a_failure_on_chatgpt() 
         message.error.as_deref(),
         Some("SIWC stream did not complete (response.incomplete): max_output_tokens")
     );
+}
+
+#[tokio::test]
+async fn a_tool_call_cut_by_the_output_limit_has_an_object_for_arguments() {
+    let events = vec![
+        created(),
+        json!({ "type": "response.output_item.added", "output_index": 0,
+            "item": { "type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "read", "arguments": "" } }),
+        json!({ "type": "response.function_call_arguments.delta", "output_index": 0, "delta": "{\"path\": \"a" }),
+        json!({ "type": "response.incomplete", "response": { "status": "incomplete",
+            "incomplete_details": { "reason": "max_output_tokens" } } }),
+    ];
+    let server = serve(move |incoming, _| {
+        let events = events.clone();
+        async move {
+            let Incoming::Http(_, stream) = incoming else {
+                return;
+            };
+            sse(stream, &events).await;
+        }
+    })
+    .await;
+    let message = done(
+        &run(
+            &api_provider(&server),
+            &model("openai"),
+            &context(),
+            &options("s"),
+        )
+        .await,
+    );
+    assert_eq!(message.stop_reason, StopReason::Length);
+    let [ContentBlock::ToolCall { arguments, .. }] = &message.content[..] else {
+        panic!("{:?}", message.content)
+    };
+    assert_eq!(*arguments, json!({}));
 }
 
 #[tokio::test]

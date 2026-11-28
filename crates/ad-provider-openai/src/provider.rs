@@ -565,6 +565,18 @@ mod tests {
     }
 
     #[test]
+    fn the_socket_address_follows_the_resource() {
+        assert_eq!(
+            socket_url(&format!("{OFFICIAL_RESOURCE}/responses")),
+            "wss://api.openai.com/v1/responses"
+        );
+        assert_eq!(
+            socket_url("http://127.0.0.1:9/v1/responses"),
+            "ws://127.0.0.1:9/v1/responses"
+        );
+    }
+
+    #[test]
     fn the_token_cannot_be_sent_elsewhere() {
         let store = Arc::new(crate::auth::MemoryCredentialStore::default());
         let provider = CodexProvider::new(ChatGptAuth::new(store).unwrap()).unwrap();

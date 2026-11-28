@@ -348,31 +348,29 @@ fn push_assistant(
     message: &AssistantMessage,
     index: usize,
 ) -> Vec<String> {
-    let state = message
-        .provider_state
-        .as_ref()
-        .and_then(ProviderState::read)
-        .filter(|state| state.api == API);
     // Item ids and encrypted reasoning only mean something to the route and
     // model that produced them.
-    let own = state.filter(|_| message.provider == model.provider && message.model == model.id);
+    let same_model = message.provider == model.provider && message.model == model.id;
+    let own = message
+        .provider_state
+        .as_ref()
+        .filter(|_| same_model)
+        .and_then(ProviderState::read)
+        .filter(|state| state.api == API);
     // The service pairs a call's item id with the reasoning item before it, so
     // when a reasoning item cannot be sent the call ids go without item ids.
-    let lost_reasoning = own.is_some()
-        && message.content.iter().any(|block| {
-            matches!(block, ContentBlock::Thinking { signature, .. }
-                if signature.as_deref().and_then(replayable_reasoning).is_none())
-        });
+    let lost_reasoning = message.content.iter().any(|block| {
+        matches!(block, ContentBlock::Thinking { signature, .. }
+            if signature.as_deref().and_then(replayable_reasoning).is_none())
+    });
     let mut calls = Vec::new();
     let mut text_number = 0;
     for block in &message.content {
         match block {
             ContentBlock::Thinking { text, signature } => {
-                if own.is_some() {
+                if same_model {
                     input.extend(signature.as_deref().and_then(replayable_reasoning));
-                } else if (message.provider != model.provider || message.model != model.id)
-                    && !text.trim().is_empty()
-                {
+                } else if !text.trim().is_empty() {
                     // Another model's reasoning is kept as plain text.
                     let id = format!("msg_ad_{index}_r{}", input.len());
                     input.push(assistant_text(&id, text, None));

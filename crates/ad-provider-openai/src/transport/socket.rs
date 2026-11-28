@@ -628,3 +628,34 @@ async fn run_connection(
     }
     let _ = timeout(Duration::from_secs(1), socket.close(None)).await;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::AsyncWriteExt;
+
+    /// The tests elsewhere speak plain `ws:`. This builds the TLS setup the
+    /// real address needs and starts a handshake with a local peer, which has
+    /// to end in an error rather than a missing-crypto-provider panic.
+    #[tokio::test]
+    async fn the_tls_setup_for_wss_works() {
+        tls_config().expect("trusted roots and a crypto provider");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n").await;
+        });
+        let url = format!("wss://{address}/v1/responses");
+        let result = timeout(
+            Duration::from_secs(10),
+            connect(&url, "Bearer test", "test"),
+        )
+        .await
+        .expect("the handshake ends");
+        let Err(error) = result else {
+            panic!("the peer does not speak TLS");
+        };
+        assert!(!error.contains("trusted root"), "{error}");
+    }
+}
