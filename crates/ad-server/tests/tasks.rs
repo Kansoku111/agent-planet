@@ -37,6 +37,10 @@ struct Script {
     steps: Mutex<VecDeque<Step>>,
     /// What the model was sent, request by request.
     seen: Mutex<Vec<Vec<Message>>>,
+    /// The names of the tools offered with each request.
+    offered: Mutex<Vec<Vec<String>>>,
+    /// An `{"mcpServers": …}` object for the setup to hand to the tasks.
+    mcp: Mutex<Option<Value>>,
 }
 
 impl Script {
@@ -145,6 +149,10 @@ impl Provider for Script {
         _options: &StreamOptions,
         cancel: CancellationToken,
     ) -> anyhow::Result<BoxStream<'static, StreamEvent>> {
+        self.offered
+            .lock()
+            .unwrap()
+            .push(context.tools.iter().map(|tool| tool.name.clone()).collect());
         let call = {
             let mut seen = self.seen.lock().unwrap();
             seen.push(context.messages.clone());
@@ -188,6 +196,14 @@ impl Setup for ScriptSetup {
         catalog["models"] = json!([{ "value": MODEL, "provider": "local-llm", "id": "scripted",
             "name": "scripted", "description": null }]);
         catalog
+    }
+
+    fn mcp_servers(&self) -> Vec<ad_mcp::McpServerConfig> {
+        let configured = self.0.mcp.lock().unwrap();
+        configured
+            .as_ref()
+            .map(|value| ad_mcp::parse_mcp_servers(value).unwrap())
+            .unwrap_or_default()
     }
 
     fn select(&self, model: &str, _effort: &str) -> anyhow::Result<Selection> {
@@ -785,5 +801,83 @@ async fn a_missing_model_fails_instead_of_switching() {
             .any(|item| item["type"] == "notice"),
         "{turn}"
     );
+    running.stop().await.unwrap();
+}
+
+/// Whether a process of this id is still running.
+fn alive(pid: u32) -> bool {
+    if cfg!(windows) {
+        let listed = std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&listed.stdout).contains(&format!("\"{pid}\""))
+    } else {
+        Path::new(&format!("/proc/{pid}")).exists()
+    }
+}
+
+/// MCP servers run outside the sandbox, so the old app did not gate their tools by mode.
+/// Needs Node.js on `PATH` (as the tests of ad-mcp do).
+#[tokio::test]
+async fn mcp_tools_run_even_in_read_only_and_their_server_stops_with_the_app() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../ad-mcp/tests/fixtures/mcp-test-server.mjs");
+    let script = Script::new([
+        Step::Tool("mcp__test__echo", json!({ "text": "mcp ok" })),
+        Step::Tool("mcp__test__pid", json!({})),
+        Step::Text("done"),
+    ]);
+    *script.mcp.lock().unwrap() = Some(json!({
+        "mcpServers": { "test": { "command": "node", "args": [fixture.to_string_lossy()] } }
+    }));
+    let (running, mut window) = start(&folder, &script).await;
+    let thread = create(&mut window, &work, "read-only", "MCP を使って").await;
+    let turn = window.turn_ended(&thread).await;
+    assert_eq!(turn["status"], "done", "{turn}");
+    let tools = tool_items(&turn);
+    assert_eq!(tools[0]["status"], "completed", "{turn}");
+    assert_eq!(tools[0]["output"], "mcp ok");
+    assert!(tools[0]["decision"].is_null());
+    assert!(script.offered.lock().unwrap()[0].contains(&"mcp__test__echo".to_string()));
+    let pid: u32 = tools[1]["output"].as_str().unwrap().trim().parse().unwrap();
+    assert!(alive(pid), "the server stays up between turns");
+    drop(window);
+    running.stop().await.unwrap();
+    assert!(!alive(pid), "the MCP server outlived the app");
+}
+
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shell_command_runs_in_the_sandbox_and_writes_in_the_workspace() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let command = "Set-Content -Path made.txt -Value sandboxed; \
+                   Write-Output \"read back: $(Get-Content made.txt)\"";
+    let script = Script::new([
+        Step::Tool(
+            "pwsh",
+            json!({ "description": "Write a file", "command": command }),
+        ),
+        Step::Text("done"),
+    ]);
+    let (running, mut window) = start(&folder, &script).await;
+    let thread = create(&mut window, &work, "workspace-write", "コマンドを実行して").await;
+    let turn = window.turn_ended(&thread).await;
+    assert_eq!(turn["status"], "done", "{turn}");
+    let tools = tool_items(&turn);
+    assert_eq!(tools[0]["status"], "completed", "{turn}");
+    let output = tools[0]["output"].as_str().unwrap();
+    assert!(output.contains("read back: sandboxed"), "{turn}");
+    assert!(work.join("made.txt").is_file());
+    assert!(
+        script
+            .texts(1)
+            .iter()
+            .any(|text| text.contains("read back: sandboxed"))
+    );
+    drop(window);
     running.stop().await.unwrap();
 }
