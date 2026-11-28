@@ -89,9 +89,7 @@ fn project(tool: &str, blocks: &[Value], is_error: bool) -> Vec<ContentBlock> {
                         .into(),
                 });
             }
-            Some("audio") => {
-                text.push(format!("[audio result unsupported: {}]", mime_type(block)))
-            }
+            Some("audio") => text.push(format!("[audio result unsupported: {}]", mime_type(block))),
             Some("resource") => text.push("[embedded resource unsupported]".into()),
             other => text.push(format!(
                 "[unsupported MCP content type: {}]",

@@ -124,16 +124,8 @@ impl Connection {
                         Ok((connection, tools))
                     }
                     Err(failure) => {
-                        // The exit status and stderr usually say why.
                         process.stop(Duration::from_millis(500)).await;
-                        let mut detail = String::new();
-                        if let Some(status) = process.exit_status() {
-                            detail.push_str(&format!("; process ended with {status}"));
-                        }
-                        let stderr = process.stderr.text();
-                        if !stderr.is_empty() {
-                            detail.push_str(&format!("; stderr: {stderr}"));
-                        }
+                        let detail = process_detail(&process);
                         Err(match failure {
                             OpenFailure::Rejected(m) => OpenFailure::Rejected(m + &detail),
                             OpenFailure::Other(m) => OpenFailure::Other(m + &detail),
@@ -150,7 +142,9 @@ impl Connection {
     }
 
     /// Closes the transport, lets a stdio server exit, then kills what is left.
-    pub(crate) async fn close(self) {
+    /// Returns how the process ended, for diagnosing a lost connection (empty
+    /// for HTTP). The text is not redacted yet.
+    pub(crate) async fn close(self) -> String {
         let Connection {
             stop,
             service,
@@ -166,11 +160,26 @@ impl Connection {
         if tokio::time::timeout_at(deadline, service).await.is_err() {
             abort.abort();
         }
-        if let Some(mut process) = process {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            process.stop(remaining.min(EXIT_GRACE)).await;
-        }
+        let Some(mut process) = process else {
+            return String::new();
+        };
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        process.stop(remaining.min(EXIT_GRACE)).await;
+        process_detail(&process)
     }
+}
+
+/// The exit status and the end of stderr usually say why a server went away.
+fn process_detail(process: &ServerProcess) -> String {
+    let mut detail = String::new();
+    if let Some(status) = process.exit_status() {
+        detail.push_str(&format!("; process ended with {status}"));
+    }
+    let stderr = process.stderr.text();
+    if !stderr.is_empty() {
+        detail.push_str(&format!("; stderr: {stderr}"));
+    }
+    detail
 }
 
 fn http_config(
@@ -300,11 +309,12 @@ pub(crate) async fn call_tool(
     if cancel.is_cancelled() {
         return Err(McpError::Cancelled);
     }
-    let deadline = tokio::time::sleep(config.tool_timeout);
+    let timeout = config.effective_tool_timeout();
+    let deadline = tokio::time::sleep(timeout);
     tokio::pin!(deadline);
     let timeout_error = || McpError::CallTimeout {
         server: server_name(),
-        timeout: config.tool_timeout,
+        timeout,
     };
     let lost_error = || McpError::ConnectionLost {
         server: server_name(),
@@ -391,7 +401,11 @@ pub(crate) fn redact(config: &McpServerConfig, text: &str) -> String {
         McpTransport::Http { url, headers } => {
             let mut secrets: Vec<&str> = headers.values().map(String::as_str).collect();
             // `Bearer x` may be echoed without its scheme.
-            secrets.extend(headers.values().filter_map(|v| v.split_once(' ').map(|p| p.1)));
+            secrets.extend(
+                headers
+                    .values()
+                    .filter_map(|v| v.split_once(' ').map(|p| p.1)),
+            );
             secrets.extend(url.split_once('?').map(|(_, query)| query));
             secrets
         }

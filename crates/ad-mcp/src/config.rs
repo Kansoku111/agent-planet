@@ -48,7 +48,9 @@ impl Default for ReconnectPolicy {
 impl ReconnectPolicy {
     pub(crate) fn delay(&self, attempt: u32) -> Duration {
         let factor = 1u32 << attempt.saturating_sub(1).min(30);
-        self.initial_delay.saturating_mul(factor).min(self.max_delay)
+        self.initial_delay
+            .saturating_mul(factor)
+            .min(self.max_delay)
     }
 }
 
@@ -103,7 +105,9 @@ pub struct McpServerConfig {
     pub name: String,
     pub transport: McpTransport,
     pub startup_timeout: Duration,
-    pub tool_timeout: Duration,
+    /// Per-call limit. `None` means the [`TIMEOUT_ENV`] entry of a stdio
+    /// server's `env` if it has one, else [`DEFAULT_TOOL_TIMEOUT`].
+    pub tool_timeout: Option<Duration>,
     pub close_timeout: Duration,
     pub max_instruction_bytes: usize,
     pub reconnect: ReconnectPolicy,
@@ -111,7 +115,19 @@ pub struct McpServerConfig {
 
 impl McpServerConfig {
     pub fn new(name: impl Into<String>, transport: McpTransport) -> Self {
-        let tool_timeout = match &transport {
+        McpServerConfig {
+            name: name.into(),
+            transport,
+            startup_timeout: DEFAULT_STARTUP_TIMEOUT,
+            tool_timeout: None,
+            close_timeout: DEFAULT_CLOSE_TIMEOUT,
+            max_instruction_bytes: DEFAULT_MAX_INSTRUCTION_BYTES,
+            reconnect: ReconnectPolicy::default(),
+        }
+    }
+
+    pub fn effective_tool_timeout(&self) -> Duration {
+        let from_env = || match &self.transport {
             McpTransport::Stdio { env, .. } => env
                 .get(TIMEOUT_ENV)
                 .and_then(|value| value.trim().parse::<u64>().ok())
@@ -119,15 +135,9 @@ impl McpServerConfig {
                 .map(Duration::from_millis),
             McpTransport::Http { .. } => None,
         };
-        McpServerConfig {
-            name: name.into(),
-            transport,
-            startup_timeout: DEFAULT_STARTUP_TIMEOUT,
-            tool_timeout: tool_timeout.unwrap_or(DEFAULT_TOOL_TIMEOUT),
-            close_timeout: DEFAULT_CLOSE_TIMEOUT,
-            max_instruction_bytes: DEFAULT_MAX_INSTRUCTION_BYTES,
-            reconnect: ReconnectPolicy::default(),
-        }
+        self.tool_timeout
+            .or_else(from_env)
+            .unwrap_or(DEFAULT_TOOL_TIMEOUT)
     }
 
     pub fn stdio<I, S>(name: impl Into<String>, command: impl Into<String>, args: I) -> Self
@@ -202,12 +212,12 @@ impl McpServerConfig {
                         .ok_or_else(|| fail("`args` must be strings".into()))?,
                     Some(_) => return Err(fail("`args` must be an array".into())),
                 },
-                env: string_map(entry, "env").map_err(&fail)?,
+                env: string_map(entry, "env").map_err(fail)?,
                 cwd: string("cwd")?.filter(|c| !c.is_empty()).map(PathBuf::from),
             },
             "http" | "streamable-http" | "streamable_http" => McpTransport::Http {
                 url: string("url")?.ok_or_else(|| fail("http server needs `url`".into()))?,
-                headers: string_map(entry, "headers").map_err(&fail)?,
+                headers: string_map(entry, "headers").map_err(fail)?,
             },
             other => return Err(fail(format!("transport `{other}` is not supported"))),
         };
@@ -223,9 +233,7 @@ impl McpServerConfig {
                     .ok_or_else(|| fail(format!("`{key}` must be a positive number"))),
             }
         };
-        if let Some(timeout) = seconds("tool_timeout_sec")? {
-            config.tool_timeout = timeout;
-        }
+        config.tool_timeout = seconds("tool_timeout_sec")?;
         if let Some(timeout) = seconds("startup_timeout_sec")? {
             config.startup_timeout = timeout;
         }
@@ -273,11 +281,11 @@ mod tests {
         .unwrap();
         assert_eq!(servers.len(), 2);
         assert_eq!(servers[0].name, "files");
-        assert_eq!(servers[0].tool_timeout, DEFAULT_TOOL_TIMEOUT);
+        assert_eq!(servers[0].effective_tool_timeout(), DEFAULT_TOOL_TIMEOUT);
         assert!(matches!(&servers[0].transport,
             McpTransport::Stdio { command, args, env, cwd: None }
                 if command == "npx" && args == &["-y", "pkg"] && env["A"] == "1"));
-        assert_eq!(servers[1].tool_timeout, Duration::from_secs(5));
+        assert_eq!(servers[1].effective_tool_timeout(), Duration::from_secs(5));
         assert_eq!(servers[1].startup_timeout, Duration::from_millis(2500));
     }
 
@@ -302,7 +310,16 @@ mod tests {
             &json!({"command": "node", "env": {TIMEOUT_ENV: "660000"}}),
         )
         .unwrap();
-        assert_eq!(config.tool_timeout, Duration::from_secs(660));
+        assert_eq!(config.effective_tool_timeout(), Duration::from_secs(660));
+
+        // It also counts when added after construction; an explicit value wins.
+        let mut config = McpServerConfig::stdio("s", "node", Vec::<String>::new());
+        if let McpTransport::Stdio { env, .. } = &mut config.transport {
+            env.insert(TIMEOUT_ENV.into(), "1500".into());
+        }
+        assert_eq!(config.effective_tool_timeout(), Duration::from_millis(1500));
+        config.tool_timeout = Some(Duration::from_secs(2));
+        assert_eq!(config.effective_tool_timeout(), Duration::from_secs(2));
     }
 
     #[test]

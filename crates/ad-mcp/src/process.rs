@@ -353,11 +353,7 @@ mod tests {
         std::fs::create_dir_all(&bin).unwrap();
         std::fs::create_dir_all(&workspace).unwrap();
         // What npm installs: a POSIX script without extension next to the shim.
-        for file in [
-            bin.join("tool"),
-            bin.join("tool.cmd"),
-            bin.join("tool.ps1"),
-        ] {
+        for file in [bin.join("tool"), bin.join("tool.cmd"), bin.join("tool.ps1")] {
             std::fs::write(file, "").unwrap();
         }
         std::fs::write(workspace.join("planted.cmd"), "").unwrap();

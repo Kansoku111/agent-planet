@@ -306,7 +306,10 @@ async fn supervise(
                 last_error: last_error.clone(),
             };
         });
-        connection.close().await;
+        let detail = connection.close().await;
+        if requested.is_none() {
+            last_error.push_str(&connection::redact(&shared.config, &detail));
+        }
 
         let next = loop {
             if requested.is_none() {
@@ -334,6 +337,13 @@ async fn supervise(
                         },
                     }
                     attempts = 0;
+                    shared.state.send_modify(|s| {
+                        s.status = McpStatus::Reconnecting {
+                            attempt: 0,
+                            max_attempts: policy.max_attempts,
+                            last_error: last_error.clone(),
+                        };
+                    });
                 } else {
                     shared.state.send_modify(|s| {
                         s.status = McpStatus::Reconnecting {

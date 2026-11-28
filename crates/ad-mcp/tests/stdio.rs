@@ -97,14 +97,17 @@ async fn tool_and_protocol_errors_become_error_results() {
         "{}",
         text(&rejected)
     );
-    assert_eq!(call_text(&server, "echo", json!({"text": "ok"})).await, "ok");
+    assert_eq!(
+        call_text(&server, "echo", json!({"text": "ok"})).await,
+        "ok"
+    );
     server.shutdown().await;
 }
 
 #[tokio::test]
 async fn call_timeout_cancels_the_request_and_keeps_the_connection() {
     let mut config = stdio("test", &[]);
-    config.tool_timeout = Duration::from_millis(400);
+    config.tool_timeout = Some(Duration::from_millis(400));
     let server = start(config).await;
     let began = Instant::now();
     let output = run(&server, "slow", json!({"ms": 30000})).await;
@@ -143,7 +146,10 @@ async fn cancelling_a_call_ends_it_and_tells_the_server() {
     cancel.cancel();
     let result = server.call_tool("crash", json!({}), &cancel).await;
     assert!(matches!(result, Err(McpError::Cancelled)), "{result:?}");
-    assert_eq!(call_text(&server, "echo", json!({"text": "ok"})).await, "ok");
+    assert_eq!(
+        call_text(&server, "echo", json!({"text": "ok"})).await,
+        "ok"
+    );
     server.shutdown().await;
 }
 
@@ -280,8 +286,8 @@ async fn gives_up_after_the_attempt_budget_and_can_be_restarted() {
     // A manual reconnect reports its failure, and succeeds once fixed.
     assert!(server.reconnect().await.is_err());
     std::fs::remove_file(&fail_file).unwrap();
-    // The failed manual attempt keeps retrying in the background, so this
-    // either connects itself or finds the server already back.
+    // The failed manual attempt started a new round of retries in the
+    // background; asking again connects right away whichever gets there first.
     server.reconnect().await.unwrap();
     assert_eq!(server.status(), McpStatus::Connected);
     assert_eq!(
@@ -300,8 +306,10 @@ async fn shutdown_during_reconnection_stops_retrying() {
     let server = start(config).await;
     std::fs::write(&fail_file, "").unwrap();
     run(&server, "crash", json!({})).await;
+    // The reason names how the process ended.
     wait_for(&server, "reconnecting", |s| {
-        matches!(s.status, McpStatus::Reconnecting { .. })
+        matches!(&s.status, McpStatus::Reconnecting { last_error, .. }
+            if last_error.contains("crashing on request"))
     })
     .await;
     // Tools stay listed while reconnecting.
@@ -401,7 +409,10 @@ async fn manager_rejects_duplicates_and_separates_colliding_tool_names() {
     )
     .await
     .unwrap_err();
-    assert!(error.to_string().contains("duplicate server name"), "{error}");
+    assert!(
+        error.to_string().contains("duplicate server name"),
+        "{error}"
+    );
 
     // `a` + `b__c` and `a__b` + `c` both spell mcp__a__b__c.
     let manager = McpManager::start(

@@ -28,7 +28,7 @@ pub fn stdio(name: &str, flags: &[&str]) -> McpServerConfig {
     args.extend(flags.iter().map(|s| s.to_string()));
     let mut config = McpServerConfig::stdio(name, "node", args);
     config.startup_timeout = Duration::from_secs(20);
-    config.tool_timeout = Duration::from_secs(20);
+    config.tool_timeout = Some(Duration::from_secs(20));
     config
 }
 

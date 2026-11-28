@@ -46,7 +46,7 @@ impl HttpServer {
         let mut config =
             McpServerConfig::http("web", format!("http://127.0.0.1:{}/mcp", self.port));
         config.startup_timeout = Duration::from_secs(20);
-        config.tool_timeout = Duration::from_secs(20);
+        config.tool_timeout = Some(Duration::from_secs(20));
         config
     }
 
@@ -66,7 +66,13 @@ impl Drop for HttpServer {
 async fn json_and_sse_answers_both_work_with_custom_headers() {
     for flags in [
         &["--require-header", "authorization:Bearer test-value"][..],
-        &["--require-header", "authorization:Bearer test-value", "--sse", "--page-size", "4"],
+        &[
+            "--require-header",
+            "authorization:Bearer test-value",
+            "--sse",
+            "--page-size",
+            "4",
+        ],
     ] {
         let web = HttpServer::start(flags, 0);
         let mut config = web.config();
@@ -98,7 +104,7 @@ async fn timeout_over_http_tells_the_server() {
     for flags in [&[][..], &["--sse"]] {
         let web = HttpServer::start(flags, 0);
         let mut config = web.config();
-        config.tool_timeout = Duration::from_millis(500);
+        config.tool_timeout = Some(Duration::from_millis(500));
         let server = start(config).await;
         let began = Instant::now();
         let output = run(&server, "slow", json!({"ms": 30000})).await;
@@ -173,7 +179,10 @@ async fn unreachable_and_unauthorized_servers_fail_to_start_without_leaking_head
     )
     .await
     .unwrap_err();
-    assert!(error.to_string().contains("`web` failed to start"), "{error}");
+    assert!(
+        error.to_string().contains("`web` failed to start"),
+        "{error}"
+    );
 
     let web = HttpServer::start(&["--require-header", "authorization:Bearer right"], 0);
     let mut config = web.config();
@@ -185,12 +194,9 @@ async fn unreachable_and_unauthorized_servers_fail_to_start_without_leaking_head
     assert!(!error.contains("wrong-secret-value"), "{error}");
 
     for url in ["ftp://example.invalid/mcp", "not a url"] {
-        let error = McpServer::start(
-            McpServerConfig::http("web", url),
-            &CancellationToken::new(),
-        )
-        .await
-        .unwrap_err();
+        let error = McpServer::start(McpServerConfig::http("web", url), &CancellationToken::new())
+            .await
+            .unwrap_err();
         assert!(error.to_string().contains("URL"), "{error}");
     }
 }
