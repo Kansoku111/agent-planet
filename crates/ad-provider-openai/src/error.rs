@@ -13,8 +13,6 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::guard::{ARGUMENT_REPEAT, ARGUMENT_RUNAWAY};
-
 /// The code ChatGPT returns when the plan's or this app's usage limit is hit.
 pub const USAGE_LIMIT_CODE: &str = "subscription_sharing_usage_limit_exceeded";
 /// Shown instead of the service's text, which does not say which limit was hit.
@@ -36,8 +34,6 @@ pub enum ErrorKind {
     Transport,
     /// A successful response without any content.
     EmptyResponse,
-    /// Tool arguments that only produced padding; resending would repeat it.
-    ArgumentRunaway,
     Aborted,
     Other,
 }
@@ -279,13 +275,6 @@ fn code_kind(code: &str) -> Option<ErrorKind> {
 /// Classifies a failure from what is known about it. `status` and `code` are
 /// trusted before the wording.
 pub fn classify(status: Option<u16>, code: Option<&str>, message: &str) -> ErrorKind {
-    if message.contains(ARGUMENT_RUNAWAY) {
-        return ErrorKind::ArgumentRunaway;
-    }
-    // Cut like the backend's own cut of a looping response, which was retried.
-    if message.contains(ARGUMENT_REPEAT) {
-        return ErrorKind::Transport;
-    }
     if code == Some(USAGE_LIMIT_CODE) || message.contains("subscription_sharing_usage_") {
         return ErrorKind::Quota;
     }
@@ -334,12 +323,6 @@ static TRANSPORT: LazyLock<Regex> = LazyLock::new(|| {
 /// Classifies from the error text alone, for a message that was saved without
 /// its [`ErrorInfo`].
 pub fn classify_text(message: &str) -> ErrorKind {
-    if message.contains(ARGUMENT_RUNAWAY) {
-        return ErrorKind::ArgumentRunaway;
-    }
-    if message.contains(ARGUMENT_REPEAT) {
-        return ErrorKind::Transport;
-    }
     if message.contains("subscription_sharing_usage_") {
         return ErrorKind::Quota;
     }
@@ -450,7 +433,6 @@ mod tests {
             "WebSocket closed 1000",
             "server_error: The server had an error",
             "SIWC stream timed out: no data for 600 s",
-            "SIWC_TOOL_ARGUMENT_REPEAT: loop",
             "SIWC stream was interrupted: a tool call never finished",
             "model \"gpt\" returned an empty response (completed with no content)",
         ] {
@@ -461,7 +443,6 @@ mod tests {
             );
         }
         for text in [
-            "SIWC_TOOL_ARGUMENT_RUNAWAY: padding",
             "SIWC stream error 400: invalid_value: no",
             "WebSocket closed 1009 message too big",
             "insufficient_quota: out of credit",

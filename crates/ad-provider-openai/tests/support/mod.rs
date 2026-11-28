@@ -12,7 +12,7 @@ use ad_core::*;
 use ad_provider_openai::auth::{
     AuthEndpoints, ChatGptAuth, ChatGptCredential, MemoryCredentialStore,
 };
-use ad_provider_openai::{CodexProvider, OpenAiProvider, RetryPolicy, SocketTimings, Transport};
+use ad_provider_openai::{CodexProvider, OpenAiProvider, SocketTimings, Transport};
 use futures::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -378,21 +378,11 @@ pub fn options(session: &str) -> StreamOptions {
     }
 }
 
-pub fn quick_retry(max_retries: u32) -> RetryPolicy {
-    RetryPolicy {
-        max_retries,
-        initial_delay: Duration::from_millis(10),
-        max_delay: Duration::from_millis(40),
-        jitter: 0.0,
-    }
-}
-
 pub fn api_provider(server: &Server) -> OpenAiProvider {
     OpenAiProvider::new(ad_provider_openai::auth::StaticApiKey::new("test-api-key"))
         .unwrap()
         .with_base_url(&server.base_url())
         .unwrap()
-        .with_retry(quick_retry(3))
         .with_idle_timeout(Duration::from_secs(5))
 }
 
@@ -437,7 +427,6 @@ pub fn codex_with(
         .unwrap()
         .with_socket_timings(timings())
         .with_transport(transport)
-        .with_retry(quick_retry(3))
         .with_idle_timeout(Duration::from_secs(5))
 }
 

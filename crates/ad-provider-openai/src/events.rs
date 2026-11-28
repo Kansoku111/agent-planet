@@ -7,7 +7,6 @@ use ad_core::{AssistantMessage, ContentBlock, ModelRef, StopReason, StreamEvent,
 use serde_json::{Value, json};
 
 use crate::error::{ErrorKind, ProviderError};
-use crate::guard::ArgumentGuard;
 use crate::request::Route;
 use crate::state::{API, ProviderState, TextMeta, ToolCallMeta};
 
@@ -49,7 +48,6 @@ pub(crate) struct Processor {
     response_id: Option<String>,
     transport: Option<&'static str>,
     stop: Option<StopReason>,
-    guard: ArgumentGuard,
 }
 
 pub(crate) fn label(route: Route) -> &'static str {
@@ -119,7 +117,6 @@ impl Processor {
             response_id: None,
             transport: None,
             stop: None,
-            guard: ArgumentGuard::default(),
         }
     }
 
@@ -168,7 +165,6 @@ impl Processor {
                     index, arguments, ..
                 }) = self.slots.get_mut(&output_index)
                 {
-                    self.guard.observe(output_index, delta)?;
                     arguments.push_str(delta);
                     if !delta.is_empty() {
                         out.push(StreamEvent::ToolCallDelta {
@@ -179,7 +175,6 @@ impl Processor {
                 }
             }
             "response.function_call_arguments.done" => {
-                self.guard.finish(output_index);
                 if let (
                     Some(Slot::Tool {
                         index, arguments, ..
@@ -333,7 +328,6 @@ impl Processor {
                 });
                 let arguments = item["arguments"].as_str().unwrap_or_default().to_owned();
                 if !arguments.is_empty() {
-                    self.guard.observe(output_index, &arguments)?;
                     out.push(StreamEvent::ToolCallDelta {
                         index,
                         delta: arguments.clone(),
@@ -366,7 +360,6 @@ impl Processor {
             }
             self.open_slot(output_index, &opened, out)?;
         }
-        self.guard.finish(output_index);
         let Some(slot) = self.slots.remove(&output_index) else {
             return Ok(());
         };

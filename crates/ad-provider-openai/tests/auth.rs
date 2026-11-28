@@ -254,7 +254,7 @@ async fn a_dead_refresh_token_signs_out_and_is_not_retried() {
 }
 
 #[tokio::test]
-async fn a_temporary_token_failure_keeps_the_sign_in_and_is_retried() {
+async fn a_temporary_token_failure_keeps_the_sign_in_for_the_next_attempt() {
     let calls = Arc::new(AtomicUsize::new(0));
     let server = issuer(
         Signer::new(),
@@ -266,6 +266,10 @@ async fn a_temporary_token_failure_keeps_the_sign_in_and_is_retried() {
     .await;
     let store = Arc::new(MemoryCredentialStore::new(Some(expired(&server))));
     let provider = codex_with(&server, store.clone(), Transport::Http);
+    let message = failed(&run(&provider, &model("openai-codex"), &context(), &options("s")).await);
+    let info = ad_provider_openai::error_info(&message).unwrap();
+    assert!(info.retryable, "{info:?} {:?}", message.error);
+    assert_eq!(server.count("POST /v1/responses"), 0);
     done(&run(&provider, &model("openai-codex"), &context(), &options("s")).await);
     let saved = store.credential().unwrap();
     // Without a new ID token the identity is carried over.

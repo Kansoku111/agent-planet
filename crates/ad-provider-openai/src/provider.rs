@@ -33,57 +33,30 @@ const API_KEY_USER_AGENT: &str = "Agent-Desk/0.1";
 /// A longer wait the service asks for ends the turn instead of stalling it.
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(60);
 
-/// How a request that failed before showing anything is sent again. The
-/// defaults are the old app's: a library default of about 15 s was shorter than
-/// the minute-long upstream hiccups ChatGPT has.
+/// The only sending again a provider does on its own: the service refused the
+/// request before any reply began and said how long to wait. Every other
+/// failure is the caller's to retry (the agent loop does, with its own
+/// backoff), so the two counts do not multiply.
 #[derive(Clone, Copy, Debug)]
 pub struct RetryPolicy {
     pub max_retries: u32,
-    pub initial_delay: Duration,
-    pub max_delay: Duration,
-    /// The delay varies by this share either way.
-    pub jitter: f64,
 }
 
 impl Default for RetryPolicy {
     fn default() -> Self {
-        RetryPolicy {
-            max_retries: 8,
-            initial_delay: Duration::from_secs(1),
-            max_delay: Duration::from_secs(30),
-            jitter: 0.2,
-        }
+        RetryPolicy { max_retries: 2 }
     }
 }
 
 impl RetryPolicy {
     /// For a caller that does all retrying itself.
     pub fn none() -> Self {
-        RetryPolicy {
-            max_retries: 0,
-            ..Default::default()
-        }
+        RetryPolicy { max_retries: 0 }
     }
 
     /// The wait before retry number `retry` (from 1), or `None` to give up.
     pub fn delay(&self, retry: u32, retry_after: Option<Duration>) -> Option<Duration> {
-        if retry > self.max_retries || retry_after.is_some_and(|wait| wait > MAX_RETRY_AFTER) {
-            return None;
-        }
-        let doubled = self
-            .initial_delay
-            .saturating_mul(1 << retry.saturating_sub(1).min(20));
-        let mut random = [0u8; 4];
-        // Without a random source the delay is simply not varied.
-        let unit = getrandom::fill(&mut random).map_or(0.5, |()| {
-            f64::from(u32::from_le_bytes(random)) / f64::from(u32::MAX)
-        });
-        let factor = 1.0 - self.jitter + 2.0 * self.jitter * unit;
-        let delay = doubled
-            .min(self.max_delay)
-            .mul_f64(factor.max(0.0))
-            .min(self.max_delay);
-        Some(delay.max(retry_after.unwrap_or_default()))
+        retry_after.filter(|wait| retry <= self.max_retries && *wait <= MAX_RETRY_AFTER)
     }
 }
 
@@ -276,7 +249,6 @@ impl Core {
             Output {
                 sender,
                 started: false,
-                visible: false,
             },
         ));
         Ok(
@@ -300,8 +272,6 @@ fn socket_url(url: &str) -> String {
 struct Output {
     sender: mpsc::UnboundedSender<StreamEvent>,
     started: bool,
-    /// Content was shown, so sending the request again would repeat it.
-    visible: bool,
 }
 
 impl Output {
@@ -311,11 +281,6 @@ impl Output {
             let _ = self.sender.send(StreamEvent::Start);
         }
         let _ = self.sender.send(event);
-    }
-
-    fn content(&mut self, event: StreamEvent) {
-        self.visible = true;
-        self.emit(event);
     }
 }
 
@@ -330,7 +295,7 @@ async fn attempt(
     let mut batch = Vec::new();
     while let Some(event) = events.next().await? {
         let flow = processor.handle(&event, &mut batch);
-        batch.drain(..).for_each(|event| output.content(event));
+        batch.drain(..).for_each(|event| output.emit(event));
         if flow? == Flow::Done {
             return Ok(());
         }
@@ -369,7 +334,11 @@ async fn run(
             }
             Some(Err(error)) => error,
         };
-        let delay = (!output.visible && error.kind.is_retryable())
+        // Only a refusal that arrived instead of a reply carries a
+        // `retry_after`, so nothing shown can be repeated here.
+        let delay = error
+            .kind
+            .is_retryable()
             .then(|| core.retry.delay(retries + 1, error.retry_after))
             .flatten();
         let Some(delay) = delay else {
@@ -541,27 +510,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn retry_delays_double_up_to_the_cap_and_honor_retry_after() {
-        let policy = RetryPolicy {
-            jitter: 0.0,
-            ..Default::default()
-        };
-        let seconds = |retry| policy.delay(retry, None).map(|d| d.as_secs());
+    fn it_only_waits_when_told_how_long_and_only_twice() {
+        let policy = RetryPolicy::default();
+        let seven = Some(Duration::from_secs(7));
         assert_eq!(
-            [seconds(1), seconds(2), seconds(5), seconds(6), seconds(8)],
-            [Some(1), Some(2), Some(16), Some(30), Some(30)]
+            [1, 2, 3].map(|retry| policy.delay(retry, seven)),
+            [seven, seven, None]
         );
-        assert_eq!(seconds(9), None);
-        assert_eq!(
-            policy.delay(1, Some(Duration::from_secs(7))),
-            Some(Duration::from_secs(7))
-        );
+        assert_eq!(policy.delay(1, None), None);
         assert_eq!(policy.delay(1, Some(Duration::from_secs(61))), None);
-        let jittered = RetryPolicy::default().delay(3, None).unwrap();
-        assert!(
-            (3200..=4800).contains(&(jittered.as_millis() as u64)),
-            "{jittered:?}"
-        );
+        assert_eq!(RetryPolicy::none().delay(1, seven), None);
     }
 
     #[test]

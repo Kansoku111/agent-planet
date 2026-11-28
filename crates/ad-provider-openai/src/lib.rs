@@ -12,7 +12,6 @@
 pub mod auth;
 pub mod error;
 mod events;
-pub mod guard;
 mod models;
 mod provider;
 mod request;

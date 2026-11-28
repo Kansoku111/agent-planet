@@ -474,13 +474,10 @@ async fn cancelling_during_a_retry_wait_aborts() {
         let Incoming::Http(_, stream) = incoming else {
             return;
         };
-        reply(stream, 503, &[], "{}").await;
+        reply(stream, 503, &[("retry-after", "30")], "{}").await;
     })
     .await;
-    let provider = api_provider(&server).with_retry(ad_provider_openai::RetryPolicy {
-        initial_delay: Duration::from_secs(30),
-        ..Default::default()
-    });
+    let provider = api_provider(&server);
     let cancel = CancellationToken::new();
     let stream = provider
         .stream(&model("openai"), &context(), &options("s"), cancel.clone())
@@ -531,28 +528,27 @@ async fn dropping_the_stream_drops_the_request() {
 }
 
 #[tokio::test]
-async fn silence_times_out_and_is_retried_while_nothing_was_shown() {
+async fn silence_times_out_before_and_after_the_headers() {
     let server = serve(|incoming, number| async move {
         let Incoming::Http(_, mut stream) = incoming else {
             return;
         };
-        match number {
-            // No response headers at all.
-            0 => hang(stream).await,
-            // Headers, one event without content, then nothing.
-            1 => {
-                sse_start(&mut stream).await;
-                sse_send(&mut stream, &[created()]).await;
-                hang(stream).await;
-            }
-            _ => sse(stream, &answer("finally")).await,
+        // First no response headers at all, then headers, one event without
+        // content, and nothing more.
+        if number > 0 {
+            sse_start(&mut stream).await;
+            sse_send(&mut stream, &[created()]).await;
         }
+        hang(stream).await;
     })
     .await;
     let provider = api_provider(&server).with_idle_timeout(Duration::from_millis(900));
-    let events = run(&provider, &model("openai"), &context(), &options("s")).await;
-    assert_eq!(text_of(&done(&events)), "finally");
-    assert_eq!(server.count("POST"), 3);
+    for requests in 1..=2 {
+        let message = failed(&run(&provider, &model("openai"), &context(), &options("s")).await);
+        let info = error_info(&message).unwrap();
+        assert_eq!((info.kind, info.retryable), (ErrorKind::Timeout, true));
+        assert_eq!(server.count("POST"), requests);
+    }
 }
 
 #[tokio::test]
@@ -584,7 +580,7 @@ async fn a_stall_after_content_ends_the_stream_without_resending() {
 }
 
 #[tokio::test]
-async fn transient_failures_are_retried() {
+async fn a_refusal_that_says_when_to_come_back_is_sent_again() {
     let server = serve(|incoming, number| async move {
         let Incoming::Http(_, stream) = incoming else {
             return;
@@ -593,23 +589,13 @@ async fn transient_failures_are_retried() {
             0 => {
                 reply(
                     stream,
-                    500,
-                    &[],
-                    r#"{"error":{"message":"boom","code":"server_error"}}"#,
-                )
-                .await
-            }
-            1 => {
-                reply(
-                    stream,
                     429,
                     &[("retry-after-ms", "20")],
                     r#"{"error":{"message":"slow down","code":"rate_limit_exceeded"}}"#,
                 )
                 .await
             }
-            // Interrupted before anything was shown.
-            2 => sse(stream, &[created()]).await,
+            1 => reply(stream, 503, &[("retry-after", "0")], "busy").await,
             _ => sse(stream, &answer("ok")).await,
         }
     })
@@ -621,32 +607,48 @@ async fn transient_failures_are_retried() {
         )),
         "ok"
     );
-    assert_eq!(server.count("POST"), 4);
+    assert_eq!(server.count("POST"), 3);
     // Every attempt sends the same request.
     let bodies: Vec<String> = server.seen().into_iter().map(|s| s.body).collect();
     assert!(bodies.windows(2).all(|w| w[0] == w[1]));
 }
 
 #[tokio::test]
-async fn an_empty_response_is_retried() {
-    let server = serve(|incoming, number| async move {
-        let Incoming::Http(_, stream) = incoming else {
-            return;
-        };
-        sse(
-            stream,
-            &if number == 0 {
-                vec![created(), completed()]
-            } else {
-                answer("ok")
-            },
-        )
+async fn other_transient_failures_are_left_to_the_caller() {
+    let expected = [
+        ErrorKind::Server,
+        ErrorKind::RateLimit,
+        ErrorKind::Transport,
+        ErrorKind::EmptyResponse,
+    ];
+    for (case, expected) in expected.into_iter().enumerate() {
+        let server = serve(move |incoming, _| async move {
+            let Incoming::Http(_, stream) = incoming else {
+                return;
+            };
+            match case {
+                0 => reply(stream, 502, &[], "bad gateway").await,
+                1 => {
+                    let body = r#"{"error":{"message":"slow down","code":"rate_limit_exceeded"}}"#;
+                    reply(stream, 429, &[], body).await
+                }
+                // Interrupted before anything was shown.
+                2 => sse(stream, &[created()]).await,
+                _ => sse(stream, &[created(), completed()]).await,
+            }
+        })
         .await;
-    })
-    .await;
-    let provider = api_provider(&server);
-    done(&run(&provider, &model("openai"), &context(), &options("s")).await);
-    assert_eq!(server.count("POST"), 2);
+        let provider = api_provider(&server);
+        let message = failed(&run(&provider, &model("openai"), &context(), &options("s")).await);
+        let info = error_info(&message).unwrap();
+        assert_eq!(
+            (info.kind, info.retryable),
+            (expected, true),
+            "{:?}",
+            message.error
+        );
+        assert_eq!(server.count("POST"), 1, "{:?}", message.error);
+    }
 }
 
 #[tokio::test]
@@ -655,10 +657,10 @@ async fn retries_run_out() {
         let Incoming::Http(_, stream) = incoming else {
             return;
         };
-        reply(stream, 502, &[], "bad gateway").await;
+        reply(stream, 502, &[("retry-after-ms", "10")], "bad gateway").await;
     })
     .await;
-    let provider = api_provider(&server).with_retry(quick_retry(2));
+    let provider = api_provider(&server);
     let message = failed(&run(&provider, &model("openai"), &context(), &options("s")).await);
     assert_eq!(kind(&message), ErrorKind::Server);
     assert_eq!(
@@ -666,6 +668,11 @@ async fn retries_run_out() {
         Some("OpenAI HTTP error 502: bad gateway")
     );
     assert_eq!(server.count("POST"), 3);
+
+    // A caller that does all the retrying gets the first refusal.
+    let provider = api_provider(&server).with_retry(ad_provider_openai::RetryPolicy::none());
+    failed(&run(&provider, &model("openai"), &context(), &options("s")).await);
+    assert_eq!(server.count("POST"), 4);
 }
 
 #[tokio::test]
@@ -702,7 +709,8 @@ async fn permanent_failures_are_classified_and_not_retried() {
             let Incoming::Http(_, stream) = incoming else {
                 return;
             };
-            reply(stream, status, &[], body).await;
+            // Even with a wait named, these are not sent again.
+            reply(stream, status, &[("retry-after-ms", "10")], body).await;
         })
         .await;
         let provider = api_provider(&server);
@@ -753,7 +761,6 @@ async fn a_long_retry_after_gives_up() {
 
 #[tokio::test]
 async fn errors_inside_the_stream_keep_their_status_and_code() {
-    // (events, expected kind, requests made)
     let cases = [
         (
             vec![
@@ -761,7 +768,6 @@ async fn errors_inside_the_stream_keep_their_status_and_code() {
                 json!({ "type": "error", "status": 400, "error": { "code": "invalid_value", "message": "bad" } }),
             ],
             ErrorKind::InvalidRequest,
-            1,
         ),
         (
             vec![
@@ -769,7 +775,6 @@ async fn errors_inside_the_stream_keep_their_status_and_code() {
                 "error": { "code": "context_length_exceeded", "message": "Your input exceeds the context window of this model." } } }),
             ],
             ErrorKind::ContextOverflow,
-            1,
         ),
         (
             vec![
@@ -777,15 +782,13 @@ async fn errors_inside_the_stream_keep_their_status_and_code() {
                 "error": { "code": "subscription_sharing_usage_limit_exceeded", "message": "x" } } }),
             ],
             ErrorKind::Quota,
-            1,
         ),
         (
             vec![json!({ "type": "error", "code": "server_error", "message": "try again" })],
             ErrorKind::Server,
-            4,
         ),
     ];
-    for (events, expected, requests) in cases {
+    for (events, expected) in cases {
         let sent = events.clone();
         let server = serve(move |incoming, _| {
             let sent = sent.clone();
@@ -801,7 +804,7 @@ async fn errors_inside_the_stream_keep_their_status_and_code() {
         let message =
             failed(&run(&provider, &model("openai-codex"), &context(), &options("s")).await);
         assert_eq!(kind(&message), expected, "{:?}", message.error);
-        assert_eq!(server.count("POST"), requests, "{:?}", message.error);
+        assert_eq!(server.count("POST"), 1, "{:?}", message.error);
     }
 }
 
@@ -912,28 +915,46 @@ async fn an_interrupted_stream_keeps_the_partial_tool_call_harmless() {
 }
 
 #[tokio::test]
-async fn endless_padding_in_tool_arguments_is_cut_and_not_resent() {
-    let server = serve(|incoming, _| async move {
-        let Incoming::Http(_, mut stream) = incoming else { return };
-        sse_start(&mut stream).await;
-        let added = json!({ "type": "response.output_item.added", "output_index": 0,
-            "item": { "type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "read", "arguments": "{" } });
-        let padding = json!({ "type": "response.function_call_arguments.delta", "output_index": 0, "delta": " ".repeat(5000) });
-        sse_send(&mut stream, &[created(), added, padding.clone(), padding]).await;
-        hang(stream).await;
+async fn argument_deltas_arrive_while_the_response_is_still_running() {
+    // The caller's guard against runaway arguments depends on this.
+    let (closed_sender, mut closed) = tokio::sync::mpsc::unbounded_channel();
+    let server = serve(move |incoming, _| {
+        let closed_sender = closed_sender.clone();
+        async move {
+            let Incoming::Http(_, mut stream) = incoming else {
+                return;
+            };
+            sse_start(&mut stream).await;
+            let added = json!({ "type": "response.output_item.added", "output_index": 0,
+                "item": { "type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "read", "arguments": "" } });
+            let padding = json!({ "type": "response.function_call_arguments.delta", "output_index": 0, "delta": " ".repeat(5000) });
+            sse_send(&mut stream, &[created(), added, padding]).await;
+            closed_by_client(stream).await;
+            let _ = closed_sender.send(());
+        }
     })
     .await;
-    let message = failed(
-        &run(
-            &api_provider(&server),
-            &model("openai"),
-            &context(),
-            &options("s"),
-        )
-        .await,
-    );
-    assert_eq!(kind(&message), ErrorKind::ArgumentRunaway);
-    assert_eq!(server.count("POST"), 1);
+    let provider = api_provider(&server);
+    let cancel = CancellationToken::new();
+    let mut stream = provider
+        .stream(&model("openai"), &context(), &options("s"), cancel.clone())
+        .await
+        .unwrap();
+    let delta = tokio::time::timeout(Duration::from_secs(3), async {
+        while let Some(event) = stream.next().await {
+            if let StreamEvent::ToolCallDelta { delta, .. } = event {
+                return Some(delta);
+            }
+        }
+        None
+    })
+    .await
+    .expect("the delta arrives before the response ends");
+    assert_eq!(delta, Some(" ".repeat(5000)));
+    cancel.cancel();
+    tokio::time::timeout(Duration::from_secs(2), closed.recv())
+        .await
+        .expect("the request is dropped");
 }
 
 #[tokio::test]

@@ -342,18 +342,22 @@ async fn a_socket_closed_mid_answer_ends_the_stream_and_is_replaced() {
             vec![created(), message_added(0), text_delta(0, "half")],
             1000,
         ),
-        // Closed before any content: sent again by the retry.
+        // Closed after the first event but before any content: also the
+        // caller's to retry.
         1 => Act::Close(vec![created()], 1000),
         _ => ok(),
     })
     .await;
     let (provider, _) = codex(&server, Transport::Auto);
-    let message = failed(&ask(&provider, "a").await);
-    assert_eq!(
-        message.error.as_deref(),
-        Some("SIWC stream did not complete (interrupted)")
-    );
-    assert_eq!(text_of(&message), "half");
+    for text in ["half", ""] {
+        let message = failed(&ask(&provider, "a").await);
+        assert_eq!(
+            message.error.as_deref(),
+            Some("SIWC stream did not complete (interrupted)")
+        );
+        assert!(error_info(&message).unwrap().retryable);
+        assert_eq!(text_of(&message), text);
+    }
     assert_eq!(answer_of(&provider, "a").await.1, "websocket");
     assert_eq!(server.count("UPGRADE"), 3);
     assert_eq!(server.count("POST"), 0);
@@ -386,7 +390,8 @@ async fn an_error_event_mid_answer_drops_the_connection() {
     })
     .await;
     let (provider, _) = codex(&server, Transport::Auto);
-    // The error arrives after the first event, with nothing shown: retried.
+    let info = error_info(&failed(&ask(&provider, "a").await)).unwrap();
+    assert_eq!((info.kind, info.retryable), (ErrorKind::Server, true));
     assert_eq!(answer_of(&provider, "a").await.1, "websocket");
     assert_eq!(server.count("UPGRADE"), 2);
 }
