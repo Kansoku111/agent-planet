@@ -8,7 +8,8 @@
   "scripts": {
     "build": "vite build --config web/vite.config.ts",
     "typecheck": "tsc -p web/tsconfig.json",
-    "ui:smoke": "node scripts/ui-smoke.mjs"
+    "ui:smoke": "node scripts/ui-smoke.mjs",
+    "e2e:task": "node scripts/e2e-task.mjs"
   },
   "engines": {
     "node": "^22.19.0 || >=24.0.0"

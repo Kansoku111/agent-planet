@@ -580,6 +580,8 @@ async fn a_running_turn_takes_steers_and_can_be_stopped() {
         .await;
     let turn = window.turn_ended(&thread).await;
     assert_eq!(turn["status"], "cancelled", "{turn}");
+    assert_eq!(turn["usage"]["requests"], 2);
+    assert_eq!(turn["usage"]["interruptedRequests"], 1);
     let items = turn["items"].as_array().unwrap();
     assert!(items.iter().any(|item| item["type"] == "steer"));
     assert!(

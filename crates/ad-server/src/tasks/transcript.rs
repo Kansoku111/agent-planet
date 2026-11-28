@@ -59,6 +59,10 @@ struct Totals {
     requests: u64,
     usage: Usage,
     models: Vec<String>,
+    /// Stopped by the user before the response ended.
+    interrupted: u64,
+    /// A request reported no usage, so the totals are a lower bound.
+    incomplete: bool,
 }
 
 #[derive(Default)]
@@ -145,6 +149,9 @@ impl Recorder {
             _ => true,
         });
         self.blocks.clear();
+        if message.stop_reason == StopReason::Aborted {
+            self.totals.interrupted += 1;
+        }
         self.count(&message.usage, &message.provider, &message.model);
         if !matches!(message.stop_reason, StopReason::Error | StopReason::Aborted) {
             let usage = &message.usage;
@@ -168,6 +175,7 @@ impl Recorder {
     fn count(&mut self, usage: &Usage, provider: &str, model: &str) {
         let total = &mut self.totals;
         total.requests += 1;
+        total.incomplete |= usage.input + usage.output + usage.cache_read + usage.cache_write == 0;
         total.usage.input += usage.input;
         total.usage.output += usage.output;
         total.usage.cache_read += usage.cache_read;
@@ -181,7 +189,7 @@ impl Recorder {
 
     fn usage_value(&self) -> Value {
         let usage = &self.totals.usage;
-        json!({
+        let mut value = json!({
             "requests": self.totals.requests,
             "requestsExact": true,
             "input": usage.input,
@@ -191,7 +199,14 @@ impl Recorder {
             "reasoning": usage.reasoning,
             "cost": null,
             "models": self.totals.models,
-        })
+        });
+        if self.totals.interrupted > 0 {
+            value["interruptedRequests"] = self.totals.interrupted.into();
+        }
+        if self.totals.incomplete {
+            value["usageIncomplete"] = true.into();
+        }
+        value
     }
 
     /// The failed response is thrown away, so what it streamed goes too.
