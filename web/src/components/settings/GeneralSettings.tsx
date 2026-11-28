@@ -64,7 +64,7 @@ export function GeneralSettings() {
           <div>
             <h3>ブラウザ操作ツール</h3>
             <p className="muted">実行中の dsh ターンがすべて終わると切り替わります。</p>
-            {browserUse && browserUse.status !== 'ready' && (
+            {browserUse && browserUse.status !== 'ready' && browserUse.installCommand && (
               <p className="muted" id="browser-use-install">
                 {browserUse.status === 'missing' ? 'Browser Use は未導入です。' : 'Browser Use 1.0.0 を確認できません。'}
                 <code>{browserUse.installCommand}</code> を実行し、Agent Desk を再起動してください。
