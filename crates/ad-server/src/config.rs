@@ -1,0 +1,287 @@
+//! Command line and environment options, and the data folder's layout.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context as _, bail};
+
+/// The old app uses 47130 (47131 for phones) and its lab copy 47140, so both can run beside this one.
+pub const DEFAULT_PORT: u16 = 47160;
+
+pub const HOME_ENV: &str = "AGENT_DESK_PI_HOME";
+pub const PORT_ENV: &str = "AGENT_DESK_PI_PORT";
+pub const WEB_DIST_ENV: &str = "AGENT_DESK_PI_WEB_DIST";
+
+#[derive(Clone, Debug)]
+pub struct Options {
+    /// Preferred port; any free one is used when it is taken. 0 asks for a free one.
+    pub port: u16,
+    pub home: PathBuf,
+    pub web_dist: PathBuf,
+    /// Also accept the Vite dev server's origin (`npx vite --config web/vite.config.ts`).
+    pub dev: bool,
+    pub open_window: bool,
+    /// Stay up after the last window closed.
+    pub keep_alive: bool,
+}
+
+#[derive(Debug)]
+pub enum Command {
+    Serve(Options),
+    /// Prints the fingerprint this build would report at `/api/ping`, to compare with a running server.
+    CodeStamp {
+        web_dist: PathBuf,
+    },
+    Help,
+}
+
+pub const HELP: &str =
+    "ad-server [--port <n>] [--no-open] [--keep-alive] [--dev] [--web-dist <dir>] [--code-stamp]
+  AGENT_DESK_PI_HOME      data folder (default: AgentDeskPi in the user's app data)
+  AGENT_DESK_PI_PORT      preferred port (default: 47160)
+  AGENT_DESK_PI_WEB_DIST  built UI (default: web/dist of the source tree)";
+
+pub fn parse(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> anyhow::Result<Command> {
+    let mut port = None;
+    let mut web_dist = None;
+    let (mut dev, mut no_open, mut keep_alive, mut stamp) = (false, false, false, false);
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--port" => port = Some(args.next().context("--port needs a number")?.clone()),
+            "--web-dist" => {
+                web_dist = Some(PathBuf::from(
+                    args.next().context("--web-dist needs a folder")?,
+                ))
+            }
+            "--dev" => dev = true,
+            "--no-open" => no_open = true,
+            "--keep-alive" => keep_alive = true,
+            "--code-stamp" => stamp = true,
+            "--help" | "-h" => return Ok(Command::Help),
+            other => bail!("unknown option: {other}\n{HELP}"),
+        }
+    }
+    let set = |name: &str| env(name).filter(|value| !value.is_empty());
+    let web_dist = absolute(
+        &web_dist
+            .or_else(|| set(WEB_DIST_ENV).map(PathBuf::from))
+            .unwrap_or_else(default_web_dist),
+    )?;
+    if stamp {
+        return Ok(Command::CodeStamp { web_dist });
+    }
+    let port = match port.or_else(|| set(PORT_ENV)) {
+        Some(text) => text
+            .parse()
+            .with_context(|| format!("not a port number: {text}"))?,
+        None => DEFAULT_PORT,
+    };
+    let home = match set(HOME_ENV) {
+        Some(home) => PathBuf::from(home),
+        None => default_home(env)?,
+    };
+    let open_window = !no_open && !dev;
+    Ok(Command::Serve(Options {
+        port,
+        home: absolute(&home)?,
+        web_dist,
+        dev,
+        open_window,
+        keep_alive: keep_alive || dev || !open_window,
+    }))
+}
+
+fn absolute(path: &Path) -> anyhow::Result<PathBuf> {
+    std::path::absolute(path).with_context(|| format!("cannot resolve {}", path.display()))
+}
+
+/// A folder of its own: the old app keeps its data in `AgentDesk`.
+fn default_home(env: &dyn Fn(&str) -> Option<String>) -> anyhow::Result<PathBuf> {
+    let user = || {
+        env(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+            .map(PathBuf::from)
+            .context("cannot find the home folder; set AGENT_DESK_PI_HOME")
+    };
+    if cfg!(windows) {
+        let roaming = match env("APPDATA") {
+            Some(dir) => PathBuf::from(dir),
+            None => user()?.join("AppData").join("Roaming"),
+        };
+        Ok(roaming.join("AgentDeskPi"))
+    } else if cfg!(target_os = "macos") {
+        Ok(user()?
+            .join("Library")
+            .join("Application Support")
+            .join("AgentDeskPi"))
+    } else {
+        let config = match env("XDG_CONFIG_HOME") {
+            Some(dir) => PathBuf::from(dir),
+            None => user()?.join(".config"),
+        };
+        Ok(config.join("agent-desk-pi"))
+    }
+}
+
+/// `web/dist` beside one of the executable's parent folders, else in the source tree this was built from.
+fn default_web_dist() -> PathBuf {
+    let exe = std::env::current_exe().ok();
+    exe.iter()
+        .flat_map(|exe| exe.ancestors().skip(1))
+        .map(|dir| dir.join("web").join("dist"))
+        .find(|dist| dist.join("index.html").is_file())
+        .unwrap_or_else(|| {
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("..")
+                .join("..")
+                .join("web")
+                .join("dist")
+        })
+}
+
+/// Where this app keeps its data, all under one folder.
+#[derive(Clone, Debug)]
+pub struct AppPaths {
+    pub home: PathBuf,
+    /// Port, token and process id of the instance serving this folder.
+    pub server_info: PathBuf,
+    /// A launch waiting for a busy older instance to go idle.
+    pub successor: PathBuf,
+    /// Held (OS file lock) for as long as one process may write this folder.
+    pub lock: PathBuf,
+    /// "My PC": the working folder of tasks that belong to no project.
+    pub my_pc: PathBuf,
+    pub attachments: PathBuf,
+    pub browser_profile: PathBuf,
+}
+
+impl AppPaths {
+    pub fn new(home: &Path) -> Self {
+        AppPaths {
+            home: home.to_path_buf(),
+            server_info: home.join("server.json"),
+            successor: home.join("successor.json"),
+            lock: home.join("owner.lock"),
+            my_pc: home.join("my-pc"),
+            attachments: home.join("attachments"),
+            browser_profile: home.join("browser-profile"),
+        }
+    }
+}
+
+/// Refuses the old app's data folder: writing `server.json` there would confuse it, and its data is
+/// only ever to be read (imported).
+pub fn assert_not_old_data(
+    home: &Path,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> anyhow::Result<()> {
+    let old_env = env("AGENT_DESK_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from);
+    let named = old_env.is_some_and(|old| same_folder(&old, home));
+    if named || home.join("dsh-home").is_dir() {
+        bail!(
+            "{} は旧版の Agent Desk のデータフォルダーです。{HOME_ENV} には別のフォルダーを指定してください。",
+            home.display()
+        );
+    }
+    Ok(())
+}
+
+fn same_folder(a: &Path, b: &Path) -> bool {
+    let normal = |path: &Path| {
+        let path = std::fs::canonicalize(path)
+            .or_else(|_| std::path::absolute(path))
+            .unwrap_or_else(|_| path.to_path_buf());
+        let text = path
+            .to_string_lossy()
+            .trim_end_matches(['/', '\\'])
+            .to_string();
+        if cfg!(windows) {
+            text.to_lowercase()
+        } else {
+            text
+        }
+    };
+    normal(a) == normal(b)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(args: &[&str], vars: &[(&str, &str)]) -> anyhow::Result<Command> {
+        let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+        let vars: Vec<(String, String)> = vars
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        parse(&args, &move |name| {
+            vars.iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.clone())
+        })
+    }
+
+    fn serve(args: &[&str], vars: &[(&str, &str)]) -> Options {
+        match run(args, vars).unwrap() {
+            Command::Serve(options) => options,
+            other => panic!("not serve: {other:?}"),
+        }
+    }
+
+    const BASE: &[(&str, &str)] = &[
+        ("APPDATA", "C:\\Users\\u\\AppData\\Roaming"),
+        ("HOME", "/home/u"),
+    ];
+
+    #[test]
+    fn defaults_are_apart_from_the_old_app() {
+        let options = serve(&[], BASE);
+        assert_eq!(options.port, 47160);
+        assert!(options.open_window && !options.keep_alive && !options.dev);
+        let last = options
+            .home
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+        assert!(last == "AgentDeskPi" || last == "agent-desk-pi", "{last}");
+    }
+
+    #[test]
+    fn flags_and_environment() {
+        let home = std::env::temp_dir().join("pi-home");
+        let home_text = home.to_string_lossy().to_string();
+        let options = serve(
+            &["--no-open"],
+            &[(HOME_ENV, &home_text), (PORT_ENV, "47001")],
+        );
+        assert_eq!(
+            (options.port, options.open_window, options.keep_alive),
+            (47001, false, true)
+        );
+        assert_eq!(options.home, home);
+        let options = serve(
+            &["--port", "0"],
+            &[(HOME_ENV, &home_text), (PORT_ENV, "47001")],
+        );
+        assert_eq!(options.port, 0);
+        assert!(run(&["--port", "x"], BASE).is_err());
+        assert!(run(&["--nope"], BASE).is_err());
+    }
+
+    #[test]
+    fn the_old_data_folder_is_refused() {
+        let dir = std::env::temp_dir().join(format!("ad-server-old-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("dsh-home")).unwrap();
+        assert!(assert_not_old_data(&dir, &|_| None).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+        let text = dir.to_string_lossy().to_string();
+        assert!(
+            assert_not_old_data(&dir, &|name| (name == "AGENT_DESK_HOME")
+                .then(|| text.clone()))
+            .is_err()
+        );
+        assert!(assert_not_old_data(&dir, &|_| None).is_ok());
+    }
+}

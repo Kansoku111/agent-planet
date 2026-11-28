@@ -1,0 +1,305 @@
+//! HTTP on the loopback listener (the old server/http-routes.js): health and quit, attachments,
+//! local images and the built UI. The Claude Code hook and team endpoints come with those features.
+
+use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::extract::{Request, State};
+use axum::http::{HeaderValue, Method, StatusCode, Uri, header};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::any;
+use percent_encoding::percent_decode_str;
+use serde_json::json;
+
+use crate::instance::APP_NAME;
+use crate::server::Site;
+use crate::ws;
+
+pub fn routes(site: Arc<Site>) -> axum::Router {
+    axum::Router::new()
+        .route("/ws", any(ws::upgrade))
+        .fallback(handle)
+        .layer(middleware::from_fn(security_headers))
+        .with_state(site)
+}
+
+async fn security_headers(request: Request, next: Next) -> Response {
+    let mut response = next.run(request).await;
+    let headers = response.headers_mut();
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    response
+}
+
+/// Only the loopback names are answered, so a page cannot reach the app through a DNS name it
+/// points at 127.0.0.1.
+pub fn host_ok(site: &Site, host: &str) -> bool {
+    host == format!("127.0.0.1:{}", site.port) || host == format!("localhost:{}", site.port)
+}
+
+/// A query parameter, decoded as `URLSearchParams` would.
+fn query(uri: &Uri, name: &str) -> Option<String> {
+    uri.query()?.split('&').find_map(|pair| {
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        let value = value.replace('+', " ");
+        (key == name).then(|| percent_decode_str(&value).decode_utf8_lossy().into_owned())
+    })
+}
+
+/// Whether the request carries the token, compared without stopping at the first difference.
+pub fn authorized(site: &Site, uri: &Uri) -> bool {
+    let given = query(uri, "t").unwrap_or_default();
+    let token = site.app.token.as_bytes();
+    given.len() == token.len()
+        && given
+            .bytes()
+            .zip(token)
+            .fold(0, |difference, (a, b)| difference | (a ^ b))
+            == 0
+}
+
+fn reply(
+    status: StatusCode,
+    content_type: &'static str,
+    cache: Option<&'static str>,
+    body: impl Into<Body>,
+) -> Response {
+    let mut response = Response::new(body.into());
+    *response.status_mut() = status;
+    response
+        .headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    if let Some(cache) = cache {
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
+    }
+    response
+}
+
+fn text(status: StatusCode, body: &'static str) -> Response {
+    reply(status, "text/plain; charset=utf-8", None, body)
+}
+
+async fn handle(State(site): State<Arc<Site>>, request: Request) -> Response {
+    let host = request
+        .headers()
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("");
+    if !host_ok(&site, host) {
+        return text(StatusCode::MISDIRECTED_REQUEST, "misdirected request");
+    }
+    let uri = request.uri();
+    let path = uri.path();
+    let app = &site.app;
+    match path {
+        "/api/ping" => {
+            // `clients` counts this PC's windows; there are no phones yet.
+            let status = json!({
+                "app": APP_NAME, "version": env!("CARGO_PKG_VERSION"), "codeStamp": app.code_stamp,
+                "busy": app.busy(), "clients": app.hub.count(), "remoteClients": 0,
+            });
+            reply(StatusCode::OK, "application/json", None, status.to_string())
+        }
+        // A newer launch asks this instance to make way; never while agents work.
+        "/api/quit" => {
+            if request.method() != Method::POST || !authorized(&site, uri) {
+                text(StatusCode::FORBIDDEN, "forbidden")
+            } else if app.busy() {
+                text(StatusCode::CONFLICT, "busy")
+            } else {
+                // The graceful shutdown still sends this answer.
+                app.shutdown.cancel();
+                text(StatusCode::OK, "bye")
+            }
+        }
+        // Lets a page tell a token that no longer works from a server that is down.
+        "/api/auth" => {
+            let (status, body) = if authorized(&site, uri) {
+                (StatusCode::OK, "ok")
+            } else {
+                (StatusCode::FORBIDDEN, "forbidden")
+            };
+            reply(status, "text/plain; charset=utf-8", Some("no-store"), body)
+        }
+        _ if path.starts_with("/attachments/") => {
+            if !authorized(&site, uri) {
+                return text(StatusCode::FORBIDDEN, "forbidden");
+            }
+            attachment(&site, path.rsplit('/').next().unwrap_or("")).await
+        }
+        // Images an answer shows (`![](generated-images/cat.png)`), by absolute path.
+        "/local-image" => {
+            if !authorized(&site, uri) {
+                return text(StatusCode::FORBIDDEN, "forbidden");
+            }
+            local_image(Path::new(&query(uri, "path").unwrap_or_default())).await
+        }
+        _ if request.method() != Method::GET && request.method() != Method::HEAD => {
+            text(StatusCode::METHOD_NOT_ALLOWED, "method not allowed")
+        }
+        _ => static_file(&site.web_dist, path).await,
+    }
+}
+
+/// Attachment files are named by the server: a hex id and an image extension.
+async fn attachment(site: &Site, name: &str) -> Response {
+    let valid = name.rsplit_once('.').is_some_and(|(stem, extension)| {
+        !stem.is_empty()
+            && stem
+                .chars()
+                .all(|c| matches!(c, 'a'..='f' | '0'..='9' | '-'))
+            && matches!(extension, "png" | "jpg" | "gif" | "webp")
+    });
+    if !valid {
+        return text(StatusCode::NOT_FOUND, "not found");
+    }
+    let file = site.app.paths.attachments.join(name);
+    match tokio::fs::read(&file).await {
+        Ok(bytes) => reply(
+            StatusCode::OK,
+            content_type(&file),
+            Some("private, max-age=86400"),
+            bytes,
+        ),
+        Err(_) => text(StatusCode::NOT_FOUND, "not found"),
+    }
+}
+
+async fn local_image(file: &Path) -> Response {
+    let content_type = content_type(file);
+    if !content_type.starts_with("image/") || !file.is_absolute() {
+        return text(StatusCode::NOT_FOUND, "not found");
+    }
+    match tokio::fs::read(file).await {
+        Ok(bytes) => {
+            let mut response = reply(
+                StatusCode::OK,
+                content_type,
+                Some("private, no-cache"),
+                bytes,
+            );
+            // An SVG may carry script; as an <img> it never runs, opened directly it must not either.
+            if content_type == "image/svg+xml" {
+                let policy = HeaderValue::from_static(
+                    "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+                );
+                response
+                    .headers_mut()
+                    .insert(header::CONTENT_SECURITY_POLICY, policy);
+            }
+            response
+        }
+        Err(_) => text(StatusCode::NOT_FOUND, "not found"),
+    }
+}
+
+fn content_type(file: &Path) -> &'static str {
+    let extension = file
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match extension.as_str() {
+        "html" => "text/html; charset=utf-8",
+        "js" => "text/javascript; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        "avif" => "image/avif",
+        "ico" => "image/x-icon",
+        "woff2" => "font/woff2",
+        "json" => "application/json",
+        "webmanifest" => "application/manifest+json",
+        _ => "application/octet-stream",
+    }
+}
+
+/// The file in `root` a request path names; `None` for a path that would leave it.
+fn within(root: &Path, request_path: &str) -> Option<PathBuf> {
+    let decoded = percent_decode_str(request_path).decode_utf8().ok()?;
+    let relative = Path::new(decoded.trim_start_matches('/'));
+    // Only plain names: no `..`, drive, root or (on Windows) a backslash that starts one.
+    relative
+        .components()
+        .all(|part| matches!(part, Component::Normal(_)))
+        .then(|| root.join(relative))
+}
+
+async fn static_file(web_dist: &Path, path: &str) -> Response {
+    let Some(file) = within(web_dist, path) else {
+        return text(StatusCode::BAD_REQUEST, "bad request");
+    };
+    if file.is_file()
+        && let Ok(bytes) = tokio::fs::read(&file).await
+    {
+        // Vite puts a content hash in the names under assets/.
+        let cache = if path.starts_with("/assets/") {
+            "public, max-age=31536000, immutable"
+        } else {
+            "no-cache"
+        };
+        return reply(StatusCode::OK, content_type(&file), Some(cache), bytes);
+    }
+    // Single-page app: unknown paths get index.html.
+    match tokio::fs::read(web_dist.join("index.html")).await {
+        Ok(bytes) => reply(
+            StatusCode::OK,
+            "text/html; charset=utf-8",
+            Some("no-cache"),
+            bytes,
+        ),
+        Err(_) => text(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "UI がビルドされていません。`npm run build` を実行してください。",
+        )
+        .into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn request_paths_cannot_leave_the_ui_folder() {
+        let root = Path::new("/ui");
+        assert_eq!(
+            within(root, "/assets/a.js"),
+            Some(root.join("assets").join("a.js"))
+        );
+        assert_eq!(within(root, "/"), Some(root.join("")));
+        for path in [
+            "/../secret",
+            "/assets/%2e%2e/%2e%2e/secret",
+            "/%2Fetc/passwd/..",
+            "/a/%2e%2e",
+        ] {
+            assert_eq!(within(root, path), None, "{path}");
+        }
+        if cfg!(windows) {
+            for path in [
+                "/..%5Csecret",
+                "/C:/Windows/win.ini",
+                "/C:%5CWindows",
+                "/%5C%5Chost%5Cshare",
+            ] {
+                assert_eq!(within(root, path), None, "{path}");
+            }
+        }
+    }
+}

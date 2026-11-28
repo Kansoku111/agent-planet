@@ -1,0 +1,15 @@
+//! Agent Desk Pi's server: serves the built UI and talks to it over one authenticated WebSocket,
+//! on 127.0.0.1 only, in the old app's protocol.
+
+pub mod app;
+pub mod browser;
+pub mod code_stamp;
+pub mod config;
+pub mod hello;
+pub mod http;
+pub mod hub;
+pub mod instance;
+pub mod rpc;
+pub mod server;
+pub mod settings;
+pub mod ws;

@@ -1,0 +1,159 @@
+//! Binds the loopback listener and serves HTTP and the WebSocket until `App::shutdown` is cancelled.
+
+use std::net::Ipv4Addr;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::Context as _;
+use tokio::net::TcpListener;
+use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
+
+use crate::app::App;
+use crate::config::AppPaths;
+use crate::hub::Hub;
+use crate::{code_stamp, http, rpc};
+
+/// How long the app stays up after its last window closed (the old app's value).
+pub const IDLE_EXIT_AFTER: Duration = Duration::from_secs(30);
+
+/// How long a stopping server waits for requests still being answered.
+const DRAIN_FOR: Duration = Duration::from_secs(3);
+
+/// What one listener needs besides the app.
+pub struct Site {
+    pub app: Arc<App>,
+    pub rpc: rpc::Router,
+    pub web_dist: PathBuf,
+    pub dev: bool,
+    pub port: u16,
+}
+
+pub struct ServerConfig {
+    pub paths: AppPaths,
+    pub web_dist: PathBuf,
+    pub dev: bool,
+    pub code_stamp: String,
+    pub token: String,
+}
+
+pub struct Running {
+    pub app: Arc<App>,
+    pub port: u16,
+    task: JoinHandle<std::io::Result<()>>,
+}
+
+impl Running {
+    /// The window's address.
+    pub fn url(&self) -> String {
+        window_url(self.port, &self.app.token)
+    }
+
+    /// Returns once `App::shutdown` was cancelled and the listener is closed.
+    pub async fn wait(mut self) -> anyhow::Result<()> {
+        tokio::select! {
+            result = &mut self.task => return result?.context("the server stopped"),
+            _ = self.app.shutdown.cancelled() => {}
+        }
+        match tokio::time::timeout(DRAIN_FOR, &mut self.task).await {
+            Ok(result) => result?.context("the server stopped")?,
+            Err(_) => self.task.abort(),
+        }
+        Ok(())
+    }
+
+    pub async fn stop(self) -> anyhow::Result<()> {
+        self.app.shutdown.cancel();
+        self.wait().await
+    }
+}
+
+pub fn window_url(port: u16, token: &str) -> String {
+    format!("http://127.0.0.1:{port}/?t={token}")
+}
+
+/// A new secret for the window's URL.
+pub fn new_token() -> anyhow::Result<String> {
+    let mut bytes = [0u8; 24];
+    getrandom::fill(&mut bytes).map_err(|error| anyhow::anyhow!("no random numbers: {error}"))?;
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+/// Listens on the loopback address; when the preferred port stays taken, on any free one.
+/// A launch that took over an older instance passes more attempts, to wait for its port.
+pub async fn bind(preferred: u16, attempts: u32) -> anyhow::Result<TcpListener> {
+    for attempt in 1.. {
+        match TcpListener::bind((Ipv4Addr::LOCALHOST, preferred)).await {
+            Ok(listener) => return Ok(listener),
+            // Windows reports a port reserved by the system as "permission denied".
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::AddrInUse | std::io::ErrorKind::PermissionDenied
+                ) => {}
+            Err(error) => return Err(error).context("cannot listen on 127.0.0.1"),
+        }
+        if attempt >= attempts {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .context("cannot listen on 127.0.0.1")
+}
+
+pub fn start(config: ServerConfig, listener: TcpListener) -> anyhow::Result<Running> {
+    let port = listener.local_addr()?.port();
+    std::fs::create_dir_all(&config.paths.my_pc).context("cannot create the data folder")?;
+    std::fs::create_dir_all(&config.paths.attachments).context("cannot create the data folder")?;
+    let app = Arc::new(App {
+        ui_build: code_stamp::ui_build(&config.web_dist),
+        paths: config.paths,
+        code_stamp: config.code_stamp,
+        token: config.token,
+        hub: Hub::default(),
+        shutdown: CancellationToken::new(),
+    });
+    let site = Arc::new(Site {
+        app: app.clone(),
+        rpc: rpc::router(),
+        web_dist: config.web_dist,
+        dev: config.dev,
+        port,
+    });
+    let shutdown = app.shutdown.clone();
+    let service = axum::serve(listener, http::routes(site))
+        .with_graceful_shutdown(shutdown.cancelled_owned());
+    let task = tokio::spawn(async move { service.await });
+    Ok(Running { app, port, task })
+}
+
+/// The window owns the app's lifetime: once no window has been connected for `after` and no agent
+/// is working, the server stops. This also covers a window that never connected.
+pub async fn exit_when_idle(app: Arc<App>, after: Duration) {
+    let mut count = app.hub.watch_count();
+    loop {
+        if *count.borrow_and_update() > 0 {
+            if count.changed().await.is_err() {
+                return;
+            }
+            continue;
+        }
+        tokio::select! {
+            changed = count.changed() => {
+                if changed.is_err() {
+                    return;
+                }
+            }
+            _ = tokio::time::sleep(after) => {
+                if !app.busy() {
+                    tracing::info!("all windows closed; shutting down");
+                    app.shutdown.cancel();
+                    return;
+                }
+            }
+        }
+    }
+}

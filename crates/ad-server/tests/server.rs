@@ -1,0 +1,588 @@
+//! The server over real loopback connections, each test on its own data folder and port.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use ad_server::config::AppPaths;
+use ad_server::instance::{Claim, Launch, ServerInfo, try_lock, write_json};
+use ad_server::server::{self, Running, ServerConfig};
+use futures::{SinkExt, StreamExt};
+use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::{Error as WsError, Message};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
+
+const TOKEN: &str = "test-token";
+
+/// A folder removed when the test ends.
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let name = format!(
+            "ad-server-test-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        );
+        let dir = std::env::temp_dir().join(name);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("ui/assets")).unwrap();
+        std::fs::write(
+            dir.join("ui/index.html"),
+            "<!doctype html><title>ui</title>",
+        )
+        .unwrap();
+        std::fs::write(dir.join("ui/assets/app.js"), "console.log(1)").unwrap();
+        std::fs::write(dir.join("secret.txt"), "secret").unwrap();
+        Folder(dir)
+    }
+
+    fn paths(&self) -> AppPaths {
+        AppPaths::new(&self.0.join("home"))
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+async fn serve(folder: &Folder, stamp: &str, token: &str) -> Running {
+    let config = ServerConfig {
+        paths: folder.paths(),
+        web_dist: folder.0.join("ui"),
+        dev: false,
+        code_stamp: stamp.into(),
+        token: token.into(),
+    };
+    server::start(config, server::bind(0, 1).await.unwrap()).unwrap()
+}
+
+struct Answer {
+    status: u16,
+    head: String,
+    body: String,
+}
+
+async fn http(port: u16, method: &str, path: &str, host: &str) -> Answer {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let request = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {host}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    );
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut bytes = Vec::new();
+    stream.read_to_end(&mut bytes).await.unwrap();
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    let (head, body) = text.split_once("\r\n\r\n").unwrap();
+    Answer {
+        status: head[9..12].parse().unwrap(),
+        head: head.to_ascii_lowercase(),
+        body: body.into(),
+    }
+}
+
+async fn get(running: &Running, path: &str) -> Answer {
+    http(
+        running.port,
+        "GET",
+        path,
+        &format!("127.0.0.1:{}", running.port),
+    )
+    .await
+}
+
+type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+async fn open(port: u16, token: &str, origin: &str) -> Result<Socket, u16> {
+    let mut request = format!("ws://127.0.0.1:{port}/ws?t={token}")
+        .into_client_request()
+        .unwrap();
+    request
+        .headers_mut()
+        .insert("origin", origin.parse().unwrap());
+    match connect_async(request).await {
+        Ok((socket, _)) => Ok(socket),
+        Err(WsError::Http(response)) => Err(response.status().as_u16()),
+        Err(other) => panic!("{other}"),
+    }
+}
+
+async fn next_frame(socket: &mut Socket) -> Value {
+    let message = tokio::time::timeout(Duration::from_secs(5), socket.next())
+        .await
+        .expect("no frame")
+        .unwrap()
+        .unwrap();
+    serde_json::from_str(message.to_text().unwrap()).unwrap()
+}
+
+async fn send(socket: &mut Socket, frame: &str) {
+    socket.send(Message::text(frame)).await.unwrap();
+}
+
+async fn call(socket: &mut Socket, id: u64, method: &str) -> Value {
+    send(socket, &json!({ "id": id, "type": method }).to_string()).await;
+    let reply = next_frame(socket).await;
+    assert_eq!(reply["id"], id, "{reply}");
+    reply
+}
+
+#[tokio::test]
+async fn serves_the_ui_and_health() {
+    let folder = Folder::new();
+    let running = serve(&folder, "stamp-1", TOKEN).await;
+
+    let ping: Value = serde_json::from_str(&get(&running, "/api/ping").await.body).unwrap();
+    assert_eq!(
+        ping,
+        json!({ "app": "agent-desk-pi", "version": env!("CARGO_PKG_VERSION"), "codeStamp": "stamp-1",
+                "busy": false, "clients": 0, "remoteClients": 0 })
+    );
+
+    let index = get(&running, "/?t=x").await;
+    assert_eq!(index.status, 200);
+    assert!(index.body.contains("<title>ui</title>"));
+    assert!(index.head.contains("content-type: text/html"));
+    assert!(index.head.contains("cache-control: no-cache"));
+    for header in [
+        "x-content-type-options: nosniff",
+        "referrer-policy: no-referrer",
+        "x-frame-options: deny",
+    ] {
+        assert!(index.head.contains(header), "{header}");
+    }
+    let asset = get(&running, "/assets/app.js").await;
+    assert_eq!(asset.body, "console.log(1)");
+    assert!(asset.head.contains("immutable"));
+    // Unknown paths get the single page; paths that leave the folder get nothing.
+    assert!(
+        get(&running, "/some/page")
+            .await
+            .body
+            .contains("<title>ui</title>")
+    );
+    for path in [
+        "/../secret.txt",
+        "/%2e%2e/secret.txt",
+        "/assets/..%2F..%2Fsecret.txt",
+    ] {
+        let answer = get(&running, path).await;
+        assert!(!answer.body.contains("secret"), "{path}: {}", answer.body);
+    }
+
+    assert_eq!(
+        http(running.port, "GET", "/", "evil.example").await.status,
+        421
+    );
+    let local = format!("localhost:{}", running.port);
+    assert_eq!(http(running.port, "GET", "/", &local).await.status, 200);
+    assert_eq!(http(running.port, "POST", "/", &local).await.status, 405);
+    assert_eq!(
+        get(&running, &format!("/api/auth?t={TOKEN}")).await.status,
+        200
+    );
+    assert_eq!(get(&running, "/api/auth?t=wrong").await.status, 403);
+    assert_eq!(get(&running, "/api/auth").await.status, 403);
+    running.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn files_need_the_token() {
+    let folder = Folder::new();
+    let running = serve(&folder, "s", TOKEN).await;
+    let attachments = folder.paths().attachments;
+    std::fs::write(attachments.join("ab-1.png"), "png").unwrap();
+    std::fs::write(attachments.join("notes.txt"), "text").unwrap();
+
+    assert_eq!(get(&running, "/attachments/ab-1.png").await.status, 403);
+    assert_eq!(
+        get(&running, &format!("/attachments/ab-1.png?t={TOKEN}"))
+            .await
+            .body,
+        "png"
+    );
+    assert_eq!(
+        get(&running, &format!("/attachments/notes.txt?t={TOKEN}"))
+            .await
+            .status,
+        404
+    );
+
+    let image = folder.0.join("a b.svg");
+    std::fs::write(&image, "<svg/>").unwrap();
+    let encoded: String = image
+        .to_string_lossy()
+        .bytes()
+        .map(|byte| format!("%{byte:02X}"))
+        .collect();
+    assert_eq!(
+        get(&running, &format!("/local-image?path={encoded}"))
+            .await
+            .status,
+        403
+    );
+    let shown = get(&running, &format!("/local-image?t={TOKEN}&path={encoded}")).await;
+    assert_eq!((shown.status, shown.body.as_str()), (200, "<svg/>"));
+    assert!(
+        shown
+            .head
+            .contains("content-security-policy: default-src 'none'")
+    );
+    // Only images, and only by absolute path.
+    assert_eq!(
+        get(&running, &format!("/local-image?t={TOKEN}&path=a.svg"))
+            .await
+            .status,
+        404
+    );
+    let secret: String = folder
+        .0
+        .join("secret.txt")
+        .to_string_lossy()
+        .bytes()
+        .map(|byte| format!("%{byte:02X}"))
+        .collect();
+    assert_eq!(
+        get(&running, &format!("/local-image?t={TOKEN}&path={secret}"))
+            .await
+            .status,
+        404
+    );
+    running.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn the_socket_needs_the_token_and_the_apps_origin() {
+    let folder = Folder::new();
+    let running = serve(&folder, "s", TOKEN).await;
+    let own = format!("http://127.0.0.1:{}", running.port);
+    assert_eq!(open(running.port, "wrong", &own).await.err(), Some(403));
+    assert_eq!(
+        open(running.port, TOKEN, "http://evil.example").await.err(),
+        Some(403)
+    );
+    // The dev server's origin only with --dev.
+    assert_eq!(
+        open(running.port, TOKEN, "http://127.0.0.1:5173")
+            .await
+            .err(),
+        Some(403)
+    );
+    assert!(open(running.port, TOKEN, &own).await.is_ok());
+    // Either loopback name, as in the old app.
+    assert!(
+        open(
+            running.port,
+            TOKEN,
+            &format!("http://localhost:{}", running.port)
+        )
+        .await
+        .is_ok()
+    );
+    // A DNS name pointed at 127.0.0.1 arrives as the Host.
+    let mut request = format!("ws://127.0.0.1:{}/ws?t={TOKEN}", running.port)
+        .into_client_request()
+        .unwrap();
+    request.headers_mut().insert("origin", own.parse().unwrap());
+    request
+        .headers_mut()
+        .insert("host", "evil.example".parse().unwrap());
+    let refused = connect_async(request).await.err();
+    assert!(
+        matches!(&refused, Some(WsError::Http(response)) if response.status() == 403),
+        "{refused:?}"
+    );
+    running.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn requests_get_replies_after_hello() {
+    let folder = Folder::new();
+    let running = serve(&folder, "s", TOKEN).await;
+    let mut socket = open(
+        running.port,
+        TOKEN,
+        &format!("http://127.0.0.1:{}", running.port),
+    )
+    .await
+    .unwrap();
+
+    let hello = next_frame(&mut socket).await;
+    assert_eq!(hello["event"], "hello");
+    let state = &hello["state"];
+    assert_eq!(
+        state["app"]["dataDir"],
+        folder.paths().home.to_string_lossy().as_ref()
+    );
+    assert_eq!(state["threads"], json!([]));
+    assert_eq!(state["app"]["remote"], false);
+    assert!(folder.paths().my_pc.is_dir());
+
+    assert_eq!(
+        call(&mut socket, 1, "state.get").await,
+        json!({ "id": 1, "ok": true, "result": state })
+    );
+    assert_eq!(
+        call(&mut socket, 2, "thread.cancel").await,
+        json!({ "id": 2, "ok": true, "result": null })
+    );
+    assert_eq!(
+        call(&mut socket, 3, "skills.list").await["result"],
+        json!({ "skills": [] })
+    );
+    let refused = call(&mut socket, 4, "account.setKey").await;
+    assert_eq!(refused["ok"], false);
+    assert!(
+        refused["error"]
+            .as_str()
+            .unwrap()
+            .contains("account.setKey")
+    );
+    // The UI looks for this prefix to say the server is older than the window.
+    assert_eq!(
+        call(&mut socket, 5, "no.such").await,
+        json!({ "id": 5, "ok": false, "error": "unknown request: no.such" })
+    );
+
+    // Frames that are not requests get no reply: the next one answers the next request.
+    for junk in [
+        "not json",
+        "[]",
+        r#"{"type":"state.get"}"#,
+        r#"{"id":1.5,"type":"state.get"}"#,
+        r#"{"id":9}"#,
+    ] {
+        send(&mut socket, junk).await;
+    }
+    assert_eq!(
+        call(&mut socket, 6, "workspace.git").await["result"],
+        json!({ "git": null })
+    );
+
+    // Events reach every window.
+    running
+        .app
+        .hub
+        .broadcast("settings", json!({ "settings": { "theme": "light" } }));
+    assert_eq!(
+        next_frame(&mut socket).await,
+        json!({ "event": "settings", "settings": { "theme": "light" } })
+    );
+    assert_eq!(running.app.hub.count(), 1);
+    running.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn quit_needs_the_token_and_closes_the_windows() {
+    let folder = Folder::new();
+    let running = serve(&folder, "s", TOKEN).await;
+    let port = running.port;
+    let host = format!("127.0.0.1:{port}");
+    let mut socket = open(port, TOKEN, &format!("http://{host}")).await.unwrap();
+    next_frame(&mut socket).await;
+
+    assert_eq!(
+        http(port, "GET", &format!("/api/quit?t={TOKEN}"), &host)
+            .await
+            .status,
+        403
+    );
+    assert_eq!(
+        http(port, "POST", "/api/quit?t=wrong", &host).await.status,
+        403
+    );
+    assert_eq!(
+        http(port, "POST", &format!("/api/quit?t={TOKEN}"), &host)
+            .await
+            .body,
+        "bye"
+    );
+    let closed = tokio::time::timeout(Duration::from_secs(5), socket.next())
+        .await
+        .unwrap();
+    assert!(
+        matches!(closed, Some(Ok(Message::Close(_))) | Some(Err(_)) | None),
+        "{closed:?}"
+    );
+    tokio::time::timeout(Duration::from_secs(10), running.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(TcpStream::connect(("127.0.0.1", port)).await.is_err());
+}
+
+#[tokio::test]
+async fn stops_once_no_window_is_left() {
+    let folder = Folder::new();
+    let running = serve(&folder, "s", TOKEN).await;
+    let mut socket = open(
+        running.port,
+        TOKEN,
+        &format!("http://127.0.0.1:{}", running.port),
+    )
+    .await
+    .unwrap();
+    next_frame(&mut socket).await;
+    tokio::spawn(server::exit_when_idle(
+        running.app.clone(),
+        Duration::from_millis(300),
+    ));
+
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert!(!running.app.shutdown.is_cancelled(), "a window is open");
+    socket.close(None).await.unwrap();
+    drop(socket);
+    tokio::time::timeout(Duration::from_secs(5), running.app.shutdown.cancelled())
+        .await
+        .unwrap();
+    running.wait().await.unwrap();
+}
+
+fn launch<'a>(paths: &'a AppPaths, stamp: &'a str) -> Launch<'a> {
+    Launch {
+        paths,
+        code_stamp: stamp,
+        open_window: None,
+        poll: Duration::from_millis(100),
+        lock_patience: Duration::from_millis(300),
+    }
+}
+
+/// A running instance as `main` leaves it: serving, with its `server.json`.
+async fn instance(folder: &Folder, stamp: &str) -> Running {
+    std::fs::create_dir_all(folder.paths().home).unwrap();
+    let running = serve(folder, stamp, TOKEN).await;
+    let info = ServerInfo {
+        port: running.port,
+        token: TOKEN.into(),
+        pid: std::process::id(),
+    };
+    write_json(&folder.paths().server_info, &info).unwrap();
+    running
+}
+
+#[tokio::test]
+async fn a_first_launch_owns_the_folder() {
+    let folder = Folder::new();
+    let paths = folder.paths();
+    // What a crashed instance leaves behind does not count.
+    std::fs::create_dir_all(&paths.home).unwrap();
+    write_json(
+        &paths.server_info,
+        &ServerInfo {
+            port: 9,
+            token: "old".into(),
+            pid: 1,
+        },
+    )
+    .unwrap();
+    let claim = launch(&paths, "new").claim().await.unwrap();
+    let Claim::Own {
+        lock,
+        takeover: None,
+    } = claim
+    else {
+        panic!("{claim:?}")
+    };
+    assert!(
+        try_lock(&paths.lock).unwrap().is_none(),
+        "the folder is locked"
+    );
+    // A second launch cannot serve it and gives up.
+    assert!(launch(&paths, "new").claim().await.is_err());
+    drop(lock);
+    assert!(try_lock(&paths.lock).unwrap().is_some());
+}
+
+#[tokio::test]
+async fn the_same_code_is_not_replaced() {
+    let folder = Folder::new();
+    let running = instance(&folder, "same").await;
+    let shown = std::sync::Mutex::new(Vec::new());
+    let open = |url: &str| shown.lock().unwrap().push(url.to_string());
+    let paths = folder.paths();
+    let claim = Launch {
+        open_window: Some(&open),
+        ..launch(&paths, "same")
+    }
+    .claim()
+    .await
+    .unwrap();
+    assert!(matches!(claim, Claim::Defer), "{claim:?}");
+    assert_eq!(*shown.lock().unwrap(), [running.url()]);
+    assert!(!running.app.shutdown.is_cancelled());
+    running.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn an_idle_older_instance_hands_over_its_port_and_token() {
+    let folder = Folder::new();
+    let running = instance(&folder, "old").await;
+    let port = running.port;
+    let paths = folder.paths();
+    let old = tokio::spawn(running.wait());
+    let claim = tokio::time::timeout(Duration::from_secs(30), launch(&paths, "new").claim())
+        .await
+        .unwrap()
+        .unwrap();
+    let Claim::Own {
+        takeover: Some(takeover),
+        ..
+    } = claim
+    else {
+        panic!("{claim:?}")
+    };
+    assert_eq!(
+        (takeover.port, takeover.token.as_str(), takeover.windows),
+        (port, TOKEN, 0)
+    );
+    old.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn another_folders_instance_on_the_port_is_left_alone() {
+    let other = Folder::new();
+    let running = instance(&other, "old").await;
+    // A stale server.json whose port now belongs to an instance with another token.
+    let folder = Folder::new();
+    let paths = folder.paths();
+    std::fs::create_dir_all(&paths.home).unwrap();
+    write_json(
+        &paths.server_info,
+        &ServerInfo {
+            port: running.port,
+            token: "mine".into(),
+            pid: 1,
+        },
+    )
+    .unwrap();
+    let claim = launch(&paths, "new").claim().await.unwrap();
+    assert!(
+        matches!(claim, Claim::Own { takeover: None, .. }),
+        "{claim:?}"
+    );
+    assert!(!running.app.shutdown.is_cancelled());
+    running.stop().await.unwrap();
+}
+
+#[test]
+fn the_code_stamp_follows_the_built_ui() {
+    let folder = Folder::new();
+    let ui = folder.0.join("ui");
+    let exe = std::env::current_exe().unwrap();
+    let before = ad_server::code_stamp::code_stamp(&exe, &ui);
+    assert_eq!(before.len(), 16);
+    assert_eq!(before, ad_server::code_stamp::code_stamp(&exe, &ui));
+    std::fs::write(
+        ui.join("index.html"),
+        "<!doctype html><title>rebuilt ui</title>",
+    )
+    .unwrap();
+    assert_ne!(before, ad_server::code_stamp::code_stamp(&exe, &ui));
+    assert_eq!(ad_server::code_stamp::ui_build(Path::new("missing")), "0");
+}
