@@ -1,0 +1,438 @@
+# 画面とサーバーのプロトコル仕様（旧版の書き出し）
+
+- 出典: 旧版 `F:\Agent-Desk-DSH`（コミット `6a1613b`）。以下の `ファイル:行` は旧版のもの。サーバーのファイルは `server/` を省く。
+- 新版は `web/` を流用するので、ここに書く形はそのまま保つ。型名は `web/src/types.ts` のもの。
+- コードと旧版の docs が食い違う場合はコードを正とした。
+- 照合（2026-11-29）: サーバーの RPC ハンドラーは 117 個で重複なし。画面が文字列で直接呼ぶ 107 個はすべてサーバーにある（`terminal.choose` / `terminal.respond` は別の書き方で呼ぶ）。通知イベントはサーバーの送信側と画面の受信側（`web/src/store.ts` の `handleFrame`）が 37 種類で一致した。
+
+## 0. 先に決める必要があること
+
+| 項目 | 内容 |
+|---|---|
+| 権限モードの名前 | 画面・旧データ・プロトコルは `read-only` / `workspace-write` / `danger-full-access`。`ad-core` の `PermissionMode::FullAccess` は今のままだと `full-access` に直列化される。`#[serde(rename = "danger-full-access")]` が必要（統合担当へ依頼）。 |
+| `toolMode` | PTC は対象外だが、画面は `thread.create` で `toolMode: "ptc"` を既定で送る（`web/src/store.ts` の下書き、サーバーの既定、`TeamSettings.toolMode` の既定も `ptc`）。新サーバーは `ptc` を受け付けてもエラーにせず `native` として動かし、返す `ThreadSummary.toolMode` は `native` にする。PTC の切り替え UI は画面側で隠すのが望ましい（server 担当）。 |
+| 対象外の RPC | `team.observerTurns`、`team.observerMessage`、`POST /api/team-observer`。`ab` 系は旧版でも削除済み。 |
+
+## 1. 接続
+
+### 1.1 受け口と認証
+
+- サーバーは 127.0.0.1 で待ち受ける。既定ポートは 47130（`--port` / `AGENT_DESK_PORT`）。使用中が続けば空きポート（`http-routes.js:247-257`）。
+- 起動 URL は `http://127.0.0.1:<port>/?t=<token>`。token は乱数 24 バイトの hex。引き継ぎ起動では前の token を使う（`index.js:1090`）。`<home>/server.json` に `{port,token,pid}` を書く（`index.js:1193`）。
+- 許可する Host は `127.0.0.1:<port>` と `localhost:<port>`（`index.js:1093`）。不一致は HTTP 421。
+- スマホ用（リモート）は別の受け口（既定 47131、`--remote-port` / `AGENT_DESK_REMOTE_PORT`）。Tailscale のアドレスで待ち受け、token は `<home>/remote.json`。許可 Host はそのアドレス、MagicDNS 名、短い名前（`remote.js:337-353`）。
+- 起動オプションは `--dev`、`--no-open`、`--keep-alive`（`index.js:86-99`）。
+
+### 1.2 WebSocket（`websocket.js`）
+
+- URL は `ws://<host>/ws?t=<token>`。token は定数時間で比べる。
+- Origin の確認（`websocket.js:26-56`）:
+  - ローカル: `http://127.0.0.1:<port>` か `http://localhost:<port>`（`--dev` では 5173 も可）で、Host も許可リストにあること。
+  - リモート: Host が許可リストにあり、`origin === "http://" + host`。
+  - 失敗は 403、URL が壊れていれば 400。
+- `maxPayload` は 16MB（添付を base64 で送るため）。permessage-deflate はリモートだけ。
+- close コード: 1011 `initial state unavailable`（hello を作れない）、4001 `remote access ended`（リモートを切った。`index.js:1116-1118`）。
+
+### 1.3 フレーム
+
+| 向き | 形 |
+|---|---|
+| 画面→サーバー（要求） | `{"id": <安全な整数>, "type": "<メソッド名>", ...引数}`。引数は入れ子にせず同じ階層に置く。形が不正なフレームは黙って無視する。 |
+| サーバー→画面（成功） | `{"id": n, "ok": true, "result": <値または null>}` |
+| サーバー→画面（失敗） | `{"id": n, "ok": false, "error": "<利用者に見せる日本語の文>"}` |
+| サーバー→画面（通知） | `{"event": "<名前>", ...中身}`（中身は同じ階層に置く。`id` を付けない） |
+
+- ハンドラーは並行に実行するので、応答の順は要求の順と違ってよい。
+- 未知のメソッドは `unknown request: <type>`。画面はこの文字列を「サーバーが古いまま動いています…起動し直してください」に置き換える。
+- 終了処理中は `アプリを終了しています`。
+- 画面は **数値の `id` を持つフレームをすべて応答とみなす**。通知に数値の `id` を入れてはいけない。`agentTurn` などの `id` はタスク ID の文字列なので問題ない。
+
+### 1.4 リモートで拒否するメソッド（PC_ONLY、`websocket.js:11-15`）
+
+`workspace.pick` `folder.pick` `workspace.open` `file.open` `system.openUrl` `chatgpt.login` `codex.login` `codex.cancel` `codex.logout` `chatgpt.logout` `remote.set` `remote.rotate` `remote.recheck` `remote.allowFirewall` `updates.installApp`
+
+エラー文は `この操作は PC の Agent Desk で行ってください`。`app.restart` は両方の受け口で使える。
+
+## 2. 画面側の約束事
+
+### 2.1 `web/src/rpc-client.ts`
+
+- `id` は接続をまたいで増える連番。
+- 失敗の種類は 2 つ。`TransportError`（`code: CONNECTION_LOST`。切断・タイムアウト。**届いたかどうか分からない**）と `RequestError`（`REQUEST_REJECTED`。サーバーが `ok:false` を返した）。送信の確定判断はこの区別に頼る。したがってサーバーは、受理したのに `ok:false` を返してはいけない。
+- 接続の付け外しで、待ち中の要求はすべて失敗になる。変更系の要求は自動で再送しない。
+- タイムアウトした要求の遅れた応答は捨てる。
+
+### 2.2 token の保存と再接続（`web/src/store.ts`）
+
+- `?t=` の token は、ローカルでは sessionStorage `agent-desk-token` に入れて URL から消す。リモート（hostname が `127.0.0.1` / `localhost` / `[::1]` 以外）では localStorage `agent-desk-remote-token` に入れ、URL にも残す。
+- open する前に閉じたら `GET /api/auth?t=` を呼ぶ。403 なら状態を `revoked` にして token を捨てる。
+- それ以外は 400ms × 2^n（n は 6 まで）で再接続する。`visibilitychange` / `online` / `pageshow`（persisted）ではすぐつなぎ直す。
+
+### 2.3 hello を受けたとき
+
+1. `app.uiBuild` が前の接続と違えばページを再読み込みする。
+2. 持っている会話（`turns`、`agentTurns`、`codexTurns`、`codexPermissions`、`subagents`、`sideChats`）をすべて捨てる。
+3. いまの画面の行き先を確かめ、なくなったタスクの送信待ちを捨てて、残りを送り直す（`flushQueues`）。
+4. 開いている画面を取り直し、端末は attach し直す。
+
+その後の更新の当て方:
+
+- `turn` / `agentTurn` / `codexTurn` は、**読み込み済みの一覧がある場合だけ** turn の `id` で upsert する。turn は毎回まるごと届く（`web/src/turn-updates.ts` の `shareTurn` が変わらない項目の参照を保つ）。item の `type`+`id` が安定していること。
+- `thread` 通知が来るたびに、そのタスクの送信待ちを処理する。
+- `codex.task.get` の取得中に届いた通知は、取得結果へ併合する。
+
+### 2.4 新規タスクの冪等性（`web/src/create-intent.ts` と `thread.create`）
+
+- 画面は引数の JSON から FNV-1a 64bit の指紋を作り、同じ指紋の未完了分があれば同じ `createId`（UUID v4）を使い回す。sessionStorage `agent-desk-pending-create-intents` に `{version:1,intents:[{id,fingerprint}]}` を置く。成功したら消す。
+  - `http://`（リモート）では `crypto.randomUUID` が使えないので、`getRandomValues` で作っている。
+- サーバーは `createId` があれば、次の指紋（SHA-256）を作って `threads.createWithFirstMessage`（`threads.js:498-554`）に渡す。
+  - `sha256(JSON.stringify({workspace: path.resolve(workspace), model: model ?? null, effort: effort ?? "", permissionMode: permissionMode ?? "workspace-write", toolMode: toolMode ?? "ptc", text, images, plan?}))`
+- 同じ `createId` で指紋が違えば拒否する。指紋が同じなら作り直さず同じタスクを返す。作ったタスクが削除済みなら `removed: true` を返し（画面はそのタスクを開かない）、状況により「作成済みタスクは削除済みです」。
+- 受領記録 `createReceipts: [{createId, payloadHash(64 桁 hex), threadId, deleted}]` は `threads.json` に保存し、再起動後も有効。
+
+### 2.5 送信待ちと受領確認（`web/src/outbox.ts`）
+
+送信待ちの 1 件は `{id(UUID v4), text, images, plan?, phase: "queued"|"sending"|"uncertain"|"failed", operation?, error?}`。sessionStorage `agent-desk-queued` に `{<threadId>: [...]}` で保存し、保存できなければ受け付けない（送らない）。
+
+| 状況 | 画面の動き |
+|---|---|
+| 送る条件 | タスクが `idle`（利用者が再送を選んだ場合は `error` も可）で、`fallbackTo` がない。タスクごとに 1 件ずつ。RPC のタイムアウトは 30 秒。 |
+| `sending` / `uncertain` が残っている | `thread.messageStatus` で照合する。`accepted` → 消す、`missing` → `queued` に戻す、それ以外 → `uncertain`。`uncertain` は自動で再送しない。 |
+| 割り込み（steer） | タスクが `running` のときだけ。`{steered:false}` が返れば `queued` に戻す。 |
+| `RequestError` | 照合して、残っていれば `failed`。 |
+
+サーバー側の義務（`threads.js`）:
+
+- `messageId` ごとの受領記録 `{messageId, payload:{text,images}, status:"accepted"|"pending", kind:"send"|"steer", turnId}` をタスクの会話ファイルに持つ。
+- 同じ ID で中身が違えば拒否する。ID は UUID（小文字にそろえる）。同じ ID・同じ中身の再送は、もう一度実行せず前の結果を返す。
+- `threads.json` の書き込みと会話の保存が終わってから `accepted` を返す。
+- steer は `pending` を保存してから実行側に渡す。渡した後の保存に失敗したら `{status:"uncertain"}`（会話の steer 項目は `delivery:"uncertain"`）。
+- `thread.send` / `thread.steer` は `plan` を受け付けない（`thread-utils.js:12-19`。Plan は削除済み）。
+
+## 3. 接続直後の hello
+
+接続したらすぐに `{"event":"hello","state":<AppState>}` を送る（`websocket.js:102-113`）。`settings` は送る直前に読み直す（組み立て中の変更を取りこぼさないため）。同じ内容は `state.get` でも返る。組み立ては `index.js:933-964` の `fullState`。
+
+| キー | 型（types.ts） | 中身 |
+|---|---|---|
+| `app` | `AppState["app"]` | `version`、`dshVersion`、`platform`（Node の値。`win32` など）、`dataDir`、`myPc`、`uiBuild`、`remote`（この接続がスマホか）、`browserUse{status:"ready"\|"missing"\|"unsupported", installCommand}`、`codeModeConsented` |
+| `settings` | `Settings` | `data-formats.md` の settings.json。画面の型にない `favoriteSkills`、`fastModePeriods` も入る |
+| `accounts` | `Accounts` | `index.js:189-219`。`chatgpt{signedIn,email,plan:null,official,planEnabled,expiresAt,needsOfficialLogin}`、`codex`（Codex の `account/read` の状態）、`claude{configured,masked,workspaceId}`、`claudeAdmin`、`deepseek`、`opencodeGo`、`commandCode{…,modelsCheckedAt,modelsFailed,modelsSkipped}`、`localLlm{configured,keyed,masked}`、`error`。**鍵の本体は送らない**（伏せ字だけ） |
+| `catalog` | `Catalog` | `index.js:344-349`。`providers`、`models:[{value,provider,id,name,description,retired?}]`、`effortsByModel`、`fallbackEfforts`（`low`/`medium`/`high`） |
+| `threads` | `ThreadSummary[]` | 通常タスク |
+| `terminals` | `TerminalSummary[]` | Claude Code の端末タスク（CL） |
+| `codexTasks` | `CodexTaskSummary[]` | GP タスク。サブエージェントの子は除き、チーム等が持つものは含む |
+| `codexModels` | `CodexModel[]` | |
+| `teams` | `TeamSummary[]` | |
+| `taskPresets` | `TaskPresetRun[]` | |
+| `runtime` | `Record<PermissionMode,"stopped"\|"starting"\|"ready"\|"failed">` | dsh プロセスの状態。新版では常に `ready` でよい |
+| `login` | `LoginState` | ChatGPT ログインの進行 |
+| `codexLogin` | `LoginState` | リモートには常に `{phase:"idle"}` |
+| `chatgptUsage` | `ChatGptUsage \| null` | |
+| `claudeLimits` | `ClaudeLimits \| null` | |
+| `usage` | `UsageState` | `{local, claude}` |
+| `openTargets` | `{terminal: boolean}` | 「ターミナルで開く」が使えるか |
+| `permissionModes` | `PermissionMode[]` | `["read-only","workspace-write","danger-full-access"]` |
+| `updates` | `Updates` | |
+| `modelUpdate` | `ModelUpdate` | `index.js:319-342` |
+| `remoteAccess` | `RemoteAccessState` | リモートの閲覧者には `{enabled:true,phase:"listening",viewer:true}` だけ（`index.js:926-930`） |
+
+不透明な値の形: `catalog.models[].value` は文字列 `["<provider>","<id>"]`（JSON 配列を文字列にしたもの）。Codex は `codex:<id>`（provider `codex`、`templates:[]` を追加）、Claude Code は `claude:<id>`。表示名は `catalog.js:7-15` の `PROVIDER_LABELS`（`openai-codex`、`anthropic`、`deepseek-official`、`opencode-go`、`command-code`、`command-code-claude`、`local-llm`）。
+
+## 4. 通知イベント
+
+`broadcast` は `index.js:624-631`。「PC のみ」はリモートに送らない。
+
+### 4.1 全画面に送るもの
+
+| event | 中身 | いつ（実装） |
+|---|---|---|
+| `thread` | `{thread: ThreadSummary}` | 作成・更新・使用量の確定（`index.js:645-649`） |
+| `turn` | `{threadId, turn: Turn}` | 会話の更新。turn 全体を送る。ストリーミング中は 60ms にまとめる（`threads.js:460-474`、`index.js:650-653`） |
+| `turnSpeed` | `{threadId, turnId, speed: OutputSpeed \| null}` | 出力速度。`state:"done"` は turn 全体として送り保存する（`threads.js:481-489`、`index.js:654`） |
+| `removed` | `{threadId}` | タスク削除（`index.js:655-659`） |
+| `subagent` | `{threadId, subagent: SubagentInfo}` | サブエージェントの更新。`threadId` はどの種類のタスクでもよい（`index.js:661-671`） |
+| `terminal` / `terminalRemoved` | `{terminal: TerminalSummary}` / `{terminalId}` | `index.js:682-686` |
+| `team` / `teamRemoved` | `{team: TeamSummary}` / `{teamId}` | `index.js:692-693` |
+| `agentTurn` / `agentTurnSpeed` | `{id, turn: Turn}` / `{id, turnId, speed}` | 画面を持たない Claude の子（チーム、プリセット）の会話（`index.js:523-524, 589-590`） |
+| `sideChat` / `sideChatTurn` | `{kind, id, chat: SideChatSummary \| null}` / `{kind, id, turn}` | `index.js:529-530` |
+| `codexTask` / `codexTurn` / `codexTurnSpeed` | `{task: CodexTaskSummary}` / `{taskId, turn}` / `{taskId, turnId, speed}` | サイドチャット用のタスクは送らない（`index.js:564-567`） |
+| `codexTaskRemoved` | `{taskId}` | `index.js:568-571` |
+| `codexModels` | `{models: CodexModel[]}` | `index.js:581-584` |
+| `taskPreset` | `{run: TaskPresetRun}` | `index.js:607` |
+| `catalog` | `{catalog: Catalog}` | `index.js:584, 672-676, 889` |
+| `modelUpdate` | `{modelUpdate: ModelUpdate}` | `index.js:463, 675, 791-897` |
+| `runtime` | `{runtime}` | `index.js:677, 795, 819` |
+| `accounts` | `{accounts: Accounts}` | `index.js:639, 715, 919` とアカウント系の RPC |
+| `login` | `{login: LoginState}` | `index.js:636-638` |
+| `codexLogin` | `{codexLogin: LoginState}` | **PC のみ**（`index.js:708-711`） |
+| `chatgptUsage` | `{usage: ChatGptUsage}` | `index.js:704-706` |
+| `claudeLimits` | `{limits: ClaudeLimits}` | `index.js:537-541` |
+| `usage` | `{usage: UsageState}` | `index.js:749-751` |
+| `updates` | `{updates: Updates}` | `index.js:896` |
+| `remoteAccess` | `{remoteAccess: RemoteAccessState}` | **PC のみ**（`index.js:931`） |
+| `settings` | `{settings: Settings}` | `index.js:972-975` |
+| `notify` | 下の表 | 画面の通知（`web/src/notification.ts`） |
+
+`notify` の形（チームの子の分は送らない。`index.js:573-580, 679-696, 765-767`）:
+
+| `kind` | ほかのキー |
+|---|---|
+| `turn-finished` | `threadId`, `title`, `status`。端末タスクは `terminal:true` を付け、失敗時だけ `status:"error"` |
+| `approval-needed` | `threadId`, `title`, `tool`（端末は `terminal:true`）。チームの停滞は `codex`, `terminal`, `threadId`, `taskId?`, `status?`, `title` |
+| `codex` | `taskId`, `title`, `status:"approval"\|"done"\|"error"\|"cancelled"` |
+| `team-ask` | `codex`, `terminal`, `threadId`, `taskId?`, `status?`, `title` |
+
+行き先は `codex`（または `kind:"codex"`）→ GP、`terminal` → 端末、それ以外 → 通常タスク。ID は `taskId ?? threadId`。
+
+### 4.2 特定の接続だけに送るもの（端末）
+
+`terminal.attach` した接続にだけ送る（`index.js:160-162`）。
+
+| event | 中身 | 実装 |
+|---|---|---|
+| `termData` | `{terminalId, data}`（端末の出力） | `terminals.js:575` |
+| `termSize` | `{terminalId, size:{cols,rows}}` | `terminals.js:669` |
+| `termReset` | `{terminalId}`（画面を捨てて attach し直す） | `terminals.js:1008` |
+| `termConversation` | `{terminalId}`（会話表示の更新あり。`terminal.conversation` で `watch:true` にした接続だけ） | `terminals.js:114` |
+
+切断すると attach と watch は外れる（`websocket.js` の close で `terminals.dropClient`）。
+
+## 5. RPC 全メソッド
+
+`?` は省略可。戻り値の `null` は `result: null`。
+
+### 5.1 通常タスク・添付・スキル（`rpc-handlers-threads.js`）
+
+| メソッド | 引数 | 戻り値 | 行 |
+|---|---|---|---|
+| `thread.get` | `{threadId}` | `{thread, turns: Turn[]}` | :42 |
+| `thread.create` | `{workspace, model?, effort?, permissionMode?, toolMode?, text, images, createId?}` | `{thread, removed?}` | :73 |
+| `thread.messageStatus` | `{threadId, messageId}` | `{status:"accepted", turnId, kind}` または `{status:"missing"\|"uncertain"}` | :119 |
+| `thread.send` | `{threadId, text, images, messageId?}` | `{status:"accepted", turnId, kind:"send"}` | :121 |
+| `thread.steer` | 同上 | `{status:"accepted", turnId, kind:"steer", steered:true}` / `{steered:false}` / `{status:"uncertain", steered?}` | :125 |
+| `thread.cancel` | `{threadId}` | `null` | :129 |
+| `thread.update` | `{threadId, title?(120 字まで), archived?, pinned?, model?, effort?, permissionMode?, toolMode?}` | `{thread}`。実行中は権限と toolMode を変えられない。フォールバックで切り替え済み・プリセットのタスクは制限あり（`threads.js:648-720`） | :131 |
+| `thread.remove` | `{threadId}` | `null`。プロジェクトを設定に保存してから消す（`threads.js:751-831`） | :141 |
+| `permission.respond` | `{requestId, optionId \| null}` | `null`。`optionId` は `ToolItem.permission.options[]` のもの。`null` は取り消し | :156 |
+| `attachment.add` | `{name, mimeType, data(base64)}` | `ImageRef`（`{file, mimeType, name}`）。10MB まで | :158 |
+| `skills.list` | `{threadId}` または `{workspace}` | `{skills}` | :44 |
+| `skills.overview` | 同上 | `{skills:[{…, descriptionJa?, translatable}]}` | :47 |
+| `skills.delete` | `{threadId\|workspace, file, target}` | `{deleted}`。同梱スキルは不可。`target` が実体と違えば拒否 | :50 |
+| `skills.translate` | `{threadId\|workspace, engine}` | `{translated}`。**課金が発生する**（Claude Code の Haiku か Codex の Luna を利用者が選ぶ） | :61 |
+| `subagents.list` | `{threadId}`（どの種類のタスク ID でもよい） | `{subagents: SubagentInfo[]}` | :67 |
+
+`thread.create` は成功すると設定の `lastWorkspace`、`defaultModel`、`defaultEffort`、`defaultPermissionMode`、`workspaces` も更新する（保存の失敗は警告だけで、作成は成功扱い）。
+
+`thread.send` / `steer` / `update` / `remove` / `cancel` は、AB（削除済み）の作業用タスクには `ABは廃止しました` を返す（`index.js:1076-1083`）。新版は AB のタスクを取り込まなければ不要。
+
+### 5.2 ワークスペース・ファイル（`rpc-handlers-workspaces.js`）
+
+| メソッド | 引数 | 戻り値 | 行 |
+|---|---|---|---|
+| `workspace.pick` †（画面は未使用） | `{}` | `{path \| null}`（OS のフォルダ選択） | :60 |
+| `workspace.add`（画面は未使用） | `{path}` | `{path}` | :65 |
+| `folder.pick` † | `{}` | `{path \| null}` | :68 |
+| `project.create` | `{name, path}` | `{path}` | :72 |
+| `project.rename` | `{path, name}` | `{settings}` | :77 |
+| `project.color` | `{path, color}` | `{settings}` | :81 |
+| `project.hide` | `{path}` | `{settings}` | :89 |
+| `workspace.remove` | `{path}` | `{settings}` | :98 |
+| `workspace.open` † | `{path, target}` | | :107 |
+| `file.stat` | `{refs: string[]（100 件まで）, workspace}` | `{files: {<ref>: {file, line, directory} \| null}}` | :110 |
+| `file.open` † | `{ref, workspace, how:"open"\|"reveal"}` | `{file, revealed, …}`。実行できる形式は開かずに場所を表示する | :119 |
+| `workspace.git` | `{path}` | `{git}`（ブランチなど） | :127 |
+| `system.openUrl` † | `{url}` | | :129 |
+
+† はリモートで拒否。プロジェクトの追加（`:32-50`）は、前後の引用符を除いて絶対パスにし、フォルダがあることを確かめる。`myPc`（プロジェクトなし用フォルダ）はプロジェクトにできない。`workspaces` は先頭に足して 30 件まで。
+
+### 5.3 アカウント・使用量（`rpc-handlers-accounts.js`）
+
+`<provider>` は `anthropic` / `deepseek` / `opencodeGo` / `commandCode`。
+
+| メソッド | 引数 | 戻り値 | 行 |
+|---|---|---|---|
+| `localLlm.set` | `{baseURL, key}` | `{settings, models}` | :20 |
+| `localLlm.remove` | `{}` | `{settings}` | :33 |
+| `account.setKey` | `{provider, key, force?}` | `{check, accounts}` | :42 |
+| `commandCode.refresh` | `{}` | `{accounts}` | :76 |
+| `account.verify` | `{provider}` | `{check \| null}` | :84 |
+| `account.setWorkspace` | `{workspaceId}` | `{check, accounts}` | :97 |
+| `account.removeKey` | `{provider}` | `{accounts}` | :115 |
+| `chatgpt.login` † | `{method:"browser"\|"device"}` | `{login}` | :126 |
+| `chatgpt.cancel` | `{}` | | :144 |
+| `chatgpt.logout` † | `{}` | `{accounts}` | :176 |
+| `chatgpt.usage` | `{maxAgeMs? = 60000}` | `{usage}` | :145 |
+| `codex.login` † | `{method}` | `{codexLogin}` | :130 |
+| `codex.cancel` † | `{}` | | :134 |
+| `codex.account`（画面は未使用） | `{}` | `{account}` | :135 |
+| `codex.logout` † | `{}` | `{accounts}` | :136 |
+| `usage.get` | `{maxAgeMs? = 600000}` | `{usage}` | :150 |
+| `usage.setAdminKey` | `{key}` | `{check, usage}` | :155 |
+| `usage.removeAdminKey` | `{}` | `{usage}` | :169 |
+
+### 5.4 GP（Codex）タスク（`rpc-handlers-codex.js`）
+
+| メソッド | 引数 | 戻り値 | 行 |
+|---|---|---|---|
+| `codex.models` | `{}` | `{models: CodexModel[]}` | :23 |
+| `codex.task.create` | `{workspace, model?, effort?, permissionMode?}`（省略値は `settings.codexDefaults`） | `{task: CodexTaskSummary}` | :24 |
+| `codex.task.get` | `{taskId}` | `{task, turns, permissions: CodexPermission[]}` | :41 |
+| `codex.skills` | `{taskId}` | `{skills:[{name, description, path}]}` | :42 |
+| `codex.task.send` | `{taskId, text, images}` | `{sent:true}`。実行中なら steer になる | :43 |
+| `codex.task.stop` | `{taskId}` | `{task}` | :53 |
+| `codex.task.update` | `{taskId, title?, archived?, pinned?, model?, effort?, permissionMode?}` | `{task}` | :58 |
+| `codex.task.remove` | `{taskId}` | `{removed:true}`。チームのリーダーならチームごと消す | :68 |
+| `codex.task.permissions` | `{taskId}` | `{permissions}` | :75 |
+| `codex.task.respond` | `{taskId, requestId, decision:"accept"\|"decline"\|"cancel"}` | `{accepted:true}` | :76 |
+| `codex.task.answer` | `{taskId, requestId, answers:{<questionId>:{answers:string[]}}}`。`answers` が空なら質問を閉じる | `{accepted:true}` | :81 |
+
+### 5.5 端末タスク（CL）（`rpc-handlers-terminals.js`）
+
+`size` は `{cols, rows}`（10–500 × 4–200、既定 100×30）。
+
+| メソッド | 引数 | 戻り値 | 行 |
+|---|---|---|---|
+| `terminal.create` | `{workspace, size}` | `{terminal: TerminalSummary}` | :10 |
+| `terminal.attach` | `{terminalId, size}` | `{snapshot（端末画面の直列化）, terminal, size}`。以後この接続に `termData` などを送る | :20 |
+| `terminal.detach` | `{terminalId}` | `null` | :21 |
+| `terminal.input` | `{terminalId, data, reply?}` | `null`（`reply` は端末の問い合わせへの自動応答） | :24 |
+| `terminal.interrupt` | `{terminalId}` | `null` | :27 |
+| `terminal.conversation` | `{terminalId, epoch, since, watch}` | `{epoch, rev, omitted, reset, turns, ids, score?, file}`（差分取得。直近 80 turn） | :31 |
+| `terminal.dialog` | `{terminalId}` | `{dialog: null \| {dialogId, questions?, text: string[], options:[{key,label,detail,selected}], screen}}`（承認や質問の画面を読み取ったもの） | :33 |
+| `terminal.choose` | `{terminalId, key, label, dialogId}` | `{chosen}` | :34 |
+| `terminal.respond` | `{terminalId, dialogId, key?("up"\|"down"\|"left"\|"right"\|"tab"\|"space"\|"enter"\|"escape")}` または `{…, text?（8000 字まで、制御文字不可）}` | `{sent:true}` | :35 |
+| `terminal.answer` | `{terminalId, dialogId, answers:{<質問文>: <回答>}, decline}` | `{answered:true}` | :36 |
+| `terminal.skills` | `{terminalId}` | `{skills}` | :37 |
+| `terminal.send` | `{terminalId, text}` | `{sent:true}`（貼り付けて Enter） | :42 |
+| `terminal.resize` | `{terminalId, size, claim}` | `null` | :47 |
+| `terminal.insertFile` | `{terminalId, file}`（`attachment.add` の `file`） | `{inserted:true}` | :50 |
+| `terminal.restart` | `{terminalId, size}` | `{terminal}` | :57 |
+| `terminal.configure` | `{terminalId, model?, effort?}`（`null` は Claude Code の既定、省略は変えない） | `{terminal}` | :59 |
+| `terminal.stop` | `{terminalId}` | `{terminal}` | :60 |
+| `terminal.update` | `{terminalId, title?, archived?, pinned?}` | `{terminal}` | :61 |
+| `terminal.remove` | `{terminalId}` | `{removed}`。チームのリーダーならチームごと消す | :63 |
+
+### 5.6 チーム（TM）（`rpc-handlers-terminals.js`、実体は `teams.js`）
+
+| メソッド | 引数 | 戻り値 | 行（teams.js） |
+|---|---|---|---|
+| `team.claudeAuth` | `{workspace, teamId?}` | `ClaudeAuthInspection` | :70（:755） |
+| `fallback.confirmClaude` | `{workspace, confirmation: ClaudeAuthConfirmation}` | `{confirmed:true}` | :71（:768） |
+| `team.create` | `{workspace, size, choices, authConfirmation?}` | `{team, terminal? \| thread? \| codex?}`（リーダーの種類による）。選んだ構成を `settings.agentTeams` に保存する | :72（:792） |
+| `team.update` | `{teamId, patch, authConfirmation?}`。`patch` のうち使うのは provider 各キー、`maxChildren`、`toolMode`、`modelMode`、`freeModels`、`retiredProviders`、`leaderFallback`、`fallbackEffort` | `{team}` | :84（:1661） |
+| `team.changeLeader` | `{teamId, model, effort, authConfirmation?}`。Codex リーダーは不可 | `{team}` | :85（:1707） |
+| `team.approve` | `{teamId, approvalId, allow}` | `{team}` | :88（:1488） |
+| `team.dismissAsk` | `{teamId, askId}` | `{team}` | :89（:1496） |
+| `team.deliver` | `{teamId}`（届かなかった報告の再送） | `{team}` | :90（:1748） |
+| `team.childTurns` | `{taskId}` | `{turns}`（Claude の子の会話） | :92 |
+| `team.message` | `{teamId, childId, text}` | `{team}` | :93（:1515） |
+| `team.steerFollowup` | `{teamId, childId, followupId}` | `{team, steered}` | :94（:1543） |
+| `team.dropFollowup` | `{teamId, childId, followupId}` | `{team}` | :95（:1556） |
+| `team.removeChild` | `{teamId, childId}` | `{removed:true}` | :96（:1572） |
+| `team.stopChild` | `{teamId, childId}` | `{team}` | :97（:1609） |
+| `team.stopAll` | `{teamId}` | `{team, stopped: 件数}` | :98（:1621） |
+| `team.observerTurns` / `team.observerMessage` | — | **対象外**（観測者） | :86-87 |
+
+eco（削除済み）のチームは、操作系がすべて `RETIRED_ECO` のエラーになる。新版は取り込まなければ不要。
+
+### 5.7 サイドチャット（`rpc-handlers-side-chat.js`）
+
+`kind` は `thread` / `codex` / `terminal`、`id` はそのタスクの ID。
+
+| メソッド | 引数 | 戻り値 | 行 |
+|---|---|---|---|
+| `sideChat.get` | `{kind, id}` | `{chat: SideChatSummary \| null, turns}` | :4 |
+| `sideChat.send` | `{kind, id, text（20000 字まで）}` | `{chat}` | :5 |
+| `sideChat.stop` | `{kind, id}` | `{chat}` | :6 |
+| `sideChat.reset` | `{kind, id}` | `{reset:true}` | :7 |
+
+### 5.8 プリセット（委託・レビュー）（`index.js:1020-1027`、実体は `task-presets.js`）
+
+| メソッド | 引数 | 戻り値 |
+|---|---|---|
+| `preset.inspect` | `{source:{kind, id}}` | `{workspace, title, model}` |
+| `preset.create` | `{requestId（36 字の UUID）, source, kind:"delegate"\|"review", instruction（8000 字まで）, permissionMode:"workspace-write"\|"danger-full-access", browser, command（4000 字まで）, expectedModel, expectedEffort, authConfirmation?, harness?:"dsh"\|"claude", reviewMode?:"opinion"\|"fix"}`。`checkIds` は拒否。`requestId` と内容の指紋で冪等（`task-presets.js:168-233`） | `{run: TaskPresetRun}` |
+| `preset.get` | `{runId}` | `{run（report、brief、parentReport、result を含む）, turns}` |
+| `preset.evidence` | `{runId, kind:"report"\|"patch"\|"original"\|"check", index?}` | `{text, truncated, file}`（128000 バイトまで） |
+| `preset.message` | `{runId, text（20000 字まで）}` | `{run}` |
+| `preset.stop` / `preset.resume`（画面は未使用） | `{runId}` | `{run}` |
+| `preset.deliver`（画面は未使用） | `{runId}` | `{sent:true}` |
+
+### 5.9 設定・全体（`index.js`）
+
+| メソッド | 引数 | 戻り値 | 行 |
+|---|---|---|---|
+| `state.get`（画面は未使用） | `{}` | `AppState` | :1029 |
+| `settings.update` | `{patch}`。検証は `settings.js:141-332`。`usageFallbackRoutes` と `customInstructionItems` は、`…Base`（画面が元にした値）が現在値と違えば拒否（別の画面の変更を消さないため）。`modelVisibility` はキー単位で併合 | `{settings}` | :1031 |
+| `app.restart` | `{}` | `null` | :1039 |
+| `remote.set` † | `{enabled}` | `{remoteAccess}` | :1045 |
+| `remote.rotate` † | `{}`（token を作り直し、接続中のスマホを切る） | `{remoteAccess}` | :1059 |
+| `remote.recheck` † | `{}` | `{remoteAccess}` | :1064 |
+| `remote.allowFirewall` † | `{}` | `{remoteAccess}` | :1069 |
+
+### 5.10 更新・モデル一覧（`rpc-handlers-models.js`）
+
+| メソッド | 引数 | 戻り値 | 行 |
+|---|---|---|---|
+| `updates.check` | `{}` | `{updates}` | :7 |
+| `updates.updateClaude` | `{}` | `{updates}` | :8 |
+| `updates.installApp` † | `{}` | `{updates}` | :9 |
+| `modelUpdate.check` | `{}` | `{modelUpdate, busy}` | :11 |
+| `catalog.refresh`（画面は未使用） | `{}` | `{catalog}` | :20 |
+
+## 6. HTTP の経路（`http-routes.js`）
+
+共通: Host が許可リストにない → 421。URL が壊れている → 400。全応答に `X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer`、`X-Frame-Options: DENY`（`:40-44`）。「ローカル」はリモートの受け口にはない経路。
+
+### 6.1 画面が使うもの
+
+| 経路 | 受け口 | 内容 | 行 |
+|---|---|---|---|
+| `GET /api/auth?t=` | 両方 | 200 `ok` / 403。`no-store` | :188-190 |
+| `GET /attachments/<name>?t=` | 両方 | `<name>` は `^[a-f0-9-]+\.(png\|jpg\|gif\|webp)$` だけ。`private, max-age=86400` | :191-202 |
+| `GET /local-image?t=&path=` | 両方 | 絶対パスの画像だけ（`file-refs.js` の `IMAGE_TYPES`）。SVG には `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; sandbox`。`private, no-cache` | :204-217 |
+| WebSocket `/ws?t=` | 両方 | 1 章 | `websocket.js` |
+| それ以外 | 両方 | GET/HEAD 以外は 405。`web/dist` を配信。範囲外は 403、パスの decode 失敗は 400。`assets/` は immutable、ほかは `no-cache`。知らないパスは `index.html`（SPA）。未ビルドは 500。MIME は html/js/css/svg/png/ico/woff2/json/webmanifest | :51-75, :218-219 |
+
+開発時は Vite（5173）が `/ws`、`/attachments`、`/local-image`、`/api/auth` を 47130 へ中継する（`web/vite.config.ts`）。
+
+### 6.2 起動スクリプトと子プロセスが使うもの
+
+| 経路 | 受け口 | 本文 | 応答 | 行 |
+|---|---|---|---|---|
+| `GET /api/ping` | ローカル・token 不要 | — | `{app:"agent-desk", version, codeStamp, busy, clients, remoteClients}` | :90-96 |
+| `POST /api/quit?t=` | ローカル | — | POST 以外・未認証は 403、作業中は 409 `busy`、成功は 200 `bye` のあと終了 | :97-104 |
+| `POST /api/terminal-hook` | ローカル | `{id, secret, event}`（256KB まで。超過は 413） | POST 以外は 405、受理 204、拒否 403。Claude Code の hook が呼ぶ | :106-120 |
+| `POST /api/terminal-question` | ローカル | `{id, secret, input}`（1MB まで） | 扱わないときは 204。扱うときは利用者の回答まで応答を保留し、200 `{decision}`。切断されたら取り下げる | :122-134 |
+| `POST /api/team` | ローカル | `{teamId, secret, tool, args}` | 200 `{ok, text}` / `{ok:false, error}`。権限違反は 403。チーム用 MCP が呼ぶ | :136-148 |
+| `POST /api/team-observer` | ローカル | 同上 | **対象外** | :150-162 |
+| `POST /api/subagent` | ローカル | `{parent:"<kind>:<id>", token, prompt}` | 認証失敗は 403。200 `application/x-ndjson`。15 秒ごとに空行、最後に 1 行 `{ok, text\|error}`。接続が切れたら子を中止する | :166-186 |
+
+これらは `secret` / `token` をそれぞれ別に持ち、画面の token は使わない。新版で子プロセスとの連携を Rust 内で済ませる場合、6.2 は ping と quit 以外そのまま保つ必要はない（外部の Claude Code から呼ぶ hook と MCP は、いずれかの形で必要）。
+
+### 6.3 終了の条件（`index.js:1138-1147`）
+
+画面の接続がすべて閉じて 30 秒たつと終了する。`--keep-alive`、リモート有効、作業中（`index.js:187` の `busy`）の場合は終了しない。
+
+## 7. types.ts との対応
+
+| 分類 | 型 | 使う場所 |
+|---|---|---|
+| 全体 | `AppState`、`Settings`、`Accounts`、`Catalog`、`CatalogModel`、`Effort`、`LoginState`、`Updates`、`UpdateChannel`、`AppRelease`、`ModelUpdate`、`AddedModel`、`CommandCodeSync`、`RemoteAccessState` | hello、設定・更新系 |
+| 設定の中身 | `UsageDisplay`、`CustomInstructionItem`、`SubagentRoute`、`RouteParent`、`TeamSettings`、`TeamTierSettings`、`TeamModelChoice`、`TeamModelMode`、`TeamPersonalizeMode`、`TeamProvider`、`TeamTier` | `Settings` |
+| 通常タスク | `ThreadSummary`、`ThreadStatus`、`PermissionMode`、`ToolMode`、`Turn`、`TurnItem`（`ToolItem`、`TextItem`、`NoticeItem`、`PlanItem`、`SteerItem`）、`PermissionOption`、`TurnUsage`、`OutputSpeed`、`ImageRef`、`Attachment` | `thread.*`、`turn` |
+| 端末 | `TerminalSummary` | `terminal.*` |
+| GP | `CodexTaskSummary`、`CodexModel`、`CodexPermission`、`CodexQuestion` | `codex.*` |
+| チーム | `TeamSummary`、`TeamChild`、`TeamChildState`、`ClaudeAuthInspection`、`ClaudeAuthConfirmation` | `team.*` |
+| プリセット | `TaskPresetRun`、`TaskPresetKind`、`TaskPresetSource` | `preset.*` |
+| サイドチャット・サブエージェント | `SideChatKind`、`SideChatSummary`、`SubagentInfo`、`SubagentStatus` | |
+| 使用量 | `UsageState`、`LocalUsage`、`UsageTotals`、`ClaudeCostState`、`ClaudeCostSummary`、`ChatGptUsage`、`ChatGptUsageWindow`、`ClaudeLimits`、`UsageScore`（`shared/usage-score.js`、1 point = $0.002） | |
+
+型と実データの食い違い（コードを正とする）:
+
+- 型には削除済み・対象外の `ab`、`retiredEco`、`observer`、`observerModel` が残っている。新版は送らなくてよい（いずれも省略可の項目）。
+- `Settings` の型に `favoriteSkills` と `fastModePeriods` がない（保存と hello には入る）。
+- 保存する `Turn` には型にない `executedModel`、`usageFallbackRoutes`、`usageFallback`、`selectionChangedDuringRun`、`user.messageId` がある。
+- `TurnUsage` は camelCase（`cacheRead` など）で `requests`、`cost`、`score`、`models` を持つ。`ad-core` の `Usage`（`input/output/cache_read/cache_write/reasoning`）とは形が違うので、ad-server で対応づける。
+- 承認（`PermissionOption`、`ToolItem.permission`、`permission.respond`）に当たる型は `ad-core` にまだない。通常タスクで承認が要る場面を新版でどう作るかは、ad-agent の `before_tool_call` 相当の差し込み口で決める必要がある。
