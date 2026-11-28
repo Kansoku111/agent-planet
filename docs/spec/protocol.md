@@ -347,17 +347,18 @@ eco（削除済み）のチームは、操作系がすべて `RETIRED_ECO` の�
 | `sideChat.stop` | `{kind, id}` | `{chat}` | :6 |
 | `sideChat.reset` | `{kind, id}` | `{reset:true}` | :7 |
 
-### 5.8 プリセット（委託・レビュー）（`index.js:1020-1027`、実体は `task-presets.js`）
+### 5.8 プリセット（委託・レビュー）（`index.js`、実体は `task-presets.js`）
 
-| メソッド | 引数 | 戻り値 |
-|---|---|---|
-| `preset.inspect` | `{source:{kind, id}}` | `{workspace, title, model}` |
-| `preset.create` | `{requestId（36 字の UUID）, source, kind:"delegate"\|"review", instruction（8000 字まで）, permissionMode:"workspace-write"\|"danger-full-access", browser, command（4000 字まで）, expectedModel, expectedEffort, authConfirmation?, harness?:"dsh"\|"claude", reviewMode?:"opinion"\|"fix"}`。`checkIds` は拒否。`requestId` と内容の指紋で冪等（`task-presets.js:168-233`） | `{run: TaskPresetRun}` |
-| `preset.get` | `{runId}` | `{run（report、brief、parentReport、result を含む）, turns}` |
-| `preset.evidence` | `{runId, kind:"report"\|"patch"\|"original"\|"check", index?}` | `{text, truncated, file}`（128000 バイトまで） |
-| `preset.message` | `{runId, text（20000 字まで）}` | `{run}` |
-| `preset.stop` / `preset.resume`（画面は未使用） | `{runId}` | `{run}` |
-| `preset.deliver`（画面は未使用） | `{runId}` | `{sent:true}` |
+| メソッド | 引数 | 戻り値 | 行（index.js） |
+|---|---|---|---|
+| `preset.inspect` | `{source:{kind, id}}` | `{workspace, title, model}` | :1020 |
+| `preset.create` | `{requestId（36 字の UUID）, source, kind:"delegate"\|"review", instruction（8000 字まで）, permissionMode:"workspace-write"\|"danger-full-access", browser, command（4000 字まで）, expectedModel, expectedEffort, authConfirmation?, harness?:"dsh"\|"claude", reviewMode?:"opinion"\|"fix"}`。`checkIds` は拒否。`requestId` と内容の指紋で冪等（`task-presets.js:168-233`） | `{run: TaskPresetRun}` | :1021 |
+| `preset.get` | `{runId}` | `{run（report、brief、parentReport、result を含む）, turns}` | :1022 |
+| `preset.evidence` | `{runId, kind:"report"\|"patch"\|"original"\|"check", index?}` | `{text, truncated, file}`（128000 バイトまで） | :1023 |
+| `preset.stop`（画面は未使用） | `{runId}` | `{run}` | :1024 |
+| `preset.resume`（画面は未使用） | `{runId}` | `{run}` | :1025 |
+| `preset.message` | `{runId, text（20000 字まで）}` | `{run}` | :1026 |
+| `preset.deliver`（画面は未使用） | `{runId}` | `{sent:true}` | :1027 |
 
 ### 5.9 設定・全体（`index.js`）
 
@@ -411,7 +412,15 @@ eco（削除済み）のチームは、操作系がすべて `RETIRED_ECO` の�
 
 これらは `secret` / `token` をそれぞれ別に持ち、画面の token は使わない。新版で子プロセスとの連携を Rust 内で済ませる場合、6.2 は ping と quit 以外そのまま保つ必要はない（外部の Claude Code から呼ぶ hook と MCP は、いずれかの形で必要）。
 
-### 6.3 終了の条件（`index.js:1138-1147`）
+### 6.3 ChatGPT ログインの戻り先（`chatgpt-login.js:101-135`）
+
+ブラウザーでの SIWC ログインの間だけ、`127.0.0.1` の空きポートに別の HTTP サーバーを立てる（画面の受け口とは別。ad-server か ad-provider-openai のどちらが持つかは実装で決める）。
+
+- 経路は `GET /auth/callback` だけ（ほかは 404）。応答は `text/plain`、`no-store`。
+- `state` が一致する GET だけを受ける。違う要求は 400 で、受け付けの回数を使わない。2 回目は 409。
+- `error` があれば 400（拒否）。`code` がない、または発行された `client_id` が期待と違えば 400。
+
+### 6.4 終了の条件（`index.js:1138-1147`）
 
 画面の接続がすべて閉じて 30 秒たつと終了する。`--keep-alive`、リモート有効、作業中（`index.js:187` の `busy`）の場合は終了しない。
 

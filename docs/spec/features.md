@@ -32,7 +32,9 @@
 
 ## 2. 機能一覧
 
-ファイル名の後の数字は分類の合計行数（`server/`）。
+見出しや機能名のかっこ内の「約 n 行」は分類の合計、ファイル名の直後のかっこ内はそのファイルの行数（どちらも `server/` が基準。更新・インストールだけは `scripts/` を含む）。**分類ごとの全ファイルと行数は末尾の付録。**
+
+2.2 の通常タスクが依存する外部は、dsh と `@agentclientprotocol/sdk`（ACP）。中身は 3 章。
 
 ### 2.1 サーバー基盤（約 2,800 行、規模 M）
 
@@ -57,15 +59,15 @@
 | タスクの操作 | 名前、ピン、アーカイブ、削除、複数選択の削除 | `threads.js` | `Sidebar` |
 | 添付と画像 | 10MB まで、画像はモデルへ、ほかはパスを渡す | `attachments.js`、`image-attachments.js` | `Composer` |
 | 権限モードの切り替え | 旧版は新しいセッションにして要約（24000 字まで）を引き継ぐ。新版は同じ会話で切り替えられるなら引き継ぎは不要 | `runtime.js`(339)、`threads.js` | 権限の選択欄 |
-| 出力速度（224 行） | `≈ t/s` の表示。受信中は推定、完了時は課金トークンから（`basis:"usage"`） | `output-speed*.js`、`codex-output-speed.js` | `TurnView` |
+| 出力速度（約 330 行、フックを含む） | `≈ t/s` の表示。受信中は推定、完了時は課金トークンから（`basis:"usage"`） | `output-speed*.js`、`codex-output-speed.js` | `TurnView` |
 | 通知 | 完了・承認待ちのデスクトップ通知 | `index.js`、`web/src/notification.ts` | 設定 → 一般 |
 
 ### 2.3 モデル・アカウント・使用量
 
 | 機能 | 内容 | 旧版（行） | 画面 | 外部 | 規模 |
 |---|---|---|---|---|---|
-| プロバイダーと認証（約 2,400） | ChatGPT サブスク（公式 SIWC の登録とログイン、WebSocket/HTTP）、Anthropic・DeepSeek・OpenCode Go・Command Code の API キー、ローカル LLM、キーの確認、資格情報の保存、Web 検索（SIWC の hosted `web_search`） | `siwc-*.js`、`chatgpt-login.js`、`credentials.js`、`key-check.js`、`local-llm.js`、`command-code.js`、`web-search*.js`、`rpc-handlers-accounts.js` | 設定 → アカウント | 各社 API、`jose`（JWT） | L |
-| モデル一覧（約 1,200） | 一覧の構成、自動更新、OpenCode Go の定義の補完、表示/非表示、コンテキストサイズ、推論レベルの対応づけ | `catalog.js`、`model-*.js`、`opencode-go-*.js`、`rpc-handlers-models.js`、`thinking-levels.js` | モデル選択欄、設定 → モデル | pi-ai の定義データ（**新版では代わりの定義の元が要る**）、`models.opencode.ai` | M〜L |
+| プロバイダーと認証（約 2,400） | ChatGPT サブスク（公式 SIWC の登録とログイン、WebSocket/HTTP）、Anthropic・DeepSeek・OpenCode Go・Command Code の API キー、ローカル LLM、キーの確認、資格情報の保存、Web 検索（SIWC の hosted `web_search`） | `siwc-*.js`、`chatgpt-login.js`、`credentials.js`、`key-check.js`、`local-llm.js`、`command-code.js`、`web-search*.js`、`responses-events.js`、`gpt-cache-diagnostics.js`、`thinking-levels.js`、`rpc-handlers-accounts.js` | 設定 → アカウント | 各社 API、`jose`（JWT） | L |
+| モデル一覧（約 1,200） | 一覧の構成、自動更新、OpenCode Go の定義の補完、表示/非表示、コンテキストサイズ、推論レベルの対応づけ | `catalog.js`、`model-*.js`、`opencode-go-*.js`、`rpc-handlers-models.js` | モデル選択欄、設定 → モデル | pi-ai の定義データ（**新版では代わりの定義の元が要る**）、`models.opencode.ai` | M〜L |
 | 使用量と料金（約 1,500） | turn ごとの使用量と API 換算額（`score`、1pt=$0.002）、累計、Claude の請求額（Admin API）、利用上限の残り、USD/JPY | `usage.js`(502)、`usage-history.js`、`claude-cost.js`、`claude-limits.js`、`chatgpt-usage.js`、`*pricing*.js`、`shared/usage-score.js` | 回答の下、サイドバー下部、設定 → 使用量 | Anthropic Admin API、Codex app-server（ChatGPT の上限） | M〜L |
 | 利用上限のフォールバック | **利用者が明示した順の候補**だけに切り替える。通常・CL・TM、会話の要約を引き継ぐ。429 だけでは上限とみなさない | `normal-fallback-handoff.js`、`leader-usage-limit.js`、`shared/usage-fallback.js`、`threads.js:1003-1089`、`terminals.js:1187-1247` | 設定 → モデル | — | M（状態遷移が難しい） |
 
@@ -74,7 +76,7 @@
 | 機能 | 内容 | 旧版（行） | 画面 | 外部 | 規模 |
 |---|---|---|---|---|---|
 | パーソナライズ | 題名付きの指示項目。適用先は dsh・GP と Claude Code | `custom-instructions.js`、`instructions-plugin.js`、`settings.js` | 設定 → パーソナライズ | — | S |
-| スキル（約 260） | 探索（data-formats.md 3.11 の順）、一覧・削除、お気に入りボタン、日本語訳（課金あり）、`/名前`（GP は `$名前`） | `skills.js`、`skill-filesystem-plugin.js`、`skill-translate.js`、`claude-skills.js` | `SkillPicker`、設定 → Skills | dsh の同梱スキルと探索（**新版で自作**） | M |
+| スキル（約 310） | 探索（data-formats.md 3.11 の順）、一覧・削除、お気に入りボタン、日本語訳（課金あり）、`/名前`（GP は `$名前`） | `skills.js`、`skill-filesystem-plugin.js`、`skill-translate.js`、`claude-skills.js` | `SkillPicker`、設定 → Skills | dsh の同梱スキルと探索（**新版で自作**） | M |
 | goal（約 290） | `/goal` で登録し、完了まで自動で次のラウンド。停止で解除。再起動後は自動継続しない。モデルは自分で goal を作れない（`create_goal` を出さない） | `goal-*.js` | 通常タスク、TM の dsh の親 | dsh の goal（**新版で自作**） | M |
 | サブエージェント（約 1,200） | 同じ種類の子（dsh 内）、別の種類への橋渡し（`subagent` MCP、時間切れ 6 時間）、委託先の設定、パネル表示 | `subagents.js`(537)、`subagent-bridge*.js`、`subagent-dsh.js`、`subagent-routes.js`、`subagent-effort-hook.js` | `SubagentPanel`、設定 → モデル | Claude Code、Codex | L |
 | MCP の配り方 | タスクの種類ごとに渡す MCP を決める | `mcp-servers.js`(92) | 設定 → 一般 | — | S |
@@ -117,7 +119,7 @@ Rust の代わりの候補は、PTY が `portable-pty`、端末の画面の再�
 
 ## 3. 通常タスクで dsh が担っていたこと（ad-agent・ad-tools・ad-sandbox・プロバイダーの要件）
 
-旧版の通常タスクは、`dsh --profile acp` にアプリの設定と読み込み時フックを重ねて動かしていた（`runtime.js`、`dsh-config.js`(417)、フック類は PTC と goal を除いて約 2,100 行）。以下は新版で自分で持つ必要があるもの。dsh の部品の名前は `@deepseek-ai/dsh-base` の `cordis.patch.yml` にあるもので、**名前を並べた部品の細かい挙動は読んでいない**（実装する担当が必要な分を確かめる）。
+旧版の通常タスクは、`dsh --profile acp` にアプリの設定と読み込み時フックを重ねて動かしていた（`runtime.js`、`dsh-config.js`(417) など。付録の「dsh の実行と調整」は 31 ファイル 1,817 行で、PTC・goal・出力速度・スキル・指示・サブエージェントのフックはそれぞれの分類に数えた）。以下は新版で自分で持つ必要があるもの。dsh の部品の名前は `@deepseek-ai/dsh-base` の `cordis.patch.yml` にあるもので、**名前を並べた部品の細かい挙動は読んでいない**（実装する担当が必要な分を確かめる）。
 
 | 区分 | 内容 | 旧版・dsh |
 |---|---|---|
@@ -199,3 +201,38 @@ Rust の代わりの候補は、PTY が `portable-pty`、端末の画面の再�
 | `docs/features.md`・`team.md` の PTC | 旧版には実装があるが、新版では対象外 |
 
 読んだのは `features.md`、`architecture.md`、`team.md` の 3 つで、気づいた食い違いを挙げた（全文を 1 行ずつコードと突き合わせてはいない）。ほかの docs（`codex.md`、`task-presets.md`、`remote.md`、`usage.md` など）は確認していない。3 章の数値のうち、GPT の再試行の回数と間隔、無音の時間切れ、打ち切りの長さはコードで確かめた。再試行の対象の分け方、コンテキストの目安、指示ファイルの読み込み、権限モードの働きは旧版の docs と dsh の README に基づく。
+
+## 付録: server/ の分類ごとのファイルと行数
+
+192 ファイル（.js と .ps1）を 1 つずつ分類に割り当てた機械集計。合計は 29,355 行。ファイル名は server/ からの相対。
+
+| 分類 | 数 | 行 | ファイル(行) |
+|---|---|---|---|
+| PTC（対象外） | 13 | 531 | ptc-bridge.js(101) ptc-data.js(29) ptc-errors-hook.js(21) ptc-guidance.js(60) ptc-hook.js(16) ptc-patch.js(32) ptc-program-error.js(59) ptc-results-hook.js(16) ptc-results-patch.js(60) ptc-runtime-patch.js(28) ptc-sdk-hook.js(18) ptc-sdk-patch.js(45) ptc.js(46) |
+| 観測者（対象外） | 4 | 293 | team-observer-actions.js(101) team-observer-data.js(103) team-observer-mcp.js(79) team-observer-policy.js(10) |
+| サーバー基盤 | 12 | 2776 | index.js(1238) paths.js(58) http-routes.js(257) websocket.js(117) json-file.js(149) data-lock.js(38) single-instance.js(192) code-stamp.js(47) memory-watch.js(28) process-tree.js(69) settings.js(452) rpc-handlers-workspaces.js(131) |
+| ファイルと OS 連携 | 6 | 700 | file-refs.js(126) project-colors.js(39) system.js(191) pick-folder.ps1(153) open-front.ps1(172) open-terminal.ps1(19) |
+| 通常タスク | 7 | 2326 | threads.js(1571) thread-utils.js(134) transcript.js(183) transcript-writer.js(154) attachments.js(84) image-attachments.js(22) rpc-handlers-threads.js(178) |
+| goal | 7 | 293 | goal-command.js(25) goal-hook.js(25) goal-patch.js(148) goal-tool-hook.js(19) goal-tool-patch.js(38) goal-wait-hook.js(16) goal-wait.js(22) |
+| 出力速度（フックを含む） | 5 | 330 | output-speed-bridge.js(71) output-speed-hook.js(18) output-speed-patch.js(17) output-speed.js(128) codex-output-speed.js(96) |
+| プロバイダーと認証 | 18 | 2448 | siwc-client.js(264) siwc-models.js(103) siwc-request.js(269) siwc-route.js(29) siwc-socket.js(244) siwc-stream-guard.js(106) siwc-usage-error.js(73) chatgpt-login.js(218) credentials.js(124) key-check.js(95) local-llm.js(135) command-code.js(169) responses-events.js(34) web-search.js(87) web-search-plugin.js(48) gpt-cache-diagnostics.js(238) thinking-levels.js(27) rpc-handlers-accounts.js(185) |
+| モデル一覧 | 9 | 1241 | catalog.js(167) model-catalog.js(288) model-choice.js(11) model-registry.js(50) model-updates.js(326) opencode-go-catalog.js(78) opencode-go-models.js(103) opencode-go-registry.js(186) rpc-handlers-models.js(32) |
+| 使用量と料金 | 11 | 1529 | usage.js(502) usage-history.js(335) claude-cost.js(216) claude-limits.js(52) chatgpt-usage.js(107) equivalent-pricing.js(114) pricing-rates.js(55) deepseek-pricing.js(26) fast-mode.js(21) codex-usage.js(72) claude-usage.js(29) |
+| フォールバック | 2 | 86 | normal-fallback-handoff.js(80) leader-usage-limit.js(6) |
+| スキル | 4 | 306 | skills.js(71) skill-translate.js(148) claude-skills.js(43) skill-filesystem-plugin.js(44) |
+| パーソナライズ | 2 | 49 | custom-instructions.js(17) instructions-plugin.js(32) |
+| サブエージェント | 7 | 1205 | subagents.js(537) subagent-bridge-mcp.js(121) subagent-bridge.js(304) subagent-dsh.js(45) subagent-routes.js(135) subagent-effort-hook.js(32) subagent-policy-plugin.js(31) |
+| MCP の配り方 | 1 | 92 | mcp-servers.js(92) |
+| ブラウザー操作 | 4 | 415 | chrome-mcp.js(126) chrome-state.js(49) browser-use-mcp.js(187) browser-use.js(53) |
+| デスクトップ操作 | 4 | 1240 | desktop-mcp.js(489) desktop-ui.js(263) desktop.js(105) desktop-helper.ps1(383) |
+| 画像生成 | 2 | 248 | imagegen-mcp.js(122) imagegen.js(126) |
+| 会話履歴の検索 | 2 | 315 | history.js(236) history-mcp.js(79) |
+| GP（Codex） | 6 | 1530 | codex-runner.js(581) codex-app-server.js(631) codex-work-server.js(45) codex-events.js(88) codex-models.js(98) rpc-handlers-codex.js(87) |
+| CL（端末） | 8 | 2340 | terminals.js(1268) terminal-helpers.js(358) claude-transcript.js(369) conversation-watch.js(115) claude-hook.js(46) claude-question-hook.js(54) claude-code-mode.js(30) rpc-handlers-terminals.js(100) |
+| 画面なしの Claude | 3 | 813 | claude-runner.js(661) claude-auth.js(145) claude-worker-args.js(7) |
+| チーム | 10 | 3580 | team-child-compaction.js(77) team-child-plugin.js(43) team-config.js(332) team-harness.js(77) team-mcp.js(193) teams-launch.js(114) teams-prompts.js(137) teams-report.js(71) teams-store.js(45) teams.js(2491) |
+| プリセット | 6 | 1284 | task-preset-policy-plugin.js(14) task-preset-protocol.js(77) task-presets.js(584) execution.js(295) checkpoints.js(253) source-watcher.js(61) |
+| サイドチャット | 3 | 442 | side-chat.js(298) side-chat-log.js(135) rpc-handlers-side-chat.js(9) |
+| スマホ接続 | 2 | 482 | remote.js(386) firewall.js(96) |
+| 更新と再起動（server/ の分） | 3 | 644 | update-checks.js(346) app-update.js(235) app-restart.js(63) |
+| dsh の実行と調整（3 章） | 31 | 1817 | runtime.js(339) dsh-config.js(417) dsh-env.js(26) dsh-compatibility.js(229) session-policy-plugin.js(26) acp-image-hook.js(16) compaction-hook.js(24) context-overflow-hook.js(18) fast-mode-hook.js(62) fs-read-hook.js(19) fs-search-hook.js(19) mcp-image-hook.js(16) mcp-startup-hook.js(16) mcp-timeout-hook.js(24) opencode-catalog-hook.js(31) reasoning-usage-hook.js(17) retry-hook.js(51) steer-hook.js(31) compaction-patch.js(61) context-overflow-patch.js(13) fs-read-patch.js(14) fs-search-patch.js(35) image-base64-patch.js(14) mcp-startup-patch.js(8) mcp-timeout-patch.js(23) reasoning-usage-patch.js(26) retry-patch.js(78) steer-patch.js(37) mcp-startup.js(26) output-budget.js(6) fs-search.js(95) |
