@@ -9,8 +9,8 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use ad_core::{
-    CancellationToken, CommandRequest, CommandResult, PermissionMode, Tool, ToolContext, ToolOutput,
-    ToolSpec,
+    CancellationToken, CommandRequest, CommandResult, PermissionMode, Tool, ToolContext,
+    ToolOutput, ToolSpec,
 };
 use async_trait::async_trait;
 use serde_json::{Value, json};
@@ -34,7 +34,11 @@ pub enum ShellKind {
 impl ShellKind {
     /// The shell a [`ad_core::CommandRunner`] is expected to use here.
     pub fn platform() -> Self {
-        if cfg!(windows) { ShellKind::Pwsh } else { ShellKind::Bash }
+        if cfg!(windows) {
+            ShellKind::Pwsh
+        } else {
+            ShellKind::Bash
+        }
     }
 
     pub fn name(self) -> &'static str {
@@ -46,8 +50,12 @@ impl ShellKind {
 
     pub(crate) fn guidance(self) -> &'static str {
         match self {
-            ShellKind::Bash => "Check the [exit code: N] marker on every bash result; investigate failures before moving on.",
-            ShellKind::Pwsh => "Non-zero exits are reported as `[exit code: N]` markers; investigate failures before moving on. On Windows a killed process settles as `[exit code: 1]` without a signal marker; treat a bare exit 1 after an interruption as a termination, not a command failure.",
+            ShellKind::Bash => {
+                "Check the [exit code: N] marker on every bash result; investigate failures before moving on."
+            }
+            ShellKind::Pwsh => {
+                "Non-zero exits are reported as `[exit code: N]` markers; investigate failures before moving on. On Windows a killed process settles as `[exit code: 1]` without a signal marker; treat a bare exit 1 after an interruption as a termination, not a command failure."
+            }
         }
     }
 
@@ -119,11 +127,19 @@ impl Tool for ShellTool {
 /// A runner lets a command write below its working directory in
 /// workspace-write mode, so a `workdir` outside the workspace would widen the
 /// permission to wherever the model pointed.
-fn working_directory(ctx: &ToolContext, workdir: Option<&str>) -> Result<(PathBuf, Vec<PathBuf>), Failure> {
-    let Some(workdir) = workdir else { return Ok((ctx.cwd.clone(), Vec::new())) };
+fn working_directory(
+    ctx: &ToolContext,
+    workdir: Option<&str>,
+) -> Result<(PathBuf, Vec<PathBuf>), Failure> {
+    let Some(workdir) = workdir else {
+        return Ok((ctx.cwd.clone(), Vec::new()));
+    };
     let spelled = paths::spell(&ctx.cwd, workdir)?;
     if !spelled.is_dir() {
-        return Err(format!("workdir \"{}\" is not a directory", paths::show(&spelled)));
+        return Err(format!(
+            "workdir \"{}\" is not a directory",
+            paths::show(&spelled)
+        ));
     }
     if ctx.mode != PermissionMode::WorkspaceWrite {
         return Ok((spelled, Vec::new()));
@@ -141,8 +157,12 @@ fn working_directory(ctx: &ToolContext, workdir: Option<&str>) -> Result<(PathBu
         ));
     }
     // The workspace stays writable while the command runs in a subfolder.
-    let extra = if real == root { Vec::new() } else { vec![ctx.cwd.clone()] };
-    Ok((dunce::simplified(&real).to_path_buf(), extra))
+    let extra = if real == root {
+        Vec::new()
+    } else {
+        vec![ctx.cwd.clone()]
+    };
+    Ok((PathBuf::from(paths::show(&real)), extra))
 }
 
 /// The last `max` bytes of `text`, cut at a character boundary.
@@ -162,14 +182,20 @@ struct Live {
 /// Turns the runner's output chunks into updates that each carry everything so
 /// far (its tail), at a rate a UI can follow.
 fn forward(on_update: Box<dyn Fn(ToolOutput) + Send + Sync>) -> Box<dyn Fn(&str) + Send + Sync> {
-    let live = Mutex::new(Live { tail: String::new(), sent: None });
+    let live = Mutex::new(Live {
+        tail: String::new(),
+        sent: None,
+    });
     Box::new(move |chunk| {
         let mut live = live.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         live.tail.push_str(chunk);
         if live.tail.len() > 2 * MAX_OUTPUT_BYTES {
             live.tail = tail_of(&live.tail, MAX_OUTPUT_BYTES).to_string();
         }
-        if live.sent.is_none_or(|sent| sent.elapsed() >= UPDATE_INTERVAL) {
+        if live
+            .sent
+            .is_none_or(|sent| sent.elapsed() >= UPDATE_INTERVAL)
+        {
             live.sent = Some(Instant::now());
             on_update(ToolOutput::text(tail_of(&live.tail, MAX_OUTPUT_BYTES)));
         }
@@ -193,7 +219,9 @@ async fn run(
     }
     let timeout_ms = args
         .optional_positive_number("timeoutMs")?
-        .map_or(DEFAULT_TIMEOUT_MS, |ms| (ms.ceil() as u64).min(MAX_TIMEOUT_MS));
+        .map_or(DEFAULT_TIMEOUT_MS, |ms| {
+            (ms.ceil() as u64).min(MAX_TIMEOUT_MS)
+        });
     let workdir = args.optional_path("workdir")?.map(str::to_string);
     let command = command.to_string();
     let (cwd, writable_roots) = {
@@ -215,7 +243,11 @@ async fn run(
         .run(request, ctx.mode, cancel.clone(), on_update.map(forward))
         .await
         .map_err(|error| {
-            if cancel.is_cancelled() { ABORTED.to_string() } else { format!("{}: {error:#}", kind.name()) }
+            if cancel.is_cancelled() {
+                ABORTED.to_string()
+            } else {
+                format!("{}: {error:#}", kind.name())
+            }
         })?;
     if result.aborted {
         return Err(ABORTED.into());

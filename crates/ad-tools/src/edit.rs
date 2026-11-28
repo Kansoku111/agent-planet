@@ -66,7 +66,11 @@ impl Tool for EditTool {
     }
 }
 
-async fn run(arguments: Value, ctx: ToolContext, cancel: CancellationToken) -> Result<ToolOutput, Failure> {
+async fn run(
+    arguments: Value,
+    ctx: ToolContext,
+    cancel: CancellationToken,
+) -> Result<ToolOutput, Failure> {
     let args = Args::new(&arguments)?;
     let file_path = args.non_blank("file_path")?.to_string();
     let old = args.str("old_string")?;
@@ -119,14 +123,19 @@ fn apply(
     if bytes.contains(&0) {
         return Err(format!("cannot edit \"{shown}\": binary file"));
     }
-    let raw = String::from_utf8(bytes).map_err(|_| format!("cannot edit \"{shown}\": invalid UTF-8 text"))?;
+    let raw = String::from_utf8(bytes)
+        .map_err(|_| format!("cannot edit \"{shown}\": invalid UTF-8 text"))?;
     let (bom, raw) = match raw.strip_prefix(BOM) {
         Some(rest) => (BOM, rest),
         None => ("", raw.as_str()),
     };
 
     let text = Normalized::new(raw);
-    let found: Vec<usize> = text.lf.match_indices(&request.old).map(|(at, _)| at).collect();
+    let found: Vec<usize> = text
+        .lf
+        .match_indices(&request.old)
+        .map(|(at, _)| at)
+        .collect();
     if found.is_empty() {
         return Err(not_found(&shown, &text.lf, &request.old));
     }
@@ -134,7 +143,11 @@ fn apply(
         return Err(ambiguous(&shown, &text.lf, &found));
     }
 
-    let replacement = if uses_crlf(raw) { request.new.replace('\n', "\r\n") } else { request.new.clone() };
+    let replacement = if uses_crlf(raw) {
+        request.new.replace('\n', "\r\n")
+    } else {
+        request.new.clone()
+    };
     let mut written = String::with_capacity(bom.len() + raw.len());
     written.push_str(bom);
     let mut copied = 0;
@@ -145,8 +158,15 @@ fn apply(
     }
     written.push_str(&raw[copied..]);
 
-    write::commit(ctx, spelled, target, written.as_bytes(), Some(&info), cancel)
-        .map_err(|error| write::commit_failure("edit", &shown, error))?;
+    write::commit(
+        ctx,
+        spelled,
+        target,
+        written.as_bytes(),
+        Some(&info),
+        cancel,
+    )
+    .map_err(|error| write::commit_failure("edit", &shown, error))?;
 
     let after = text.lf.replace(&request.old, &request.new);
     let mut output = ToolOutput::text(if request.replace_all {
@@ -154,7 +174,8 @@ fn apply(
     } else {
         format!("The file {shown} has been updated successfully.")
     });
-    output.details = Some(json!({ "path": shown, "diffs": diff::hunks_for(target, &text.lf, &after) }));
+    output.details =
+        Some(json!({ "path": shown, "diffs": diff::hunks_for(target, &text.lf, &after) }));
     Ok(output)
 }
 
@@ -203,7 +224,11 @@ fn line_of(text: &str, at: usize) -> usize {
 }
 
 fn ambiguous(shown: &str, text: &str, found: &[usize]) -> Failure {
-    let mut lines: Vec<String> = found.iter().take(10).map(|&at| line_of(text, at).to_string()).collect();
+    let mut lines: Vec<String> = found
+        .iter()
+        .take(10)
+        .map(|&at| line_of(text, at).to_string())
+        .collect();
     if found.len() > lines.len() {
         lines.push("…".into());
     }
@@ -241,7 +266,9 @@ fn strip_line_numbers(old: &str) -> Option<String> {
             if line.is_empty() && index > 0 {
                 return Some(line);
             }
-            let (number, rest) = line.split_once(": ").or_else(|| line.strip_suffix(':').map(|n| (n, "")))?;
+            let (number, rest) = line
+                .split_once(": ")
+                .or_else(|| line.strip_suffix(':').map(|n| (n, "")))?;
             (!number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())).then_some(rest)
         })
         .collect();
@@ -250,7 +277,11 @@ fn strip_line_numbers(old: &str) -> Option<String> {
 
 /// The first line of a block that equals `old` once every line is trimmed.
 fn find_ignoring_whitespace(text: &str, old: &str) -> Option<usize> {
-    let wanted: Vec<&str> = old.trim_end_matches('\n').split('\n').map(str::trim).collect();
+    let wanted: Vec<&str> = old
+        .trim_end_matches('\n')
+        .split('\n')
+        .map(str::trim)
+        .collect();
     if wanted.iter().all(|line| line.is_empty()) {
         return None;
     }
@@ -281,7 +312,10 @@ mod tests {
 
     #[test]
     fn recognizes_copied_line_numbers() {
-        assert_eq!(strip_line_numbers("12: foo\n13: \n14:\n").as_deref(), Some("foo\n\n\n"));
+        assert_eq!(
+            strip_line_numbers("12: foo\n13: \n14:\n").as_deref(),
+            Some("foo\n\n\n")
+        );
         assert_eq!(strip_line_numbers("key: value"), None);
     }
 }

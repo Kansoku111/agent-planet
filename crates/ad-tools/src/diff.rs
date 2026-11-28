@@ -54,11 +54,19 @@ mod tests {
     #[test]
     fn separate_changes_become_separate_hunks() {
         let before: String = (1..=30).map(|n| format!("line {n}\n")).collect();
-        let after = before.replace("line 3\n", "three\n").replace("line 25\n", "twenty five\n");
+        let after = before
+            .replace("line 3\n", "three\n")
+            .replace("line 25\n", "twenty five\n");
         let hunks = hunks("f", &before, &after);
         assert_eq!(hunks.len(), 2);
-        assert_eq!(hunks[0]["oldText"], "line 1\nline 2\nline 3\nline 4\nline 5\nline 6");
-        assert_eq!(hunks[0]["newText"], "line 1\nline 2\nthree\nline 4\nline 5\nline 6");
+        assert_eq!(
+            hunks[0]["oldText"],
+            "line 1\nline 2\nline 3\nline 4\nline 5\nline 6"
+        );
+        assert_eq!(
+            hunks[0]["newText"],
+            "line 1\nline 2\nthree\nline 4\nline 5\nline 6"
+        );
         assert_eq!(hunks[1]["path"], "f");
     }
 

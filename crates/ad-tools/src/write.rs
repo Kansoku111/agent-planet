@@ -55,7 +55,11 @@ impl Tool for WriteTool {
     }
 }
 
-async fn run(arguments: Value, ctx: ToolContext, cancel: CancellationToken) -> Result<ToolOutput, Failure> {
+async fn run(
+    arguments: Value,
+    ctx: ToolContext,
+    cancel: CancellationToken,
+) -> Result<ToolOutput, Failure> {
     let args = Args::new(&arguments)?;
     let file_path = args.non_blank("file_path")?.to_string();
     let content = args.str("content")?.to_string();
@@ -93,13 +97,30 @@ fn replace(
     };
     let before = existing
         .as_ref()
-        .filter(|info| info.len() < DIFF_BASIS_MAX_BYTES && (content.len() as u64) < DIFF_BASIS_MAX_BYTES)
+        .filter(|info| {
+            info.len() < DIFF_BASIS_MAX_BYTES && (content.len() as u64) < DIFF_BASIS_MAX_BYTES
+        })
         .and_then(|_| diff_basis(target));
-    commit(ctx, spelled, target, content.as_bytes(), existing.as_ref(), cancel)
-        .map_err(|error| commit_failure("write", &shown, error))?;
+    commit(
+        ctx,
+        spelled,
+        target,
+        content.as_bytes(),
+        existing.as_ref(),
+        cancel,
+    )
+    .map_err(|error| commit_failure("write", &shown, error))?;
 
-    let operation = if existing.is_some() { "update" } else { "create" };
-    let verb = if existing.is_some() { "Updated" } else { "Created" };
+    let operation = if existing.is_some() {
+        "update"
+    } else {
+        "create"
+    };
+    let verb = if existing.is_some() {
+        "Updated"
+    } else {
+        "Created"
+    };
     let diffs = before
         .map(|before| diff::hunks_for(target, &before, &content.replace("\r\n", "\n")))
         .unwrap_or_default();
@@ -125,7 +146,11 @@ fn diff_basis(target: &Path) -> Option<String> {
 }
 
 pub(crate) fn commit_failure(verb: &str, shown: &str, error: Failure) -> Failure {
-    if error == ABORTED { error } else { format!("cannot {verb} \"{shown}\": {error}") }
+    if error == ABORTED {
+        error
+    } else {
+        format!("cannot {verb} \"{shown}\": {error}")
+    }
 }
 
 /// Writes atomically, checking cancellation and permission once more right

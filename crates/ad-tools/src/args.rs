@@ -21,7 +21,9 @@ impl<'a> Args<'a> {
     }
 
     fn get(&self, name: &str) -> Option<&'a Value> {
-        self.0.and_then(|map| map.get(name)).filter(|value| !value.is_null())
+        self.0
+            .and_then(|map| map.get(name))
+            .filter(|value| !value.is_null())
     }
 
     pub fn optional_str(&self, name: &str) -> Result<Option<&'a str>, Failure> {
@@ -34,7 +36,8 @@ impl<'a> Args<'a> {
 
     /// A string that must be present; it may be empty.
     pub fn str(&self, name: &str) -> Result<&'a str, Failure> {
-        self.optional_str(name)?.ok_or_else(|| invalid(format!("{name} is required")))
+        self.optional_str(name)?
+            .ok_or_else(|| invalid(format!("{name} is required")))
     }
 
     /// A string that must be present and not blank.
@@ -49,9 +52,9 @@ impl<'a> Args<'a> {
     /// An optional path argument: absent is fine, blank is a mistake.
     pub fn optional_path(&self, name: &str) -> Result<Option<&'a str>, Failure> {
         match self.optional_str(name)? {
-            Some(text) if text.trim().is_empty() => {
-                Err(invalid(format!("{name} must be a non-empty string when given")))
-            }
+            Some(text) if text.trim().is_empty() => Err(invalid(format!(
+                "{name} must be a non-empty string when given"
+            ))),
             other => Ok(other),
         }
     }
@@ -66,8 +69,12 @@ impl<'a> Args<'a> {
 
     /// A whole number of at least 1. `2.0` counts: JSON has one number type.
     pub fn optional_positive_integer(&self, name: &str) -> Result<Option<u64>, Failure> {
-        let Some(value) = self.get(name) else { return Ok(None) };
-        let number = value.as_f64().ok_or_else(|| invalid(format!("{name} must be a number")))?;
+        let Some(value) = self.get(name) else {
+            return Ok(None);
+        };
+        let number = value
+            .as_f64()
+            .ok_or_else(|| invalid(format!("{name} must be a number")))?;
         if number < 1.0 || number.fract() != 0.0 || number > u32::MAX as f64 {
             return Err(invalid(format!("{name} must be a positive integer")));
         }
@@ -75,10 +82,14 @@ impl<'a> Args<'a> {
     }
 
     pub fn optional_positive_number(&self, name: &str) -> Result<Option<f64>, Failure> {
-        let Some(value) = self.get(name) else { return Ok(None) };
+        let Some(value) = self.get(name) else {
+            return Ok(None);
+        };
         match value.as_f64() {
             Some(number) if number.is_finite() && number > 0.0 => Ok(Some(number)),
-            _ => Err(invalid(format!("invalid {name}: expected a positive number, got {value}"))),
+            _ => Err(invalid(format!(
+                "invalid {name}: expected a positive number, got {value}"
+            ))),
         }
     }
 }

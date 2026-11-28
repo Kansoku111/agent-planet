@@ -22,7 +22,10 @@ pub struct FakeRunner {
 
 impl FakeRunner {
     pub fn answering(result: CommandResult) -> Arc<Self> {
-        Arc::new(FakeRunner { result: Mutex::new(Some(Ok(result))), ..Default::default() })
+        Arc::new(FakeRunner {
+            result: Mutex::new(Some(Ok(result))),
+            ..Default::default()
+        })
     }
 }
 
@@ -44,7 +47,10 @@ impl CommandRunner for FakeRunner {
         match self.result.lock().unwrap().clone() {
             Some(Ok(result)) => Ok(result),
             Some(Err(error)) => Err(anyhow::anyhow!(error)),
-            None => Ok(CommandResult { exit_code: Some(0), ..Default::default() }),
+            None => Ok(CommandResult {
+                exit_code: Some(0),
+                ..Default::default()
+            }),
         }
     }
 }
@@ -89,11 +95,16 @@ impl Workspace {
 }
 
 pub fn context(cwd: &Path, mode: PermissionMode, runner: Arc<dyn CommandRunner>) -> ToolContext {
-    ToolContext { cwd: cwd.to_path_buf(), mode, runner }
+    ToolContext {
+        cwd: cwd.to_path_buf(),
+        mode,
+        runner,
+    }
 }
 
 pub async fn run(tool: &dyn Tool, arguments: Value, ctx: &ToolContext) -> ToolOutput {
-    tool.execute("call-1", arguments, ctx, CancellationToken::new(), None).await
+    tool.execute("call-1", arguments, ctx, CancellationToken::new(), None)
+        .await
 }
 
 pub fn text(output: &ToolOutput) -> &str {

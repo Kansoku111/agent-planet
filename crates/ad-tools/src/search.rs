@@ -20,7 +20,11 @@ pub(crate) struct Stop {
 
 impl Stop {
     pub fn new(cancel: CancellationToken) -> Self {
-        Stop { cancel, deadline: Instant::now() + TIMEOUT, full: AtomicBool::new(false) }
+        Stop {
+            cancel,
+            deadline: Instant::now() + TIMEOUT,
+            full: AtomicBool::new(false),
+        }
     }
 
     /// The result limit was reached; what was collected is partial.
@@ -71,13 +75,22 @@ pub(crate) fn root(cwd: &Path, requested: Option<&str>, tool: &str) -> Result<Ro
             std::io::ErrorKind::NotFound => "not found".to_string(),
             _ => error.to_string(),
         };
-        format!("{tool} search failed: \"{}\": {reason}", paths::show(&start))
+        format!(
+            "{tool} search failed: \"{}\": {reason}",
+            paths::show(&start)
+        )
     })?;
-    Ok(Root { cwd, start, is_dir: info.is_dir() })
+    Ok(Root {
+        cwd,
+        start,
+        is_dir: info.is_dir(),
+    })
 }
 
 pub(crate) fn threads() -> usize {
-    std::thread::available_parallelism().map_or(2, |count| count.get()).min(12)
+    std::thread::available_parallelism()
+        .map_or(2, |count| count.get())
+        .min(12)
 }
 
 pub(crate) fn partial_text(body: &str, shown: usize, noun: &str) -> String {

@@ -47,24 +47,48 @@ async fn glob_includes_hidden_and_ignored_files_but_not_vcs_stores() {
     let ws = tree();
     assert_eq!(
         glob(&ws, json!({ "pattern": "*.ts" })).await,
-        expect(&[".env.ts", "main.ts", "node_modules/pkg/index.ts", "src/app.ts", "src/components/list.ts"])
+        expect(&[
+            ".env.ts",
+            "main.ts",
+            "node_modules/pkg/index.ts",
+            "src/app.ts",
+            "src/components/list.ts"
+        ])
     );
     // Searching inside a VCS store directly still lists nothing from it.
-    assert!(glob(&ws, json!({ "pattern": "*", "path": ".git" })).await.is_empty());
+    assert!(
+        glob(&ws, json!({ "pattern": "*", "path": ".git" }))
+            .await
+            .is_empty()
+    );
 }
 
 #[tokio::test]
 async fn glob_anchors_patterns_with_a_separator() {
     let ws = tree();
-    assert_eq!(glob(&ws, json!({ "pattern": "src/*.ts" })).await, expect(&["src/app.ts"]));
+    assert_eq!(
+        glob(&ws, json!({ "pattern": "src/*.ts" })).await,
+        expect(&["src/app.ts"])
+    );
     assert_eq!(
         glob(&ws, json!({ "pattern": "src/**/*.{ts,tsx}" })).await,
-        expect(&["src/app.ts", "src/components/button.tsx", "src/components/list.ts"])
+        expect(&[
+            "src/app.ts",
+            "src/components/button.tsx",
+            "src/components/list.ts"
+        ])
     );
-    assert_eq!(glob(&ws, json!({ "pattern": "**/components/*.tsx" })).await, expect(&["src/components/button.tsx"]));
+    assert_eq!(
+        glob(&ws, json!({ "pattern": "**/components/*.tsx" })).await,
+        expect(&["src/components/button.tsx"])
+    );
     // The literal prefix is matched with the same case sensitivity as the glob.
     assert!(glob(&ws, json!({ "pattern": "SRC/*.ts" })).await.is_empty());
-    assert!(glob(&ws, json!({ "pattern": "nowhere/*.ts" })).await.is_empty());
+    assert!(
+        glob(&ws, json!({ "pattern": "nowhere/*.ts" }))
+            .await
+            .is_empty()
+    );
 }
 
 #[tokio::test]
@@ -75,7 +99,10 @@ async fn glob_with_a_path_prints_workspace_relative_results() {
         expect(&["src/app.ts", "src/components/list.ts"])
     );
     // Anchored at the workspace, as ripgrep did …
-    assert_eq!(glob(&ws, json!({ "pattern": "src/*.ts", "path": "src" })).await, expect(&["src/app.ts"]));
+    assert_eq!(
+        glob(&ws, json!({ "pattern": "src/*.ts", "path": "src" })).await,
+        expect(&["src/app.ts"])
+    );
     // … and at the search path when that would otherwise find nothing.
     assert_eq!(
         glob(&ws, json!({ "pattern": "components/*.tsx", "path": "src" })).await,
@@ -104,7 +131,8 @@ async fn glob_orders_by_modification_time_and_caps_the_page() {
         let path = ws.file(&format!("f{index:03}.log"), "");
         // Later names are older, so name order and time order differ.
         let file = std::fs::File::options().write(true).open(path).unwrap();
-        file.set_modified(base + Duration::from_secs(1000 - index)).unwrap();
+        file.set_modified(base + Duration::from_secs(1000 - index))
+            .unwrap();
     }
     let output = ws.run(&GlobTool, json!({ "pattern": "*.log" })).await;
     let lines: Vec<&str> = ok(&output).lines().collect();
@@ -124,12 +152,25 @@ async fn glob_orders_by_modification_time_and_caps_the_page() {
 #[tokio::test]
 async fn glob_reports_bad_input() {
     let ws = Workspace::new();
-    let missing = ws.run(&GlobTool, json!({ "pattern": "*", "path": "nope" })).await;
-    assert!(err(&missing).starts_with("Error: glob search failed:"), "{}", text(&missing));
+    let missing = ws
+        .run(&GlobTool, json!({ "pattern": "*", "path": "nope" }))
+        .await;
+    assert!(
+        err(&missing).starts_with("Error: glob search failed:"),
+        "{}",
+        text(&missing)
+    );
     let broken = ws.run(&GlobTool, json!({ "pattern": "a{" })).await;
-    assert!(err(&broken).starts_with("Error: glob pattern rejected by ripgrep:"), "{}", text(&broken));
+    assert!(
+        err(&broken).starts_with("Error: glob pattern rejected by ripgrep:"),
+        "{}",
+        text(&broken)
+    );
     let blank = ws.run(&GlobTool, json!({ "pattern": " " })).await;
-    assert_eq!(err(&blank), "Error: invalid arguments: pattern must be a non-empty string");
+    assert_eq!(
+        err(&blank),
+        "Error: invalid arguments: pattern must be a non-empty string"
+    );
 }
 
 #[tokio::test]
@@ -149,13 +190,26 @@ async fn grep_groups_matches_by_file() {
     assert_eq!(details["shape"], "matches");
     assert_eq!(details["total"], 3);
     assert_eq!(details["files"][0]["path"], "a.txt");
-    assert_eq!(details["files"][0]["matches"][0], json!({ "lineNumber": 2, "line": "needle" }));
+    assert_eq!(
+        details["files"][0]["matches"][0],
+        json!({ "lineNumber": 2, "line": "needle" })
+    );
 
-    let one = ws.run(&GrepTool, json!({ "pattern": "again$", "path": "b" })).await;
+    let one = ws
+        .run(&GrepTool, json!({ "pattern": "again$", "path": "b" }))
+        .await;
     // `$` sits before the LF only, so a CRLF line needs `\r?$`, as with ripgrep.
     assert_eq!(ok(&one), "No matches found");
-    let one = ws.run(&GrepTool, json!({ "pattern": "again\\r?$", "path": "b" })).await;
-    assert_eq!(ok(&one), format!("Found 1 match\n\n{}\nLine 3:   needle again", native("b/two.txt")));
+    let one = ws
+        .run(&GrepTool, json!({ "pattern": "again\\r?$", "path": "b" }))
+        .await;
+    assert_eq!(
+        ok(&one),
+        format!(
+            "Found 1 match\n\n{}\nLine 3:   needle again",
+            native("b/two.txt")
+        )
+    );
 }
 
 #[tokio::test]
@@ -177,15 +231,41 @@ async fn grep_follows_ripgrep_rules_for_what_it_skips() {
 
     // An include glob overrides ignore rules for files, as `rg --glob` does,
     // but does not open an ignored folder.
-    let included = ws.run(&GrepTool, json!({ "pattern": "needle", "include": "*.js" })).await;
-    assert_eq!(ok(&included), "Found 1 match\n\ncode.gen.js\nLine 1: needle");
-    let text_only = ws.run(&GrepTool, json!({ "pattern": "needle", "include": "{seen,a}.txt" })).await;
+    let included = ws
+        .run(&GrepTool, json!({ "pattern": "needle", "include": "*.js" }))
+        .await;
+    assert_eq!(
+        ok(&included),
+        "Found 1 match\n\ncode.gen.js\nLine 1: needle"
+    );
+    let text_only = ws
+        .run(
+            &GrepTool,
+            json!({ "pattern": "needle", "include": "{seen,a}.txt" }),
+        )
+        .await;
     assert_eq!(ok(&text_only), "Found 1 match\n\nseen.txt\nLine 1: needle");
 
     // A file named directly is searched whatever the rules say.
-    let direct = ws.run(&GrepTool, json!({ "pattern": "needle", "path": "ignored/a.txt" })).await;
-    assert_eq!(ok(&direct), format!("Found 1 match\n\n{}\nLine 1: needle", native("ignored/a.txt")));
-    let hidden = ws.run(&GrepTool, json!({ "pattern": "needle", "path": ".hidden.txt", "include": "" })).await;
+    let direct = ws
+        .run(
+            &GrepTool,
+            json!({ "pattern": "needle", "path": "ignored/a.txt" }),
+        )
+        .await;
+    assert_eq!(
+        ok(&direct),
+        format!(
+            "Found 1 match\n\n{}\nLine 1: needle",
+            native("ignored/a.txt")
+        )
+    );
+    let hidden = ws
+        .run(
+            &GrepTool,
+            json!({ "pattern": "needle", "path": ".hidden.txt", "include": "" }),
+        )
+        .await;
     assert!(ok(&hidden).starts_with("Found 1 match"));
 }
 
@@ -194,7 +274,11 @@ async fn grep_reads_utf16_and_marks_what_it_cannot_show() {
     let ws = Workspace::new();
     let utf16: Vec<u8> = [0xff, 0xfe]
         .into_iter()
-        .chain("alpha\r\nneedle ü\r\n".encode_utf16().flat_map(u16::to_le_bytes))
+        .chain(
+            "alpha\r\nneedle ü\r\n"
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes),
+        )
         .collect();
     ws.file("wide.txt", utf16);
     ws.file("latin1.txt", b"needle caf\xe9\n");
@@ -202,8 +286,14 @@ async fn grep_reads_utf16_and_marks_what_it_cannot_show() {
     let output = ws.run(&GrepTool, json!({ "pattern": "needle" })).await;
     let found = ok(&output);
     assert!(found.contains("wide.txt\nLine 2: needle ü"), "{found}");
-    assert!(found.contains("latin1.txt\nLine 1: (line is not valid UTF-8)"), "{found}");
-    let long = found.lines().find(|line| line.ends_with("(line truncated)")).unwrap();
+    assert!(
+        found.contains("latin1.txt\nLine 1: (line is not valid UTF-8)"),
+        "{found}"
+    );
+    let long = found
+        .lines()
+        .find(|line| line.ends_with("(line truncated)"))
+        .unwrap();
     assert!(long.len() < 2040, "{}", long.len());
 }
 
@@ -222,7 +312,11 @@ async fn grep_caps_the_page_and_then_the_search() {
     }
     let flooded = ws.run(&GrepTool, json!({ "pattern": "hit" })).await;
     let found = ok(&flooded);
-    assert!(found.starts_with("Partial search: output limit reached;"), "{}", &found[..200]);
+    assert!(
+        found.starts_with("Partial search: output limit reached;"),
+        "{}",
+        &found[..200]
+    );
     assert!(found.contains("Showing 250 retained matches."));
     assert!(found.matches("Line ").count() == 250);
     assert_eq!(flooded.details.unwrap(), json!({ "partial": true }));
@@ -232,18 +326,39 @@ async fn grep_caps_the_page_and_then_the_search() {
 async fn grep_reports_bad_input() {
     let ws = Workspace::new();
     let regex = ws.run(&GrepTool, json!({ "pattern": "(" })).await;
-    assert!(err(&regex).starts_with("Error: grep pattern rejected by ripgrep:"), "{}", text(&regex));
+    assert!(
+        err(&regex).starts_with("Error: grep pattern rejected by ripgrep:"),
+        "{}",
+        text(&regex)
+    );
     let newline = ws.run(&GrepTool, json!({ "pattern": "a\\nb" })).await;
-    assert!(err(&newline).starts_with("Error: grep pattern rejected by ripgrep:"), "{}", text(&newline));
+    assert!(
+        err(&newline).starts_with("Error: grep pattern rejected by ripgrep:"),
+        "{}",
+        text(&newline)
+    );
     for include in ["!*.js", "*.js,*.ts", "  "] {
-        let output = ws.run(&GrepTool, json!({ "pattern": "a", "include": include })).await;
-        assert!(err(&output).starts_with("Error: invalid arguments: include"), "{include}");
+        let output = ws
+            .run(&GrepTool, json!({ "pattern": "a", "include": include }))
+            .await;
+        assert!(
+            err(&output).starts_with("Error: invalid arguments: include"),
+            "{include}"
+        );
     }
     let empty = ws.run(&GrepTool, json!({ "pattern": "" })).await;
-    assert_eq!(err(&empty), "Error: invalid arguments: pattern must be a non-empty string");
+    assert_eq!(
+        err(&empty),
+        "Error: invalid arguments: pattern must be a non-empty string"
+    );
     // Whitespace is a real pattern.
-    assert_eq!(ok(&ws.run(&GrepTool, json!({ "pattern": " " })).await), "No matches found");
-    let missing = ws.run(&GrepTool, json!({ "pattern": "a", "path": "nope" })).await;
+    assert_eq!(
+        ok(&ws.run(&GrepTool, json!({ "pattern": " " })).await),
+        "No matches found"
+    );
+    let missing = ws
+        .run(&GrepTool, json!({ "pattern": "a", "path": "nope" }))
+        .await;
     assert!(err(&missing).starts_with("Error: grep search failed:"));
 }
 
@@ -258,7 +373,9 @@ async fn searches_stop_when_cancelled() {
         (&GlobTool as &dyn Tool, json!({ "pattern": "*" })),
         (&GrepTool, json!({ "pattern": "x" })),
     ] {
-        let output = tool.execute("call", arguments, &ctx, cancel.clone(), None).await;
+        let output = tool
+            .execute("call", arguments, &ctx, cancel.clone(), None)
+            .await;
         assert_eq!(err(&output), "Error: tool call aborted");
     }
 }

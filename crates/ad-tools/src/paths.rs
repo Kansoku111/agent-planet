@@ -22,8 +22,13 @@ fn expand_home(path: &str) -> PathBuf {
     let rest = if path == "~" {
         Some("")
     } else {
-        path.strip_prefix("~/")
-            .or_else(|| if cfg!(windows) { path.strip_prefix("~\\") } else { None })
+        path.strip_prefix("~/").or_else(|| {
+            if cfg!(windows) {
+                path.strip_prefix("~\\")
+            } else {
+                None
+            }
+        })
     };
     match (rest, std::env::home_dir()) {
         (Some(""), Some(home)) => home,
@@ -62,7 +67,11 @@ pub(crate) fn spell(cwd: &Path, requested: &str) -> Result<PathBuf, Failure> {
     let path = expand_home(requested);
     #[cfg(windows)]
     let path = anchor_drive_relative(cwd, path)?;
-    let joined = if path.is_absolute() { path } else { cwd.join(path) };
+    let joined = if path.is_absolute() {
+        path
+    } else {
+        cwd.join(path)
+    };
     // On POSIX the kernel resolves `link/..` through the link, so a spelling
     // with `..` is left for it to resolve.
     if cfg!(not(windows)) && joined.components().any(|part| part == Component::ParentDir) {
@@ -76,7 +85,9 @@ pub(crate) fn spell(cwd: &Path, requested: &str) -> Result<PathBuf, Failure> {
 #[cfg(windows)]
 fn anchor_drive_relative(cwd: &Path, path: PathBuf) -> Result<PathBuf, Failure> {
     let mut parts = path.components();
-    let Some(Component::Prefix(prefix)) = parts.next() else { return Ok(path) };
+    let Some(Component::Prefix(prefix)) = parts.next() else {
+        return Ok(path);
+    };
     if path.has_root() {
         return Ok(path);
     }
@@ -85,14 +96,22 @@ fn anchor_drive_relative(cwd: &Path, path: PathBuf) -> Result<PathBuf, Failure> 
         Some(Component::Prefix(own)) if own.as_os_str().eq_ignore_ascii_case(prefix.as_os_str())
     );
     if !same_drive {
-        return Err(format!("cannot resolve \"{}\": use an absolute path", path.display()));
+        return Err(format!(
+            "cannot resolve \"{}\": use an absolute path",
+            path.display()
+        ));
     }
     Ok(cwd.join(parts.as_path()))
 }
 
 /// How a path is shown to the model and the user.
 pub(crate) fn show(path: &Path) -> String {
-    dunce::simplified(path).display().to_string()
+    let text = dunce::simplified(path).display().to_string();
+    // dunce leaves network shares in the verbatim form.
+    match text.strip_prefix(r"\\?\UNC\") {
+        Some(share) => format!(r"\\{share}"),
+        None => text,
+    }
 }
 
 /// `path` relative to `base` when it lies inside it, else `path` unchanged.
@@ -119,7 +138,10 @@ fn resolve_real(path: &Path, hops: u32) -> Result<PathBuf, Failure> {
         Ok(real) => return Ok(real),
         Err(error) if error.kind() == ErrorKind::NotFound => {}
         Err(error) if error.kind() == ErrorKind::NotADirectory => {
-            return Err(resolve_error(path, "a parent path segment is not a directory"));
+            return Err(resolve_error(
+                path,
+                "a parent path segment is not a directory",
+            ));
         }
         Err(error) => return Err(resolve_error(path, error)),
     }
@@ -131,21 +153,40 @@ fn resolve_real(path: &Path, hops: u32) -> Result<PathBuf, Failure> {
                 return Err(resolve_error(path, "too many levels of symbolic links"));
             }
             let target = std::fs::read_link(path).map_err(|error| resolve_error(path, error))?;
-            let base = path.parent().unwrap_or(path);
-            let next = normalize_lexically(&base.join(target));
+            // A relative target starts at the link's real folder, which may
+            // itself have been reached through a link.
+            let base = match path.parent() {
+                Some(parent) => resolve_real(parent, hops + 1)?,
+                None => path.to_path_buf(),
+            };
+            let next = normalize_lexically(&dunce::simplified(&base).join(target));
             return resolve_real(&next, hops + 1);
         }
-        Ok(_) => return Err(resolve_error(path, "the path exists but cannot be resolved")),
+        Ok(_) => {
+            return Err(resolve_error(
+                path,
+                "the path exists but cannot be resolved",
+            ));
+        }
         Err(error) if error.kind() == ErrorKind::NotFound => {}
         Err(error) => return Err(resolve_error(path, error)),
     }
-    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
-        return Err(resolve_error(path, "parent traversal crosses a missing directory"));
+    let Some(parent) = path.parent() else {
+        return Err(resolve_error(path, "the drive or root does not exist"));
+    };
+    let Some(name) = path.file_name() else {
+        return Err(resolve_error(
+            path,
+            "parent traversal crosses a missing directory",
+        ));
     };
     let parent = resolve_real(parent, hops)?;
     match std::fs::metadata(&parent) {
         Ok(info) if !info.is_dir() => {
-            return Err(resolve_error(path, "a parent path segment is not a directory"));
+            return Err(resolve_error(
+                path,
+                "a parent path segment is not a directory",
+            ));
         }
         _ => {}
     }
@@ -167,12 +208,18 @@ fn check_new_name(name: &OsStr) -> Result<(), &'static str> {
     if name.chars().any(|c| c < ' ' || "<>:\"|?*".contains(c)) {
         return Err("the file name contains a character Windows does not allow");
     }
-    let stem = name.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end()
+        .to_ascii_uppercase();
     let numbered = |prefix: &str| {
         stem.strip_prefix(prefix)
             .is_some_and(|rest| matches!(rest, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9"))
     };
-    if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL") || numbered("COM") || numbered("LPT") {
+    if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL") || numbered("COM") || numbered("LPT")
+    {
         return Err("the file name is a reserved Windows device name");
     }
     Ok(())
@@ -201,7 +248,10 @@ pub(crate) fn denied(mode: PermissionMode, reason: &str) -> Failure {
 pub(crate) fn check_write(ctx: &ToolContext, target: &Path) -> Result<(), Failure> {
     match ctx.mode {
         PermissionMode::FullAccess => Ok(()),
-        PermissionMode::ReadOnly => Err(denied(ctx.mode, "Files cannot be changed in read-only mode.")),
+        PermissionMode::ReadOnly => Err(denied(
+            ctx.mode,
+            "Files cannot be changed in read-only mode.",
+        )),
         PermissionMode::WorkspaceWrite => {
             let root = real_path(&spell(&ctx.cwd, ".")?)?;
             if is_within(target, &root) {
@@ -240,7 +290,10 @@ mod tests {
         let cwd = Path::new(r"C:\work\repo");
         assert_eq!(spell(cwd, r"..\..\..\..\x").unwrap(), Path::new(r"C:\x"));
         assert_eq!(spell(cwd, r"\x").unwrap(), Path::new(r"C:\x"));
-        assert_eq!(spell(cwd, r"c:sub\x").unwrap(), Path::new(r"C:\work\repo\sub\x"));
+        assert_eq!(
+            spell(cwd, r"c:sub\x").unwrap(),
+            Path::new(r"C:\work\repo\sub\x")
+        );
         assert!(spell(cwd, r"D:x").is_err());
         assert_eq!(spell(cwd, "D:/x/y").unwrap(), Path::new(r"D:\x\y"));
     }

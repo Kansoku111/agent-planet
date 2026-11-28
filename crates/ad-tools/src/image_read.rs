@@ -1,8 +1,8 @@
 //! Images returned by `read`.
 //!
 //! An image block stays in the conversation and rides every later request, so an
-//! image a provider would refuse must never get in. The bounds follow dsh's
-//! attachment store: about 2048×2048 pixels and 4 MiB after normalization.
+//! image a provider would refuse must never get in. As in dsh's attachment
+//! store, a picture is brought down to about 2048×2048 pixels.
 
 use std::fs::File;
 use std::io::{Cursor, Read};
@@ -25,8 +25,9 @@ const MAX_SOURCE_PIXELS: u64 = 64_000_000;
 const MAX_PIXELS: u64 = 2048 * 2048;
 /// Anthropic refuses a side longer than 8000 px.
 const MAX_SIDE: u32 = 8000;
-/// Anthropic refuses more than 5 MB per image.
-const MAX_BYTES: usize = 4 * 1024 * 1024;
+/// Anthropic refuses more than 5 MB per image; this stays under it even if
+/// counted after base64.
+const MAX_BYTES: usize = 3_750_000;
 
 fn sniff(head: &[u8]) -> Option<ImageFormat> {
     if head.starts_with(b"\x89PNG\r\n\x1a\n") {
@@ -58,7 +59,11 @@ struct Prepared {
     original: Option<(u32, u32)>,
 }
 
-pub(crate) fn read(file: File, shown: &str, cancel: &CancellationToken) -> Result<ToolOutput, Failure> {
+pub(crate) fn read(
+    file: File,
+    shown: &str,
+    cancel: &CancellationToken,
+) -> Result<ToolOutput, Failure> {
     let mut data = Vec::new();
     file.take(MAX_FILE_BYTES + 1)
         .read_to_end(&mut data)
@@ -69,7 +74,13 @@ pub(crate) fn read(file: File, shown: &str, cancel: &CancellationToken) -> Resul
         ));
     }
     let image = prepare(data, shown, cancel)?;
-    let Prepared { media_type, data, width, height, original } = image;
+    let Prepared {
+        media_type,
+        data,
+        width,
+        height,
+        original,
+    } = image;
 
     let scaled = original.map_or(String::new(), |(from_width, from_height)| {
         let x = format!("{:.2}", f64::from(from_width) / f64::from(width));
@@ -101,7 +112,6 @@ pub(crate) fn read(file: File, shown: &str, cancel: &CancellationToken) -> Resul
 fn media_type(format: ImageFormat) -> &'static str {
     match format {
         ImageFormat::Jpeg => "image/jpeg",
-        ImageFormat::Gif => "image/gif",
         ImageFormat::WebP => "image/webp",
         _ => "image/png",
     }
@@ -113,7 +123,8 @@ fn prepare(data: Vec<u8>, shown: &str, cancel: &CancellationToken) -> Result<Pre
             "cannot read \"{shown}\": the bytes do not decode as a supported PNG/JPEG/WebP/GIF image; the file may be truncated or corrupt"
         )
     };
-    let format = sniff(&data).ok_or_else(|| format!("cannot read \"{shown}\": not a supported image"))?;
+    let format =
+        sniff(&data).ok_or_else(|| format!("cannot read \"{shown}\": not a supported image"))?;
     let mut decoder = ImageReader::with_format(Cursor::new(&data), format)
         .into_decoder()
         .map_err(corrupt)?;
@@ -134,8 +145,16 @@ fn prepare(data: Vec<u8>, shown: &str, cancel: &CancellationToken) -> Result<Pre
         && width.max(height) <= MAX_SIDE
         && data.len() <= MAX_BYTES;
     let upright = orientation == image::metadata::Orientation::NoTransforms;
-    if fits && upright {
-        return Ok(Prepared { media_type: media_type(format), data, width, height, original: None });
+    // Some providers refuse animated GIFs, so a GIF is always sent as the PNG
+    // of its first frame.
+    if fits && upright && format != ImageFormat::Gif {
+        return Ok(Prepared {
+            media_type: media_type(format),
+            data,
+            width,
+            height,
+            original: None,
+        });
     }
 
     picture.apply_orientation(orientation);
@@ -172,10 +191,15 @@ fn prepare(data: Vec<u8>, shown: &str, cancel: &CancellationToken) -> Result<Pre
 
 /// Photographs stay JPEG. Everything else becomes PNG unless an opaque picture
 /// is too large that way.
-fn encode(picture: &DynamicImage, source: ImageFormat) -> image::ImageResult<(&'static str, Vec<u8>)> {
+fn encode(
+    picture: &DynamicImage,
+    source: ImageFormat,
+) -> image::ImageResult<(&'static str, Vec<u8>)> {
     let jpeg = |picture: &DynamicImage| {
         let mut out = Vec::new();
-        picture.to_rgb8().write_with_encoder(JpegEncoder::new_with_quality(&mut out, 85))?;
+        picture
+            .to_rgb8()
+            .write_with_encoder(JpegEncoder::new_with_quality(&mut out, 85))?;
         image::ImageResult::Ok(("image/jpeg", out))
     };
     if source == ImageFormat::Jpeg {

@@ -28,7 +28,9 @@ pub(crate) async fn lock(target: &Path) -> OwnedMutexGuard<()> {
         target.to_path_buf()
     };
     let mutex = {
-        let mut locks = LOCKS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut locks = LOCKS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         locks.retain(|_, entry| entry.strong_count() > 0);
         match locks.get(&key).and_then(Weak::upgrade) {
             Some(mutex) => mutex,
@@ -93,11 +95,13 @@ pub(crate) fn write(
         if existing.is_some_and(|info| info.permissions().readonly()) {
             return Err("permission denied: the file is read-only".to_string());
         }
-        file.write_all(content).map_err(describe)?;
+        // Before the content goes in: a private file must never be readable
+        // through its temporary copy.
         #[cfg(unix)]
         if let Some(info) = existing {
             file.set_permissions(info.permissions()).map_err(describe)?;
         }
+        file.write_all(content).map_err(describe)?;
         file.sync_all().map_err(describe)?;
         drop(file);
         before_commit()?;
@@ -120,14 +124,20 @@ fn publish(temp: &Path, target: &Path, replacing: bool) -> io::Result<()> {
     const ATTEMPTS: u32 = 6;
     let mut attempt = 1;
     loop {
-        let result = if replacing { replace_file(target, temp) } else { fs::rename(temp, target) };
+        let result = if replacing {
+            replace_file(target, temp)
+        } else {
+            fs::rename(temp, target)
+        };
         match result {
             // The target vanished while the content was being staged.
             Err(error) if replacing && error.kind() == io::ErrorKind::NotFound && temp.exists() => {
                 return fs::rename(temp, target);
             }
             // ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_UNABLE_TO_REMOVE_REPLACED
-            Err(error) if attempt < ATTEMPTS && matches!(error.raw_os_error(), Some(5 | 32 | 1175)) => {
+            Err(error)
+                if attempt < ATTEMPTS && matches!(error.raw_os_error(), Some(5 | 32 | 1175)) =>
+            {
                 std::thread::sleep(std::time::Duration::from_millis(u64::from(attempt) * 20));
                 attempt += 1;
             }
@@ -143,7 +153,12 @@ fn replace_file(replaced: &Path, replacement: &Path) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::ReplaceFileW;
 
-    let wide = |path: &Path| path.as_os_str().encode_wide().chain([0]).collect::<Vec<u16>>();
+    let wide = |path: &Path| {
+        path.as_os_str()
+            .encode_wide()
+            .chain([0])
+            .collect::<Vec<u16>>()
+    };
     let replaced = wide(replaced);
     let replacement = wide(replacement);
     // SAFETY: both pointers are NUL-terminated and outlive the call; the
@@ -158,5 +173,9 @@ fn replace_file(replaced: &Path, replacement: &Path) -> io::Result<()> {
             std::ptr::null(),
         )
     };
-    if ok == 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+    if ok == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
 }

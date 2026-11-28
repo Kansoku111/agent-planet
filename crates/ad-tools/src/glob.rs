@@ -58,9 +58,16 @@ impl Tool for GlobTool {
     }
 }
 
-async fn run(arguments: Value, cwd: PathBuf, cancel: CancellationToken) -> Result<ToolOutput, Failure> {
+async fn run(
+    arguments: Value,
+    cwd: PathBuf,
+    cancel: CancellationToken,
+) -> Result<ToolOutput, Failure> {
     let args = Args::new(&arguments)?;
-    let pattern = args.non_blank("pattern").map_err(|_| invalid("pattern must be a non-empty string"))?.to_string();
+    let pattern = args
+        .non_blank("pattern")
+        .map_err(|_| invalid("pattern must be a non-empty string"))?
+        .to_string();
     let path = args.optional_path("path")?.map(str::to_string);
     blocking(move || {
         let root = search::root(&cwd, path.as_deref(), "glob")?;
@@ -92,7 +99,8 @@ fn literal_directories(pattern: &str) -> Vec<String> {
     parts
         .into_iter()
         .take_while(|part| {
-            !matches!(*part, "" | "." | "..") && !part.contains(['*', '?', '[', ']', '{', '}', '\\'])
+            !matches!(*part, "" | "." | "..")
+                && !part.contains(['*', '?', '[', ']', '{', '}', '\\'])
         })
         .map(str::to_string)
         .collect()
@@ -121,13 +129,24 @@ fn walk(
         globs.push(format!("!**/{name}/**"));
     }
     let anchored = overrides(&root.cwd, &globs)?;
-    let rooted = (path_given && root.is_dir && root.start != root.cwd && pattern.contains('/') && !pattern.starts_with('!'))
-        .then(|| overrides(&root.start, &globs[..1]))
-        .transpose()?;
-    let prefix = if path_given { Vec::new() } else { literal_directories(pattern) };
+    let rooted = (path_given
+        && root.is_dir
+        && root.start != root.cwd
+        && pattern.contains('/')
+        && !pattern.starts_with('!'))
+    .then(|| overrides(&root.start, &globs[..1]))
+    .transpose()?;
+    let prefix = if path_given {
+        Vec::new()
+    } else {
+        literal_directories(pattern)
+    };
 
     let mut builder = WalkBuilder::new(&root.start);
-    builder.standard_filters(false).follow_links(false).threads(search::threads());
+    builder
+        .standard_filters(false)
+        .follow_links(false)
+        .threads(search::threads());
     {
         let anchored = anchored.clone();
         builder.filter_entry(move |entry| {
@@ -151,7 +170,9 @@ fn walk(
                 return WalkState::Quit;
             }
             // Unreadable folders are skipped rather than failing the search.
-            let Ok(entry) = entry else { return WalkState::Continue };
+            let Ok(entry) = entry else {
+                return WalkState::Continue;
+            };
             if !entry.file_type().is_some_and(|kind| kind.is_file()) {
                 return WalkState::Continue;
             }
@@ -173,25 +194,44 @@ fn walk(
                 .ok()
                 .and_then(|info| info.modified().ok())
                 .unwrap_or(SystemTime::UNIX_EPOCH);
-            let mut found = found.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            let list = if is_anchored { &mut found.anchored } else { &mut found.rooted };
+            let mut found = found
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let list = if is_anchored {
+                &mut found.anchored
+            } else {
+                &mut found.rooted
+            };
             list.push((modified, path.to_path_buf()));
             WalkState::Continue
         })
     });
 
-    let found = found.into_inner().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let mut list = if found.anchored.is_empty() { found.rooted } else { found.anchored };
+    let found = found
+        .into_inner()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut list = if found.anchored.is_empty() {
+        found.rooted
+    } else {
+        found.anchored
+    };
     // Oldest first, like `rg --sort=modified`.
     list.sort();
-    Ok(list.into_iter().map(|(_, path)| paths::relative_display(&path, &root.cwd)).collect())
+    Ok(list
+        .into_iter()
+        .map(|(_, path)| paths::relative_display(&path, &root.cwd))
+        .collect())
 }
 
 fn inside_vcs(path: &Path, cwd: &Path) -> bool {
     path.strip_prefix(cwd)
         .unwrap_or(path)
         .components()
-        .any(|part| part.as_os_str().to_str().is_some_and(|name| VCS.contains(&name)))
+        .any(|part| {
+            part.as_os_str()
+                .to_str()
+                .is_some_and(|name| VCS.contains(&name))
+        })
 }
 
 fn render(mut found: Vec<String>, partial: bool) -> ToolOutput {
@@ -259,7 +299,9 @@ mod tests {
         assert!(stop.is_full());
         assert!(found.len() <= 5);
         let output = render(found, true);
-        let ad_core::ContentBlock::Text { text } = &output.content[0] else { panic!() };
+        let ad_core::ContentBlock::Text { text } = &output.content[0] else {
+            panic!()
+        };
         assert!(text.starts_with("Partial search: output limit reached"));
     }
 }

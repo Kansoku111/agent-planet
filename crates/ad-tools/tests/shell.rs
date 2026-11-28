@@ -18,11 +18,20 @@ fn call(command: &str) -> Value {
 async fn render(result: CommandResult) -> ToolOutput {
     let ws = Workspace::new();
     let runner = FakeRunner::answering(result);
-    run(&pwsh(), call("x"), &context(&ws.cwd, PermissionMode::FullAccess, runner)).await
+    run(
+        &pwsh(),
+        call("x"),
+        &context(&ws.cwd, PermissionMode::FullAccess, runner),
+    )
+    .await
 }
 
 fn finished(exit_code: i32, output: &str) -> CommandResult {
-    CommandResult { exit_code: Some(exit_code), output: output.into(), ..Default::default() }
+    CommandResult {
+        exit_code: Some(exit_code),
+        output: output.into(),
+        ..Default::default()
+    }
 }
 
 #[tokio::test]
@@ -46,16 +55,38 @@ async fn hands_the_command_to_the_runner_as_it_is() {
 async fn renders_output_and_markers_like_dsh() {
     assert_eq!(ok(&render(finished(0, "")).await), "(no output)");
     // A failing command is a result, not a tool error.
-    assert_eq!(ok(&render(finished(2, "boom\n")).await), "boom\n[exit code: 2]");
-    assert_eq!(ok(&render(finished(1, "")).await), "(no output)\n[exit code: 1]");
+    assert_eq!(
+        ok(&render(finished(2, "boom\n")).await),
+        "boom\n[exit code: 2]"
+    );
+    assert_eq!(
+        ok(&render(finished(1, "")).await),
+        "(no output)\n[exit code: 1]"
+    );
 
-    let timed_out = CommandResult { timed_out: true, output: "partial".into(), ..Default::default() };
-    assert_eq!(ok(&render(timed_out).await), "partial\n[timed out after 120000ms]");
+    let timed_out = CommandResult {
+        timed_out: true,
+        output: "partial".into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        ok(&render(timed_out).await),
+        "partial\n[timed out after 120000ms]"
+    );
     let killed = CommandResult::default();
-    assert_eq!(ok(&render(killed).await), "(no output)\n[killed by signal: (unknown)]");
+    assert_eq!(
+        ok(&render(killed).await),
+        "(no output)\n[killed by signal: (unknown)]"
+    );
 
-    let cut = CommandResult { truncated: true, ..finished(0, "tail") };
-    assert_eq!(ok(&render(cut).await), "tail\n[output truncated; full output: (unavailable)]");
+    let cut = CommandResult {
+        truncated: true,
+        ..finished(0, "tail")
+    };
+    assert_eq!(
+        ok(&render(cut).await),
+        "tail\n[output truncated; full output: (unavailable)]"
+    );
 
     let output = render(finished(3, "x")).await;
     let details = output.details.unwrap();
@@ -77,13 +108,21 @@ async fn keeps_only_the_tail_of_long_output() {
 
 #[tokio::test]
 async fn aborts_and_runner_failures_are_errors() {
-    let aborted = CommandResult { aborted: true, ..Default::default() };
+    let aborted = CommandResult {
+        aborted: true,
+        ..Default::default()
+    };
     assert_eq!(err(&render(aborted).await), "Error: tool call aborted");
 
     let ws = Workspace::new();
     let runner = Arc::new(FakeRunner::default());
     *runner.result.lock().unwrap() = Some(Err("pwsh was not found".into()));
-    let output = run(&pwsh(), call("x"), &context(&ws.cwd, PermissionMode::FullAccess, runner)).await;
+    let output = run(
+        &pwsh(),
+        call("x"),
+        &context(&ws.cwd, PermissionMode::FullAccess, runner),
+    )
+    .await;
     assert_eq!(err(&output), "Error: pwsh: pwsh was not found");
 
     // Cancelled before it starts: the runner is never asked.
@@ -102,11 +141,23 @@ async fn validates_arguments_and_bounds_the_timeout() {
     let runner = FakeRunner::answering(finished(0, ""));
     let ctx = context(&ws.cwd, PermissionMode::FullAccess, runner.clone());
     for (arguments, expected) in [
-        (json!({ "description": "d", "command": "  " }), "invalid command: expected a non-empty string"),
+        (
+            json!({ "description": "d", "command": "  " }),
+            "invalid command: expected a non-empty string",
+        ),
         (json!({ "command": "ls" }), "description is required"),
-        (json!({ "description": " ", "command": "ls" }), "invalid description: expected a non-empty string"),
-        (json!({ "description": "d", "command": "ls", "timeoutMs": 0 }), "invalid timeoutMs: expected a positive number, got 0"),
-        (json!({ "description": "d", "command": "ls", "timeoutMs": "5" }), "invalid timeoutMs"),
+        (
+            json!({ "description": " ", "command": "ls" }),
+            "invalid description: expected a non-empty string",
+        ),
+        (
+            json!({ "description": "d", "command": "ls", "timeoutMs": 0 }),
+            "invalid timeoutMs: expected a positive number, got 0",
+        ),
+        (
+            json!({ "description": "d", "command": "ls", "timeoutMs": "5" }),
+            "invalid timeoutMs",
+        ),
     ] {
         let output = run(&pwsh(), arguments, &ctx).await;
         assert!(err(&output).contains(expected), "{}", text(&output));
@@ -117,7 +168,10 @@ async fn validates_arguments_and_bounds_the_timeout() {
         let mut arguments = call("ls");
         arguments["timeoutMs"] = json!(asked);
         ok(&run(&pwsh(), arguments, &ctx).await);
-        assert_eq!(runner.calls.lock().unwrap().last().unwrap().0.timeout_ms, Some(given));
+        assert_eq!(
+            runner.calls.lock().unwrap().last().unwrap().0.timeout_ms,
+            Some(given)
+        );
     }
 }
 
@@ -137,7 +191,11 @@ async fn resolves_workdir_against_the_workspace() {
         let calls = runner.calls.lock().unwrap();
         assert_eq!(calls[0].0.cwd, ws.cwd.join("sub"));
         assert_eq!(calls[1].0.cwd, ws.outside);
-        assert!(calls.iter().all(|(request, _)| request.writable_roots.is_empty()));
+        assert!(
+            calls
+                .iter()
+                .all(|(request, _)| request.writable_roots.is_empty())
+        );
     }
     for bad in ["file.txt", "missing"] {
         arguments["workdir"] = json!(bad);
@@ -156,10 +214,19 @@ async fn workdir_cannot_widen_workspace_write() {
     let runner = FakeRunner::answering(finished(0, ""));
     let ctx = context(&ws.cwd, PermissionMode::WorkspaceWrite, runner.clone());
     let mut arguments = call("ls");
-    for escape in [json!(ws.outside), json!(".."), json!("../outside"), json!("door")] {
+    for escape in [
+        json!(ws.outside),
+        json!(".."),
+        json!("../outside"),
+        json!("door"),
+    ] {
         arguments["workdir"] = escape;
         let output = run(&pwsh(), arguments.clone(), &ctx).await;
-        assert!(err(&output).contains("[sandbox: file access denied under workspace-write mode]"), "{}", text(&output));
+        assert!(
+            err(&output).contains("[sandbox: file access denied under workspace-write mode]"),
+            "{}",
+            text(&output)
+        );
     }
     assert!(runner.calls.lock().unwrap().is_empty());
 
@@ -169,7 +236,7 @@ async fn workdir_cannot_widen_workspace_write() {
     ok(&run(&pwsh(), arguments, &ctx).await);
     let calls = runner.calls.lock().unwrap();
     assert_eq!(calls[0].0.cwd, ws.cwd.join("sub"));
-    assert_eq!(calls[0].0.writable_roots, [ws.cwd.clone()]);
+    assert_eq!(calls[0].0.writable_roots, std::slice::from_ref(&ws.cwd));
     assert_eq!(calls[1].0.cwd, ws.cwd);
     assert!(calls[1].0.writable_roots.is_empty());
 }
@@ -185,27 +252,49 @@ async fn streams_output_as_cumulative_updates() {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let sink = seen.clone();
     let on_update = Box::new(move |partial: ToolOutput| {
-        let ContentBlock::Text { text } = &partial.content[0] else { panic!() };
+        let ContentBlock::Text { text } = &partial.content[0] else {
+            panic!()
+        };
         sink.lock().unwrap().push(text.clone());
     });
     let ctx = context(&ws.cwd, PermissionMode::FullAccess, runner);
-    let output = pwsh().execute("call", call("x"), &ctx, CancellationToken::new(), Some(on_update)).await;
+    let output = pwsh()
+        .execute(
+            "call",
+            call("x"),
+            &ctx,
+            CancellationToken::new(),
+            Some(on_update),
+        )
+        .await;
     assert_eq!(ok(&output), "one two three");
     let seen = seen.lock().unwrap();
     // Updates are rate limited; the first arrives at once and each holds all
     // the output so far.
     assert_eq!(seen[0], "one ");
-    assert!(seen.iter().all(|partial| "one two three".starts_with(partial.as_str())));
+    assert!(
+        seen.iter()
+            .all(|partial| "one two three".starts_with(partial.as_str()))
+    );
 }
 
 #[test]
 fn describes_each_shell_by_its_own_name() {
     let bash = ShellTool::new(ShellKind::Bash).spec();
     assert_eq!(bash.name, "bash");
-    assert!(bash.description.starts_with("Execute a bash command (`bash -c`)"));
+    assert!(
+        bash.description
+            .starts_with("Execute a bash command (`bash -c`)")
+    );
     assert!(bash.description.contains("`${VAR:?}`"));
     let pwsh = pwsh().spec();
     assert_eq!(pwsh.name, "pwsh");
-    assert!(pwsh.description.starts_with("Execute a PowerShell command (`pwsh -Command`)"));
-    assert_eq!(pwsh.parameters["required"], json!(["description", "command"]));
+    assert!(
+        pwsh.description
+            .starts_with("Execute a PowerShell command (`pwsh -Command`)")
+    );
+    assert_eq!(
+        pwsh.parameters["required"],
+        json!(["description", "command"])
+    );
 }

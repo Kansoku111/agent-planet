@@ -69,7 +69,9 @@ fn check_include(include: &str) -> Result<(), Failure> {
         return Err(invalid("include must be a non-empty glob when given"));
     }
     if include.starts_with('!') {
-        return Err(invalid("include must be a positive glob filter; negated patterns (\"!…\") are not supported"));
+        return Err(invalid(
+            "include must be a positive glob filter; negated patterns (\"!…\") are not supported",
+        ));
     }
     let mut depth = 0u32;
     for c in include.chars() {
@@ -77,7 +79,9 @@ fn check_include(include: &str) -> Result<(), Failure> {
             '{' => depth += 1,
             '}' => depth = depth.saturating_sub(1),
             ',' if depth == 0 => {
-                return Err(invalid("include must be one glob, not a comma-separated list (use {a,b} alternation instead)"));
+                return Err(invalid(
+                    "include must be one glob, not a comma-separated list (use {a,b} alternation instead)",
+                ));
             }
             _ => {}
         }
@@ -85,7 +89,11 @@ fn check_include(include: &str) -> Result<(), Failure> {
     Ok(())
 }
 
-async fn run(arguments: Value, cwd: PathBuf, cancel: CancellationToken) -> Result<ToolOutput, Failure> {
+async fn run(
+    arguments: Value,
+    cwd: PathBuf,
+    cancel: CancellationToken,
+) -> Result<ToolOutput, Failure> {
     let args = Args::new(&arguments)?;
     // Whitespace is a legitimate expression, so only emptiness is refused.
     let pattern = args.str("pattern")?.to_string();
@@ -93,7 +101,10 @@ async fn run(arguments: Value, cwd: PathBuf, cancel: CancellationToken) -> Resul
         return Err(invalid("pattern must be a non-empty string"));
     }
     let path = args.optional_path("path")?.map(str::to_string);
-    let include = args.optional_str("include")?.filter(|include| !include.is_empty()).map(str::to_string);
+    let include = args
+        .optional_str("include")?
+        .filter(|include| !include.is_empty())
+        .map(str::to_string);
     if let Some(include) = &include {
         check_include(include)?;
     }
@@ -152,13 +163,18 @@ impl Sink for Collect<'_> {
             self.stop.fill();
             return Ok(false);
         }
-        self.matches.push(Match { line_number: found.line_number().unwrap_or(0), line });
+        self.matches.push(Match {
+            line_number: found.line_number().unwrap_or(0),
+            line,
+        });
         Ok(true)
     }
 }
 
 fn preview(bytes: &[u8]) -> String {
-    let Ok(line) = std::str::from_utf8(bytes) else { return "(line is not valid UTF-8)".into() };
+    let Ok(line) = std::str::from_utf8(bytes) else {
+        return "(line is not valid UTF-8)".into();
+    };
     if line.len() <= MAX_LINE_BYTES {
         return line.to_string();
     }
@@ -188,7 +204,11 @@ fn searcher(explicit: bool) -> Searcher {
     SearcherBuilder::new()
         .line_number(true)
         // A file named directly is searched even if binary; found files are not.
-        .binary_detection(if explicit { BinaryDetection::convert(0) } else { BinaryDetection::quit(0) })
+        .binary_detection(if explicit {
+            BinaryDetection::convert(0)
+        } else {
+            BinaryDetection::quit(0)
+        })
         .build()
 }
 
@@ -199,7 +219,9 @@ fn walk(
     stop: &Stop,
 ) -> Result<Vec<FileMatches>, Failure> {
     let mut builder = WalkBuilder::new(&root.start);
-    builder.add_custom_ignore_filename(".rgignore").threads(search::threads());
+    builder
+        .add_custom_ignore_filename(".rgignore")
+        .threads(search::threads());
     if let Some(include) = include {
         let reject = |error: ignore::Error| format!("grep pattern rejected by ripgrep: {error}");
         let mut overrides = OverrideBuilder::new(&root.cwd);
@@ -218,19 +240,26 @@ fn walk(
             if stop.halted() {
                 return WalkState::Quit;
             }
-            let Ok(entry) = entry else { return WalkState::Continue };
+            let Ok(entry) = entry else {
+                return WalkState::Continue;
+            };
             let explicit = entry.depth() == 0;
             let kind = entry.file_type();
             // A named path may be a link to a file; found links are skipped.
+            // Only regular files: opening a FIFO would block.
             let searchable = if explicit {
-                !kind.is_some_and(|kind| kind.is_dir()) && !entry.path().is_dir()
+                entry.path().is_file()
             } else {
                 kind.is_some_and(|kind| kind.is_file())
             };
             if !searchable {
                 return WalkState::Continue;
             }
-            let mut sink = Collect { stop, totals, matches: Vec::new() };
+            let mut sink = Collect {
+                stop,
+                totals,
+                matches: Vec::new(),
+            };
             let searched = File::open(entry.path()).and_then(|file| {
                 let reader = Interruptible { file, stop };
                 if explicit {
@@ -243,23 +272,36 @@ fn walk(
                 && explicit
                 && !stop.halted()
             {
-                *failure.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(error.to_string());
+                *failure
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(error.to_string());
             }
             if !sink.matches.is_empty() {
-                results.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push(FileMatches {
-                    path: entry.path().to_path_buf(),
-                    shown: paths::relative_display(entry.path(), &root.cwd),
-                    matches: sink.matches,
-                });
+                results
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .push(FileMatches {
+                        path: entry.path().to_path_buf(),
+                        shown: paths::relative_display(entry.path(), &root.cwd),
+                        matches: sink.matches,
+                    });
             }
             WalkState::Continue
         })
     });
 
-    if let Some(reason) = failure.into_inner().unwrap_or_else(|poisoned| poisoned.into_inner()) {
-        return Err(format!("grep search failed: \"{}\": {reason}", paths::show(&root.start)));
+    if let Some(reason) = failure
+        .into_inner()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    {
+        return Err(format!(
+            "grep search failed: \"{}\": {reason}",
+            paths::show(&root.start)
+        ));
     }
-    let mut files = results.into_inner().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut files = results
+        .into_inner()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     // Workers finish in any order; sorted output is the same on every run.
     files.sort_by(|a, b| Path::cmp(&a.path, &b.path));
     Ok(files)
@@ -276,8 +318,10 @@ fn render(files: Vec<FileMatches>, partial: bool) -> ToolOutput {
         }
         let shown = &file.matches[..file.matches.len().min(left)];
         left -= shown.len();
-        let rows: Vec<String> =
-            shown.iter().map(|found| format!("Line {}: {}", found.line_number, found.line)).collect();
+        let rows: Vec<String> = shown
+            .iter()
+            .map(|found| format!("Line {}: {}", found.line_number, found.line))
+            .collect();
         sections.push(format!("{}\n{}", file.shown, rows.join("\n")));
         groups.push(json!({
             "path": file.shown,

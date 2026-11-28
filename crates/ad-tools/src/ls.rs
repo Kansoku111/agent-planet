@@ -50,14 +50,31 @@ impl Tool for LsTool {
     }
 }
 
-async fn run(arguments: Value, cwd: PathBuf, cancel: CancellationToken) -> Result<ToolOutput, Failure> {
+async fn run(
+    arguments: Value,
+    cwd: PathBuf,
+    cancel: CancellationToken,
+) -> Result<ToolOutput, Failure> {
     let args = Args::new(&arguments)?;
     let path = args.optional_path("path")?.unwrap_or(".").to_string();
-    let limit = args.optional_positive_integer("limit")?.unwrap_or(DEFAULT_LIMIT) as usize;
-    blocking(move || list(&paths::real_path(&paths::spell(&cwd, &path)?)?, limit, &cancel)).await
+    let limit = args
+        .optional_positive_integer("limit")?
+        .unwrap_or(DEFAULT_LIMIT) as usize;
+    blocking(move || {
+        list(
+            &paths::real_path(&paths::spell(&cwd, &path)?)?,
+            limit,
+            &cancel,
+        )
+    })
+    .await
 }
 
-fn list(target: &std::path::Path, limit: usize, cancel: &CancellationToken) -> Result<ToolOutput, Failure> {
+fn list(
+    target: &std::path::Path,
+    limit: usize,
+    cancel: &CancellationToken,
+) -> Result<ToolOutput, Failure> {
     let shown = paths::show(target);
     let describe = |error: std::io::Error| match error.kind() {
         ErrorKind::NotFound => format!("cannot list \"{shown}\": not found"),
@@ -101,18 +118,27 @@ fn list(target: &std::path::Path, limit: usize, cancel: &CancellationToken) -> R
     }
     let count = shown_names.len();
     let footer = if stopped {
-        format!("(Showing {count} entries. The directory has more than {MAX_SCANNED} entries; use glob with a specific pattern.)")
+        format!(
+            "(Showing {count} entries. The directory has more than {MAX_SCANNED} entries; use glob with a specific pattern.)"
+        )
     } else if count < total {
-        format!("(Showing {count} of {total} entries. Use a larger limit, or glob with a specific pattern.)")
+        format!(
+            "(Showing {count} of {total} entries. Use a larger limit, or glob with a specific pattern.)"
+        )
     } else if total == 1 {
         "(1 entry)".to_string()
     } else {
         format!("({total} entries)")
     };
-    let body = if shown_names.is_empty() { footer } else { format!("{}\n\n{footer}", shown_names.join("\n")) };
+    let body = if shown_names.is_empty() {
+        footer
+    } else {
+        format!("{}\n\n{footer}", shown_names.join("\n"))
+    };
     let mut output = ToolOutput::text(format!(
         "<path>{shown}</path>\n<type>directory</type>\n<content>\n{body}\n</content>"
     ));
-    output.details = Some(json!({ "path": shown, "total": total, "truncated": stopped || count < total }));
+    output.details =
+        Some(json!({ "path": shown, "total": total, "truncated": stopped || count < total }));
     Ok(output)
 }

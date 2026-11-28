@@ -57,13 +57,21 @@ impl Tool for ReadTool {
     }
 }
 
-async fn run(arguments: Value, ctx: ToolContext, cancel: CancellationToken) -> Result<ToolOutput, Failure> {
+async fn run(
+    arguments: Value,
+    ctx: ToolContext,
+    cancel: CancellationToken,
+) -> Result<ToolOutput, Failure> {
     let args = Args::new(&arguments)?;
     let file_path = args.non_blank("file_path")?.to_string();
     let offset = args.optional_positive_integer("offset")?.unwrap_or(1);
-    let limit = args.optional_positive_integer("limit")?.unwrap_or(MAX_LINES);
+    let limit = args
+        .optional_positive_integer("limit")?
+        .unwrap_or(MAX_LINES);
     if limit > MAX_LINES {
-        return Err(invalid(format!("limit must be less than or equal to {MAX_LINES}")));
+        return Err(invalid(format!(
+            "limit must be less than or equal to {MAX_LINES}"
+        )));
     }
     blocking(move || {
         let target = paths::real_path(&paths::spell(&ctx.cwd, &file_path)?)?;
@@ -124,7 +132,8 @@ const LINE_BUFFER: usize = (MAX_LINE_CHARS + 1) * 4;
 impl Collector {
     fn extend(&mut self, segment: &[u8]) {
         let room = LINE_BUFFER.saturating_sub(self.line.len());
-        self.line.extend_from_slice(&segment[..segment.len().min(room)]);
+        self.line
+            .extend_from_slice(&segment[..segment.len().min(room)]);
     }
 
     fn flush(&mut self) {
@@ -138,10 +147,15 @@ impl Collector {
             // The buffer may end inside a character; the stream was validated.
             let text = match std::str::from_utf8(bytes) {
                 Ok(text) => text,
-                Err(error) => std::str::from_utf8(&bytes[..error.valid_up_to()]).unwrap_or_default(),
+                Err(error) => {
+                    std::str::from_utf8(&bytes[..error.valid_up_to()]).unwrap_or_default()
+                }
             };
             let text = match text.char_indices().nth(MAX_LINE_CHARS) {
-                Some((end, _)) => format!("{}... (line truncated to {MAX_LINE_CHARS} chars)", &text[..end]),
+                Some((end, _)) => format!(
+                    "{}... (line truncated to {MAX_LINE_CHARS} chars)",
+                    &text[..end]
+                ),
                 None => text.to_string(),
             };
             let cost = text.len() + usize::from(!window.lines.is_empty());
@@ -160,7 +174,9 @@ impl Collector {
 fn validate_utf8(carry: &mut Vec<u8>, chunk: &[u8]) -> bool {
     let mut rest = chunk;
     while !carry.is_empty() {
-        let Some((&byte, tail)) = rest.split_first() else { return true };
+        let Some((&byte, tail)) = rest.split_first() else {
+            return true;
+        };
         carry.push(byte);
         rest = tail;
         match std::str::from_utf8(carry) {
@@ -202,7 +218,11 @@ fn scan(
     let mut collector = Collector {
         offset,
         limit,
-        window: Window { lines: Vec::new(), total_lines: 0, capped: false },
+        window: Window {
+            lines: Vec::new(),
+            total_lines: 0,
+            capped: false,
+        },
         bytes: 0,
         line: Vec::new(),
     };
@@ -218,10 +238,8 @@ fn scan(
             break;
         }
         let mut chunk = &buffer[..count];
-        if first {
-            if chunk[..chunk.len().min(BINARY_SAMPLE)].contains(&0) {
-                return Err(ScanError::Binary);
-            }
+        if first && chunk[..chunk.len().min(BINARY_SAMPLE)].contains(&0) {
+            return Err(ScanError::Binary);
         }
         if !validate_utf8(&mut carry, chunk) {
             return Err(ScanError::NotUtf8);
@@ -250,13 +268,24 @@ fn scan(
 fn render(target: &Path, shown: &str, offset: u64, window: Window) -> Result<ToolOutput, Failure> {
     let total = window.total_lines;
     if !window.capped && offset > total && !(total == 0 && offset == 1) {
-        return Err(format!("offset {offset} is out of range for \"{shown}\" ({total} lines)"));
+        return Err(format!(
+            "offset {offset} is out of range for \"{shown}\" ({total} lines)"
+        ));
     }
-    let end = window.lines.last().map_or(offset - 1, |(number, _)| *number);
+    let end = window
+        .lines
+        .last()
+        .map_or(offset - 1, |(number, _)| *number);
     let footer = if window.capped {
-        format!("(Output capped. Showing lines {offset}-{end}. Use offset={} to continue.)", end + 1)
+        format!(
+            "(Output capped. Showing lines {offset}-{end}. Use offset={} to continue.)",
+            end + 1
+        )
     } else if end < total {
-        format!("(Showing lines {offset}-{end} of {total}. Use offset={} to continue.)", end + 1)
+        format!(
+            "(Showing lines {offset}-{end} of {total}. Use offset={} to continue.)",
+            end + 1
+        )
     } else {
         format!("(End of file - total {total} lines)")
     };
@@ -269,8 +298,9 @@ fn render(target: &Path, shown: &str, offset: u64, window: Window) -> Result<Too
         body.push('\n');
     }
     body.push_str(&footer);
-    let mut output =
-        ToolOutput::text(format!("<path>{shown}</path>\n<type>file</type>\n<content>\n{body}\n</content>"));
+    let mut output = ToolOutput::text(format!(
+        "<path>{shown}</path>\n<type>file</type>\n<content>\n{body}\n</content>"
+    ));
     // dsh's metadata also repeated every line; the text above already holds
     // them, and transcripts are kept in memory and on disk.
     let mut details = json!({
@@ -320,9 +350,14 @@ mod tests {
 
     #[test]
     fn short_reads_give_the_same_lines() {
-        let window = scan(Trickle("a\r\né\n\nz".as_bytes()), 1, 10, &CancellationToken::new())
-            .ok()
-            .unwrap();
+        let window = scan(
+            Trickle("a\r\né\n\nz".as_bytes()),
+            1,
+            10,
+            &CancellationToken::new(),
+        )
+        .ok()
+        .unwrap();
         assert_eq!(window.total_lines, 4);
         let lines: Vec<&str> = window.lines.iter().map(|(_, text)| text.as_str()).collect();
         assert_eq!(lines, ["a", "é", "", "z"]);
