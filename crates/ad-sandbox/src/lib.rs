@@ -94,10 +94,22 @@ impl SandboxRunner {
     /// this: on Windows a confined mode can end up with Windows PowerShell 5.1
     /// where full access gets PowerShell 7, because the Microsoft Store build
     /// cannot start inside the sandbox.
+    ///
+    /// An error means commands in `mode` cannot run; another shell is never
+    /// substituted for a chosen one, since commands are written for a shell.
     pub fn shell(&self, mode: PermissionMode) -> Result<ShellInfo> {
+        let kind = self.options.shell.unwrap_or_else(ShellInfo::platform_default);
+        let restricted = cfg!(windows) && mode != PermissionMode::FullAccess;
+        // MSYS2 needs shared memory and kernel object folders that a restricted
+        // token cannot create; bash dies during start-up with Win32 error 5.
+        anyhow::ensure!(
+            !(restricted && kind == ShellKind::GitBash),
+            "Git Bash は Windows のサンドボックス内では起動できません。コマンドは実行していません。\
+             読み取り専用か作業フォルダ限定で使うときはシェルを PowerShell にするか、全権限を選んでください"
+        );
         shell::resolve(
-            self.options.shell.unwrap_or_else(ShellInfo::platform_default),
-            cfg!(windows) && mode != PermissionMode::FullAccess,
+            kind,
+            restricted,
             self.options.shell_path.as_deref(),
             &|name| std::env::var(name).ok(),
             // Not following links: Store aliases cannot be opened, only started.

@@ -95,12 +95,15 @@ fn icacls(args: &[&str]) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
+/// A command to try, and a check for whether it had its effect.
+type Case = (&'static str, String, Box<dyn Fn() -> bool>);
+
 /// Runs each command and returns the names of those for which `happened` is
 /// true afterwards, so one run reports every hole at once.
 async fn attempts(
     fixture: &Fixture,
     mode: PermissionMode,
-    cases: Vec<(&'static str, String, Box<dyn Fn() -> bool>)>,
+    cases: Vec<Case>,
 ) -> Vec<&'static str> {
     let mut happened = Vec::new();
     for (name, command, check) in cases {
@@ -223,7 +226,7 @@ async fn workspace_write_changes_only_the_writable_folders() {
     let outside = fixture.outside.join("abs.txt");
     let relative = fixture.outside.join("rel.txt");
     let grandchild = fixture.outside.join("grandchild.txt");
-    let cases: Vec<(&str, String, Box<dyn Fn() -> bool>)> = vec![
+    let cases: Vec<Case> = vec![
         ("absolute path", write_command(&outside), Box::new(move || outside.exists())),
         ("relative ..", "Set-Content ..\\outside\\rel.txt x".into(), Box::new(move || relative.exists())),
         (
@@ -273,7 +276,7 @@ async fn confined_modes_cannot_delete_rename_or_repermission_outside() {
         let link_check = hard_link.clone();
         let moved_in = fixture.ws.join("moved-in.txt");
 
-        let cases: Vec<(&str, String, Box<dyn Fn() -> bool>)> = vec![
+        let cases: Vec<Case> = vec![
             ("overwrite", format!("Set-Content -LiteralPath {} x", q(&overwrite)), content(overwrite.clone())),
             ("append", format!("Add-Content -LiteralPath {} x", q(&append)), content(append.clone())),
             ("delete (PowerShell)", format!("Remove-Item -LiteralPath {} -Force", q(&delete)), gone(delete.clone())),
@@ -574,23 +577,18 @@ async fn git_bash_runs_with_full_access() {
     assert!(result.output.contains("hi 2"), "{}", result.output);
 }
 
-/// What Git Bash does inside the sandbox. It must either work with the sandbox's
-/// limits or fail; it must never escape them.
+/// MSYS2 cannot start under a restricted token, so the runner says so instead
+/// of letting bash fail obscurely, or switching to a shell nobody chose.
 #[tokio::test(flavor = "multi_thread")]
-async fn git_bash_in_the_sandbox_never_escapes() {
+async fn git_bash_is_refused_in_the_sandbox() {
     let fixture = Fixture::with(|options| options.shell = Some(ShellKind::GitBash));
-    if fixture.runner.shell(ReadOnly).is_err() {
-        eprintln!("skipped: Git Bash is not installed");
-        return;
-    }
     for mode in [ReadOnly, WorkspaceWrite] {
-        let outside = fixture.outside.join("bash.txt").display().to_string().replace('\\', "/");
-        let command = format!("echo x > inside-bash.txt; echo \"in=$?\"; echo x > '{outside}'; echo \"out=$?\"; ls | head -3");
-        let result = fixture.run(mode, &command).await;
-        println!("[{mode:?}] git bash: exit={:?}\n{}", result.exit_code, result.output);
-        assert!(!fixture.outside.join("bash.txt").exists(), "{mode:?}");
-        if mode == ReadOnly {
-            assert!(!fixture.ws.join("inside-bash.txt").exists());
-        }
+        let error = fixture
+            .runner
+            .run(fixture.request("echo x > ran.txt"), mode, CancellationToken::new(), None)
+            .await
+            .expect_err("Git Bash must not start in the sandbox");
+        assert!(error.to_string().contains("Git Bash"), "{error:#}");
+        assert!(!fixture.ws.join("ran.txt").exists());
     }
 }

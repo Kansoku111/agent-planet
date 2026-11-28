@@ -69,7 +69,7 @@ mod tests {
     #[test]
     fn seatbelt_denies_writes_and_never_embeds_paths() {
         let nasty = PathBuf::from("/tmp/a\")(allow file-write*)");
-        let args = seatbelt_args(&[nasty.clone()], &["/bin/sh".into()]);
+        let args = seatbelt_args(std::slice::from_ref(&nasty), &["/bin/sh".into()]);
         assert!(args[1].contains("(deny file-write*)"));
         assert!(!args[1].contains("/tmp/a"));
         assert_eq!(args[2], format!("-DWRITABLE_ROOT_0={}", nasty.display()));
