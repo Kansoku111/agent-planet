@@ -388,7 +388,7 @@ impl Processor {
             if self.slots.values().any(|slot| matches!(slot, Slot::Tool { .. })) {
                 return Err(ProviderError::new(
                     ErrorKind::Transport,
-                    format!("{} stream ended before a tool call finished", label(self.route)),
+                    format!("{} stream was interrupted: a tool call never finished", label(self.route)),
                 ));
             }
         }
@@ -403,7 +403,7 @@ impl Processor {
         if stop == StopReason::Stop && self.content.is_empty() {
             return Err(ProviderError::new(
                 ErrorKind::EmptyResponse,
-                format!("model \"{}\" returned a completed response with no content", self.model),
+                format!("model \"{}\" returned an empty response (completed with no content)", self.model),
             ));
         }
         self.stop = Some(stop);

@@ -102,7 +102,9 @@ impl ArgumentGuard {
             0 => Ok(()),
             period => Err(ProviderError::new(
                 ErrorKind::Transport,
-                format!("{ARGUMENT_REPEAT}: ツール引数で{period}文字の同じ並びが繰り返されたため、この応答を止めて再試行します。"),
+                // The English part lets a reader that only has the text (the
+                // agent loop's rules) see that this one is retried.
+                format!("{ARGUMENT_REPEAT}: ツール引数で{period}文字の同じ並びが繰り返されたため、この応答を止めて再試行します。(stream was interrupted)"),
             )),
         }
     }

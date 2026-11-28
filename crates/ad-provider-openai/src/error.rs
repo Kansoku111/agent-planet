@@ -262,7 +262,7 @@ static SERVER_STATUS: LazyLock<Regex> = LazyLock::new(|| pattern(r"\b5\d\d\b"));
 static TIMEOUT: LazyLock<Regex> = LazyLock::new(|| pattern(r"\btime(?:d)?\s*out\b|timeout"));
 static TOO_BIG: LazyLock<Regex> = LazyLock::new(|| pattern(r"\b1009\b|message too big"));
 static TRANSPORT: LazyLock<Regex> = LazyLock::new(|| {
-    pattern(r"stream ended (?:before|without)\b|did not complete \(interrupted\)|\b(?:network|connection|socket|fetch)\b|\bECONN[A-Z]+\b|premature close")
+    pattern(r"stream ended (?:before|without)\b|stream was interrupted|did not complete \(interrupted\)|\b(?:network|connection|socket|fetch)\b|\bECONN[A-Z]+\b|premature close")
 });
 
 /// Classifies from the error text alone, for a message that was saved without
@@ -297,6 +297,9 @@ pub fn classify_text(message: &str) -> ErrorKind {
     }
     if TIMEOUT.is_match(message) {
         return ErrorKind::Timeout;
+    }
+    if message.contains("returned an empty response") {
+        return ErrorKind::EmptyResponse;
     }
     if TOO_BIG.is_match(message) {
         return ErrorKind::Other;
@@ -353,6 +356,8 @@ mod tests {
             "server_error: The server had an error",
             "SIWC stream timed out: no data for 600 s",
             "SIWC_TOOL_ARGUMENT_REPEAT: loop",
+            "SIWC stream was interrupted: a tool call never finished",
+            "model \"gpt\" returned an empty response (completed with no content)",
         ] {
             assert!(classify_text(text).is_retryable(), "{text} -> {:?}", classify_text(text));
         }
