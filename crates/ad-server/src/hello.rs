@@ -16,10 +16,10 @@ pub fn full_state(app: &App) -> Value {
     json!({
         "app": app_info(app),
         "settings": settings::defaults(&app.paths.my_pc),
-        "accounts": accounts(),
-        "catalog": catalog(),
+        "accounts": connected_accounts(app),
+        "catalog": app.setup.catalog(),
         "taskPresets": [],
-        "threads": [],
+        "threads": app.tasks.summaries(),
         "codexTasks": [],
         "codexModels": [],
         "terminals": [],
@@ -72,6 +72,13 @@ pub fn chatgpt_usage() -> Value {
     json!({ "status": "signed-out" })
 }
 
+/// The accounts with what the setup has connected.
+pub fn connected_accounts(app: &App) -> Value {
+    let mut accounts = accounts();
+    app.setup.describe_accounts(&mut accounts);
+    accounts
+}
+
 pub fn accounts() -> Value {
     let key = json!({ "configured": false, "masked": null });
     json!({
@@ -88,27 +95,6 @@ pub fn accounts() -> Value {
         "commandCode": { "configured": false, "masked": null, "modelsCheckedAt": null, "modelsFailed": false, "modelsSkipped": 0 },
         "localLlm": { "configured": false, "keyed": false, "masked": null },
         "error": null,
-    })
-}
-
-pub fn catalog() -> Value {
-    json!({
-        "providers": {
-            "openai-codex": "ChatGPT",
-            "anthropic": "Claude",
-            "deepseek-official": "DeepSeek",
-            "opencode-go": "OpenCode Go",
-            "command-code": "Command Code",
-            "command-code-claude": "Command Code（Claude）",
-            "local-llm": "ローカル LLM",
-        },
-        "models": [],
-        "effortsByModel": {},
-        "fallbackEfforts": [
-            { "value": "low", "name": "Low" },
-            { "value": "medium", "name": "Medium" },
-            { "value": "high", "name": "High" },
-        ],
     })
 }
 

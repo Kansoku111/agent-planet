@@ -13,6 +13,8 @@ use tokio_util::sync::CancellationToken;
 use crate::app::App;
 use crate::config::AppPaths;
 use crate::hub::Hub;
+use crate::setup::Setup;
+use crate::tasks::Tasks;
 use crate::{code_stamp, http, rpc};
 
 /// How long the app stays up after its last window closed (the old app's value).
@@ -36,6 +38,7 @@ pub struct ServerConfig {
     pub dev: bool,
     pub code_stamp: String,
     pub token: String,
+    pub setup: Arc<dyn Setup>,
 }
 
 pub struct Running {
@@ -50,8 +53,15 @@ impl Running {
         window_url(self.port, &self.app.token)
     }
 
-    /// Returns once `App::shutdown` was cancelled and the listener is closed.
+    /// Returns once `App::shutdown` was cancelled, the listener is closed and the running
+    /// turns are closed and saved.
     pub async fn wait(mut self) -> anyhow::Result<()> {
+        let served = self.serve().await;
+        self.app.tasks.shutdown().await;
+        served
+    }
+
+    async fn serve(&mut self) -> anyhow::Result<()> {
         tokio::select! {
             result = &mut self.task => return result?.context("the server stopped"),
             _ = self.app.shutdown.cancelled() => {}
@@ -108,12 +118,16 @@ pub fn start(config: ServerConfig, listener: TcpListener) -> anyhow::Result<Runn
     let port = listener.local_addr()?.port();
     std::fs::create_dir_all(&config.paths.my_pc).context("cannot create the data folder")?;
     std::fs::create_dir_all(&config.paths.attachments).context("cannot create the data folder")?;
+    let hub = Arc::new(Hub::default());
+    let tasks = Tasks::load(config.paths.clone(), hub.clone(), config.setup.clone())?;
     let app = Arc::new(App {
         ui_build: code_stamp::ui_build(&config.web_dist),
         paths: config.paths,
         code_stamp: config.code_stamp,
         token: config.token,
-        hub: Hub::default(),
+        hub,
+        setup: config.setup,
+        tasks,
         shutdown: CancellationToken::new(),
     });
     let site = Arc::new(Site {

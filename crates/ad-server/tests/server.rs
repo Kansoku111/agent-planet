@@ -1,67 +1,21 @@
 //! The server over real loopback connections, each test on its own data folder and port.
 
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+mod common;
+
+use std::path::Path;
 use std::time::Duration;
 
 use ad_server::config::AppPaths;
 use ad_server::instance::{Claim, Launch, ServerInfo, try_lock, write_json};
-use ad_server::server::{self, Running, ServerConfig};
-use futures::{SinkExt, StreamExt};
+use ad_server::server::{self, Running};
+use common::{Folder, TOKEN, call, next_frame, open, send, serve};
+use futures::StreamExt;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
+use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
-
-const TOKEN: &str = "test-token";
-
-/// A folder removed when the test ends.
-struct Folder(PathBuf);
-
-impl Folder {
-    fn new() -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let name = format!(
-            "ad-server-test-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        );
-        let dir = std::env::temp_dir().join(name);
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("ui/assets")).unwrap();
-        std::fs::write(
-            dir.join("ui/index.html"),
-            "<!doctype html><title>ui</title>",
-        )
-        .unwrap();
-        std::fs::write(dir.join("ui/assets/app.js"), "console.log(1)").unwrap();
-        std::fs::write(dir.join("secret.txt"), "secret").unwrap();
-        Folder(dir)
-    }
-
-    fn paths(&self) -> AppPaths {
-        AppPaths::new(&self.0.join("home"))
-    }
-}
-
-impl Drop for Folder {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-async fn serve(folder: &Folder, stamp: &str, token: &str) -> Running {
-    let config = ServerConfig {
-        paths: folder.paths(),
-        web_dist: folder.0.join("ui"),
-        dev: false,
-        code_stamp: stamp.into(),
-        token: token.into(),
-    };
-    server::start(config, server::bind(0, 1).await.unwrap()).unwrap()
-}
 
 struct Answer {
     status: u16,
@@ -94,42 +48,6 @@ async fn get(running: &Running, path: &str) -> Answer {
         &format!("127.0.0.1:{}", running.port),
     )
     .await
-}
-
-type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
-
-async fn open(port: u16, token: &str, origin: &str) -> Result<Socket, u16> {
-    let mut request = format!("ws://127.0.0.1:{port}/ws?t={token}")
-        .into_client_request()
-        .unwrap();
-    request
-        .headers_mut()
-        .insert("origin", origin.parse().unwrap());
-    match connect_async(request).await {
-        Ok((socket, _)) => Ok(socket),
-        Err(WsError::Http(response)) => Err(response.status().as_u16()),
-        Err(other) => panic!("{other}"),
-    }
-}
-
-async fn next_frame(socket: &mut Socket) -> Value {
-    let message = tokio::time::timeout(Duration::from_secs(5), socket.next())
-        .await
-        .expect("no frame")
-        .unwrap()
-        .unwrap();
-    serde_json::from_str(message.to_text().unwrap()).unwrap()
-}
-
-async fn send(socket: &mut Socket, frame: &str) {
-    socket.send(Message::text(frame)).await.unwrap();
-}
-
-async fn call(socket: &mut Socket, id: u64, method: &str) -> Value {
-    send(socket, &json!({ "id": id, "type": method }).to_string()).await;
-    let reply = next_frame(socket).await;
-    assert_eq!(reply["id"], id, "{reply}");
-    reply
 }
 
 #[tokio::test]
@@ -364,7 +282,7 @@ async fn requests_get_replies_after_hello() {
         json!({ "id": 1, "ok": true, "result": state })
     );
     assert_eq!(
-        call(&mut socket, 2, "thread.cancel").await,
+        call(&mut socket, 2, "workspace.add").await,
         json!({ "id": 2, "ok": true, "result": null })
     );
     assert_eq!(

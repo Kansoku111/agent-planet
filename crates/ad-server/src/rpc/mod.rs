@@ -8,6 +8,7 @@
 mod state;
 pub mod stubs;
 mod system;
+mod threads;
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -82,6 +83,7 @@ pub fn router() -> Router {
     let mut router = Router::default();
     state::register(&mut router);
     system::register(&mut router);
+    threads::register(&mut router);
     stubs::register(&mut router);
     router
 }

@@ -2,6 +2,7 @@
 //! on 127.0.0.1 only, in the old app's protocol.
 
 pub mod app;
+pub mod attachments;
 pub mod browser;
 pub mod code_stamp;
 pub mod config;
@@ -12,4 +13,6 @@ pub mod instance;
 pub mod rpc;
 pub mod server;
 pub mod settings;
+pub mod setup;
+pub mod tasks;
 pub mod ws;

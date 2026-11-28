@@ -1,0 +1,647 @@
+//! One task turn: the agent is built from the saved history, its events become the turn's
+//! items and the saved history, and the ending is recorded. The agent lives only as long as
+//! the turn, so idle tasks keep nothing in memory.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use ad_agent::{
+    Agent, AgentSettings, Event, Hooks, ProjectInstructions, RetryPolicy, RunHandle, RunOutcome,
+    RunStatus, ToolCallInfo, ToolDecision, touched_file,
+};
+use ad_core::{
+    AgentEvent, AssistantMessage, CancellationToken, ContentBlock, Message, ModelRef, StreamEvent,
+    StreamOptions, Tool, ToolContext, ToolOutput, Usage, UserMessage,
+};
+use ad_tools::{EditTool, GlobTool, GrepTool, LsTool, ReadTool, ShellKind, ShellTool, WriteTool};
+use anyhow::{Context as _, bail};
+use async_trait::async_trait;
+use tokio::sync::mpsc;
+use tokio::time::Instant;
+
+use super::approval::{self, Answer, Ask, Escalatable, Grants};
+use super::model::{Item, Thread, TurnStatus};
+use super::{AgentSlot, LiveTask, Tasks, errors, prompt};
+
+/// Windows get at most one `turn` frame per this long.
+const PUBLISH_AFTER: Duration = Duration::from_millis(60);
+/// The live file is written at most once per this long.
+const SAVE_AFTER: Duration = Duration::from_millis(400);
+
+const CHATGPT: &str = "openai-codex";
+/// A ChatGPT failure asking to wait longer than this is not retried (ad-provider-openai).
+const LONGEST_RETRY_WAIT_MS: u64 = 60_000;
+
+pub(super) struct Job {
+    /// The task as it was when the message was accepted.
+    pub thread: Thread,
+    pub content: Vec<ContentBlock>,
+    /// Whether the conversation had turns before this one.
+    pub earlier_turns: bool,
+}
+
+/// How a turn ended.
+pub(super) struct Ending {
+    pub status: TurnStatus,
+    pub stop_reason: Option<&'static str>,
+    /// The raw error text.
+    pub error: Option<String>,
+    /// Instructions sent during the turn that never reached the model.
+    pub undelivered: usize,
+}
+
+impl Ending {
+    fn done(stop_reason: &'static str) -> Self {
+        Ending {
+            status: TurnStatus::Done,
+            stop_reason: Some(stop_reason),
+            error: None,
+            undelivered: 0,
+        }
+    }
+
+    fn cancelled() -> Self {
+        Ending {
+            status: TurnStatus::Cancelled,
+            stop_reason: Some("cancelled"),
+            error: None,
+            undelivered: 0,
+        }
+    }
+
+    pub fn error(message: String) -> Self {
+        Ending {
+            status: TurnStatus::Error,
+            stop_reason: None,
+            error: Some(message),
+            undelivered: 0,
+        }
+    }
+}
+
+pub(super) async fn run(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) {
+    // A panic must still close the turn, or the task would stay "running" forever.
+    let worker = tokio::spawn(drive(tasks.clone(), live.clone(), job));
+    let ending = match worker.await {
+        Ok(Ok(ending)) => ending,
+        Ok(Err(error)) => Ending::error(format!("{error:#}")),
+        Err(error) => Ending::error(format!("実行中に内部エラーが起きました: {error}")),
+    };
+    tasks.finish(&live, ending).await;
+}
+
+/// The saved history of the model, kept in step with the agent's.
+struct SessionLog {
+    id: String,
+    /// A write failed: rewrite the whole history when the turn ends.
+    broken: bool,
+}
+
+struct Turnkeeper {
+    tasks: Arc<Tasks>,
+    live: Arc<LiveTask>,
+    session: SessionLog,
+    model: ModelRef,
+    instructions: Option<Arc<Mutex<ProjectInstructions>>>,
+}
+
+async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Result<Ending> {
+    let thread = job.thread;
+    let model_value = thread.model.clone().context("モデルを選択してください")?;
+    let workspace = PathBuf::from(&thread.workspace);
+    if !workspace.is_dir() {
+        bail!("フォルダが見つかりません: {}", thread.workspace);
+    }
+    let selection = tasks.setup.select(&model_value, &thread.effort)?;
+    let mode = thread.permission_mode;
+
+    // A task without a session has never reached a model, so there is nothing to lose.
+    let (session, history) = match &thread.session_id {
+        Some(session) => {
+            let (store, id) = (tasks.store.clone(), session.clone());
+            let history = super::blocking(move || store.load_session(&id)).await?;
+            if history.is_none() && job.earlier_turns {
+                live.notice(
+                    "warning",
+                    "以前の会話の記録が見つからないため、モデルはこれより前のやり取りを知りません。",
+                );
+            }
+            (session.clone(), history.unwrap_or_default())
+        }
+        None => (tasks.start_session(&thread.id).await?, Vec::new()),
+    };
+
+    let shell = tasks.sandbox.shell(mode).ok();
+    let kind = match shell.as_ref().map(|shell| shell.kind) {
+        Some(ad_sandbox::ShellKind::PowerShell) => ShellKind::Pwsh,
+        Some(_) => ShellKind::Bash,
+        None => ShellKind::platform(),
+    };
+    let legacy = shell.as_ref().is_some_and(|shell| shell.windows_powershell);
+    let shell_name = match (kind, legacy) {
+        (ShellKind::Pwsh, true) => "Windows PowerShell 5.1",
+        (ShellKind::Pwsh, false) => "PowerShell 7",
+        (ShellKind::Bash, _) => "bash",
+    };
+
+    let grants = Arc::new(Grants::default());
+    let builtins: Vec<Arc<dyn Tool>> = vec![
+        Arc::new(ReadTool),
+        Arc::new(WriteTool),
+        Arc::new(EditTool),
+        Arc::new(LsTool),
+        Arc::new(GlobTool),
+        Arc::new(GrepTool),
+        Arc::new(ShellTool::new(kind).windows_powershell(legacy)),
+    ];
+    let mut tools: Vec<Arc<dyn Tool>> = builtins
+        .into_iter()
+        .map(|tool| Escalatable::wrap(tool, mode, &grants))
+        .collect();
+
+    // The MCP tool list is taken anew every turn.
+    let mcp = tasks
+        .mcp
+        .tools(&workspace, tasks.setup.mcp_servers(), &live.cancel)
+        .await;
+    if live.cancel.is_cancelled() {
+        return Ok(Ending::cancelled());
+    }
+    for failure in &mcp.failures {
+        live.notice("warning", &format!("MCP サーバーを使えません: {failure}"));
+    }
+
+    let instructions = match tasks.instructions(&thread.id, &workspace).await {
+        Ok(instructions) => Some(instructions),
+        Err(error) => {
+            live.notice(
+                "warning",
+                &format!("指示ファイルを読めませんでした: {error:#}"),
+            );
+            None
+        }
+    };
+    let mut system = prompt::system_prompt(&workspace, mode, shell_name, &tools);
+    tools.extend(mcp.tools);
+    if let Some(text) = &mcp.instructions {
+        system = format!("{system}\n\n{text}");
+    }
+    if let Some(instructions) = &instructions {
+        system = instructions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .system_prompt(&system);
+    }
+
+    let has_image = job
+        .content
+        .iter()
+        .any(|block| matches!(block, ContentBlock::Image { .. }));
+    if has_image && !selection.model.supports_images {
+        live.notice(
+            "warning",
+            "この接続のモデルは画像に対応していない設定のため、画像はモデルに届きません（省略したことは伝わります）。",
+        );
+    }
+
+    let mut settings = AgentSettings::default();
+    if selection.model.provider == CHATGPT {
+        // The old app's retries for ChatGPT (ad-provider-openai/README.md).
+        settings.retry = RetryPolicy {
+            max_retries: 8,
+            initial_delay: Duration::from_secs(1),
+            max_delay: Duration::from_secs(30),
+            jitter: 0.2,
+        };
+    }
+    let (asks, mut questions) = mpsc::unbounded_channel();
+    let hooks = Arc::new(TaskHooks {
+        grants,
+        asks,
+        instructions: instructions.clone(),
+    });
+    let model = selection.model.clone();
+    let context = ToolContext {
+        cwd: workspace,
+        mode,
+        runner: tasks.sandbox.clone(),
+    };
+    let options = StreamOptions {
+        session_id: Some(session.clone()),
+        ..StreamOptions::default()
+    };
+    let agent = Agent::builder(selection.provider, selection.model, context)
+        .system_prompt(system)
+        .tools(tools)
+        .messages(history)
+        .options(options)
+        .hooks(hooks)
+        .settings(settings)
+        .build();
+    let mut events = agent.subscribe();
+    let mut keeper = Turnkeeper {
+        tasks,
+        live: live.clone(),
+        session: SessionLog {
+            id: session,
+            broken: false,
+        },
+        model,
+        instructions,
+    };
+
+    let mut next = vec![UserMessage {
+        content: job.content,
+        timestamp: ad_core::now_ms(),
+    }];
+    let ending = loop {
+        if live.cancel.is_cancelled() {
+            break Ending::cancelled();
+        }
+        let handle = agent.prompt_messages(next)?;
+        live.connect(&agent).await;
+        let outcome = keeper
+            .pump(&agent, handle, &mut events, &mut questions)
+            .await;
+        // Sent too late for this round of the model: answer them in the same turn.
+        if outcome.status == RunStatus::Completed
+            && !outcome.undelivered_steering.is_empty()
+            && !live.cancel.is_cancelled()
+        {
+            next = outcome.undelivered_steering;
+            live.disconnect();
+            continue;
+        }
+        let undelivered = outcome.undelivered_steering.len();
+        let mut ending = ending_of(outcome, &live.cancel, &agent);
+        ending.undelivered = undelivered;
+        break ending;
+    };
+    keeper.finish_session(&agent).await;
+    Ok(ending)
+}
+
+fn ending_of(outcome: RunOutcome, cancel: &CancellationToken, agent: &Agent) -> Ending {
+    if cancel.is_cancelled() {
+        return Ending::cancelled();
+    }
+    match outcome.status {
+        RunStatus::Completed | RunStatus::StoppedByHook => {
+            let cut = agent
+                .messages()
+                .iter()
+                .rev()
+                .find_map(|message| match message {
+                    Message::Assistant(reply) => Some(reply.stop_reason),
+                    _ => None,
+                })
+                == Some(ad_core::StopReason::Length);
+            Ending::done(if cut { "max_tokens" } else { "end_turn" })
+        }
+        RunStatus::Aborted => Ending::cancelled(),
+        RunStatus::Failed(message) => Ending::error(message),
+        RunStatus::RepetitionStopped { tool_name, count } => Ending::error(format!(
+            "同じツール呼び出し（{tool_name}）が {count} 回続いたので止めました。"
+        )),
+    }
+}
+
+async fn until(at: Option<Instant>) {
+    match at {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
+    }
+}
+
+impl Turnkeeper {
+    async fn pump(
+        &mut self,
+        agent: &Agent,
+        handle: RunHandle,
+        events: &mut mpsc::UnboundedReceiver<Event>,
+        questions: &mut mpsc::UnboundedReceiver<Ask>,
+    ) -> RunOutcome {
+        let live = self.live.clone();
+        let wait = handle.wait();
+        tokio::pin!(wait);
+        let mut aborting = false;
+        let (mut publish_at, mut save_at) = (None, None);
+        let outcome = loop {
+            let dirty = tokio::select! {
+                biased;
+                _ = live.cancel.cancelled(), if !aborting => {
+                    aborting = true;
+                    agent.abort();
+                    false
+                }
+                _ = until(publish_at), if publish_at.is_some() => {
+                    publish_at = None;
+                    self.tasks.publish_turn(&live);
+                    false
+                }
+                _ = until(save_at), if save_at.is_some() => {
+                    save_at = None;
+                    if let Err(error) = self.tasks.save_live(&live).await {
+                        tracing::warn!("cannot save the running turn: {error:#}");
+                    }
+                    false
+                }
+                Some(event) = events.recv() => {
+                    self.apply(event).await;
+                    true
+                }
+                Some(ask) = questions.recv() => {
+                    // The call's start was sent before the question: apply it first.
+                    while let Ok(event) = events.try_recv() {
+                        self.apply(event).await;
+                    }
+                    self.tasks.open_approval(&live, ask);
+                    true
+                }
+                _ = live.changed.notified() => true,
+                outcome = &mut wait => break outcome,
+            };
+            if dirty {
+                publish_at.get_or_insert_with(|| Instant::now() + PUBLISH_AFTER);
+                save_at.get_or_insert_with(|| Instant::now() + SAVE_AFTER);
+            }
+        };
+        while let Ok(event) = events.try_recv() {
+            self.apply(event).await;
+        }
+        outcome
+    }
+
+    async fn apply(&mut self, event: Event) {
+        match event {
+            Event::Agent(event) => self.apply_agent(event).await,
+            Event::CompactionStarted { .. } => {
+                self.live
+                    .notice("info", "会話が長くなったため、古い部分を要約しています…");
+            }
+            Event::Compacted(record) => {
+                {
+                    let mut state = self.live.lock();
+                    let (recorder, turn) = state.parts();
+                    recorder.extra_usage(turn, &record.usage, &record.provider, &record.model);
+                    recorder.context = Some(super::model::ContextUsage {
+                        used: record.tokens_after,
+                        size: self.model.context_window,
+                    })
+                    .filter(|context| context.size > 0);
+                    turn.items.push(Item::notice(
+                        "info",
+                        format!(
+                            "古い会話を要約しました（約 {} → {} トークン）。",
+                            record.tokens_before, record.tokens_after
+                        ),
+                    ));
+                }
+                if let Some(instructions) = &self.instructions {
+                    // Instructions added to summarized results are given again.
+                    instructions
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .forget_additions();
+                }
+                let (store, id) = (self.tasks.store.clone(), self.session.id.clone());
+                let (replaced, summary) = (record.replaced, record.summary);
+                let result = super::blocking(move || {
+                    let mut saved = store.load_session(&id)?.unwrap_or_default();
+                    let replaced = replaced.min(saved.len());
+                    saved.splice(..replaced, [summary]);
+                    store.rewrite_session(&id, &saved)
+                })
+                .await;
+                self.check_saved(result);
+            }
+            Event::CompactionFailed { error, usage, .. } => {
+                let mut state = self.live.lock();
+                let (recorder, turn) = state.parts();
+                if usage != Usage::default() {
+                    recorder.extra_usage(turn, &usage, &self.model.provider, &self.model.id);
+                }
+                turn.items.push(Item::notice(
+                    "warning",
+                    format!("会話の要約に失敗しました: {}", errors::first_line(&error)),
+                ));
+            }
+            Event::Retrying {
+                attempt,
+                max_attempts,
+                message,
+                ..
+            } => {
+                let reason = errors::first_line(message.error.as_deref().unwrap_or(""));
+                let mut state = self.live.lock();
+                let (recorder, turn) = state.parts();
+                recorder.extra_usage(turn, &message.usage, &message.provider, &message.model);
+                recorder.retrying(
+                    turn,
+                    format!("応答を受け取れなかったので送り直しています（{attempt}/{max_attempts}）: {reason}"),
+                );
+            }
+            Event::RepetitionDetected {
+                tool_name,
+                count,
+                stopped: true,
+            } => {
+                self.live.notice(
+                    "warning",
+                    &format!("同じツール呼び出し（{tool_name}）が {count} 回続いたので止めます。"),
+                );
+            }
+            _ => {}
+        }
+    }
+
+    async fn apply_agent(&mut self, event: AgentEvent) {
+        // The lock is not held while the history is written.
+        let Some(message) = self.record(event) else {
+            return;
+        };
+        let (store, id) = (self.tasks.store.clone(), self.session.id.clone());
+        let result = super::blocking(move || store.append_session(&id, &message)).await;
+        self.check_saved(result);
+    }
+
+    /// Applies an event to the turn. Returns a message that joined the history.
+    fn record(&mut self, event: AgentEvent) -> Option<Message> {
+        let mut state = self.live.lock();
+        if let AgentEvent::ToolExecutionEnd { call_id, .. } = &event {
+            state
+                .approvals
+                .retain(|_, pending| pending.call_id != *call_id);
+        }
+        let (recorder, turn) = state.parts();
+        match event {
+            AgentEvent::MessageStart {
+                message: Message::Assistant(_),
+            } => recorder.message_start(),
+            AgentEvent::MessageUpdate { event } => match event {
+                StreamEvent::TextDelta { index, delta } => {
+                    recorder.delta(turn, index, &delta, false);
+                }
+                StreamEvent::ThinkingDelta { index, delta } => {
+                    recorder.delta(turn, index, &delta, true);
+                }
+                _ => {}
+            },
+            AgentEvent::MessageEnd { message } => {
+                if let Message::Assistant(reply) = &message {
+                    recorder.message_end(turn, reply, &self.model);
+                }
+                return Some(message);
+            }
+            AgentEvent::ToolExecutionStart {
+                call_id,
+                name,
+                arguments,
+            } => recorder.tool_start(turn, &call_id, &name, &arguments),
+            AgentEvent::ToolExecutionUpdate { call_id, partial } => {
+                recorder.tool_update(turn, &call_id, &partial);
+            }
+            AgentEvent::ToolExecutionEnd { call_id, result } => {
+                recorder.tool_end(turn, &call_id, &result);
+            }
+            _ => {}
+        }
+        None
+    }
+
+    fn check_saved(&mut self, result: anyhow::Result<()>) {
+        let Err(error) = result else { return };
+        tracing::warn!("cannot save the conversation history: {error:#}");
+        if !self.session.broken {
+            self.session.broken = true;
+            self.live.notice(
+                "warning",
+                &format!("会話の記録を保存できませんでした: {error:#}"),
+            );
+        }
+    }
+
+    async fn finish_session(&mut self, agent: &Agent) {
+        if !self.session.broken {
+            return;
+        }
+        let (store, id) = (self.tasks.store.clone(), self.session.id.clone());
+        let messages = agent.messages();
+        match super::blocking(move || store.rewrite_session(&id, &messages)).await {
+            Ok(()) => self.session.broken = false,
+            Err(error) => tracing::warn!("cannot save the conversation history: {error:#}"),
+        }
+    }
+}
+
+struct TaskHooks {
+    grants: Arc<Grants>,
+    asks: mpsc::UnboundedSender<Ask>,
+    instructions: Option<Arc<Mutex<ProjectInstructions>>>,
+}
+
+#[async_trait]
+impl Hooks for TaskHooks {
+    /// Only the built-in tools that write or run commands are asked about; the sandbox and
+    /// the file tools themselves refuse what the mode does not allow.
+    async fn before_tool_call(
+        &self,
+        call: &ToolCallInfo<'_>,
+        _cancel: &CancellationToken,
+    ) -> ToolDecision {
+        let Some(subject) = approval::subject(call.name) else {
+            return ToolDecision::Allow;
+        };
+        let target = match approval::requested_mode(call.arguments, call.mode) {
+            Ok(None) => return ToolDecision::Allow,
+            Ok(Some(target)) => target,
+            Err(message) => {
+                return ToolDecision::Deny {
+                    reason: format!("Error: {message}"),
+                };
+            }
+        };
+        let answer = self
+            .grants
+            .ask(&self.asks, call.call_id, call.arguments, target)
+            .await;
+        match answer {
+            Answer::Allowed => ToolDecision::Allow,
+            Answer::Rejected => ToolDecision::Deny {
+                reason: format!("Error: {}", approval::rejected_text(subject, target)),
+            },
+            Answer::Cancelled => ToolDecision::Deny {
+                reason: format!("Error: {}", approval::cancelled_text(target)),
+            },
+        }
+    }
+
+    async fn after_tool_call(
+        &self,
+        call: &ToolCallInfo<'_>,
+        mut output: ToolOutput,
+        _cancel: &CancellationToken,
+    ) -> ToolOutput {
+        if let Some(instructions) = &self.instructions
+            && !output.is_error
+            && let Some(path) = touched_file(call.name, call.arguments)
+        {
+            let added = instructions
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .additions_for(Path::new(path));
+            if let Some(added) = added {
+                output.content.push(ContentBlock::text(added));
+            }
+        }
+        output
+    }
+
+    fn classify_error(&self, message: &AssistantMessage) -> ad_agent::ErrorKind {
+        let long_wait = ad_provider_openai::error_info(message)
+            .and_then(|info| info.retry_after_ms)
+            .is_some_and(|wait| wait > LONGEST_RETRY_WAIT_MS);
+        if long_wait {
+            return ad_agent::ErrorKind::Permanent;
+        }
+        ad_agent::classify_error(message)
+    }
+}
+
+impl AgentSlot {
+    /// Hands a steer to the agent, or keeps it until the agent starts.
+    pub(super) fn deliver(&mut self, message: UserMessage) -> bool {
+        match self {
+            AgentSlot::Preparing(waiting) => {
+                waiting.push(message);
+                true
+            }
+            AgentSlot::Running(agent) => agent.steer(message).is_ok(),
+            AgentSlot::Closing => false,
+        }
+    }
+}
+
+impl LiveTask {
+    /// Hands the running agent over to steers, with those that arrived while it was built.
+    async fn connect(&self, agent: &Agent) {
+        let _steering = self.steering.lock().await;
+        let mut state = self.lock();
+        if let AgentSlot::Preparing(waiting) =
+            std::mem::replace(&mut state.agent, AgentSlot::Running(agent.clone()))
+        {
+            for message in waiting {
+                // The run has just started, so it accepts them.
+                if agent.steer(message).is_err() {
+                    tracing::warn!("a steer sent while the agent started was not accepted");
+                }
+            }
+        }
+    }
+
+    /// Between two runs of the same turn, steers wait for the next one.
+    fn disconnect(&self) {
+        self.lock().agent = AgentSlot::Preparing(Vec::new());
+    }
+}

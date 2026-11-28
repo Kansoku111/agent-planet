@@ -1,0 +1,62 @@
+//! The base system prompt of an ordinary task. The old app used dsh's; this keeps the parts
+//! that decide behavior: the workspace, the shell, the permission mode and how to ask for
+//! more, and each tool's guidance. Project instruction files are added after it.
+
+use std::path::Path;
+use std::sync::Arc;
+
+use ad_core::{PermissionMode, Tool};
+
+/// `shell` names what the shell tool runs, e.g. "Windows PowerShell 5.1".
+pub fn system_prompt(
+    cwd: &Path,
+    mode: PermissionMode,
+    shell: &str,
+    tools: &[Arc<dyn Tool>],
+) -> String {
+    let platform = match std::env::consts::OS {
+        "windows" => "Windows",
+        "macos" => "macOS",
+        other => other,
+    };
+    let permissions = match mode {
+        PermissionMode::ReadOnly => {
+            "read-only: files cannot be changed and commands cannot write anything. When the task needs a change, retry that exact call once with `sandbox_permissions` (the narrowest wider mode that suffices) and `justification`; the user is asked to approve it."
+        }
+        PermissionMode::WorkspaceWrite => {
+            "workspace-write: files can be changed only inside the working directory (and temporary folders); commands are sandboxed the same way. When the task needs more, retry that exact call once with `sandbox_permissions` and `justification`; the user is asked to approve it."
+        }
+        PermissionMode::FullAccess => {
+            "danger-full-access: files and commands are not sandboxed. Be careful with anything destructive or irreversible."
+        }
+    };
+    let date = chrono::Local::now().format("%Y-%m-%d");
+    let mut prompt = format!(
+        "You are a coding agent in Agent Desk, a desktop app. You work in the user's workspace with the tools provided.\n\
+         - Reply in the language of the user's latest message.\n\
+         - Keep going until the task is done, and check your work with the tools before saying it is done.\n\
+         - Report what you did and what you could not do. Never claim a step succeeded without seeing it succeed.\n\
+         - Do only what was asked; ask before anything destructive or hard to undo.\n\
+         \n\
+         Environment:\n\
+         - Working directory: {}\n\
+         - Platform: {platform}\n\
+         - Shell: {shell}\n\
+         - Today's date: {date}\n\
+         \n\
+         Permission mode: {permissions}",
+        cwd.display()
+    );
+    let guidance: Vec<&str> = tools
+        .iter()
+        .filter_map(|tool| ad_tools::prompt_guidance(&tool.spec().name))
+        .collect();
+    if !guidance.is_empty() {
+        prompt.push_str("\n\nTool guidance:");
+        for line in guidance {
+            prompt.push_str("\n- ");
+            prompt.push_str(line);
+        }
+    }
+    prompt
+}

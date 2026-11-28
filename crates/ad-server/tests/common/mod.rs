@@ -1,0 +1,196 @@
+//! Shared helpers of the integration tests: a data folder of their own, a server on a free
+//! loopback port and a WebSocket client.
+
+#![allow(dead_code)] // Each test binary uses its own part.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use ad_server::config::AppPaths;
+use ad_server::server::{self, Running, ServerConfig};
+use ad_server::setup::{NoSetup, Setup};
+use futures::{SinkExt, StreamExt};
+use serde_json::{Value, json};
+use tokio::net::TcpStream;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::{Error as WsError, Message};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
+
+pub const TOKEN: &str = "test-token";
+
+/// A folder removed when the test ends.
+pub struct Folder(pub PathBuf);
+
+impl Folder {
+    pub fn new() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let name = format!(
+            "ad-server-test-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        );
+        let dir = std::env::temp_dir().join(name);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("ui/assets")).unwrap();
+        std::fs::write(
+            dir.join("ui/index.html"),
+            "<!doctype html><title>ui</title>",
+        )
+        .unwrap();
+        std::fs::write(dir.join("ui/assets/app.js"), "console.log(1)").unwrap();
+        std::fs::write(dir.join("secret.txt"), "secret").unwrap();
+        Folder(dir)
+    }
+
+    pub fn paths(&self) -> AppPaths {
+        AppPaths::new(&self.0.join("home"))
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+pub async fn serve_with(
+    folder: &Folder,
+    stamp: &str,
+    token: &str,
+    setup: Arc<dyn Setup>,
+) -> Running {
+    let config = ServerConfig {
+        paths: folder.paths(),
+        web_dist: folder.0.join("ui"),
+        dev: false,
+        code_stamp: stamp.into(),
+        token: token.into(),
+        setup,
+    };
+    server::start(config, server::bind(0, 1).await.unwrap()).unwrap()
+}
+
+pub async fn serve(folder: &Folder, stamp: &str, token: &str) -> Running {
+    serve_with(folder, stamp, token, Arc::new(NoSetup)).await
+}
+
+pub type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+pub async fn open(port: u16, token: &str, origin: &str) -> Result<Socket, u16> {
+    let mut request = format!("ws://127.0.0.1:{port}/ws?t={token}")
+        .into_client_request()
+        .unwrap();
+    request
+        .headers_mut()
+        .insert("origin", origin.parse().unwrap());
+    match connect_async(request).await {
+        Ok((socket, _)) => Ok(socket),
+        Err(WsError::Http(response)) => Err(response.status().as_u16()),
+        Err(other) => panic!("{other}"),
+    }
+}
+
+pub async fn next_frame(socket: &mut Socket) -> Value {
+    let message = tokio::time::timeout(Duration::from_secs(20), socket.next())
+        .await
+        .expect("no frame")
+        .unwrap()
+        .unwrap();
+    serde_json::from_str(message.to_text().unwrap()).unwrap()
+}
+
+pub async fn send(socket: &mut Socket, frame: &str) {
+    socket.send(Message::text(frame)).await.unwrap();
+}
+
+pub async fn call(socket: &mut Socket, id: u64, method: &str) -> Value {
+    send(socket, &json!({ "id": id, "type": method }).to_string()).await;
+    let reply = next_frame(socket).await;
+    assert_eq!(reply["id"], id, "{reply}");
+    reply
+}
+
+/// A window: requests with their replies, and the events that arrived meanwhile.
+pub struct Window {
+    socket: Socket,
+    next: u64,
+    pub events: Vec<Value>,
+    pub hello: Value,
+}
+
+impl Window {
+    pub async fn open(running: &Running) -> Self {
+        let mut socket = open(
+            running.port,
+            TOKEN,
+            &format!("http://127.0.0.1:{}", running.port),
+        )
+        .await
+        .unwrap();
+        let hello = next_frame(&mut socket).await;
+        Window {
+            socket,
+            next: 0,
+            events: Vec::new(),
+            hello: hello["state"].clone(),
+        }
+    }
+
+    /// The reply: `Ok(result)` or `Err(message)`.
+    pub async fn request(&mut self, method: &str, mut params: Value) -> Result<Value, String> {
+        self.next += 1;
+        let id = self.next;
+        params["id"] = id.into();
+        params["type"] = method.into();
+        send(&mut self.socket, &params.to_string()).await;
+        loop {
+            let frame = next_frame(&mut self.socket).await;
+            if frame["id"] == id {
+                return if frame["ok"] == true {
+                    Ok(frame["result"].clone())
+                } else {
+                    Err(frame["error"].as_str().unwrap_or("").to_string())
+                };
+            }
+            self.events.push(frame);
+        }
+    }
+
+    pub async fn ok(&mut self, method: &str, params: Value) -> Value {
+        match self.request(method, params).await {
+            Ok(result) => result,
+            Err(error) => panic!("{method}: {error}"),
+        }
+    }
+
+    /// The first event (already received or still to come) that `found` accepts.
+    pub async fn wait_for(&mut self, what: &str, found: impl Fn(&Value) -> bool) -> Value {
+        if let Some(at) = self.events.iter().position(&found) {
+            return self.events.remove(at);
+        }
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            let frame = tokio::time::timeout_at(deadline, next_frame(&mut self.socket))
+                .await
+                .unwrap_or_else(|_| panic!("no {what}; saw {:#?}", self.events));
+            if found(&frame) {
+                return frame;
+            }
+            self.events.push(frame);
+        }
+    }
+
+    /// The final `turn` frame of a task (any status but running).
+    pub async fn turn_ended(&mut self, thread: &str) -> Value {
+        let frame = self
+            .wait_for("finished turn", |frame| {
+                frame["event"] == "turn"
+                    && frame["threadId"] == thread
+                    && frame["turn"]["status"] != "running"
+            })
+            .await;
+        frame["turn"].clone()
+    }
+}

@@ -24,23 +24,10 @@ pub enum Stub {
 use Stub::{Empty, Nothing, Unavailable};
 
 pub const STUBS: &[(&str, Stub)] = &[
-    // Ordinary tasks.
-    // For whoever implements these (and the team methods): the UI still sends toolMode "ptc" in
-    // drafts. PTC is not part of this app, so accept it, run the task as "native" and report
-    // toolMode "native" in the summaries (docs/spec/protocol.md).
-    ("thread.create", Nothing),
-    ("thread.get", Empty(|| json!({ "turns": [] }))),
-    ("thread.send", Unavailable),
-    ("thread.steer", Unavailable),
-    (
-        "thread.messageStatus",
-        Empty(|| json!({ "status": "missing" })),
-    ),
-    ("thread.cancel", Nothing),
-    ("thread.update", Nothing),
-    ("thread.remove", Nothing),
-    ("permission.respond", Nothing),
-    ("attachment.add", Nothing),
+    // Subagents of a task (ordinary tasks do not start any yet).
+    // For whoever implements the team methods: the UI still sends toolMode "ptc" in drafts.
+    // PTC is not part of this app, so accept it, run as "native" and report "native", as
+    // ordinary tasks do (docs/spec/protocol.md).
     ("subagents.list", Empty(|| json!({ "subagents": [] }))),
     // Skills.
     ("skills.list", Empty(no_skills)),
@@ -68,10 +55,6 @@ pub const STUBS: &[(&str, Stub)] = &[
     ("account.verify", Empty(|| json!({ "check": null }))),
     ("account.setWorkspace", Unavailable),
     ("account.removeKey", Nothing),
-    (
-        "commandCode.refresh",
-        Empty(|| json!({ "accounts": hello::accounts() })),
-    ),
     ("localLlm.set", Unavailable),
     ("localLlm.remove", Nothing),
     ("chatgpt.login", Nothing),
@@ -107,10 +90,6 @@ pub const STUBS: &[(&str, Stub)] = &[
     (
         "modelUpdate.check",
         Empty(|| json!({ "modelUpdate": hello::model_update(), "busy": false })),
-    ),
-    (
-        "catalog.refresh",
-        Empty(|| json!({ "catalog": hello::catalog() })),
     ),
     // GP (Codex).
     ("codex.models", Empty(|| json!({ "models": [] }))),
