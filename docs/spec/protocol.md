@@ -444,4 +444,4 @@ eco（削除済み）のチームは、操作系がすべて `RETIRED_ECO` の�
 - `Settings` の型に `favoriteSkills` と `fastModePeriods` がない（保存と hello には入る）。
 - 保存する `Turn` には型にない `executedModel`、`usageFallbackRoutes`、`usageFallback`、`selectionChangedDuringRun`、`user.messageId` がある。
 - `TurnUsage` は camelCase（`cacheRead` など）で `requests`、`cost`、`score`、`models` を持つ。`ad-core` の `Usage`（`input/output/cache_read/cache_write/reasoning`）とは形が違うので、ad-server で対応づける。
-- 承認（`PermissionOption`、`ToolItem.permission`、`permission.respond`）に当たる型は `ad-core` にまだない。通常タスクで承認が要る場面を新版でどう作るかは、ad-agent の `before_tool_call` 相当の差し込み口で決める必要がある。
+- 承認（`PermissionOption`、`ToolItem.permission`、`permission.respond`）に当たる型は `ad-core` にまだない。実行を止めて待つ場所は ad-agent の `Hooks::before_tool_call` にある（[features.md](features.md) の 3 章と 5 章）。

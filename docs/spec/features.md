@@ -125,7 +125,7 @@ Rust の代わりの候補は、PTY が `portable-pty`、端末の画面の再�
 |---|---|---|
 | 組み込みツール | 読み・書き・編集、検索（glob/grep）、シェル（Windows は PowerShell）と背景ジョブ、Web 検索と取得、TODO、利用者への質問、MCP のツールとリソース | `tool-fs`、`tool-fs-search`、`tool-pwsh`/`tool-bash`、`tool-jobs`、`tool-web`、`tool-todo`、`user-questions`、`mcp-resources` |
 | プロジェクトの指示の読み込み | 利用者全体: `<home>/dsh-home/AGENTS.md`、`~/.agents/AGENTS.md`。プロジェクト: `.git` のある所を根に作業フォルダまでの `AGENTS.md`・`CLAUDE.md` と `*.local.md`（広い方から順）。同じ内容は 1 回。上限は利用者全体とプロジェクトで各 65,536 バイトで、超えたら広い方から省き、最も近いものは切り詰める。`read`/`write`/`edit` で深い所に触れると、そこの指示を次の要求に足す | `agent-instructions` |
-| 権限とサンドボックス | 読み取り専用: 書き込みは拒否し、必要なら承認を求める。ワークスペース: 中の編集とコマンドは自動、外は承認。フルアクセス: 制限も承認もなし。**承認の型は ad-core にまだない** | `sandbox`、`sandbox-policy`、`approval`、`permission`、`session-policy-plugin.js` |
+| 権限とサンドボックス | 読み取り専用: 書き込みは拒否し、必要なら承認を求める。ワークスペース: 中の編集とコマンドは自動、外は承認。フルアクセス: 制限も承認もなし。承認は ad-agent の `Hooks::before_tool_call`（非同期で `Allow`/`Rewrite`/`Deny` を返すので、利用者の回答を待てる。2026-11-29 時点）に載せられる。**この決定には「サンドボックスの外で実行する」指定がなく、画面の選択肢（`PermissionOption`）に当たる型もまだない** | `sandbox`、`sandbox-policy`、`approval`、`permission`、`session-policy-plugin.js` |
 | 要約（compaction） | 手動と自動。目安は「コンテキストサイズ設定の 8 割」と「返答枠と要約の余地を引いた値」の早い方。設定値を超えただけで、正常に終わった応答をエラーにしない。大きな引き継ぎ文があるときは直近の保持量を減らす。古いツール結果の削減を先に試す。チームの子は開始の目安を最大 40 万トークンにする | `compaction-basic`、`tool-result-pruner`、`compaction-*`、`context-overflow-*`、`output-budget.js`、`team-child-compaction.js` |
 | 大きな出力と画像 | 長いツール出力の退避、古い画像の退避、画像の入力、MCP の画像の結果 | `spill-policy`、`image-offload`、`acp-image-hook.js`、`mcp-image-hook.js` |
 | 検索の出力の上限 | ripgrep の出力を全部ためず、先頭の完全な行だけ残し、一部であることを示す | `fs-search*.js` |
@@ -184,7 +184,7 @@ Rust の代わりの候補は、PTY が `portable-pty`、端末の画面の再�
 | 項目 | 内容 | 仕様側の勧め |
 |---|---|---|
 | 権限モードの直列化 | `ad-core` の `FullAccess` を `danger-full-access` にする | 直す（必須） |
-| 承認の差し込み口 | 通常タスクの承認カードに必要 | ad-core か ad-agent に型を足す |
+| 承認の流れ | 通常タスクの承認カードに必要。差し込み口は ad-agent の `before_tool_call` にある | 承認後に権限を上げて 1 回だけ実行する方法（ad-tools・ad-sandbox への渡し方）と、画面の選択肢の型を決める |
 | Node への依存 | `chrome-devtools-mcp`、`agent-desktop`、`@openai/codex` の入手と更新 | 最初は旧版と同じ外部プログラムとして起動し、置き換えは後で考える |
 | モデル定義の元 | 旧版は pi-ai の定義と価格を使う | 段 2 の前に決める |
 | 対応 OS | 旧版は Windows が中心で、CI は Ubuntu も通す。`plan.md` のサンドボックスの記述は Windows | Windows を先にし、ほかは「未対応」と表示する |
