@@ -1,0 +1,29 @@
+# Agent Desk Pi
+
+Agent Desk（F:\Agent-Desk-DSH、Node + dsh）を Rust で作り直すリポジトリ。画面は旧版の `web/`（React + Vite）を流用し、サーバーとエージェント基盤を Rust で書く。エージェント部分は pi（TypeScript 版 pi-mono の agent-core / coding-agent）の設計を参考に自作する。全体計画と担当範囲は `docs/plan.md`。
+
+## 開発と検証
+
+- Rust は Cargo ワークスペース（`crates/*`）。自分の担当クレートは `cargo check -p <crate>` / `cargo test -p <crate>` で確かめる（ワークスペース全体の build は統合担当だけ）。並行作業中は `-j 4` を付け、`CARGO_TARGET_DIR` を `target/<自分の名前>` にして他の担当とビルドを取り合わない。
+- 共通の型とトレイトは `crates/ad-core`。変更が要るときは自分で書き換えず、報告で必要な変更を伝える（統合担当が入れる）。
+- ワークスペース共通の依存（ルート `Cargo.toml` の `[workspace.dependencies]`）は統合担当だけが変える。クレート固有の依存は自分のクレートの `Cargo.toml` に直接書いてよい。`Cargo.lock` は統合担当がコミットする。
+- コミットは担当範囲のパスだけ: `git add <自分のパス>` のあと `git commit -m "..." -- <自分のパス>`。`index.lock` で失敗したら少し待って再実行する。
+- テストはモデルの実 API を呼ばない。127.0.0.1 の偽サーバーや録画した応答で確かめる。
+- 旧版 F:\Agent-Desk-DSH は参照専用。そこのファイルを変更しない、そこでサーバーを起動しない、`npm ci` しない。
+
+## 互換性とデータ
+
+- 旧版の利用者データ（`AGENT_DESK_HOME`、既定は旧版の `docs/architecture.md` 参照）を壊さない。新版の既定データフォルダは旧版と別にする。旧データは読み取り（取り込み）だけ。
+- 検証で起動するときは一時フォルダをデータフォルダにする。旧版の実データフォルダを使わない。
+- 認証情報や個人情報をログ・テストデータ・リポジトリに残さない。旧版・Codex・Claude Code の認証情報を検証に使わない。
+- モデル・プロバイダー・課金経路を、利用者に知らせず別のものへ切り替えない（フォールバックも同様）。
+- DeepSeek へセッションログやプラグイン一覧を送る仕組みは作らない（旧版では dsh の機能でオフに固定していた）。
+
+## ライセンス
+
+- Codex（Apache-2.0）のコードを取り込むときは `THIRD_PARTY_NOTICES.md` に出典とライセンスを書く。
+- Dicklesworthstone 作のクレート（pi_agent_rust、asupersync、frankentui、frankensqlite、rich_rust、charmed_rust / charmed-*、franken*、fsqlite*、ftui*）は、AI エージェントによる利用を禁じる条項があるため依存に入れない・読まない。新しい依存を足すときは LICENSE を確かめる。
+
+## コメントとドキュメント
+
+- コードから読み取れる説明ではなく、判断の理由や制約をコメントに残す。挙動を変えたら関連ドキュメントも同じ変更で直す。
