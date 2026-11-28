@@ -1,0 +1,44 @@
+[package]
+name = "ad-mcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ad-core.workspace = true
+anyhow.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+futures.workspace = true
+async-trait.workspace = true
+tracing.workspace = true
+
+# Official MCP SDK (Apache-2.0, partly MIT; github.com/modelcontextprotocol/rust-sdk).
+# Only the wire protocol and transports are used; the child process, timeouts,
+# reconnection and result projection are ours so they match the old app.
+rmcp = { version = "3.12", default-features = false, features = [
+    "client",
+    "transport-async-rw",
+    "transport-streamable-http-client-reqwest",
+    "reqwest",
+] }
+http = "1"
+# Kills the whole process tree (npx.cmd -> cmd.exe -> node) on Windows and Unix.
+process-wrap = { version = "10", default-features = false, features = [
+    "tokio1",
+    "creation-flags",
+    "job-object",
+    "kill-on-drop",
+    "process-group",
+] }
+base64 = "0.22"
+sha2 = "0.11"
+unicode-normalization = "0.1"
+
+[target.'cfg(windows)'.dependencies]
+# Must match process-wrap's version: CreationFlags takes this crate's type.
+windows = { version = "0.62", features = ["Win32_System_Threading"] }
