@@ -33,6 +33,8 @@ impl Fixture {
         static COUNT: AtomicUsize = AtomicUsize::new(0);
         let root = std::env::var_os("AD_SANDBOX_TEST_DIR")
             .map_or_else(|| PathBuf::from(env!("CARGO_TARGET_TMPDIR")), PathBuf::from);
+        // An empty or relative value would create files under the current folder.
+        assert!(root.is_absolute(), "AD_SANDBOX_TEST_DIR must be an absolute path: {root:?}");
         let base = root.join(format!(
             "ad-sandbox-it-{}-{}",
             std::process::id(),

@@ -98,7 +98,9 @@ pub(crate) fn resolve(
 }
 
 fn is_windows_powershell(path: &Path) -> bool {
-    path.file_name().is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case("powershell.exe"))
+    // Splitting on both separators keeps this testable on every platform.
+    let text = path.to_string_lossy();
+    text.rsplit(['\\', '/']).next().is_some_and(|name| name.eq_ignore_ascii_case("powershell.exe"))
 }
 
 fn is_store_app_path(path: &Path) -> bool {

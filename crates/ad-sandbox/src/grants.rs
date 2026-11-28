@@ -3,6 +3,9 @@
 //! Entries stay after a command ends: adding or removing one rewrites the
 //! permissions of the whole folder tree, which is too slow to do per command.
 
+// Only the Windows sandbox changes folder permissions.
+#![cfg_attr(not(windows), allow(dead_code))]
+
 use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
 
