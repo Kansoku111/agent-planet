@@ -37,7 +37,6 @@ pub fn defaults(my_pc: &Path) -> Value {
         "projectNames": {},
         "projectColors": project_colors,
         "skillButtons": [],
-        "favoriteSkills": {},
         "contextLimits": { "openai-codex": null, "anthropic": null },
         "taskPresets": { "delegate": { "model": null, "effort": null }, "review": { "model": null, "effort": null } },
         "subagentsEnabled": true,
