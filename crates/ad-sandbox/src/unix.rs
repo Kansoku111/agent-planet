@@ -8,6 +8,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 
+use ad_core::CancellationToken;
 use anyhow::{Context, Result};
 
 use crate::grants::{GrantStore, RevokeReport};
@@ -97,8 +98,12 @@ impl Drop for Process {
     }
 }
 
-/// Starts the command. Blocking.
-pub(crate) fn spawn(spec: &LaunchSpec, _store: &GrantStore) -> Result<(Process, PipeReader)> {
+/// Starts the command, unless `cancel` fired first. Blocking.
+pub(crate) fn spawn(
+    spec: &LaunchSpec,
+    _store: &GrantStore,
+    cancel: &CancellationToken,
+) -> Result<Option<(Process, PipeReader)>> {
     let (program, args) = match &spec.confinement {
         Some(confinement) => confined(confinement, &spec.cwd, &spec.argv)?,
         None => (spec.argv[0].clone(), spec.argv[1..].to_vec()),
@@ -124,11 +129,14 @@ pub(crate) fn spawn(spec: &LaunchSpec, _store: &GrantStore) -> Result<(Process, 
             Ok(())
         });
     }
+    if cancel.is_cancelled() {
+        return Ok(None);
+    }
     let child = command.spawn().with_context(|| format!("シェルを起動できませんでした: {program}"))?;
     // Close our copies of the writing end so reading can reach EOF.
     drop(command);
     let group = child.id() as libc::pid_t;
-    Ok((Process { child: Mutex::new(child), group, released: AtomicBool::new(false) }, output))
+    Ok(Some((Process { child: Mutex::new(child), group, released: AtomicBool::new(false) }, output)))
 }
 
 /// Nothing is written to folders on these systems.

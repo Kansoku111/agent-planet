@@ -141,7 +141,7 @@ impl SandboxRunner {
         .context("revoke the sandbox permissions")?
     }
 
-    fn launch_spec(&self, request: &CommandRequest, mode: PermissionMode) -> Result<Preparation> {
+    fn preparation(&self, request: &CommandRequest, mode: PermissionMode) -> Result<Preparation> {
         anyhow::ensure!(!request.command.contains('\0'), "コマンドに NUL 文字が含まれています");
         Ok(Preparation {
             shell: self.shell(mode)?,
@@ -273,18 +273,18 @@ impl CommandRunner for SandboxRunner {
             .filter(|ms| *ms > 0)
             .map_or(self.options.default_timeout, Duration::from_millis)
             .min(self.options.max_timeout);
-        let preparation = self.launch_spec(&request, mode)?;
+        let preparation = self.preparation(&request, mode)?;
         let grants = self.grants.clone();
-        let cancelled = cancel.clone();
+        // Also fires when the caller drops this future, so that a command nobody
+        // waits for is not started.
+        let launch = cancel.child_token();
+        let _abandoned = launch.clone().drop_guard();
         // Preparing a large folder can take a while, so it must not block the
-        // runtime. If the caller goes away meanwhile, the dropped result kills
-        // whatever was started.
+        // runtime. A process started just as the caller goes away is killed
+        // when the unused result is dropped.
         let start = tokio::task::spawn_blocking(move || -> Result<_> {
             let spec = preparation.build()?;
-            if cancelled.is_cancelled() {
-                return Ok(None);
-            }
-            platform::spawn(&spec, &grants).map(Some)
+            platform::spawn(&spec, &grants, &launch)
         });
         let started = tokio::select! {
             started = start => started.context("start the command")??,

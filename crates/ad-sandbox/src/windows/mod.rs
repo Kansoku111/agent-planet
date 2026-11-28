@@ -12,6 +12,7 @@ use std::os::windows::io::OwnedHandle;
 use std::path::{Path, PathBuf};
 use std::ptr;
 
+use ad_core::CancellationToken;
 use anyhow::{Result, anyhow};
 use sha2::{Digest, Sha256};
 use windows_sys::Win32::Foundation::LocalFree;
@@ -129,12 +130,20 @@ impl Process {
     }
 }
 
-/// Starts the command. Blocking.
-pub(crate) fn spawn(spec: &LaunchSpec, store: &GrantStore) -> Result<(Process, PipeReader)> {
+/// Starts the command, unless `cancel` fired first. Blocking.
+pub(crate) fn spawn(
+    spec: &LaunchSpec,
+    store: &GrantStore,
+    cancel: &CancellationToken,
+) -> Result<Option<(Process, PipeReader)>> {
     let token = spec.confinement.as_ref().map(|confinement| confine(confinement, store)).transpose()?;
+    // Checked after the folder permissions, which can take long.
+    if cancel.is_cancelled() {
+        return Ok(None);
+    }
     let program = PathBuf::from(&spec.argv[0]);
     let (child, output) = process::spawn(token.as_ref(), &program, &spec.argv, &spec.cwd, &spec.env)?;
-    Ok((Process(child), output))
+    Ok(Some((Process(child), output)))
 }
 
 /// Removes every access entry recorded in `store`.
@@ -148,6 +157,21 @@ pub(crate) fn revoke_all(store: &GrantStore) -> Result<RevokeReport> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nothing_starts_once_cancelled() {
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        // A program that does not exist: starting it would be an error.
+        let spec = LaunchSpec {
+            argv: vec![r"C:\no-such-shell.exe".into()],
+            cwd: std::env::temp_dir(),
+            env: Default::default(),
+            confinement: None,
+        };
+        let store = GrantStore::new(std::env::temp_dir().join("ad-sandbox-unused-grants.json"));
+        assert!(spawn(&spec, &store, &cancel).unwrap().is_none());
+    }
 
     #[test]
     fn capability_sids_are_stable_and_distinct_per_folder() {
