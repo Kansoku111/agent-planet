@@ -5,12 +5,10 @@ mod support;
 use std::time::{Duration, Instant};
 
 use ad_core::{
-    AssistantMessage, CancellationToken, ContentBlock, Context, Message, ModelRef, Provider,
-    StopReason, StreamEvent, StreamOptions, Usage, UserMessage,
+    AssistantMessage, CancellationToken, ContentBlock, Context, Message, ModelRef, Provider, StopReason, StreamEvent,
+    StreamOptions, Usage, UserMessage,
 };
-use ad_provider_anthropic::{
-    AnthropicConfig, AnthropicProvider, ErrorKind, RetryPolicy, classify_error,
-};
+use ad_provider_anthropic::{AnthropicConfig, AnthropicProvider, ErrorKind, RetryPolicy, classify_error};
 use futures::StreamExt;
 use futures::stream::BoxStream;
 use serde_json::json;
@@ -45,7 +43,10 @@ fn model() -> ModelRef {
 fn context() -> Context {
     Context {
         system_prompt: "be brief".into(),
-        messages: vec![Message::User(UserMessage { content: vec![ContentBlock::text("こんにちは")], timestamp: 0 })],
+        messages: vec![Message::User(UserMessage {
+            content: vec![ContentBlock::text("こんにちは")],
+            timestamp: 0,
+        })],
         tools: vec![],
     }
 }
@@ -83,9 +84,7 @@ fn done(events: &[StreamEvent]) -> &AssistantMessage {
 
 fn failed(events: &[StreamEvent]) -> (&AssistantMessage, ErrorKind) {
     match events.last() {
-        Some(StreamEvent::Error { message }) => {
-            (message, classify_error(message.error.as_deref().unwrap()))
-        }
+        Some(StreamEvent::Error { message }) => (message, classify_error(message.error.as_deref().unwrap())),
         other => panic!("expected Error, got {other:#?}"),
     }
 }
@@ -115,9 +114,21 @@ async fn text_reply_with_headers_and_usage() {
     assert_eq!(message.content, vec![ContentBlock::text("やあ")]);
     assert_eq!(message.stop_reason, StopReason::Stop);
     assert_eq!(message.error, None);
-    assert_eq!((message.provider.as_str(), message.model.as_str()), ("anthropic", "claude-haiku-4-5"));
+    assert_eq!(
+        (message.provider.as_str(), message.model.as_str()),
+        ("anthropic", "claude-haiku-4-5")
+    );
     // Output and reasoning come from message_delta, the rest from message_start.
-    assert_eq!(message.usage, Usage { input: 12, output: 55, cache_read: 300, cache_write: 40, reasoning: 20 });
+    assert_eq!(
+        message.usage,
+        Usage {
+            input: 12,
+            output: 55,
+            cache_read: 300,
+            cache_write: 40,
+            reasoning: 20
+        }
+    );
     assert_eq!(
         message.provider_state,
         Some(json!({"request_id": "req_9", "response_id": "msg_1", "response_model": "claude-test"}))
@@ -151,19 +162,28 @@ async fn thinking_redacted_and_tool_use_split_across_network_chunks() {
         block_start(1, json!({"type": "redacted_thinking", "data": "b3BhcXVl"})),
         block_stop(1),
         // A block kind this provider does not use must not shift later ones.
-        block_start(2, json!({"type": "server_tool_use", "id": "srv", "name": "web_search", "input": {}})),
+        block_start(
+            2,
+            json!({"type": "server_tool_use", "id": "srv", "name": "web_search", "input": {}}),
+        ),
         json_delta(2, "{\"q\":1}"),
         block_stop(2),
         block_start(3, json!({"type": "text", "text": ""})),
         text_delta(3, "読みます"),
         block_stop(3),
-        block_start(4, json!({"type": "tool_use", "id": "toolu_1", "name": "read", "input": {}})),
+        block_start(
+            4,
+            json!({"type": "tool_use", "id": "toolu_1", "name": "read", "input": {}}),
+        ),
         json_delta(4, ""),
         json_delta(4, "{\"path\": \"メモ"),
         json_delta(4, ".txt\", \"limit\""),
         json_delta(4, ": 5}"),
         block_stop(4),
-        block_start(5, json!({"type": "tool_use", "id": "toolu_2", "name": "ls", "input": {}})),
+        block_start(
+            5,
+            json!({"type": "tool_use", "id": "toolu_2", "name": "ls", "input": {}}),
+        ),
         block_stop(5),
         ending("tool_use"),
     ];
@@ -176,11 +196,25 @@ async fn thinking_redacted_and_tool_use_split_across_network_chunks() {
     assert_eq!(
         message.content,
         vec![
-            ContentBlock::Thinking { text: "まず調べる".into(), signature: Some("c2lnbmF0".into()) },
-            ContentBlock::Thinking { text: "[Reasoning redacted]".into(), signature: Some("redacted:b3BhcXVl".into()) },
+            ContentBlock::Thinking {
+                text: "まず調べる".into(),
+                signature: Some("c2lnbmF0".into())
+            },
+            ContentBlock::Thinking {
+                text: "[Reasoning redacted]".into(),
+                signature: Some("redacted:b3BhcXVl".into())
+            },
             ContentBlock::text("読みます"),
-            ContentBlock::ToolCall { id: "toolu_1".into(), name: "read".into(), arguments: json!({"path": "メモ.txt", "limit": 5}) },
-            ContentBlock::ToolCall { id: "toolu_2".into(), name: "ls".into(), arguments: json!({}) },
+            ContentBlock::ToolCall {
+                id: "toolu_1".into(),
+                name: "read".into(),
+                arguments: json!({"path": "メモ.txt", "limit": 5})
+            },
+            ContentBlock::ToolCall {
+                id: "toolu_2".into(),
+                name: "ls".into(),
+                arguments: json!({})
+            },
         ]
     );
     // The delta events rebuild the same blocks under the same indices.
@@ -231,7 +265,10 @@ async fn retries_overload_and_rate_limit_then_succeeds() {
     assert_eq!(text_of(done(&events)), "ok");
     let requests = server.requests();
     assert_eq!(requests.len(), 4);
-    assert!(requests.iter().all(|r| r.body == requests[0].body), "retries must resend the same request");
+    assert!(
+        requests.iter().all(|r| r.body == requests[0].body),
+        "retries must resend the same request"
+    );
 }
 
 #[tokio::test]
@@ -253,16 +290,29 @@ async fn gives_up_after_the_retry_budget() {
 async fn permanent_failures_are_not_retried() {
     let cases = [
         (
-            Reply::error(400, "invalid_request_error", "prompt is too long: 213462 tokens > 200000 maximum"),
+            Reply::error(
+                400,
+                "invalid_request_error",
+                "prompt is too long: 213462 tokens > 200000 maximum",
+            ),
             ErrorKind::ContextOverflow,
         ),
-        (Reply::error(413, "request_too_large", "Request exceeds the maximum size"), ErrorKind::ContextOverflow),
-        (Reply::error(401, "authentication_error", "invalid x-api-key"), ErrorKind::Auth),
         (
-            Reply::json(429, json!({"type": "error", "error": {
-                "type": "rate_limit_error", "message": "Monthly cap reached",
-                "details": {"error_code": "enforced_spend_limit_reached"},
-            }})),
+            Reply::error(413, "request_too_large", "Request exceeds the maximum size"),
+            ErrorKind::ContextOverflow,
+        ),
+        (
+            Reply::error(401, "authentication_error", "invalid x-api-key"),
+            ErrorKind::Auth,
+        ),
+        (
+            Reply::json(
+                429,
+                json!({"type": "error", "error": {
+                    "type": "rate_limit_error", "message": "Monthly cap reached",
+                    "details": {"error_code": "enforced_spend_limit_reached"},
+                }}),
+            ),
             ErrorKind::Quota,
         ),
         (
@@ -298,7 +348,11 @@ async fn a_retry_delay_that_is_too_long_fails_at_once() {
 async fn an_error_event_before_any_output_is_retried() {
     let overloaded = event(json!({"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}}));
     let server = FakeServer::start(vec![
-        Reply::sse(&[message_start(), block_start(0, json!({"type": "text", "text": ""})), overloaded]),
+        Reply::sse(&[
+            message_start(),
+            block_start(0, json!({"type": "text", "text": ""})),
+            overloaded,
+        ]),
         Reply::sse(&text_reply("second try")),
     ])
     .await;
@@ -360,7 +414,10 @@ async fn silence_times_out_before_and_after_the_response_starts() {
     let events = run(settings).await;
     let (message, kind) = failed(&events);
     assert_eq!(kind, ErrorKind::Timeout);
-    assert_eq!(message.error.as_deref(), Some("Anthropic stream idle timeout after 300ms"));
+    assert_eq!(
+        message.error.as_deref(),
+        Some("Anthropic stream idle timeout after 300ms")
+    );
     assert_eq!(text_of(message), "途中");
     server.wait_for_client_close().await;
 }
@@ -384,7 +441,10 @@ async fn cancelling_mid_stream_aborts_promptly_and_closes_the_connection() {
         message_start(),
         block_start(0, json!({"type": "text", "text": ""})),
         text_delta(0, "書きかけ"),
-        block_start(1, json!({"type": "tool_use", "id": "toolu_1", "name": "read", "input": {}})),
+        block_start(
+            1,
+            json!({"type": "tool_use", "id": "toolu_1", "name": "read", "input": {}}),
+        ),
         json_delta(1, "{\"pa"),
     ])])
     .await;
@@ -449,7 +509,10 @@ async fn dropping_the_stream_closes_the_connection() {
 async fn broken_tool_arguments_fail_the_reply() {
     let script = vec![
         message_start(),
-        block_start(0, json!({"type": "tool_use", "id": "toolu_1", "name": "write", "input": {}})),
+        block_start(
+            0,
+            json!({"type": "tool_use", "id": "toolu_1", "name": "write", "input": {}}),
+        ),
         json_delta(0, "{\"path\": \"a\", \"content\": \"say \"hi\"\"}"),
         block_stop(0),
         ending("tool_use"),
@@ -469,10 +532,16 @@ async fn broken_tool_arguments_fail_the_reply() {
 async fn a_tool_call_cut_off_by_the_output_limit_is_dropped() {
     let script = vec![
         message_start(),
-        block_start(0, json!({"type": "tool_use", "id": "toolu_1", "name": "ls", "input": {}})),
+        block_start(
+            0,
+            json!({"type": "tool_use", "id": "toolu_1", "name": "ls", "input": {}}),
+        ),
         json_delta(0, "{}"),
         block_stop(0),
-        block_start(1, json!({"type": "tool_use", "id": "toolu_2", "name": "write", "input": {}})),
+        block_start(
+            1,
+            json!({"type": "tool_use", "id": "toolu_2", "name": "write", "input": {}}),
+        ),
         json_delta(1, "{\"path\": \"a\", \"content\": \"long te"),
         block_stop(1),
         ending("max_tokens"),
@@ -483,7 +552,11 @@ async fn a_tool_call_cut_off_by_the_output_limit_is_dropped() {
     assert_eq!(message.stop_reason, StopReason::Length);
     assert_eq!(
         message.content,
-        vec![ContentBlock::ToolCall { id: "toolu_1".into(), name: "ls".into(), arguments: json!({}) }]
+        vec![ContentBlock::ToolCall {
+            id: "toolu_1".into(),
+            name: "ls".into(),
+            arguments: json!({})
+        }]
     );
 }
 
@@ -497,7 +570,11 @@ async fn stop_reasons() {
             ending(reason),
         ])
     };
-    for (reason, expected) in [("max_tokens", StopReason::Length), ("pause_turn", StopReason::Stop), ("stop_sequence", StopReason::Stop)] {
+    for (reason, expected) in [
+        ("max_tokens", StopReason::Length),
+        ("pause_turn", StopReason::Stop),
+        ("stop_sequence", StopReason::Stop),
+    ] {
         let server = FakeServer::start(vec![reply(reason, "x")]).await;
         assert_eq!(done(&run(config(&server)).await).stop_reason, expected, "{reason}");
     }
@@ -507,7 +584,10 @@ async fn stop_reasons() {
     let events = run(config(&server)).await;
     let message = done(&events);
     assert_eq!(message.stop_reason, StopReason::Length);
-    assert_eq!(classify_error(message.error.as_deref().unwrap()), ErrorKind::ContextOverflow);
+    assert_eq!(
+        classify_error(message.error.as_deref().unwrap()),
+        ErrorKind::ContextOverflow
+    );
 
     // Nothing to show: an overflow error.
     let server = FakeServer::start(vec![reply("model_context_window_exceeded", "")]).await;
@@ -533,7 +613,10 @@ async fn stop_reasons() {
 async fn a_server_side_model_fallback_is_refused() {
     let server = FakeServer::start(vec![Reply::sse(&[
         message_start(),
-        block_start(0, json!({"type": "fallback", "from": {"model": "a"}, "to": {"model": "b"}})),
+        block_start(
+            0,
+            json!({"type": "fallback", "from": {"model": "a"}, "to": {"model": "b"}}),
+        ),
     ])])
     .await;
     let events = run(config(&server)).await;
@@ -582,7 +665,11 @@ async fn a_json_body_with_status_200_is_reported() {
 #[tokio::test]
 async fn an_unreachable_server_is_a_network_error() {
     // Bound and dropped at once, so nothing listens on the port.
-    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
     let mut settings = AnthropicConfig::new(KEY);
     settings.base_url = format!("http://127.0.0.1:{port}");
     settings.retry.max_retries = 0;
@@ -610,16 +697,32 @@ async fn requests_that_cannot_be_sent_fail_before_the_stream() {
     let mut other = model();
     other.provider = "command-code".into();
     let provider = AnthropicProvider::new(config(&server)).unwrap();
-    assert!(attempt(provider, other, context()).await.contains("belongs to provider"));
+    assert!(
+        attempt(provider, other, context())
+            .await
+            .contains("belongs to provider")
+    );
 
     let mut keyless = config(&server);
     keyless.api_key = String::new();
     let provider = AnthropicProvider::new(keyless).unwrap();
-    assert_eq!(attempt(provider, model(), context()).await, "No API key for provider: anthropic");
+    assert_eq!(
+        attempt(provider, model(), context()).await,
+        "No API key for provider: anthropic"
+    );
 
     let provider = AnthropicProvider::new(config(&server)).unwrap();
     let empty = Context::default();
     assert!(attempt(provider, model(), empty).await.contains("no message"));
+
+    let mut bad_beta = config(&server);
+    bad_beta.headers.push((
+        "anthropic-beta".into(),
+        "a
+b"
+        .into(),
+    ));
+    assert!(AnthropicProvider::new(bad_beta).is_err());
 
     let mut bad_key = config(&server);
     bad_key.api_key = "line\nbreak-secret".into();

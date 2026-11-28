@@ -63,7 +63,10 @@ impl SseParser {
         let event = std::mem::take(&mut self.event);
         let data = std::mem::take(&mut self.data);
         if !event.is_empty() || !data.is_empty() {
-            events.push(SseEvent { event, data: data.join("\n") });
+            events.push(SseEvent {
+                event,
+                data: data.join("\n"),
+            });
         }
     }
 }
@@ -82,15 +85,39 @@ mod tests {
     #[test]
     fn any_chunking_and_line_ending_give_the_same_events() {
         let expected = vec![
-            SseEvent { event: "a".into(), data: "{\"t\":\"日本語🙂\"}".into() },
-            SseEvent { event: "".into(), data: "one\ntwo".into() },
-            SseEvent { event: "last".into(), data: "x".into() },
+            SseEvent {
+                event: "a".into(),
+                data: "{\"t\":\"日本語🙂\"}".into(),
+            },
+            SseEvent {
+                event: "".into(),
+                data: "one\ntwo".into(),
+            },
+            SseEvent {
+                event: "last".into(),
+                data: "x".into(),
+            },
         ];
         for ending in ["\n", "\r\n", "\r"] {
-            let input = ["event: a", "data: {\"t\":\"日本語🙂\"}", "", ": comment", "data:one", "data: two", "", "", "event: last", "data: x"]
-                .join(ending);
+            let input = [
+                "event: a",
+                "data: {\"t\":\"日本語🙂\"}",
+                "",
+                ": comment",
+                "data:one",
+                "data: two",
+                "",
+                "",
+                "event: last",
+                "data: x",
+            ]
+            .join(ending);
             for size in [1, 2, 3, 5, 7, 1000] {
-                assert_eq!(parse_in_chunks(input.as_bytes(), size), expected, "ending {ending:?} size {size}");
+                assert_eq!(
+                    parse_in_chunks(input.as_bytes(), size),
+                    expected,
+                    "ending {ending:?} size {size}"
+                );
             }
         }
     }

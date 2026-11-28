@@ -6,8 +6,8 @@ use ad_core::{AssistantMessage, ContentBlock, ModelRef, StopReason, StreamEvent,
 use serde_json::{Map, Value, json};
 
 use crate::error::{
-    CONTEXT_OVERFLOW_PREFIX, ErrorKind, MALFORMED_PREFIX, ProviderError, REFUSAL_PREFIX,
-    RETRY_HINT, STREAM_ENDED_MESSAGE,
+    CONTEXT_OVERFLOW_PREFIX, ErrorKind, MALFORMED_PREFIX, ProviderError, REFUSAL_PREFIX, RETRY_HINT,
+    STREAM_ENDED_MESSAGE,
 };
 use crate::request::REDACTED_SIGNATURE_PREFIX;
 use crate::sse::SseEvent;
@@ -135,7 +135,10 @@ impl Assembler {
             (&mut target.cache_read, &usage["cache_read_input_tokens"]),
             (&mut target.cache_write, &usage["cache_creation_input_tokens"]),
             // A part of `output`, not an addition to it.
-            (&mut target.reasoning, &usage["output_tokens_details"]["thinking_tokens"]),
+            (
+                &mut target.reasoning,
+                &usage["output_tokens_details"]["thinking_tokens"],
+            ),
         ];
         for (field, value) in fields {
             if let Some(count) = value.as_u64() {
@@ -144,32 +147,36 @@ impl Assembler {
         }
     }
 
-    fn start_block(
-        &mut self,
-        api_index: u64,
-        block: &Value,
-        out: &mut Vec<StreamEvent>,
-    ) -> Result<(), ProviderError> {
+    fn start_block(&mut self, api_index: u64, block: &Value, out: &mut Vec<StreamEvent>) -> Result<(), ProviderError> {
         let index = self.message.content.len();
         let string = |key: &str| block[key].as_str().unwrap_or_default().to_string();
         let content = match block["type"].as_str().unwrap_or_default() {
             "text" => {
                 let text = string("text");
                 if !text.is_empty() {
-                    out.push(StreamEvent::TextDelta { index, delta: text.clone() });
+                    out.push(StreamEvent::TextDelta {
+                        index,
+                        delta: text.clone(),
+                    });
                 }
                 ContentBlock::Text { text }
             }
             "thinking" => {
                 let text = string("thinking");
                 if !text.is_empty() {
-                    out.push(StreamEvent::ThinkingDelta { index, delta: text.clone() });
+                    out.push(StreamEvent::ThinkingDelta {
+                        index,
+                        delta: text.clone(),
+                    });
                 }
                 let signature = Some(string("signature")).filter(|s| !s.is_empty());
                 ContentBlock::Thinking { text, signature }
             }
             "redacted_thinking" => {
-                out.push(StreamEvent::ThinkingDelta { index, delta: REDACTED_TEXT.into() });
+                out.push(StreamEvent::ThinkingDelta {
+                    index,
+                    delta: REDACTED_TEXT.into(),
+                });
                 ContentBlock::Thinking {
                     text: REDACTED_TEXT.into(),
                     signature: Some(format!("{REDACTED_SIGNATURE_PREFIX}{}", string("data"))),
@@ -177,7 +184,11 @@ impl Assembler {
             }
             "tool_use" => {
                 let (id, name) = (string("id"), string("name"));
-                out.push(StreamEvent::ToolCallStart { index, id: id.clone(), name: name.clone() });
+                out.push(StreamEvent::ToolCallStart {
+                    index,
+                    id: id.clone(),
+                    name: name.clone(),
+                });
                 self.tools.insert(index, ToolArguments::default());
                 // Compatible endpoints may send the whole input here.
                 let arguments = match &block["input"] {
@@ -209,17 +220,26 @@ impl Assembler {
             return;
         };
         let field = |key: &str| delta[key].as_str().filter(|s| !s.is_empty());
-        match (delta["type"].as_str().unwrap_or_default(), &mut self.message.content[index]) {
+        match (
+            delta["type"].as_str().unwrap_or_default(),
+            &mut self.message.content[index],
+        ) {
             ("text_delta", ContentBlock::Text { text }) => {
                 if let Some(piece) = field("text") {
                     text.push_str(piece);
-                    out.push(StreamEvent::TextDelta { index, delta: piece.into() });
+                    out.push(StreamEvent::TextDelta {
+                        index,
+                        delta: piece.into(),
+                    });
                 }
             }
             ("thinking_delta", ContentBlock::Thinking { text, .. }) => {
                 if let Some(piece) = field("thinking") {
                     text.push_str(piece);
-                    out.push(StreamEvent::ThinkingDelta { index, delta: piece.into() });
+                    out.push(StreamEvent::ThinkingDelta {
+                        index,
+                        delta: piece.into(),
+                    });
                 }
             }
             ("signature_delta", ContentBlock::Thinking { signature, .. }) => {
@@ -230,7 +250,10 @@ impl Assembler {
             ("input_json_delta", ContentBlock::ToolCall { .. }) => {
                 if let (Some(piece), Some(tool)) = (field("partial_json"), self.tools.get_mut(&index)) {
                     tool.text.push_str(piece);
-                    out.push(StreamEvent::ToolCallDelta { index, delta: piece.into() });
+                    out.push(StreamEvent::ToolCallDelta {
+                        index,
+                        delta: piece.into(),
+                    });
                 }
             }
             _ => {}
@@ -268,11 +291,14 @@ impl Assembler {
 
     /// The final message of a reply that ran to its end.
     pub fn finish(&mut self) -> Result<AssistantMessage, ProviderError> {
-        let ended = |detail: &str| {
-            ProviderError::new(ErrorKind::StreamEnded, format!("{STREAM_ENDED_MESSAGE} {detail}"))
-        };
+        let ended =
+            |detail: &str| ProviderError::new(ErrorKind::StreamEnded, format!("{STREAM_ENDED_MESSAGE} {detail}"));
         if !self.stopped {
-            return Err(ended(if self.started { "before message_stop" } else { "without message_start" }));
+            return Err(ended(if self.started {
+                "before message_stop"
+            } else {
+                "without message_start"
+            }));
         }
         let Some(reason) = self.stop_reason.as_deref() else {
             return Err(ended("without a stop reason"));
@@ -310,7 +336,10 @@ impl Assembler {
                 ));
             }
             other => {
-                return Err(ProviderError::new(ErrorKind::Other, format!("Unhandled stop reason: {other}")));
+                return Err(ProviderError::new(
+                    ErrorKind::Other,
+                    format!("Unhandled stop reason: {other}"),
+                ));
             }
         };
 

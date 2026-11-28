@@ -5,8 +5,7 @@
 //! whose preceding history changed.
 
 use ad_core::{
-    AssistantMessage, ContentBlock, Context, Message, ModelRef, StopReason, StreamOptions,
-    ToolResultMessage, ToolSpec,
+    AssistantMessage, ContentBlock, Context, Message, ModelRef, StopReason, StreamOptions, ToolResultMessage, ToolSpec,
 };
 use anyhow::{Context as _, Result, bail};
 use serde::Deserialize;
@@ -92,10 +91,9 @@ pub(crate) fn build(
         model.context_window,
         used_tokens,
     );
-    let level = reasoning_level(model.reasoning.as_deref());
+    let (level, asked_off) = reasoning_level(model.reasoning.as_deref());
     let display = extra.thinking_display.as_deref().unwrap_or("summarized");
-    let per_message_effort =
-        first_party && caps.mid_conversation_effort && style == ThinkingStyle::Adaptive;
+    let per_message_effort = first_party && caps.mid_conversation_effort && style == ThinkingStyle::Adaptive;
 
     let mut betas = Vec::new();
     let mut thinking = None;
@@ -106,7 +104,8 @@ pub(crate) fn build(
     if per_message_effort {
         // These models always think. The top-level effort stays fixed and the
         // real one travels in `system` messages, so changing it keeps the cache.
-        let active = level.as_deref().map_or("high", effort_name).to_string();
+        let unspecified = if asked_off { "low" } else { "high" };
+        let active = level.as_deref().map_or(unspecified, effort_name).to_string();
         thinking = Some(json!({
             "type": "adaptive",
             "display": display,
@@ -158,6 +157,10 @@ pub(crate) fn build(
         }
     } else if caps.known && caps.can_disable {
         thinking = Some(json!({"type": "disabled"}));
+    } else if asked_off && caps.known && style == ThinkingStyle::Adaptive {
+        // Thinking cannot be turned off here, so "off" means as little as the
+        // model allows rather than its (costlier) default.
+        output_effort = Some("low".to_string());
     }
 
     let mut body = Map::new();
@@ -201,7 +204,11 @@ pub(crate) fn build(
         body.insert("temperature".into(), json!(rounded));
     }
 
-    Ok(RequestPlan { body: Value::Object(body), betas, effort: recorded_effort })
+    Ok(RequestPlan {
+        body: Value::Object(body),
+        betas,
+        effort: recorded_effort,
+    })
 }
 
 /// Removes every thinking block from the history of a built request. Returns
@@ -325,10 +332,9 @@ fn input_blocks(content: &[ContentBlock], supports_images: bool, placeholder: &s
                     "source": {"type": "base64", "media_type": media_type, "data": data},
                 }));
             }
-            ContentBlock::Image { .. } => {
-                if blocks.last().is_none_or(|b| b["text"] != placeholder) {
-                    blocks.push(json!({"type": "text", "text": placeholder}));
-                }
+            // Several images in a row get one placeholder.
+            ContentBlock::Image { .. } if blocks.last().is_none_or(|b| b["text"] != placeholder) => {
+                blocks.push(json!({"type": "text", "text": placeholder}));
             }
             _ => {}
         }
@@ -386,6 +392,8 @@ fn reply_blocks(config: &AnthropicConfig, model: &ModelRef, reply: &AssistantMes
                 let input = match arguments {
                     Value::Object(_) => arguments.clone(),
                     Value::Null => json!({}),
+                    // Unreadable arguments that another provider kept as text.
+                    Value::String(raw) => json!({"INVALID_JSON": raw}),
                     other => json!({"INVALID_JSON": other.to_string()}),
                 };
                 blocks.push(json!({"type": "tool_use", "id": tool_id(id), "name": name, "input": input}));
@@ -407,8 +415,7 @@ fn effort_of(reply: &AssistantMessage, model: &ModelRef) -> Option<String> {
 }
 
 fn with_effort_messages(messages: Vec<Value>, efforts: Vec<(usize, String)>, active: &str) -> Vec<Value> {
-    let effort_message =
-        |effort: &str| json!({"role": "system", "content": [], "output_config": {"effort": effort}});
+    let effort_message = |effort: &str| json!({"role": "system", "content": [], "output_config": {"effort": effort}});
     let mut recorded = efforts.into_iter().peekable();
     let mut result = Vec::new();
     for (index, message) in messages.into_iter().enumerate() {
@@ -426,7 +433,13 @@ fn with_effort_messages(messages: Vec<Value>, efforts: Vec<(usize, String)>, act
 fn tool_id(id: &str) -> String {
     let clean: String = id
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     if !clean.is_empty() && clean.len() <= 64 {
         return clean;
@@ -479,12 +492,14 @@ fn input_schema(parameters: &Value) -> Value {
 
 // ---------------------------------------------------------------- limits
 
-/// The requested effort, or `None` for off.
-fn reasoning_level(reasoning: Option<&str>) -> Option<String> {
-    let level = reasoning?.trim().to_ascii_lowercase();
+/// The requested effort, and whether thinking was explicitly turned off (as
+/// opposed to nothing being said).
+fn reasoning_level(reasoning: Option<&str>) -> (Option<String>, bool) {
+    let level = reasoning.unwrap_or_default().trim().to_ascii_lowercase();
     match level.as_str() {
-        "" | "off" | "none" | "disabled" => None,
-        _ => Some(level),
+        "" => (None, false),
+        "off" | "none" | "disabled" => (None, true),
+        _ => (Some(level), false),
     }
 }
 
@@ -581,7 +596,10 @@ mod tests {
     #[test]
     fn schema_is_an_object_without_top_level_combinators() {
         let schema = input_schema(&json!({"anyOf": [], "$defs": {"a": {}}, "required": ["x"]}));
-        assert_eq!(schema, json!({"type": "object", "properties": {}, "$defs": {"a": {}}, "required": ["x"]}));
+        assert_eq!(
+            schema,
+            json!({"type": "object", "properties": {}, "$defs": {"a": {}}, "required": ["x"]})
+        );
         assert_eq!(input_schema(&Value::Null), json!({"type": "object", "properties": {}}));
     }
 

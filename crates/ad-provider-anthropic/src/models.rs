@@ -162,7 +162,10 @@ mod tests {
 
     #[test]
     fn gateway_ids() {
-        assert_eq!(model_caps("anthropic/claude-opus-4.6").thinking, ThinkingStyle::Adaptive);
+        assert_eq!(
+            model_caps("anthropic/claude-opus-4.6").thinking,
+            ThinkingStyle::Adaptive
+        );
         assert!(!model_caps("glm-4.6").known);
         assert!(!model_caps("claude-latest").known);
     }

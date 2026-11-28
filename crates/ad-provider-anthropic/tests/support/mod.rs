@@ -40,11 +40,18 @@ impl Reply {
 
     /// An event stream that stays open after these events.
     pub fn sse_then_hang(events: &[String]) -> Self {
-        Reply { hang: true, ..Reply::sse(events) }
+        Reply {
+            hang: true,
+            ..Reply::sse(events)
+        }
     }
 
     pub fn silent() -> Self {
-        Reply { silent: true, hang: true, ..Reply::sse(&[]) }
+        Reply {
+            silent: true,
+            hang: true,
+            ..Reply::sse(&[])
+        }
     }
 
     pub fn json(status: u16, body: Value) -> Self {
@@ -113,7 +120,12 @@ impl FakeServer {
                 connections.spawn(serve(socket, recorded.clone(), replies.clone(), closed_tx.clone()));
             }
         });
-        FakeServer { url, requests, closed, accept }
+        FakeServer {
+            url,
+            requests,
+            closed,
+            accept,
+        }
     }
 
     pub fn requests(&self) -> Vec<Recorded> {
@@ -206,7 +218,11 @@ async fn read_request(socket: &mut TcpStream) -> Option<Recorded> {
         body.extend_from_slice(&buffer[..n]);
     }
     let body = serde_json::from_slice(&body).unwrap_or(Value::Null);
-    Some(Recorded { request_line, headers, body })
+    Some(Recorded {
+        request_line,
+        headers,
+        body,
+    })
 }
 
 // ---------------------------------------------------------------- events

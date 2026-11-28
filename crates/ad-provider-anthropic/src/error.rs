@@ -125,9 +125,14 @@ fn is_overflow_text(message: &str) -> bool {
 
 fn is_quota_text(message: &str) -> bool {
     let lower = message.to_ascii_lowercase();
-    ["credit balance is too low", "spend limit", "enforced_spend_limit_reached", "insufficient_quota"]
-        .iter()
-        .any(|needle| lower.contains(needle))
+    [
+        "credit balance is too low",
+        "spend limit",
+        "enforced_spend_limit_reached",
+        "insufficient_quota",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
 }
 
 fn classify(status: Option<u16>, error_type: &str, message: &str, error_code: Option<&str>) -> ErrorKind {
@@ -183,7 +188,12 @@ impl ProviderError {
         if !message.starts_with(marker) {
             message.insert_str(0, marker);
         }
-        ProviderError { message, kind, retryable: kind.is_retryable(), retry_after: None }
+        ProviderError {
+            message,
+            kind,
+            retryable: kind.is_retryable(),
+            retry_after: None,
+        }
     }
 
     /// A non-2xx response.
@@ -196,7 +206,11 @@ impl ProviderError {
             Some(text) => text.to_string(),
             None => truncate(body.trim(), 2000),
         };
-        let detail = if detail.is_empty() { "(no body)".to_string() } else { detail };
+        let detail = if detail.is_empty() {
+            "(no body)".to_string()
+        } else {
+            detail
+        };
         let mut message = if error_type.is_empty() {
             format!("{status}: {detail}")
         } else {
@@ -205,9 +219,7 @@ impl ProviderError {
         if let Some(code) = error_code.filter(|code| !detail.contains(code)) {
             message.push_str(&format!(" (error_code: {code})"));
         }
-        let request_id = json["request_id"]
-            .as_str()
-            .or_else(|| header(headers, "request-id"));
+        let request_id = json["request_id"].as_str().or_else(|| header(headers, "request-id"));
         if let Some(id) = request_id {
             message.push_str(&format!(" (request_id: {id})"));
         }
@@ -240,8 +252,7 @@ impl ProviderError {
     /// The history check rejected a replayed thinking block. Only a request
     /// without those blocks can succeed.
     pub fn is_invalid_thinking_signature(&self) -> bool {
-        self.kind == ErrorKind::InvalidRequest
-            && self.message.contains("Invalid `signature` in `thinking` block")
+        self.kind == ErrorKind::InvalidRequest && self.message.contains("Invalid `signature` in `thinking` block")
     }
 }
 
@@ -285,16 +296,51 @@ mod tests {
     #[test]
     fn classification_survives_the_error_string() {
         let cases = [
-            (400, "invalid_request_error", "prompt is too long: 213462 tokens > 200000 maximum", ErrorKind::ContextOverflow),
-            (400, "invalid_request_error", "input length and `max_tokens` exceed context limit: 199000 + 8192 > 200000", ErrorKind::ContextOverflow),
-            (413, "request_too_large", "Request exceeds the maximum size", ErrorKind::ContextOverflow),
-            (429, "rate_limit_error", "Too many tokens per minute: rate limit reached", ErrorKind::RateLimit),
-            (429, "rate_limit_error", "You have reached your monthly spend limit", ErrorKind::Quota),
-            (400, "invalid_request_error", "Your credit balance is too low to access the API", ErrorKind::Quota),
+            (
+                400,
+                "invalid_request_error",
+                "prompt is too long: 213462 tokens > 200000 maximum",
+                ErrorKind::ContextOverflow,
+            ),
+            (
+                400,
+                "invalid_request_error",
+                "input length and `max_tokens` exceed context limit: 199000 + 8192 > 200000",
+                ErrorKind::ContextOverflow,
+            ),
+            (
+                413,
+                "request_too_large",
+                "Request exceeds the maximum size",
+                ErrorKind::ContextOverflow,
+            ),
+            (
+                429,
+                "rate_limit_error",
+                "Too many tokens per minute: rate limit reached",
+                ErrorKind::RateLimit,
+            ),
+            (
+                429,
+                "rate_limit_error",
+                "You have reached your monthly spend limit",
+                ErrorKind::Quota,
+            ),
+            (
+                400,
+                "invalid_request_error",
+                "Your credit balance is too low to access the API",
+                ErrorKind::Quota,
+            ),
             (529, "overloaded_error", "Overloaded", ErrorKind::Overloaded),
             (500, "api_error", "Internal server error", ErrorKind::Server),
             (401, "authentication_error", "invalid x-api-key", ErrorKind::Auth),
-            (400, "invalid_request_error", "messages: roles must alternate", ErrorKind::InvalidRequest),
+            (
+                400,
+                "invalid_request_error",
+                "messages: roles must alternate",
+                ErrorKind::InvalidRequest,
+            ),
             (404, "not_found_error", "model: claude-nope", ErrorKind::InvalidRequest),
         ];
         for (status, error_type, message, kind) in cases {
@@ -304,7 +350,9 @@ mod tests {
         }
         let bare = response(502, "<html>bad gateway</html>");
         assert_eq!(classify_error(&bare.message), ErrorKind::Server);
-        let event = ProviderError::from_event(&serde_json::json!({"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}}));
+        let event = ProviderError::from_event(
+            &serde_json::json!({"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}}),
+        );
         assert_eq!(classify_error(&event.message), ErrorKind::Overloaded);
         assert!(event.retryable);
     }
@@ -313,15 +361,24 @@ mod tests {
     fn retry_headers() {
         let mut headers = HeaderMap::new();
         headers.insert("retry-after", HeaderValue::from_static("7"));
-        assert_eq!(ProviderError::from_response(429, &headers, "").retry_after, Some(Duration::from_secs(7)));
+        assert_eq!(
+            ProviderError::from_response(429, &headers, "").retry_after,
+            Some(Duration::from_secs(7))
+        );
         headers.insert("retry-after-ms", HeaderValue::from_static("25"));
-        assert_eq!(ProviderError::from_response(429, &headers, "").retry_after, Some(Duration::from_millis(25)));
+        assert_eq!(
+            ProviderError::from_response(429, &headers, "").retry_after,
+            Some(Duration::from_millis(25))
+        );
 
         let mut dated = HeaderMap::new();
         let later = (chrono::Utc::now() + chrono::Duration::seconds(30)).to_rfc2822();
         dated.insert("retry-after", HeaderValue::from_str(&later).unwrap());
         let wait = ProviderError::from_response(503, &dated, "").retry_after.unwrap();
-        assert!(wait > Duration::from_secs(25) && wait <= Duration::from_secs(31), "{wait:?}");
+        assert!(
+            wait > Duration::from_secs(25) && wait <= Duration::from_secs(31),
+            "{wait:?}"
+        );
 
         let mut verdict = HeaderMap::new();
         verdict.insert("x-should-retry", HeaderValue::from_static("false"));

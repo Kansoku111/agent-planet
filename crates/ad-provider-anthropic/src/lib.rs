@@ -14,8 +14,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ad_core::{
-    AssistantMessage, CancellationToken, Context, ModelRef, Provider, StopReason, StreamEvent,
-    StreamOptions,
+    AssistantMessage, CancellationToken, Context, ModelRef, Provider, StopReason, StreamEvent, StreamOptions,
 };
 use anyhow::{Context as _, Result, bail};
 use async_trait::async_trait;
@@ -25,8 +24,7 @@ use reqwest::header::{ACCEPT, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use tokio::sync::mpsc;
 
 pub use config::{
-    AnthropicConfig, CacheRetention, DEFAULT_API_VERSION, DEFAULT_BASE_URL, DEFAULT_IDLE_TIMEOUT,
-    RetryPolicy,
+    AnthropicConfig, CacheRetention, DEFAULT_API_VERSION, DEFAULT_BASE_URL, DEFAULT_IDLE_TIMEOUT, RetryPolicy,
 };
 pub use error::{CONTEXT_OVERFLOW_PREFIX, ErrorKind, classify_error, is_context_overflow};
 pub use models::{ModelCaps, ThinkingStyle, model_caps};
@@ -85,13 +83,20 @@ impl AnthropicProvider {
         let mut configured_betas = Vec::new();
         for (name, value) in &config.headers {
             if name.eq_ignore_ascii_case(BETA_HEADER) {
+                // Checked here: one bad value would otherwise drop the whole
+                // header, including the betas the request body depends on.
+                HeaderValue::from_str(value).context("invalid anthropic-beta value")?;
                 configured_betas.extend(
-                    value.split(',').map(str::trim).filter(|v| !v.is_empty()).map(str::to_string),
+                    value
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|v| !v.is_empty())
+                        .map(str::to_string),
                 );
                 continue;
             }
-            let name = HeaderName::from_bytes(name.as_bytes())
-                .with_context(|| format!("invalid header name: {name}"))?;
+            let name =
+                HeaderName::from_bytes(name.as_bytes()).with_context(|| format!("invalid header name: {name}"))?;
             let Ok(mut value) = HeaderValue::from_str(value) else {
                 bail!("invalid value for header {name}");
             };
@@ -110,7 +115,13 @@ impl AnthropicProvider {
         let client = client.build().context("could not create the HTTP client")?;
 
         Ok(AnthropicProvider {
-            shared: Arc::new(Shared { config, client, url, headers, configured_betas }),
+            shared: Arc::new(Shared {
+                config,
+                client,
+                url,
+                headers,
+                configured_betas,
+            }),
         })
     }
 }
@@ -144,7 +155,12 @@ impl Provider for AnthropicProvider {
         // Unbounded so that a slow reader can never keep the final event from
         // being queued; one reply is bounded by the model's output limit.
         let (events, receiver) = mpsc::unbounded_channel();
-        let run = Run { shared: self.shared.clone(), model: model.clone(), cancel, events };
+        let run = Run {
+            shared: self.shared.clone(),
+            model: model.clone(),
+            cancel,
+            events,
+        };
         tokio::spawn(run.drive(plan));
         Ok(futures::stream::unfold(receiver, |mut receiver| async move {
             receiver.recv().await.map(|event| (event, receiver))
@@ -351,13 +367,13 @@ async fn error_body(mut response: reqwest::Response, idle: Duration) -> String {
 }
 
 /// `Err` carries a server requested delay that is too long to wait out.
-fn retry_delay(
-    policy: &RetryPolicy,
-    server: Option<Duration>,
-    retries: u32,
-) -> Result<Duration, Duration> {
+fn retry_delay(policy: &RetryPolicy, server: Option<Duration>, retries: u32) -> Result<Duration, Duration> {
     if let Some(asked) = server {
-        return if asked > policy.max_server_delay { Err(asked) } else { Ok(asked) };
+        return if asked > policy.max_server_delay {
+            Err(asked)
+        } else {
+            Ok(asked)
+        };
     }
     let backoff = policy
         .initial_delay
@@ -403,7 +419,9 @@ mod tests {
     #[test]
     fn debug_output_hides_secrets() {
         let mut config = AnthropicConfig::new("sk-secret-value");
-        config.headers.push(("authorization".into(), "Bearer other-secret".into()));
+        config
+            .headers
+            .push(("authorization".into(), "Bearer other-secret".into()));
         let text = format!("{config:?}");
         assert!(!text.contains("secret"), "{text}");
     }
