@@ -109,6 +109,45 @@ async fn gives_up_after_the_retry_limit_or_on_a_long_wait() {
 }
 
 #[tokio::test]
+async fn with_require_retry_after_only_a_told_wait_is_retried() {
+    let strict = |c: &mut ChatConfig| {
+        c.retry.require_retry_after = true;
+        c.retry.max_retries = 2;
+        c.timeouts.idle_ms = 300;
+    };
+    let server = Server::start(vec![
+        failure(429, "slow down").header("retry-after-ms", "10"),
+        failure(503, "busy").header("retry-after", "0"),
+        hello(),
+    ])
+    .await;
+    let message = run(&provider(&server, strict), &deepseek_model()).await.message;
+    assert_eq!(message.stop_reason, StopReason::Stop, "{:?}", message.error);
+    assert_eq!(server.requests().len(), 3);
+
+    // Without a wait, every transient failure is left to the caller.
+    for reply in [
+        failure(500, "boom"),
+        failure(429, "slow down"),
+        failure(503, "busy").header("x-should-retry", "true"),
+        Reply::sse(&[delta(json!({ "role": "assistant" }))]),
+        Reply::sse(&[data(json!({ "error": { "message": "Overloaded", "code": 503 } }))]),
+        Reply::sse(&[finish("stop"), done()]),
+        Reply::steps(vec![Step::Hang]),
+    ] {
+        let server = Server::start(vec![reply, hello()]).await;
+        let message = run(&provider(&server, strict), &deepseek_model()).await.message;
+        assert_eq!(message.stop_reason, StopReason::Error);
+        assert!(
+            is_retryable(&message),
+            "the caller can still retry: {:?}",
+            message.error
+        );
+        assert_eq!(server.requests().len(), 1, "{:?}", message.error);
+    }
+}
+
+#[tokio::test]
 async fn reports_context_overflow_without_retrying() {
     for reply in [
         failure(

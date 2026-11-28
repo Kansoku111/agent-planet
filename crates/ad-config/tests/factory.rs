@@ -523,6 +523,27 @@ async fn providers_retry_at_most_twice_before_any_reply() {
 }
 
 #[tokio::test]
+async fn without_retry_after_every_route_leaves_retrying_to_the_agent() {
+    let setup = setup_with(|_| Reply::status(503), &KEYS).await;
+    for (provider, id) in [
+        ("openai", "gpt-6-luna"),
+        ("anthropic", "claude-haiku-5-5"),
+        ("deepseek", "deepseek-flash"),
+        ("opencode-go", "deepseek-v4-pro"),
+        ("opencode-go", "gpt-6-luna"),
+        ("opencode-go", "claude-haiku-5-5"),
+        ("command-code", "deepseek/deepseek-v4-pro"),
+        ("command-code-claude", "claude-sonnet-5-5"),
+        ("local-llm", "qwen3:8b"),
+    ] {
+        let model = setup.model(provider, id, None);
+        let (message, requests) = setup.run(&model, &hello()).await;
+        assert_eq!(message.stop_reason, StopReason::Error);
+        assert_eq!(requests.len(), 1, "{provider}/{id}");
+    }
+}
+
+#[tokio::test]
 async fn the_accounts_view_shows_masked_keys_only() {
     let setup = setup().await;
     let view = ad_config::accounts_view(&setup.credentials, &setup.settings, &setup.catalog);

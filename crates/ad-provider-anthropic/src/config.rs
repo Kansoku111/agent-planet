@@ -122,6 +122,11 @@ pub struct RetryPolicy {
     /// A `retry-after` longer than this fails at once instead of leaving the
     /// turn silently waiting.
     pub max_server_delay: Duration,
+    /// Retry only a failure that says how long to wait (`retry-after` or
+    /// `retry-after-ms`); every other one is the caller's. For a caller with its
+    /// own retry loop, so that the two counts do not multiply. The one resend
+    /// without rejected thinking blocks is not affected: it changes the request.
+    pub require_retry_after: bool,
 }
 
 impl Default for RetryPolicy {
@@ -131,6 +136,7 @@ impl Default for RetryPolicy {
             initial_delay: Duration::from_millis(500),
             max_delay: Duration::from_secs(10),
             max_server_delay: Duration::from_secs(60),
+            require_retry_after: false,
         }
     }
 }

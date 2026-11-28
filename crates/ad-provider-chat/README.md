@@ -43,7 +43,7 @@ OpenCode Go と Command Code には、Messages・Responses などの別の API �
 ## 失敗の扱い
 
 - 再試行するのは、応答の中身をまだ 1 つも渡していないときだけ。対象は接続の失敗、無通信、HTTP 408・409・429・5xx（`x-should-retry` が優先）、`finish_reason` の前に切れたストリーム、空の応答、一時的なストリーム内エラー。利用枠や残高の上限と、コンテキスト超過は再試行しない。`retry-after` が 60 秒を超えるときも再試行しない。
-- 呼び出し側（エージェントループ）にも再試行があると回数が掛け合わさる。どちらか片方にする（こちらを止めるなら `retry.max_retries = 0`）。
+- 呼び出し側（エージェントループ）にも再試行があると回数が掛け合わさる。`retry.require_retry_after = true`（既定は `false`）にすると、`retry-after` / `retry-after-ms` が付いた失敗だけをここで再試行し、それ以外は呼び出し側に任せる。全部任せるなら `retry.max_retries = 0`。
 - 無通信の上限は既定 300 秒。受信した 1 バイトごとに測り直すので、DeepSeek が順番待ち中に送る `: keep-alive` でも延びる。`finish_reason` を受けた後は 10 秒で完了とみなす。
 - `AssistantMessage::error` は `<名前>: HTTP <status>: <理由>` の形。コンテキスト超過は `context_length_exceeded: ` で始まる。判定には `is_context_overflow`、`is_retryable`、`kind_of` が使える。エラー文に API キーがそのまま含まれるときは `***` に置き換える。
 

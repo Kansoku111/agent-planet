@@ -89,7 +89,7 @@ let provider = AnthropicProvider::new(config)?;
 
 - 再試行するのは、応答の中身をまだ 1 つも渡していないときだけ（`Start` は中身に数えない）。対象はレート制限、過負荷、サーバーの失敗、無通信、接続の失敗、途中で切れたストリーム、読めないイベント。`x-should-retry` があれば従う。ただし、利用枠・残高の上限とコンテキスト超過は、どの場合も再試行しない。
 - 待ち時間は `retry-after-ms`、`retry-after`（秒か日付）、なければ指数バックオフ。60 秒を超える指定は待たずに失敗し、エラー文にそう書く。
-- **呼び出し側（エージェントループ）にも再試行があると回数が掛け合わさる。** 片方にする（こちらを止めるなら `retry.max_retries = 0`）。
+- **呼び出し側（エージェントループ）にも再試行があると回数が掛け合わさる。** `retry.require_retry_after = true`（既定は `false`）にすると、`retry-after` / `retry-after-ms` が付いた失敗だけをここで再試行し、それ以外は呼び出し側に任せる。全部任せるなら `retry.max_retries = 0`。thinking の署名が合わないときに thinking ブロックを外して送り直す処理は、要求を変える修復なので、どちらの設定でも行う。
 - 無通信の上限は受信のたびに測り直す（`ping` も通信に数える）。接続の上限は 30 秒。
 - `AssistantMessage::error` は文字列だけなので、HTTP のエラーは `<status> <type>: <理由>`、ストリーム内のエラーは `<type>: <理由>` の形にする。文言だけで決まらない種別には接頭辞を付ける（`context_length_exceeded: `、`quota exceeded: `、`server error: ` など）。判定には `classify_error` と `is_context_overflow` を使う。
 - これらの文言は、ad-agent の文字列による判定（`classify_error_text`）でも同じ扱いになるように選んだ。**変えるときは両方を確かめる。** 判定を誤らせるので、列番号などの余分な数字は入れない。

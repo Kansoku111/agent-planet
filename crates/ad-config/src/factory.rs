@@ -4,8 +4,10 @@
 //! route's own key: a missing key or an unknown model is an error, never a
 //! switch to another model, account or billing route.
 //!
-//! The agent loop retries failed turns itself, so each provider retries at most
-//! [`PROVIDER_RETRIES`] times, and only before any reply began.
+//! The agent loop retries failed turns itself. A provider sends a request again
+//! only when it was refused before any reply began and the service said how long
+//! to wait (`retry-after`), at most [`PROVIDER_RETRIES`] times, so that the two
+//! counts multiply only then.
 
 mod routes;
 
@@ -360,6 +362,7 @@ impl ProviderFactory {
         kind: ApiKeyKind,
     ) -> Result<Arc<dyn Provider>, BuildError> {
         config.retry.max_retries = PROVIDER_RETRIES;
+        config.retry.require_retry_after = true;
         Ok(Arc::new(ChatProvider::new(config, self.chat_key(kind))?))
     }
 
@@ -378,6 +381,7 @@ impl ProviderFactory {
 
     fn anthropic_route(&self, mut config: AnthropicConfig, kind: ApiKeyKind) -> AnthropicRoute {
         config.retry.max_retries = PROVIDER_RETRIES;
+        config.retry.require_retry_after = true;
         AnthropicRoute::new(config, self.credentials.clone(), kind)
     }
 }

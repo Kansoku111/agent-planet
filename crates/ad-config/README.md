@@ -80,7 +80,7 @@ let provider = factory.build(&model, &settings.get())?; // 1 回の作業中は�
 | `command-code`・`command-code-claude` | chat / Anthropic。`commandCodeZdr` なら `x-cmd-zdr` |
 | `local-llm` | ad-provider-chat（キーは任意） |
 
-再試行は主に ad-agent が行うので、プロバイダー内は最大 2 回に設定しています。現状の ad-provider-anthropic と ad-provider-chat は、返信が始まる前なら `retry-after` がなくても再試行します（切り替える設定がありません）。
+再試行は主に ad-agent が行います。プロバイダー内で送り直すのは、返信が始まる前に断られ、`retry-after` が付いた場合だけで、最大 2 回です（60 秒を超える指定は待たずに失敗します）。
 
 ## 開発
 

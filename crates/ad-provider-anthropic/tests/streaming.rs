@@ -24,6 +24,7 @@ fn config(server: &FakeServer) -> AnthropicConfig {
         initial_delay: Duration::from_millis(5),
         max_delay: Duration::from_millis(20),
         max_server_delay: Duration::from_secs(60),
+        require_retry_after: false,
     };
     config.idle_timeout = Duration::from_secs(10);
     config
@@ -342,6 +343,42 @@ async fn a_retry_delay_that_is_too_long_fails_at_once() {
     assert!(message.error.as_deref().unwrap().contains("asked to wait 3600s"));
     assert!(started.elapsed() < Duration::from_secs(5));
     assert_eq!(server.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn with_require_retry_after_only_a_told_wait_is_retried() {
+    let strict = |server: &FakeServer| {
+        let mut settings = config(server);
+        settings.retry.require_retry_after = true;
+        settings.retry.max_retries = 2;
+        settings.idle_timeout = Duration::from_millis(300);
+        settings
+    };
+    let server = FakeServer::start(vec![
+        Reply::error(529, "overloaded_error", "Overloaded").header("retry-after", "0"),
+        Reply::error(429, "rate_limit_error", "rate limit reached").header("retry-after-ms", "10"),
+        Reply::sse(&text_reply("ok")),
+    ])
+    .await;
+    let events = run(strict(&server)).await;
+    assert_eq!(text_of(done(&events)), "ok");
+    assert_eq!(server.requests().len(), 3);
+
+    // Without a wait, every transient failure is left to the caller.
+    let overloaded = event(json!({"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}}));
+    for reply in [
+        Reply::error(529, "overloaded_error", "Overloaded"),
+        Reply::error(429, "rate_limit_error", "rate limit reached"),
+        Reply::error(500, "api_error", "Internal server error").header("x-should-retry", "true"),
+        Reply::sse(&[message_start(), overloaded]),
+        Reply::sse(&[message_start()]),
+        Reply::silent(),
+    ] {
+        let server = FakeServer::start(vec![reply, Reply::sse(&text_reply("unused"))]).await;
+        let events = run(strict(&server)).await;
+        failed(&events);
+        assert_eq!(server.requests().len(), 1, "{events:#?}");
+    }
 }
 
 #[tokio::test]

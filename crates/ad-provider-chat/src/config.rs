@@ -195,6 +195,10 @@ pub struct RetryPolicy {
     /// A server that asks (`retry-after`) for a longer wait than this ends the
     /// request with an error instead of a long silent sleep.
     pub max_server_delay_ms: u64,
+    /// Retry only a failure that says how long to wait (`retry-after` or
+    /// `retry-after-ms`); every other one is the caller's. For a caller with its
+    /// own retry loop, so that the two counts do not multiply.
+    pub require_retry_after: bool,
 }
 
 impl Default for RetryPolicy {
@@ -205,6 +209,7 @@ impl Default for RetryPolicy {
             max_delay_ms: 10_000,
             jitter: 0.1,
             max_server_delay_ms: 60_000,
+            require_retry_after: false,
         }
     }
 }

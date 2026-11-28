@@ -209,7 +209,8 @@ impl Run {
                     tracing::warn!("retrying without earlier thinking blocks: {}", failure.message);
                     continue;
                 }
-                if failure.retryable && retries < policy.max_retries {
+                let allowed = !policy.require_retry_after || failure.retry_after.is_some();
+                if failure.retryable && allowed && retries < policy.max_retries {
                     match retry_delay(&policy, failure.retry_after, retries) {
                         Ok(delay) => {
                             retries += 1;

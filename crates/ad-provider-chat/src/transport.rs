@@ -225,7 +225,8 @@ impl Request {
                 Ok(ending) => return Ok(ending),
                 Err(failure) => failure,
             };
-            if !failure.retryable || reply.has_output() || retries >= policy.max_retries {
+            let allowed = !policy.require_retry_after || failure.retry_after.is_some();
+            if !failure.retryable || !allowed || reply.has_output() || retries >= policy.max_retries {
                 return Err(failure);
             }
             let delay = match failure.retry_after {
