@@ -31,7 +31,9 @@ pub enum ToolDecision {
     /// 引数を差し替えて実行する。履歴にはモデルが出した引数が残る。
     Rewrite(Value),
     /// 実行せず、`reason` をエラー結果としてモデルに返す。
-    Deny { reason: String },
+    Deny {
+        reason: String,
+    },
 }
 
 /// `transform_context` に渡すメッセージの使い道。
@@ -114,11 +116,7 @@ pub trait Hooks: Send + Sync + 'static {
     }
 
     /// 毎ターンの後に、続けてよいかを決める (予算やツールによる完了の宣言など)。
-    async fn should_continue(
-        &self,
-        _turn: &TurnInfo,
-        _cancel: &CancellationToken,
-    ) -> TurnDecision {
+    async fn should_continue(&self, _turn: &TurnInfo, _cancel: &CancellationToken) -> TurnDecision {
         TurnDecision::Proceed
     }
 

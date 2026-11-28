@@ -145,9 +145,15 @@ mod tests {
     #[test]
     fn stops_a_short_repeated_unit() {
         let looped = format!("{{\"old_string\":{}", "}]} (sic) ".repeat(5000));
-        assert!(matches!(feed(&looped), Some(Runaway::Repetition { period: 10 })));
+        assert!(matches!(
+            feed(&looped),
+            Some(Runaway::Repetition { period: 10 })
+        ));
         let blank_lines = format!("{{\"content\":\"{}", "\\n".repeat(30_000));
-        assert!(matches!(feed(&blank_lines), Some(Runaway::Repetition { period: 2 })));
+        assert!(matches!(
+            feed(&blank_lines),
+            Some(Runaway::Repetition { period: 2 })
+        ));
     }
 
     #[test]
@@ -161,7 +167,9 @@ mod tests {
     fn allows_separators_and_varied_content() {
         let separator = format!("{{\"content\":\"{}\"}}", "=".repeat(60_000));
         assert_eq!(feed(&separator), None);
-        let table: String = (0..4000).map(|i| format!("row {i}, value {}\\n", i * 7)).collect();
+        let table: String = (0..4000)
+            .map(|i| format!("row {i}, value {}\\n", i * 7))
+            .collect();
         assert_eq!(feed(&format!("{{\"content\":\"{table}\"}}")), None);
         // 窓に満たない繰り返しは止めない。
         assert_eq!(feed(&"ab".repeat(10_000)), None);

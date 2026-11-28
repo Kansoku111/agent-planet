@@ -51,12 +51,17 @@ impl Default for RetryPolicy {
 
 impl RetryPolicy {
     pub fn disabled() -> Self {
-        RetryPolicy { max_retries: 0, ..Default::default() }
+        RetryPolicy {
+            max_retries: 0,
+            ..Default::default()
+        }
     }
 
     /// `attempt` 回目 (1 始まり) の再試行の前に待つ時間。
     pub fn delay(&self, attempt: u32) -> Duration {
-        let doubled = self.initial_delay.saturating_mul(1u32 << attempt.saturating_sub(1).min(20));
+        let doubled = self
+            .initial_delay
+            .saturating_mul(1u32 << attempt.saturating_sub(1).min(20));
         let capped = doubled.min(self.max_delay);
         if self.jitter <= 0.0 {
             return capped;
@@ -108,7 +113,11 @@ static OVERFLOW: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 static NOT_OVERFLOW: LazyLock<Regex> = LazyLock::new(|| {
-    any_of(&[r"^(?:Throttling error|Service unavailable):", r"rate limit", r"too many requests"])
+    any_of(&[
+        r"^(?:Throttling error|Service unavailable):",
+        r"rate limit",
+        r"too many requests",
+    ])
 });
 
 /// 利用枠や請求の上限。429 で返っても待って通るものではない。
@@ -213,9 +222,14 @@ pub fn classify_error_text(error: &str) -> ErrorKind {
     if error.starts_with(ARGUMENT_RUNAWAY_ERROR) {
         return ErrorKind::Permanent;
     }
-    if [ARGUMENT_REPEAT_ERROR, IDLE_TIMEOUT_ERROR, TRUNCATED_STREAM_ERROR, EMPTY_RESPONSE_ERROR]
-        .iter()
-        .any(|code| error.starts_with(code))
+    if [
+        ARGUMENT_REPEAT_ERROR,
+        IDLE_TIMEOUT_ERROR,
+        TRUNCATED_STREAM_ERROR,
+        EMPTY_RESPONSE_ERROR,
+    ]
+    .iter()
+    .any(|code| error.starts_with(code))
     {
         return ErrorKind::Transient;
     }
@@ -234,7 +248,11 @@ pub fn classify_error_text(error: &str) -> ErrorKind {
     if TOO_BIG.is_match(error) {
         return ErrorKind::Permanent;
     }
-    if TRANSIENT.is_match(error) { ErrorKind::Transient } else { ErrorKind::Permanent }
+    if TRANSIENT.is_match(error) {
+        ErrorKind::Transient
+    } else {
+        ErrorKind::Permanent
+    }
 }
 
 /// 失敗した応答の扱いを決める既定の判定。
@@ -260,19 +278,37 @@ mod tests {
     fn classifies_overflow_transient_and_permanent() {
         use ErrorKind::*;
         let cases = [
-            ("prompt is too long: 213462 tokens > 200000 maximum", ContextOverflow),
-            ("Your input exceeds the context window of this model", ContextOverflow),
+            (
+                "prompt is too long: 213462 tokens > 200000 maximum",
+                ContextOverflow,
+            ),
+            (
+                "Your input exceeds the context window of this model",
+                ContextOverflow,
+            ),
             ("400 context_length_exceeded", ContextOverflow),
-            ("413 {\"error\":{\"type\":\"request_too_large\"}}", ContextOverflow),
-            ("429 rate limit reached, too many tokens per minute", Transient),
+            (
+                "413 {\"error\":{\"type\":\"request_too_large\"}}",
+                ContextOverflow,
+            ),
+            (
+                "429 rate limit reached, too many tokens per minute",
+                Transient,
+            ),
             ("WebSocket closed 1000", Transient),
-            ("exceeded request buffer limit while retrying upstream", Transient),
+            (
+                "exceeded request buffer limit while retrying upstream",
+                Transient,
+            ),
             ("HTTP 503 service unavailable", Transient),
             ("529 overloaded_error", Transient),
             ("429 insufficient_quota", Permanent),
             ("subscription_sharing_usage_limit_exceeded", Permanent),
             ("401 unauthorized", Permanent),
-            ("400 invalid request: connection error in your schema", Permanent),
+            (
+                "400 invalid request: connection error in your schema",
+                Permanent,
+            ),
             ("WebSocket closed 1009 message too big", Permanent),
             ("something unknown", Permanent),
             ("AGENT_STREAM_IDLE_TIMEOUT: no data for 600s", Transient),
@@ -286,7 +322,10 @@ mod tests {
 
     #[test]
     fn delay_doubles_up_to_the_cap() {
-        let policy = RetryPolicy { jitter: 0.0, ..Default::default() };
+        let policy = RetryPolicy {
+            jitter: 0.0,
+            ..Default::default()
+        };
         assert_eq!(policy.delay(1), Duration::from_millis(500));
         assert_eq!(policy.delay(2), Duration::from_millis(1000));
         assert_eq!(policy.delay(6), Duration::from_secs(10));

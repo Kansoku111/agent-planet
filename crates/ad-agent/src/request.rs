@@ -38,8 +38,9 @@ pub(crate) async fn collect(
         return partial.message(StopReason::Aborted, None);
     }
     // 無通信や暴走で打ち切るときは、利用者の中断とは別にこの要求だけを止める。
+    // 成功した要求のトークンはキャンセルしない。接続をトークンに結び付けた
+    // プロバイダーが、次の要求で使い回す接続まで閉じないようにするため。
     let request = cancel.child_token();
-    let _stop_provider = request.clone().drop_guard();
 
     let started = tokio::select! {
         biased;
@@ -51,7 +52,10 @@ pub(crate) async fn collect(
         Ok(Err(error)) => {
             return partial.message(StopReason::Error, Some(format!("{error:#}")));
         }
-        Err(idle) => return partial.message(StopReason::Error, Some(idle_error(idle))),
+        Err(idle) => {
+            request.cancel();
+            return partial.message(StopReason::Error, Some(idle_error(idle)));
+        }
     };
 
     let mut guard = ArgumentGuard::default();
@@ -66,14 +70,22 @@ pub(crate) async fn collect(
         let event = match next {
             Ok(Some(event)) => event,
             Ok(None) => {
-                let error = format!("{TRUNCATED_STREAM_ERROR}: stream ended without a terminal event");
+                let error =
+                    format!("{TRUNCATED_STREAM_ERROR}: stream ended without a terminal event");
                 return partial.message(StopReason::Error, Some(error));
             }
-            Err(idle) => return partial.message(StopReason::Error, Some(idle_error(idle))),
+            Err(idle) => {
+                request.cancel();
+                return partial.message(StopReason::Error, Some(idle_error(idle)));
+            }
         };
         match event {
-            StreamEvent::Done { message } => return message,
-            StreamEvent::Error { message } => return failed(message, &partial),
+            StreamEvent::Done { message } if message.stop_reason != StopReason::Aborted => {
+                return message;
+            }
+            StreamEvent::Done { message } | StreamEvent::Error { message } => {
+                return failed(message, &partial);
+            }
             event => {
                 partial.apply(&event);
                 on_event(&event);
@@ -83,6 +95,7 @@ pub(crate) async fn collect(
                 match &event {
                     StreamEvent::ToolCallDelta { index, delta } => {
                         if let Some(runaway) = guard.observe(*index, delta) {
+                            request.cancel();
                             return partial.message(StopReason::Error, Some(runaway.error_text()));
                         }
                     }
@@ -105,7 +118,10 @@ async fn within<T>(
 }
 
 fn idle_error(limit: Duration) -> String {
-    format!("{IDLE_TIMEOUT_ERROR}: stream idle timeout, no data for {} ms", limit.as_millis())
+    format!(
+        "{IDLE_TIMEOUT_ERROR}: stream idle timeout, no data for {} ms",
+        limit.as_millis()
+    )
 }
 
 fn failed(mut message: AssistantMessage, partial: &PartialResponse) -> AssistantMessage {

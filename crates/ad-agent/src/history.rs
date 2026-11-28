@@ -38,7 +38,10 @@ pub fn sanitize_for_request(messages: &[Message]) -> Vec<Message> {
             }
             Message::Assistant(assistant) => {
                 close_open_calls(&mut out, &mut open);
-                if matches!(assistant.stop_reason, StopReason::Aborted | StopReason::Error) {
+                if matches!(
+                    assistant.stop_reason,
+                    StopReason::Aborted | StopReason::Error
+                ) {
                     let content: Vec<ContentBlock> = assistant
                         .content
                         .iter()
@@ -85,9 +88,11 @@ fn close_open_calls(out: &mut Vec<Message>, open: &mut Vec<(String, String)>) {
 /// 応答に含まれるツール呼び出し (id, name, arguments)。
 pub fn tool_calls(message: &AssistantMessage) -> impl Iterator<Item = (&str, &str, &Value)> {
     message.content.iter().filter_map(|block| match block {
-        ContentBlock::ToolCall { id, name, arguments } => {
-            Some((id.as_str(), name.as_str(), arguments))
-        }
+        ContentBlock::ToolCall {
+            id,
+            name,
+            arguments,
+        } => Some((id.as_str(), name.as_str(), arguments)),
         _ => None,
     })
 }
@@ -113,7 +118,11 @@ pub(crate) fn add_usage(total: &mut Usage, more: &Usage) {
 enum PartialBlock {
     Text(String),
     Thinking(String),
-    ToolCall { id: String, name: String, arguments: String },
+    ToolCall {
+        id: String,
+        name: String,
+        arguments: String,
+    },
 }
 
 /// ストリームの差分から組み立てる途中の応答。中断やストリーム切れのときに
@@ -139,15 +148,19 @@ impl PartialResponse {
     pub fn apply(&mut self, event: &StreamEvent) {
         match event {
             StreamEvent::TextDelta { index, delta } => {
-                if let PartialBlock::Text(text) =
-                    self.blocks.entry(*index).or_insert_with(|| PartialBlock::Text(String::new()))
+                if let PartialBlock::Text(text) = self
+                    .blocks
+                    .entry(*index)
+                    .or_insert_with(|| PartialBlock::Text(String::new()))
                 {
                     text.push_str(delta);
                 }
             }
             StreamEvent::ThinkingDelta { index, delta } => {
-                if let PartialBlock::Thinking(text) =
-                    self.blocks.entry(*index).or_insert_with(|| PartialBlock::Thinking(String::new()))
+                if let PartialBlock::Thinking(text) = self
+                    .blocks
+                    .entry(*index)
+                    .or_insert_with(|| PartialBlock::Thinking(String::new()))
                 {
                     text.push_str(delta);
                 }
@@ -179,10 +192,15 @@ impl PartialResponse {
             .values()
             .map(|block| match block {
                 PartialBlock::Text(text) => ContentBlock::Text { text: text.clone() },
-                PartialBlock::Thinking(text) => {
-                    ContentBlock::Thinking { text: text.clone(), signature: None }
-                }
-                PartialBlock::ToolCall { id, name, arguments } => ContentBlock::ToolCall {
+                PartialBlock::Thinking(text) => ContentBlock::Thinking {
+                    text: text.clone(),
+                    signature: None,
+                },
+                PartialBlock::ToolCall {
+                    id,
+                    name,
+                    arguments,
+                } => ContentBlock::ToolCall {
                     id: id.clone(),
                     name: name.clone(),
                     arguments: partial_arguments(arguments),
@@ -221,7 +239,10 @@ mod tests {
     use serde_json::json;
 
     fn user(text: &str) -> Message {
-        Message::User(UserMessage { content: vec![ContentBlock::text(text)], timestamp: 1 })
+        Message::User(UserMessage {
+            content: vec![ContentBlock::text(text)],
+            timestamp: 1,
+        })
     }
 
     fn assistant(content: Vec<ContentBlock>, stop_reason: StopReason) -> Message {
@@ -238,7 +259,11 @@ mod tests {
     }
 
     fn call(id: &str) -> ContentBlock {
-        ContentBlock::ToolCall { id: id.into(), name: "t".into(), arguments: json!({}) }
+        ContentBlock::ToolCall {
+            id: id.into(),
+            name: "t".into(),
+            arguments: json!({}),
+        }
     }
 
     fn result(id: &str) -> Message {
@@ -253,16 +278,24 @@ mod tests {
 
     #[test]
     fn aborted_response_is_reduced_to_its_text() {
-        let thinking = ContentBlock::Thinking { text: "half".into(), signature: None };
+        let thinking = ContentBlock::Thinking {
+            text: "half".into(),
+            signature: None,
+        };
         let history = vec![
             user("a"),
-            assistant(vec![thinking, ContentBlock::text("partial"), call("1")], StopReason::Aborted),
+            assistant(
+                vec![thinking, ContentBlock::text("partial"), call("1")],
+                StopReason::Aborted,
+            ),
             result("1"),
             user("b"),
         ];
         let sent = sanitize_for_request(&history);
         assert_eq!(sent.len(), 3);
-        let Message::Assistant(reply) = &sent[1] else { panic!("assistant expected") };
+        let Message::Assistant(reply) = &sent[1] else {
+            panic!("assistant expected")
+        };
         assert_eq!(reply.content, vec![ContentBlock::text("partial")]);
         assert_eq!(reply.stop_reason, StopReason::Stop);
         assert!(reply.provider_state.is_none());
@@ -306,8 +339,15 @@ mod tests {
             supports_images: false,
         };
         let mut partial = PartialResponse::new(&model);
-        partial.apply(&StreamEvent::ToolCallStart { index: 0, id: "1".into(), name: "t".into() });
-        partial.apply(&StreamEvent::ToolCallDelta { index: 0, delta: "{\"a\":".into() });
+        partial.apply(&StreamEvent::ToolCallStart {
+            index: 0,
+            id: "1".into(),
+            name: "t".into(),
+        });
+        partial.apply(&StreamEvent::ToolCallDelta {
+            index: 0,
+            delta: "{\"a\":".into(),
+        });
         let ContentBlock::ToolCall { arguments, .. } = &partial.content()[0] else {
             panic!("tool call expected")
         };

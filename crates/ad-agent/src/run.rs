@@ -17,7 +17,9 @@ use crate::compaction::{
     estimate_message_tokens, select_cut, summarize, summary_message,
 };
 use crate::events::{Event, RetryReason};
-use crate::history::{PartialResponse, add_usage, is_empty_response, sanitize_for_request, tool_calls};
+use crate::history::{
+    PartialResponse, add_usage, is_empty_response, sanitize_for_request, tool_calls,
+};
 use crate::hooks::{ContextPurpose, EndDecision, EndInfo, TurnDecision, TurnInfo};
 use crate::repetition::RepetitionTracker;
 use crate::request::{StreamLimits, collect};
@@ -88,7 +90,9 @@ pub(crate) async fn compact_history(
     cancel: &CancellationToken,
 ) -> Result<Option<CompactionRecord>, SummaryFailure> {
     let setup = setup(shared);
-    let Some(cut) = select_cut(&setup.history, retain) else { return Ok(None) };
+    let Some(cut) = select_cut(&setup.history, retain) else {
+        return Ok(None);
+    };
     shared.lock().emit(Event::CompactionStarted { reason });
     let result = replace_prefix(shared, &setup, cut, reason, instructions, cancel).await;
     if let Err(failure) = &result {
@@ -109,16 +113,30 @@ async fn replace_prefix(
     instructions: Option<String>,
     cancel: &CancellationToken,
 ) -> Result<CompactionRecord, SummaryFailure> {
-    let failure = |error: String, aborted: bool, usage: Usage| SummaryFailure { error, aborted, usage };
+    let failure = |error: String, aborted: bool, usage: Usage| SummaryFailure {
+        error,
+        aborted,
+        usage,
+    };
     let replaced = &setup.history[..cut];
-    let prefix =
-        match transformed(shared, replaced.to_vec(), ContextPurpose::Compaction, cancel).await {
-            None => {
-                return Err(failure("summarization was aborted".into(), true, Usage::default()));
-            }
-            Some(Err(error)) => return Err(failure(format!("{error:#}"), false, Usage::default())),
-            Some(Ok(prefix)) => sanitize_for_request(&prefix),
-        };
+    let prefix = match transformed(
+        shared,
+        replaced.to_vec(),
+        ContextPurpose::Compaction,
+        cancel,
+    )
+    .await
+    {
+        None => {
+            return Err(failure(
+                "summarization was aborted".into(),
+                true,
+                Usage::default(),
+            ));
+        }
+        Some(Err(error)) => return Err(failure(format!("{error:#}"), false, Usage::default())),
+        Some(Ok(prefix)) => sanitize_for_request(&prefix),
+    };
     let hooks = shared.hooks.clone();
     let summary = summarize(
         SummaryRequest {
@@ -150,7 +168,11 @@ async fn replace_prefix(
     let mut state = shared.lock();
     if state.messages.get(..cut) != Some(replaced) {
         drop(state);
-        return Err(failure("the history changed during summarization".into(), false, summary.usage));
+        return Err(failure(
+            "the history changed during summarization".into(),
+            false,
+            summary.usage,
+        ));
     }
     let tokens_before = context_tokens(&setup.system_prompt, &setup.specs, &state.messages);
     state.messages.splice(..cut, [message.clone()]);
@@ -195,7 +217,9 @@ pub(crate) async fn execute(
                 .map(|s| s.to_string())
                 .or_else(|| panic.downcast_ref::<String>().cloned())
                 .unwrap_or_default();
-            run.end(RunStatus::Failed(format!("the agent loop panicked: {reason}")))
+            run.end(RunStatus::Failed(format!(
+                "the agent loop panicked: {reason}"
+            )))
         }
     }
 }
@@ -262,7 +286,11 @@ impl Run {
 
             if matches!(reply.stop_reason, StopReason::Aborted | StopReason::Error) {
                 let aborted = reply.stop_reason == StopReason::Aborted;
-                let reason = if aborted { ABORTED_TEXT } else { FAILED_CALL_TEXT };
+                let reason = if aborted {
+                    ABORTED_TEXT
+                } else {
+                    FAILED_CALL_TEXT
+                };
                 let outputs = reject_all(&self.shared, &calls, reason);
                 let results = self.commit_results(&calls, outputs);
                 self.end_turn(&reply, &results);
@@ -331,18 +359,20 @@ impl Run {
                 continue;
             }
 
-            // ここから先は、指示がなければ終わるところ。
-            match self.next_input(&reply).await {
-                Next::Continue(messages) => pending = messages,
-                Next::Aborted => return self.end(RunStatus::Aborted),
-                Next::Finish => {
-                    if let Some(outcome) = self.finish(RunStatus::Completed) {
-                        return outcome;
+            // ここから先は、指示がなければ終わるところ。新しい入力がないまま
+            // モデルを呼ばないように、足すものが決まるか終わるまでここに留まる。
+            pending = loop {
+                match self.next_input(&reply).await {
+                    Next::Continue(messages) => break messages,
+                    Next::Aborted => return self.end(RunStatus::Aborted),
+                    Next::Finish => {
+                        // `None` は終える直前に指示が届いた場合で、次の周で拾う。
+                        if let Some(outcome) = self.finish(RunStatus::Completed) {
+                            return outcome;
+                        }
                     }
-                    // 終える直前に指示が届いた。
-                    pending = self.take_waiting().unwrap_or_default();
                 }
-            }
+            };
         }
     }
 
@@ -411,13 +441,16 @@ impl Run {
     fn commit(&mut self, message: Message) {
         let mut state = self.shared.lock();
         // 受信中の応答は開始を配り済み。
-        let started =
-            matches!(message, Message::Assistant(_)) && state.streaming.take().is_some();
+        let started = matches!(message, Message::Assistant(_)) && state.streaming.take().is_some();
         if !started {
-            state.emit_agent(AgentEvent::MessageStart { message: message.clone() });
+            state.emit_agent(AgentEvent::MessageStart {
+                message: message.clone(),
+            });
         }
         state.messages.push(message.clone());
-        state.emit_agent(AgentEvent::MessageEnd { message: message.clone() });
+        state.emit_agent(AgentEvent::MessageEnd {
+            message: message.clone(),
+        });
         drop(state);
         self.new_messages.push(message);
     }
@@ -435,7 +468,11 @@ impl Run {
         }
     }
 
-    fn commit_results(&mut self, calls: &[Call], outputs: Vec<ToolOutput>) -> Vec<ToolResultMessage> {
+    fn commit_results(
+        &mut self,
+        calls: &[Call],
+        outputs: Vec<ToolOutput>,
+    ) -> Vec<ToolResultMessage> {
         calls
             .iter()
             .zip(outputs)
@@ -469,8 +506,9 @@ impl Run {
         let mut stopped = None;
         for (call, output) in calls.iter().zip(outputs) {
             let policy = &self.shared.settings.repetition;
-            let Some(seen) =
-                self.repetition.observe(policy, &call.name, &call.arguments, output)
+            let Some(seen) = self
+                .repetition
+                .observe(policy, &call.name, &call.arguments, output)
             else {
                 continue;
             };
@@ -497,7 +535,9 @@ impl Run {
             return;
         }
         let current = setup(&self.shared);
-        let Some(budget) = policy.budget(&current.model, &current.options) else { return };
+        let Some(budget) = policy.budget(&current.model, &current.options) else {
+            return;
+        };
         let tokens = context_tokens(&current.system_prompt, &current.specs, &current.history);
         if tokens < budget.threshold {
             return;
@@ -505,7 +545,10 @@ impl Run {
         let retries = policy.retries;
         let mut after = tokens;
         for _ in 0..=retries {
-            match self.compact(CompactionReason::Threshold, budget.retain).await {
+            match self
+                .compact(CompactionReason::Threshold, budget.retain)
+                .await
+            {
                 Ok(Some(record)) if record.tokens_after < budget.threshold => return,
                 Ok(Some(record)) => after = record.tokens_after,
                 Ok(None) => return,
@@ -561,7 +604,9 @@ impl Run {
             {
                 None => return Err(RunStatus::Aborted),
                 Some(Err(error)) => {
-                    return Err(RunStatus::Failed(format!("transform_context failed: {error:#}")));
+                    return Err(RunStatus::Failed(format!(
+                        "transform_context failed: {error:#}"
+                    )));
                 }
                 Some(Ok(messages)) => messages,
             };
@@ -570,8 +615,14 @@ impl Run {
                 messages: sanitize_for_request(&messages),
                 tools: current.specs,
             };
-            let mut reply =
-                self.stream(current.provider.as_ref(), &current.model, &context, &current.options).await;
+            let mut reply = self
+                .stream(
+                    current.provider.as_ref(),
+                    &current.model,
+                    &context,
+                    &current.options,
+                )
+                .await;
             add_usage(&mut self.usage, &reply.usage);
 
             let kind = match reply.stop_reason {
@@ -582,8 +633,9 @@ impl Run {
                 }
                 StopReason::Stop if is_empty_response(&reply) => {
                     reply.stop_reason = StopReason::Error;
-                    reply.error =
-                        Some(format!("{EMPTY_RESPONSE_ERROR}: the model returned an empty response"));
+                    reply.error = Some(format!(
+                        "{EMPTY_RESPONSE_ERROR}: the model returned an empty response"
+                    ));
                     Some(ErrorKind::Transient)
                 }
                 _ => {
@@ -600,9 +652,18 @@ impl Run {
                 Some(ErrorKind::ContextOverflow) if self.can_recover_overflow() => {
                     self.overflow_retries += 1;
                     let max = self.shared.settings.compaction.overflow_retries;
-                    self.discard(&reply, RetryReason::ContextOverflow, self.overflow_retries, max, 0);
+                    self.discard(
+                        &reply,
+                        RetryReason::ContextOverflow,
+                        self.overflow_retries,
+                        max,
+                        0,
+                    );
                     // 通常のしきい値と残す量は使わず、直近だけを残して一気に縮める。
-                    if matches!(self.compact(CompactionReason::Overflow, 0).await, Ok(Some(_))) {
+                    if matches!(
+                        self.compact(CompactionReason::Overflow, 0).await,
+                        Ok(Some(_))
+                    ) {
                         continue;
                     }
                     if self.cancel.is_cancelled() {
@@ -614,7 +675,13 @@ impl Run {
                     retries += 1;
                     let delay = self.shared.settings.retry.delay(retries);
                     let max = self.shared.settings.retry.max_retries;
-                    self.discard(&reply, RetryReason::Transient, retries, max, delay.as_millis() as u64);
+                    self.discard(
+                        &reply,
+                        RetryReason::Transient,
+                        retries,
+                        max,
+                        delay.as_millis() as u64,
+                    );
                     tokio::select! {
                         biased;
                         _ = self.cancel.cancelled() => {
@@ -677,16 +744,28 @@ impl Run {
                 partial.apply(event);
             }
             if !matches!(event, StreamEvent::Start) {
-                state.emit_agent(AgentEvent::MessageUpdate { event: event.clone() });
+                state.emit_agent(AgentEvent::MessageUpdate {
+                    event: event.clone(),
+                });
             }
         };
-        collect(provider, model, context, options, &self.cancel, &limits(shared), &mut on_event).await
+        collect(
+            provider,
+            model,
+            context,
+            options,
+            &self.cancel,
+            &limits(shared),
+            &mut on_event,
+        )
+        .await
     }
 
     // ------------------------------------------------------------ end
 
     fn end(&mut self, status: RunStatus) -> RunOutcome {
-        self.finish(status).expect("only a completed run can be refused")
+        self.finish(status)
+            .expect("only a completed run can be refused")
     }
 
     /// 実行を終える。正常終了は、指示が残っていれば終えずに `None` を返す。
@@ -710,7 +789,9 @@ impl Run {
                 follow_ups: undelivered_follow_ups.clone(),
             });
         }
-        state.emit_agent(AgentEvent::AgentEnd { messages: self.new_messages.clone() });
+        state.emit_agent(AgentEvent::AgentEnd {
+            messages: self.new_messages.clone(),
+        });
         self.shared.busy.send_replace(false);
         drop(state);
         Some(RunOutcome {

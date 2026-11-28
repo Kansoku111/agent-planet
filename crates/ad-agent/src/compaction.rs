@@ -76,7 +76,10 @@ pub struct CompactionBudget {
 
 impl CompactionPolicy {
     pub fn disabled() -> Self {
-        CompactionPolicy { enabled: false, ..Default::default() }
+        CompactionPolicy {
+            enabled: false,
+            ..Default::default()
+        }
     }
 
     /// `None` は文脈の大きさが分からず、事前の要約をしないことを表す。
@@ -87,20 +90,34 @@ impl CompactionPolicy {
         }
         let output = options.max_tokens.unwrap_or(model.max_output);
         let messages = window.saturating_sub(output);
-        let retain = self
-            .retain_tokens
-            .unwrap_or_else(|| (messages as f64 * self.retain_ratio) as u64);
+        let by_retain_ratio = (messages as f64 * self.retain_ratio) as u64;
+        let retain = self.retain_tokens.unwrap_or(by_retain_ratio);
         let by_ratio = (window as f64 * self.threshold_ratio) as u64;
         let pressure = messages.saturating_sub(self.headroom_tokens);
         // 旧版は余白を引くと残らない小さな文脈 (ローカル LLM など) では設定
         // エラーになり、自動要約が働かなかった。ここでは半分で要約する。
-        let threshold = if pressure > retain { by_ratio.min(pressure) } else { window / 2 };
-        let threshold = self.threshold_cap.map_or(threshold, |cap| threshold.min(cap)).max(1);
-        let retain = if retain >= threshold { threshold / 2 } else { retain };
+        let threshold = if pressure > retain {
+            by_ratio.min(pressure)
+        } else {
+            window / 2
+        };
+        let threshold = self
+            .threshold_cap
+            .map_or(threshold, |cap| threshold.min(cap))
+            .max(1);
+        let retain = if retain >= threshold {
+            threshold / 2
+        } else {
+            retain
+        };
         Some(CompactionBudget { threshold, retain })
     }
 
-    fn summary_options(&self, model: &ModelRef, options: &StreamOptions) -> (ModelRef, StreamOptions) {
+    fn summary_options(
+        &self,
+        model: &ModelRef,
+        options: &StreamOptions,
+    ) -> (ModelRef, StreamOptions) {
         let mut model = model.clone();
         let keep_reasoning = match self.summary_reasoning {
             SummaryReasoning::Same => true,
@@ -111,9 +128,15 @@ impl CompactionPolicy {
             model.reasoning = None;
         }
         let mut options = options.clone();
-        let cap = self.summary_max_tokens.unwrap_or(self.headroom_tokens).max(1);
-        options.max_tokens =
-            Some(if model.max_output > 0 { cap.min(model.max_output) } else { cap });
+        let cap = self
+            .summary_max_tokens
+            .unwrap_or(self.headroom_tokens)
+            .max(1);
+        options.max_tokens = Some(if model.max_output > 0 {
+            cap.min(model.max_output)
+        } else {
+            cap
+        });
         (model, options)
     }
 }
@@ -154,7 +177,11 @@ pub fn estimate_text_tokens(text: &str) -> u64 {
     let mut ascii = 0u64;
     let mut other = 0u64;
     for ch in text.chars() {
-        if ch.is_ascii() { ascii += 1 } else { other += 1 }
+        if ch.is_ascii() {
+            ascii += 1
+        } else {
+            other += 1
+        }
     }
     ascii.div_ceil(4) + other
 }
@@ -166,9 +193,9 @@ fn estimate_block(block: &ContentBlock) -> u64 {
                 estimate_text_tokens(text)
             }
             ContentBlock::Image { .. } => IMAGE_TOKENS,
-            ContentBlock::ToolCall { name, arguments, .. } => {
-                estimate_text_tokens(name) + estimate_text_tokens(&arguments.to_string())
-            }
+            ContentBlock::ToolCall {
+                name, arguments, ..
+            } => estimate_text_tokens(name) + estimate_text_tokens(&arguments.to_string()),
         }
 }
 
@@ -205,11 +232,19 @@ fn estimate_envelope(system_prompt: &str, tools: &[ToolSpec]) -> u64 {
 pub fn context_tokens(system_prompt: &str, tools: &[ToolSpec], messages: &[Message]) -> u64 {
     // 要約より前に作られた応答の使用量は、置き換える前の大きさなので使えない。
     // 保存した履歴から再開しても分かるように、時刻で判断する。
-    let summarized_at = messages.iter().rev().find(|m| is_summary_message(m)).map(timestamp_of);
+    let summarized_at = messages
+        .iter()
+        .rev()
+        .find(|m| is_summary_message(m))
+        .map(timestamp_of);
     for (index, message) in messages.iter().enumerate().rev() {
-        let Message::Assistant(reply) = message else { continue };
-        let used =
-            reply.usage.input + reply.usage.cache_read + reply.usage.cache_write + reply.usage.output;
+        let Message::Assistant(reply) = message else {
+            continue;
+        };
+        let used = reply.usage.input
+            + reply.usage.cache_read
+            + reply.usage.cache_write
+            + reply.usage.output;
         if used == 0 || matches!(reply.stop_reason, StopReason::Aborted | StopReason::Error) {
             continue;
         }
@@ -366,8 +401,11 @@ pub(crate) async fn summarize(
         content: vec![ContentBlock::text(instruction)],
         timestamp: now_ms(),
     }));
-    let context =
-        Context { system_prompt: request.system_prompt, messages, tools: request.tools };
+    let context = Context {
+        system_prompt: request.system_prompt,
+        messages,
+        tools: request.tools,
+    };
 
     let mut usage = Usage::default();
     let mut attempt = 0;
@@ -383,7 +421,11 @@ pub(crate) async fn summarize(
         )
         .await;
         add_usage(&mut usage, &reply.usage);
-        let failure = |error: String, aborted: bool| SummaryFailure { error, aborted, usage: usage.clone() };
+        let failure = |error: String, aborted: bool| SummaryFailure {
+            error,
+            aborted,
+            usage: usage.clone(),
+        };
         match reply.stop_reason {
             StopReason::Aborted => return Err(failure("summarization was aborted".into(), true)),
             StopReason::Error => {
@@ -416,7 +458,10 @@ pub(crate) async fn summarize(
                     })
                     .collect();
                 if text.trim().is_empty() {
-                    return Err(failure("summarization produced no text summary".into(), false));
+                    return Err(failure(
+                        "summarization produced no text summary".into(),
+                        false,
+                    ));
                 }
                 return Ok(Summary { text, usage });
             }
@@ -442,15 +487,26 @@ mod tests {
     }
 
     fn user(chars: usize) -> Message {
-        Message::User(UserMessage { content: vec![ContentBlock::text("a".repeat(chars))], timestamp: 1 })
+        Message::User(UserMessage {
+            content: vec![ContentBlock::text("a".repeat(chars))],
+            timestamp: 1,
+        })
     }
 
     fn assistant_call(id: &str) -> Message {
         Message::Assistant(AssistantMessage {
-            content: vec![ContentBlock::ToolCall { id: id.into(), name: "t".into(), arguments: json!({}) }],
+            content: vec![ContentBlock::ToolCall {
+                id: id.into(),
+                name: "t".into(),
+                arguments: json!({}),
+            }],
             provider: "fake".into(),
             model: "m".into(),
-            usage: Usage { input: 900, output: 100, ..Default::default() },
+            usage: Usage {
+                input: 900,
+                output: 100,
+                ..Default::default()
+            },
             stop_reason: StopReason::ToolUse,
             error: None,
             provider_state: None,
@@ -471,17 +527,50 @@ mod tests {
     #[test]
     fn budget_follows_the_previous_formula() {
         let policy = CompactionPolicy::default();
-        let large = policy.budget(&model(1_000_000, 128_000), &StreamOptions::default()).unwrap();
-        assert_eq!(large, CompactionBudget { threshold: 800_000, retain: 139_520 });
-        let codex = policy.budget(&model(272_000, 128_000), &StreamOptions::default()).unwrap();
-        assert_eq!(codex, CompactionBudget { threshold: 78_464, retain: 23_040 });
+        let large = policy
+            .budget(&model(1_000_000, 128_000), &StreamOptions::default())
+            .unwrap();
+        assert_eq!(
+            large,
+            CompactionBudget {
+                threshold: 800_000,
+                retain: 139_520
+            }
+        );
+        let codex = policy
+            .budget(&model(272_000, 128_000), &StreamOptions::default())
+            .unwrap();
+        assert_eq!(
+            codex,
+            CompactionBudget {
+                threshold: 78_464,
+                retain: 23_040
+            }
+        );
         // 余白が残らない小さな文脈。
-        let small = policy.budget(&model(32_000, 8_000), &StreamOptions::default()).unwrap();
-        assert_eq!(small, CompactionBudget { threshold: 16_000, retain: 3_840 });
-        let capped = CompactionPolicy { threshold_cap: Some(400_000), ..Default::default() };
-        let child = capped.budget(&model(1_000_000, 128_000), &StreamOptions::default()).unwrap();
+        let small = policy
+            .budget(&model(32_000, 8_000), &StreamOptions::default())
+            .unwrap();
+        assert_eq!(
+            small,
+            CompactionBudget {
+                threshold: 16_000,
+                retain: 3_840
+            }
+        );
+        let capped = CompactionPolicy {
+            threshold_cap: Some(400_000),
+            ..Default::default()
+        };
+        let child = capped
+            .budget(&model(1_000_000, 128_000), &StreamOptions::default())
+            .unwrap();
         assert_eq!(child.threshold, 400_000);
-        assert!(policy.budget(&model(0, 0), &StreamOptions::default()).is_none());
+        assert!(
+            policy
+                .budget(&model(0, 0), &StreamOptions::default())
+                .is_none()
+        );
     }
 
     #[test]
@@ -492,15 +581,21 @@ mod tests {
         let (sent, options) = policy.summary_options(&chatgpt, &StreamOptions::default());
         assert_eq!(sent.reasoning.as_deref(), Some("high"));
         assert_eq!(options.max_tokens, Some(65_536));
-        let (sent, options) = policy.summary_options(&model(200_000, 8_000), &StreamOptions::default());
+        let (sent, options) =
+            policy.summary_options(&model(200_000, 8_000), &StreamOptions::default());
         assert_eq!(sent.reasoning, None);
         assert_eq!(options.max_tokens, Some(8_000));
     }
 
     #[test]
     fn cut_never_separates_a_call_from_its_result() {
-        let history =
-            vec![user(400), assistant_call("1"), result("1"), assistant_call("2"), result("2")];
+        let history = vec![
+            user(400),
+            assistant_call("1"),
+            result("1"),
+            assistant_call("2"),
+            result("2"),
+        ];
         // 残す量が結果 1 件分でも、その呼び出しから残す。
         assert_eq!(select_cut(&history, 50), Some(3));
         assert_eq!(select_cut(&history, 0), Some(3));
@@ -520,10 +615,14 @@ mod tests {
     #[test]
     fn usage_from_before_a_summary_is_ignored() {
         let history = vec![user(40), assistant_call("1"), result("1")];
-        assert_eq!(context_tokens("", &[], &history), 1000 + estimate_message_tokens(&history[2]));
+        assert_eq!(
+            context_tokens("", &[], &history),
+            1000 + estimate_message_tokens(&history[2])
+        );
         let kept = vec![assistant_call("1"), result("1")];
-        let compacted: Vec<Message> =
-            std::iter::once(summary_message("s", &kept)).chain(kept.clone()).collect();
+        let compacted: Vec<Message> = std::iter::once(summary_message("s", &kept))
+            .chain(kept.clone())
+            .collect();
         assert!(context_tokens("", &[], &compacted) < 1000);
     }
 

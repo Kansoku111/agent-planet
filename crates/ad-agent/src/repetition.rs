@@ -105,8 +105,12 @@ impl RepetitionTracker {
             }
         }
         let chain = self.chain.as_ref()?;
-        let stop = policy.stop_at.is_some_and(|limit| chain.same_result >= limit)
-            || policy.hard_stop_at.is_some_and(|limit| chain.calls >= limit);
+        let stop = policy
+            .stop_at
+            .is_some_and(|limit| chain.same_result >= limit)
+            || policy
+                .hard_stop_at
+                .is_some_and(|limit| chain.calls >= limit);
         let reminder = if stop {
             Some(format!(
                 "[Agent Desk] 同じツール呼び出し ({name}) が{}回続いたため、実行を停止しました。",
@@ -114,11 +118,19 @@ impl RepetitionTracker {
             ))
         } else if policy.remind_at.contains(&chain.calls) {
             let first = policy.remind_at.iter().min() == Some(&chain.calls);
-            Some(if first { gentle_reminder() } else { detailed_reminder(name, chain.calls, &key.1) })
+            Some(if first {
+                gentle_reminder()
+            } else {
+                detailed_reminder(name, chain.calls, &key.1)
+            })
         } else {
             None
         };
-        Some(Observation { count: chain.calls, reminder, stop })
+        Some(Observation {
+            count: chain.calls,
+            reminder,
+            stop,
+        })
     }
 
     /// 1 回の応答に同じ呼び出しが大量に並んだ場合に備え、結果を待たずに上限を
@@ -129,11 +141,16 @@ impl RepetitionTracker {
         pending: &[(String, String)],
         key: &(String, String),
     ) -> bool {
-        let Some(limit) = policy.hard_stop_at else { return false };
-        if policy.exclude.iter().any(|excluded| *excluded == key.0) {
+        let Some(limit) = policy.hard_stop_at else {
+            return false;
+        };
+        if policy.exclude.contains(&key.0) {
             return false;
         }
-        let counted = pending.iter().rev().filter(|k| !policy.exclude.contains(&k.0));
+        let counted = pending
+            .iter()
+            .rev()
+            .filter(|k| !policy.exclude.contains(&k.0));
         let mut run = 0u32;
         for earlier in counted {
             if earlier != key {
@@ -141,7 +158,11 @@ impl RepetitionTracker {
             }
             run += 1;
         }
-        let carried = self.chain.as_ref().filter(|c| c.key == *key).map_or(0, |c| c.calls);
+        let carried = self
+            .chain
+            .as_ref()
+            .filter(|c| c.key == *key)
+            .map_or(0, |c| c.calls);
         carried + run + 1 > limit
     }
 }
@@ -154,7 +175,11 @@ pub(crate) fn canonical(value: &Value) -> String {
             Value::Object(map) => {
                 let mut keys: Vec<&String> = map.keys().collect();
                 keys.sort();
-                Value::Object(keys.into_iter().map(|k| (k.clone(), sorted(&map[k]))).collect())
+                Value::Object(
+                    keys.into_iter()
+                        .map(|k| (k.clone(), sorted(&map[k])))
+                        .collect(),
+                )
             }
             other => other.clone(),
         }
@@ -197,14 +222,28 @@ mod tests {
         let seen: Vec<Observation> = (0..8)
             .map(|_| {
                 tracker
-                    .observe(&policy, "read", &json!({"a": 1, "b": 2}), &ToolOutput::text("x"))
+                    .observe(
+                        &policy,
+                        "read",
+                        &json!({"a": 1, "b": 2}),
+                        &ToolOutput::text("x"),
+                    )
                     .unwrap()
             })
             .collect();
-        let reminded: Vec<u32> =
-            seen.iter().filter(|o| o.reminder.is_some() && !o.stop).map(|o| o.count).collect();
+        let reminded: Vec<u32> = seen
+            .iter()
+            .filter(|o| o.reminder.is_some() && !o.stop)
+            .map(|o| o.count)
+            .collect();
         assert_eq!(reminded, vec![3, 5]);
-        assert_eq!(seen.iter().filter(|o| o.stop).map(|o| o.count).collect::<Vec<_>>(), vec![8]);
+        assert_eq!(
+            seen.iter()
+                .filter(|o| o.stop)
+                .map(|o| o.count)
+                .collect::<Vec<_>>(),
+            vec![8]
+        );
     }
 
     #[test]
@@ -213,7 +252,12 @@ mod tests {
         let mut tracker = RepetitionTracker::default();
         for i in 1..=20 {
             let seen = tracker
-                .observe(&policy, "status", &json!({}), &ToolOutput::text(format!("{i}%")))
+                .observe(
+                    &policy,
+                    "status",
+                    &json!({}),
+                    &ToolOutput::text(format!("{i}%")),
+                )
                 .unwrap();
             assert_eq!(seen.stop, i == 20, "call {i}");
         }
@@ -221,13 +265,28 @@ mod tests {
 
     #[test]
     fn a_different_call_breaks_the_chain_and_excluded_tools_do_not() {
-        let policy = RepetitionPolicy { exclude: vec!["wait".into()], ..Default::default() };
+        let policy = RepetitionPolicy {
+            exclude: vec!["wait".into()],
+            ..Default::default()
+        };
         let mut tracker = RepetitionTracker::default();
         let out = ToolOutput::text("x");
         tracker.observe(&policy, "read", &json!({"p": 1}), &out);
         assert!(tracker.observe(&policy, "wait", &json!({}), &out).is_none());
-        assert_eq!(tracker.observe(&policy, "read", &json!({"p": 1}), &out).unwrap().count, 2);
-        assert_eq!(tracker.observe(&policy, "read", &json!({"p": 2}), &out).unwrap().count, 1);
+        assert_eq!(
+            tracker
+                .observe(&policy, "read", &json!({"p": 1}), &out)
+                .unwrap()
+                .count,
+            2
+        );
+        assert_eq!(
+            tracker
+                .observe(&policy, "read", &json!({"p": 2}), &out)
+                .unwrap()
+                .count,
+            1
+        );
     }
 
     #[test]
@@ -239,7 +298,10 @@ mod tests {
 
     #[test]
     fn hard_limit_is_checked_before_running_a_long_batch() {
-        let policy = RepetitionPolicy { hard_stop_at: Some(3), ..Default::default() };
+        let policy = RepetitionPolicy {
+            hard_stop_at: Some(3),
+            ..Default::default()
+        };
         let tracker = RepetitionTracker::default();
         let key = ("read".to_string(), "{}".to_string());
         let other = ("ls".to_string(), "{}".to_string());

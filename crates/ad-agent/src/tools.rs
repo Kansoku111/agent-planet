@@ -4,9 +4,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use ad_core::{
-    AgentEvent, CancellationToken, ContentBlock, Tool, ToolContext, ToolOutput,
-};
+use ad_core::{AgentEvent, CancellationToken, ContentBlock, Tool, ToolContext, ToolOutput};
 use serde_json::Value;
 use tokio::task::JoinHandle;
 use tokio::time::{sleep, timeout};
@@ -79,8 +77,7 @@ pub(crate) async fn execute_batch(
     for call in calls {
         emit_start(shared, call);
         let key = (call.name.clone(), canonical(&call.arguments));
-        let repeated =
-            repetition.exceeds_hard_stop(&shared.settings.repetition, &scheduled, &key);
+        let repeated = repetition.exceeds_hard_stop(&shared.settings.repetition, &scheduled, &key);
         scheduled.push(key);
         let prepared = if repeated {
             Err(ToolOutput::error(format!(
@@ -245,7 +242,8 @@ async fn run_one(
         let arguments = arguments.clone();
         let cancel = cancel.clone();
         tokio::spawn(async move {
-            tool.execute(&call_id, arguments, &context, cancel, Some(on_update)).await
+            tool.execute(&call_id, arguments, &context, cancel, Some(on_update))
+                .await
         })
     };
     let finished = tokio::select! {

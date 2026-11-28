@@ -19,7 +19,10 @@ use crate::settings::{AgentSettings, QueueMode};
 
 /// テキストだけの利用者メッセージ。
 pub fn user_message(text: impl Into<String>) -> UserMessage {
-    UserMessage { content: vec![ContentBlock::text(text)], timestamp: now_ms() }
+    UserMessage {
+        content: vec![ContentBlock::text(text)],
+        timestamp: now_ms(),
+    }
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -49,7 +52,10 @@ pub enum RunStatus {
     /// `Hooks::should_continue` が止めた。
     StoppedByHook,
     /// 同じツール呼び出しが続いたので止めた。
-    RepetitionStopped { tool_name: String, count: u32 },
+    RepetitionStopped {
+        tool_name: String,
+        count: u32,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -119,7 +125,8 @@ impl State {
     /// 状態の変更と同じロックの中で配る。購読と同時に取ったスナップショットの
     /// あとに届くイベントが、抜けも重なりもしないようにするため。
     pub fn emit(&mut self, event: Event) {
-        self.subscribers.retain(|subscriber| !subscriber.is_closed());
+        self.subscribers
+            .retain(|subscriber| !subscriber.is_closed());
         if let Some((last, rest)) = self.subscribers.split_last() {
             for subscriber in rest {
                 let _ = subscriber.send(event.clone());
@@ -135,7 +142,10 @@ impl State {
     fn snapshot(&self) -> Snapshot {
         Snapshot {
             messages: self.messages.clone(),
-            streaming: self.streaming.as_ref().map(|p| p.message(StopReason::Stop, None)),
+            streaming: self
+                .streaming
+                .as_ref()
+                .map(|p| p.message(StopReason::Stop, None)),
             running: self.active.is_some(),
             pending_tool_calls: self.pending_tool_calls.clone(),
             queued_steering: self.steering.iter().cloned().collect(),
@@ -163,7 +173,9 @@ pub(crate) struct Shared {
 impl Shared {
     /// ロックは await をまたがない。
     pub fn lock(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 }
 
@@ -323,7 +335,10 @@ impl Agent {
                 return Err(AgentError::AlreadyRunning);
             }
             let sendable = sanitize_for_request(&state.messages);
-            if !matches!(sendable.last(), Some(Message::User(_) | Message::ToolResult(_))) {
+            if !matches!(
+                sendable.last(),
+                Some(Message::User(_) | Message::ToolResult(_))
+            ) {
                 return Err(AgentError::NothingToContinue);
             }
             self.begin(&mut state, true)?
@@ -364,14 +379,19 @@ impl Agent {
             return Err(AgentError::AlreadyRunning);
         }
         let cancel = CancellationToken::new();
-        state.active = Some(ActiveRun { cancel: cancel.clone(), accepts_messages });
+        state.active = Some(ActiveRun {
+            cancel: cancel.clone(),
+            accepts_messages,
+        });
         self.shared.busy.send_replace(true);
         Ok(cancel)
     }
 
     fn spawn(&self, messages: Vec<UserMessage>, cancel: CancellationToken) -> RunHandle {
         let shared = self.shared.clone();
-        RunHandle { task: tokio::spawn(run::execute(shared, messages, cancel)) }
+        RunHandle {
+            task: tokio::spawn(run::execute(shared, messages, cancel)),
+        }
     }
 
     // ------------------------------------------------------------ control
@@ -408,7 +428,10 @@ impl Agent {
     /// まだ渡していない指示を取り消して返す (steer, follow_up の順)。
     pub fn clear_queued(&self) -> (Vec<UserMessage>, Vec<UserMessage>) {
         let mut state = self.shared.lock();
-        (state.steering.drain(..).collect(), state.follow_ups.drain(..).collect())
+        (
+            state.steering.drain(..).collect(),
+            state.follow_ups.drain(..).collect(),
+        )
     }
 
     /// 実行を止める。モデルの受信とツールに中断を伝える。そこまでの内容は
