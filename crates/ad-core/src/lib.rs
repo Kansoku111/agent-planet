@@ -55,8 +55,13 @@ impl ContentBlock {
     }
 }
 
+/// Token counts of one model request.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct Usage {
+    /// Uncached input tokens only. Providers whose APIs report a total that
+    /// includes cached tokens (OpenAI, Chat Completions) subtract
+    /// `cache_read` and `cache_write` first, so the four input fields add up
+    /// to the whole prompt without double counting.
     pub input: u64,
     pub output: u64,
     pub cache_read: u64,
@@ -197,6 +202,8 @@ pub trait Provider: Send + Sync {
 pub enum PermissionMode {
     ReadOnly,
     WorkspaceWrite,
+    /// The UI and the old protocol call this mode "danger-full-access".
+    #[serde(rename = "danger-full-access")]
     FullAccess,
 }
 
