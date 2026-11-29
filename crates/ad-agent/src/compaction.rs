@@ -13,6 +13,7 @@ use ad_core::{
 use serde::{Deserialize, Serialize};
 
 use crate::history::add_usage;
+use crate::prune::PrunePolicy;
 use crate::request::{StreamLimits, collect};
 use crate::retry::{ErrorKind, RetryPolicy};
 
@@ -48,6 +49,8 @@ pub struct CompactionPolicy {
     /// 文脈超過のエラーのあと、要約して送り直す回数。
     pub overflow_retries: u32,
     pub summary_reasoning: SummaryReasoning,
+    /// 要約の前に長いツール結果を削る。`None` は削らない。
+    pub prune: Option<PrunePolicy>,
 }
 
 impl Default for CompactionPolicy {
@@ -63,6 +66,7 @@ impl Default for CompactionPolicy {
             retries: 1,
             overflow_retries: 1,
             summary_reasoning: SummaryReasoning::Auto,
+            prune: Some(PrunePolicy::default()),
         }
     }
 }

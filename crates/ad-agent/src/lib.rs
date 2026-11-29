@@ -15,10 +15,11 @@
 //! の順に配る。要求の前に中断・失敗した最後のターンには `TurnEnd` がない。
 //! `AgentEnd` を受け取った時点で `Agent` は待機状態になっている。
 //!
-//! 保存側は次の 2 つを適用すれば、常に [`Agent::messages`] と同じ履歴になる。
+//! 保存側は次の 3 つを適用すれば、常に [`Agent::messages`] と同じ履歴になる。
 //!
 //! 1. `MessageEnd` のメッセージを末尾に足す。
 //! 2. [`Event::Compacted`] では、先頭の `replaced` 件を `summary` に置き換える。
+//! 3. [`Event::ToolResultsPruned`] では、`replaced` の各位置のメッセージを置き換える。
 //!
 //! `MessageEnd` を配るのは履歴に入れたメッセージだけで、送り直しのために捨てた
 //! 応答は [`Event::Retrying`] で終わる。
@@ -29,7 +30,8 @@
 //! で集め、[`ProjectInstructions::system_prompt`] の結果を [`Agent`] に渡す。
 //! 深いフォルダの指示は、`after_tool_call` で [`touched_file`] が返すパスを
 //! [`ProjectInstructions::additions_for`] に渡し、結果の末尾に足す。
-//! [`Event::Compacted`] を受けたら [`ProjectInstructions::forget_additions`] を呼ぶ。
+//! [`Event::Compacted`] と [`Event::ToolResultsPruned`] を受けたら
+//! [`ProjectInstructions::forget_additions`] を呼ぶ。
 
 mod agent;
 mod argument_guard;
@@ -38,6 +40,7 @@ mod events;
 mod history;
 mod hooks;
 mod instructions;
+mod prune;
 mod repetition;
 mod request;
 mod retry;
@@ -46,8 +49,8 @@ mod settings;
 mod tools;
 
 pub use agent::{
-    Agent, AgentBuilder, AgentError, NotRunning, RunHandle, RunOutcome, RunStatus, Snapshot,
-    user_message,
+    Agent, AgentBuilder, AgentError, CompactionHandle, NotRunning, RunHandle, RunOutcome,
+    RunStatus, Snapshot, user_message,
 };
 pub use argument_guard::{ARGUMENT_REPEAT_ERROR, ARGUMENT_RUNAWAY_ERROR};
 pub use compaction::{
@@ -61,6 +64,7 @@ pub use hooks::{
     TurnInfo,
 };
 pub use instructions::{InstructionSettings, ProjectInstructions, touched_file};
+pub use prune::{PRUNE_MARKER, PrunePolicy, PrunedResult};
 pub use repetition::RepetitionPolicy;
 pub use retry::{
     EMPTY_RESPONSE_ERROR, ErrorKind, IDLE_TIMEOUT_ERROR, RetryPolicy, TRUNCATED_STREAM_ERROR,

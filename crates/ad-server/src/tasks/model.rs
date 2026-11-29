@@ -243,8 +243,24 @@ pub struct Turn {
     /// `TurnUsage` in web/src/types.ts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<Value>,
+    /// `OutputSpeed` in web/src/types.ts: kept with the turn once settled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_speed: Option<Value>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+}
+
+impl Turn {
+    /// A live rate is not kept once the turn is over.
+    pub fn drop_unsettled_speed(&mut self) {
+        let settled = self
+            .output_speed
+            .as_ref()
+            .is_some_and(|speed| speed["state"] == "done");
+        if !settled {
+            self.output_speed = None;
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

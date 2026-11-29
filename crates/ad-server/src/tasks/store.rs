@@ -340,6 +340,7 @@ fn close_cut_off(turn: &mut Turn) {
     let ended = last_activity(turn);
     turn.status = TurnStatus::Error;
     turn.ended_at = Some(ended);
+    turn.drop_unsettled_speed();
     turn.error = Some(TurnError {
         message: CUT_OFF.into(),
         detail: None,

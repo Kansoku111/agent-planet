@@ -13,6 +13,7 @@ use ad_config::factory::ProviderEndpoints;
 use ad_server::backend::BackendOptions;
 use ad_server::config::AppPaths;
 use ad_server::desktop::{Desktop, OpenHow};
+use ad_server::key_check::KeyEndpoints;
 use ad_server::server::{self, Running, ServerConfig};
 use ad_server::setup::Setup;
 use async_trait::async_trait;
@@ -68,6 +69,7 @@ pub fn services_at(base: &str, opened: Opened) -> BackendOptions {
     BackendOptions {
         lists: Some(Endpoints::loopback(base).unwrap()),
         providers: ProviderEndpoints::loopback(base).unwrap(),
+        key_checks: KeyEndpoints::loopback(base).unwrap(),
         open_url: Arc::new(move |url: &str| {
             opened.lock().unwrap().push(url.to_string());
             Ok(())
@@ -140,6 +142,10 @@ pub async fn start_on(
         backend,
         setup,
         desktop,
+        user: ad_server::config::UserFolders {
+            home: Some(folder.0.join("user")),
+            agents: Some(folder.0.join("user").join(".agents")),
+        },
     };
     server::start(config, server::bind(0, 1).await.unwrap()).unwrap()
 }

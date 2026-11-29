@@ -10,11 +10,13 @@
 //! `publishing`, so that an older state never arrives after a newer one.
 
 pub mod approval;
+mod command;
 mod errors;
 mod mcp;
 pub mod model;
 mod prompt;
 mod run;
+mod speed;
 pub mod store;
 mod transcript;
 
@@ -24,7 +26,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use ad_agent::{Agent, InstructionSettings, ProjectInstructions};
-use ad_core::{CancellationToken, PermissionMode, UserMessage};
+use ad_core::{CancellationToken, ContentBlock, PermissionMode, UserMessage};
 use ad_sandbox::{SandboxOptions, SandboxRunner};
 use anyhow::{Context as _, anyhow, bail};
 use serde::Serialize;
@@ -34,9 +36,10 @@ use tokio::sync::{Notify, oneshot, watch};
 
 use crate::attachments;
 use crate::builtin_mcp::BuiltinMcp;
-use crate::config::AppPaths;
+use crate::config::{AppPaths, UserFolders};
 use crate::hub::Hub;
 use crate::setup::Setup;
+use crate::skills::{self, Skill, SkillTool};
 use approval::{Answer, Ask};
 use model::{
     CreateReceipt, Decision, FileRef, Index, Item, NEW_TITLE, Payload, Permission, Receipt,
@@ -157,6 +160,7 @@ async fn blocking<T: Send + 'static>(
 
 pub struct Tasks {
     paths: AppPaths,
+    user: UserFolders,
     hub: Arc<Hub>,
     setup: Arc<dyn Setup>,
     store: Store,
@@ -181,6 +185,7 @@ pub struct Tasks {
 impl Tasks {
     pub fn load(
         paths: AppPaths,
+        user: UserFolders,
         hub: Arc<Hub>,
         setup: Arc<dyn Setup>,
     ) -> anyhow::Result<Arc<Self>> {
@@ -191,6 +196,7 @@ impl Tasks {
         )));
         Ok(Arc::new(Tasks {
             paths,
+            user,
             hub,
             setup,
             store,
@@ -285,6 +291,15 @@ impl Tasks {
             .broadcast("turn", json!({ "threadId": live.thread_id, "turn": turn }));
     }
 
+    /// The live rate goes on its own, without the whole turn.
+    fn publish_speed(&self, live: &LiveTask, speed: Option<&speed::Speed>) {
+        let _order = lock(&self.publishing);
+        self.hub.broadcast(
+            "turnSpeed",
+            json!({ "threadId": live.thread_id, "turnId": live.turn_id, "speed": speed }),
+        );
+    }
+
     async fn save_index(self: &Arc<Self>) -> anyhow::Result<()> {
         let tasks = self.clone();
         blocking(move || {
@@ -368,10 +383,10 @@ impl Tasks {
         if let Some(found) = lock(&self.instructions).get(id) {
             return Ok(found.clone());
         }
-        // The old app's user files: AGENTS.md in the data folder and ~/.agents/AGENTS.md.
+        // The old app's user files: AGENTS.md in the data folder and in the agents folder.
         let mut user_files = vec![self.paths.home.join("AGENTS.md")];
-        if let Some(home) = user_home() {
-            user_files.push(home.join(".agents").join("AGENTS.md"));
+        if let Some(agents) = &self.user.agents {
+            user_files.push(agents.join("AGENTS.md"));
         }
         let settings = InstructionSettings {
             user_files,
@@ -382,6 +397,42 @@ impl Tasks {
         let loaded = Arc::new(Mutex::new(loaded));
         lock(&self.instructions).insert(id.to_string(), loaded.clone());
         Ok(loaded)
+    }
+
+    /// The skills a task in `workspace` sees, read anew.
+    pub async fn skills(&self, workspace: &Path) -> anyhow::Result<Vec<Skill>> {
+        let (home, user) = (self.paths.home.clone(), self.user.clone());
+        let workspace = workspace.to_path_buf();
+        blocking(move || Ok(skills::discover(&home, &user, &workspace))).await
+    }
+
+    pub(crate) fn skill_tool(&self) -> SkillTool {
+        SkillTool {
+            app_home: self.paths.home.clone(),
+            user: self.user.clone(),
+        }
+    }
+
+    /// What the model is sent for a message: the words, the attachments, and the skills
+    /// the words name with `/name`.
+    async fn user_content(
+        &self,
+        workspace: &str,
+        payload: &Payload,
+    ) -> anyhow::Result<Vec<ContentBlock>> {
+        let (dir, payload) = (self.paths.attachments.clone(), payload.clone());
+        let (home, user) = (self.paths.home.clone(), self.user.clone());
+        let workspace = PathBuf::from(workspace);
+        blocking(move || {
+            let mut content = attachments::message_content(&dir, &payload.text, &payload.images)?;
+            let names = skills::named_in(&payload.text);
+            if !names.is_empty() {
+                let found = skills::discover(&home, &user, &workspace);
+                content.extend(skills::invoked(&found, &names));
+            }
+            Ok(content)
+        })
+        .await
     }
 
     /// `thread.create`: makes a task and sends its first message. With a creation key, a
@@ -510,13 +561,14 @@ impl Tasks {
             return replay(receipt, &payload);
         }
         check_not_empty(&payload)?;
+        let command = command::parse(&payload);
         if thread.model.is_none() {
             bail!("モデルを選択してください");
         }
-        let content = {
-            let (dir, payload) = (self.paths.attachments.clone(), payload.clone());
-            blocking(move || attachments::message_content(&dir, &payload.text, &payload.images))
-                .await?
+        // A command is not sent to the model.
+        let content = match command {
+            Some(_) => Vec::new(),
+            None => self.user_content(&thread.workspace, &payload).await?,
         };
 
         let turn_id = format!("turn-{}", uuid::Uuid::new_v4());
@@ -535,6 +587,7 @@ impl Tasks {
             },
             items: Vec::new(),
             usage: None,
+            output_speed: None,
             extra: Map::new(),
         };
         let receipt = Receipt {
@@ -557,7 +610,11 @@ impl Tasks {
                 transcript,
                 recorder: Recorder::default(),
                 approvals: HashMap::new(),
-                agent: AgentSlot::Preparing(Vec::new()),
+                // A command runs no conversation that a steer could join.
+                agent: match command {
+                    Some(_) => AgentSlot::Closing,
+                    None => AgentSlot::Preparing(Vec::new()),
+                },
             }),
             changed: Notify::new(),
             saving: tokio::sync::Mutex::new(()),
@@ -598,6 +655,7 @@ impl Tasks {
             thread: self.thread(id).context(NOT_FOUND)?,
             content,
             earlier_turns,
+            command,
         };
         tokio::spawn(run::run(self.clone(), live, job));
         Ok(reply)
@@ -615,6 +673,10 @@ impl Tasks {
         let _operation = operation.lock().await;
         self.check_open(id)?;
         let not_steered = json!({ "steered": false });
+        // A command waits for the turn to end and then goes as a message of its own.
+        if command::parse(&payload).is_some() {
+            return Ok(not_steered);
+        }
         let Some(live) = self.live_task(id) else {
             return match self.transcript_of(id).await?.receipt(&message_id) {
                 Some(receipt) => steer_replay(receipt, &payload),
@@ -626,11 +688,8 @@ impl Tasks {
             return steer_replay(receipt, &payload);
         }
         check_not_empty(&payload)?;
-        let content = {
-            let (dir, payload) = (self.paths.attachments.clone(), payload.clone());
-            blocking(move || attachments::message_content(&dir, &payload.text, &payload.images))
-                .await?
-        };
+        let workspace = self.thread(id).context(NOT_FOUND)?.workspace;
+        let content = self.user_content(&workspace, &payload).await?;
         if live.cancel.is_cancelled() || matches!(live.lock().agent, AgentSlot::Closing) {
             return Ok(not_steered);
         }
@@ -975,6 +1034,7 @@ impl Tasks {
             turn.ended_at = Some(now_ms());
             turn.stop_reason = ending.stop_reason.map(str::to_string);
             turn.error = error;
+            turn.drop_unsettled_speed();
             (status, state.recorder.context)
         };
         if let Err(error) = self.save_conversation(live).await {

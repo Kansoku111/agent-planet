@@ -18,6 +18,7 @@ use anyhow::{Context as _, bail};
 use serde_json::{Value, json};
 
 use crate::config::AppPaths;
+use crate::key_check::{KeyChecker, KeyEndpoints};
 use crate::setup::{Price, Selection, Setup};
 
 /// The old app read the service model lists again after six hours.
@@ -34,6 +35,8 @@ pub struct BackendOptions {
     /// None: the official model lists.
     pub lists: Option<Endpoints>,
     pub providers: ProviderEndpoints,
+    /// Where API keys are checked.
+    pub key_checks: KeyEndpoints,
     pub open_url: OpenUrl,
 }
 
@@ -42,6 +45,7 @@ impl Default for BackendOptions {
         BackendOptions {
             lists: None,
             providers: ProviderEndpoints::default(),
+            key_checks: KeyEndpoints::default(),
             open_url: Arc::new(crate::browser::open_external),
         }
     }
@@ -85,6 +89,7 @@ pub struct Backend {
     pub credentials: Arc<CredentialFile>,
     pub catalog: Arc<Catalog>,
     pub factory: ProviderFactory,
+    pub key_checks: KeyChecker,
     pub open_url: OpenUrl,
     login: Mutex<Login>,
     /// A damaged settings file was moved aside at startup.
@@ -113,6 +118,7 @@ impl Backend {
             credentials,
             catalog,
             factory,
+            key_checks: KeyChecker::new(options.key_checks)?,
             open_url: options.open_url,
             login: Mutex::default(),
             recovery: recovery.map(|recovery| recovery.message()),
@@ -316,6 +322,10 @@ impl Setup for Backend {
         let value: Value = serde_json::from_str(&text)
             .map_err(|_| anyhow::anyhow!("{} は JSON ではありません", path.display()))?;
         Ok(ad_mcp::parse_mcp_servers(&value)?)
+    }
+
+    fn custom_instructions(&self) -> String {
+        self.settings.get().custom_instructions(false)
     }
 
     fn close_session(&self, session_id: &str) {

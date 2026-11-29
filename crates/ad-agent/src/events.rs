@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::compaction::{CompactionReason, CompactionRecord};
+use crate::prune::PrunedResult;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -22,6 +23,14 @@ pub enum Event {
     },
     /// 履歴の先頭を要約に置き換えた。
     Compacted(CompactionRecord),
+    /// 要約の前に、長いツール結果の中ほどを省いた。保存側は `replaced` の各位置の
+    /// メッセージを置き換える。
+    ToolResultsPruned {
+        reason: CompactionReason,
+        replaced: Vec<PrunedResult>,
+        /// 減ったおおよそのトークン数。
+        tokens_saved: u64,
+    },
     CompactionFailed {
         reason: CompactionReason,
         error: String,

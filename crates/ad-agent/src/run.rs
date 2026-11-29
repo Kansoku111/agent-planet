@@ -23,7 +23,7 @@ use crate::history::{
 use crate::hooks::{ContextPurpose, EndDecision, EndInfo, TurnDecision, TurnInfo};
 use crate::repetition::RepetitionTracker;
 use crate::request::{StreamLimits, collect};
-use crate::retry::{EMPTY_RESPONSE_ERROR, ErrorKind, is_silent_overflow};
+use crate::retry::{EMPTY_RESPONSE_ERROR, ErrorKind, is_empty_overflow, is_silent_overflow};
 use crate::tools::{ABORTED_TEXT, Call, execute_batch, reject_all};
 
 const TRUNCATED_CALL_TEXT: &str = "was not executed: the response hit the output token limit, so \
@@ -103,6 +103,22 @@ pub(crate) async fn compact_history(
         });
     }
     result.map(Some)
+}
+
+/// 長いツール結果を削る。削ったら、減ったおおよそのトークン数。
+pub(crate) fn prune_history(shared: &Shared, reason: CompactionReason) -> Option<u64> {
+    let policy = shared.settings.compaction.prune?;
+    let mut state = shared.lock();
+    let (replaced, tokens_saved) = policy.prune_results(&mut state.messages);
+    if replaced.is_empty() {
+        return None;
+    }
+    state.emit(Event::ToolResultsPruned {
+        reason,
+        replaced,
+        tokens_saved,
+    });
+    Some(tokens_saved)
 }
 
 async fn replace_prefix(
@@ -542,6 +558,13 @@ impl Run {
         if tokens < budget.threshold {
             return;
         }
+        // 要約の前に長いツール結果を削り、足りれば要約しない (旧版と同じ)。直近の
+        // 応答の使用量は削る前の大きさなので、減った分は見積もりで引く。
+        let saved = prune_history(&self.shared, CompactionReason::Threshold).unwrap_or(0);
+        let tokens = tokens.saturating_sub(saved);
+        if tokens < budget.threshold {
+            return;
+        }
         let retries = policy.retries;
         let mut after = tokens;
         for _ in 0..=retries {
@@ -628,7 +651,9 @@ impl Run {
             let kind = match reply.stop_reason {
                 StopReason::Aborted => None,
                 StopReason::Error => Some(self.shared.hooks.classify_error(&reply)),
-                _ if is_silent_overflow(&reply, current.model.context_window) => {
+                _ if is_silent_overflow(&reply, current.model.context_window)
+                    || is_empty_overflow(&reply) =>
+                {
                     Some(ErrorKind::ContextOverflow)
                 }
                 StopReason::Stop if is_empty_response(&reply) => {
@@ -659,16 +684,19 @@ impl Run {
                         max,
                         0,
                     );
-                    // 通常のしきい値と残す量は使わず、直近だけを残して一気に縮める。
-                    if matches!(
+                    // 長いツール結果を削り、通常のしきい値と残す量は使わず直近だけを
+                    // 残して一気に縮める。
+                    let pruned = prune_history(&self.shared, CompactionReason::Overflow);
+                    let summarized = matches!(
                         self.compact(CompactionReason::Overflow, 0).await,
                         Ok(Some(_))
-                    ) {
-                        continue;
-                    }
+                    );
                     if self.cancel.is_cancelled() {
                         reply.stop_reason = StopReason::Aborted;
                         reply.error = None;
+                    } else if summarized || pruned.is_some() {
+                        // 要約できなくても、削った分で通ることがある。
+                        continue;
                     }
                 }
                 Some(ErrorKind::Transient) if retries < self.shared.settings.retry.max_retries => {
@@ -700,9 +728,14 @@ impl Run {
 
     fn can_recover_overflow(&self) -> bool {
         let policy = &self.shared.settings.compaction;
-        policy.enabled
-            && self.overflow_retries < policy.overflow_retries
-            && select_cut(&self.shared.lock().messages, 0).is_some()
+        if !policy.enabled || self.overflow_retries >= policy.overflow_retries {
+            return false;
+        }
+        let state = self.shared.lock();
+        select_cut(&state.messages, 0).is_some()
+            || policy
+                .prune
+                .is_some_and(|prune| prune.applies_to(&state.messages))
     }
 
     fn discard(

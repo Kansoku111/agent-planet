@@ -29,6 +29,10 @@ enum Step {
     Tool(&'static str, Value),
     /// Streams the start of an answer and waits to be stopped.
     Hang,
+    /// Fails with this error.
+    Fail(&'static str),
+    /// Streams an answer over almost two seconds.
+    Paced,
     /// Waits for the test, then answers with the step.
     After(Arc<Notify>, Box<Step>),
 }
@@ -40,6 +44,10 @@ struct Script {
     seen: Mutex<Vec<Vec<Message>>>,
     /// The names of the tools offered with each request.
     offered: Mutex<Vec<Vec<String>>>,
+    /// The system prompt of each request.
+    systems: Mutex<Vec<String>>,
+    /// The user's standing instructions in the settings.
+    custom: Mutex<String>,
     /// An `{"mcpServers": …}` object for the setup to hand to the tasks.
     mcp: Mutex<Option<Value>>,
 }
@@ -133,7 +141,12 @@ fn answer(step: &Step, call: usize) -> Vec<StreamEvent> {
                 },
             ]
         }
-        Step::Hang | Step::After(..) => unreachable!(),
+        Step::Fail(error) => {
+            let mut message = reply(Vec::new(), StopReason::Error);
+            message.error = Some(error.to_string());
+            vec![StreamEvent::Start, StreamEvent::Error { message }]
+        }
+        Step::Hang | Step::Paced | Step::After(..) => unreachable!(),
     }
 }
 
@@ -150,6 +163,10 @@ impl Provider for Script {
         _options: &StreamOptions,
         cancel: CancellationToken,
     ) -> anyhow::Result<BoxStream<'static, StreamEvent>> {
+        self.systems
+            .lock()
+            .unwrap()
+            .push(context.system_prompt.clone());
         self.offered
             .lock()
             .unwrap()
@@ -168,6 +185,29 @@ impl Provider for Script {
         while let Step::After(gate, next) = step {
             gate.notified().await;
             step = *next;
+        }
+        if let Step::Paced = step {
+            let text = "x".repeat(200);
+            let delta = |text: &str| StreamEvent::TextDelta {
+                index: 0,
+                delta: text.into(),
+            };
+            let message = reply(
+                vec![ContentBlock::text(format!("a{text}"))],
+                StopReason::Stop,
+            );
+            let events = [
+                (0, StreamEvent::Start),
+                (0, delta("a")),
+                (1100, delta(&text)),
+                (700, StreamEvent::Done { message }),
+            ];
+            return Ok(futures::stream::iter(events)
+                .then(|(wait, event)| async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
+                    event
+                })
+                .boxed());
         }
         if let Step::Hang = step {
             let start = futures::stream::iter([
@@ -205,6 +245,10 @@ impl Setup for ScriptSetup {
             .map(ad_mcp::parse_mcp_servers)
             .transpose()?
             .unwrap_or_default())
+    }
+
+    fn custom_instructions(&self) -> String {
+        self.0.custom.lock().unwrap().clone()
     }
 
     fn select(&self, model: &str, _effort: &str) -> anyhow::Result<Selection> {
@@ -567,6 +611,15 @@ async fn a_running_turn_takes_steers_and_can_be_stopped() {
     assert_eq!(renamed["thread"]["pinned"], true);
     assert_eq!(renamed["thread"]["status"], "running");
 
+    // A command is not a steer: the window sends it again once the turn has ended.
+    let command = window
+        .ok(
+            "thread.steer",
+            json!({ "threadId": thread, "messageId": new_id(), "text": "/compact", "images": [] }),
+        )
+        .await;
+    assert_eq!(command["steered"], false, "{command}");
+
     let steer_id = new_id();
     let steer =
         json!({ "threadId": thread, "messageId": steer_id, "text": "READMEも見て", "images": [] });
@@ -881,5 +934,259 @@ async fn a_shell_command_runs_in_the_sandbox_and_writes_in_the_workspace() {
             .any(|text| text.contains("read back: sandboxed"))
     );
     drop(window);
+    running.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn compact_summarizes_on_request_without_sending_the_command() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    std::fs::write(
+        work.join("long.txt"),
+        format!("{}\n", "row ".repeat(25)).repeat(300),
+    )
+    .unwrap();
+    let script = Script::new([
+        Step::Tool("read", json!({ "file_path": "long.txt" })),
+        Step::Text("読みました"),
+    ]);
+    let (running, mut window) = start(&folder, &script).await;
+    let thread = create(&mut window, &work, "read-only", "長いファイルを読んで").await;
+    window.turn_ended(&thread).await;
+
+    // The summary fails: the long result stays cut, and is saved so.
+    script.push(Step::Fail("401 unauthorized"));
+    let send = |text: &str| json!({ "threadId": thread, "messageId": new_id(), "text": text, "images": [] });
+    window
+        .ok("thread.send", send("/compact keep the file names"))
+        .await;
+    let turn = window.turn_ended(&thread).await;
+    assert_eq!(turn["status"], "done", "{turn}");
+    assert_eq!(turn["user"]["text"], "/compact keep the file names");
+    let notices: Vec<&str> = turn["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|item| item["text"].as_str())
+        .collect();
+    assert!(notices[0].contains("長いツール結果 1 件"), "{notices:?}");
+    assert!(
+        notices
+            .iter()
+            .any(|text| text.contains("要約に失敗しました")),
+        "{notices:?}"
+    );
+    let asked = script.texts(2);
+    assert!(asked.last().unwrap().contains("keep the file names"));
+    assert!(asked.iter().all(|text| !text.starts_with("/compact")));
+    assert!(
+        asked
+            .iter()
+            .any(|text| text.contains(ad_agent::PRUNE_MARKER))
+    );
+
+    script.push(Step::Text(
+        "## Primary Request and Intent\n- read the long file",
+    ));
+    window.ok("thread.send", send("/compact")).await;
+    let turn = window.turn_ended(&thread).await;
+    let said = turn["items"].to_string();
+    assert!(said.contains("古い会話を要約しました"), "{said}");
+    assert_eq!(turn["usage"]["requests"], 1);
+
+    script.push(Step::Text("次の返事"));
+    window.ok("thread.send", send("次は？")).await;
+    window.turn_ended(&thread).await;
+    let asked = script.texts(4);
+    assert!(asked[0].contains("<compacted-summary>"), "{asked:?}");
+    assert!(
+        asked.iter().all(|text| !text.starts_with("/compact")),
+        "{asked:?}"
+    );
+    assert_eq!(asked.last().unwrap(), "次は？");
+
+    // A new task has nothing to summarize, and the model is not asked.
+    let before = script.requests();
+    let fresh = create(&mut window, &work, "read-only", "/compact").await;
+    let turn = window.turn_ended(&fresh).await;
+    assert_eq!(turn["status"], "done", "{turn}");
+    assert!(
+        turn["items"]
+            .to_string()
+            .contains("要約できる古い会話はまだありません")
+    );
+    assert_eq!(script.requests(), before);
+    running.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn standing_instructions_end_the_system_prompt_and_follow_the_settings() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let script = Script::new([Step::Text("はい"), Step::Text("はい")]);
+    *script.custom.lock().unwrap() = "  常に敬語で答える。\n".into();
+    let (running, mut window) = start(&folder, &script).await;
+    let thread = create(&mut window, &work, "read-only", "挨拶して").await;
+    window.turn_ended(&thread).await;
+    script.custom.lock().unwrap().clear();
+    window
+        .ok(
+            "thread.send",
+            json!({ "threadId": thread, "messageId": new_id(), "text": "もう一度", "images": [] }),
+        )
+        .await;
+    window.turn_ended(&thread).await;
+    let systems = script.systems.lock().unwrap().clone();
+    assert!(
+        systems[0].ends_with("<user_instructions>\n常に敬語で答える。\n</user_instructions>"),
+        "{}",
+        systems[0]
+    );
+    assert!(systems[0].contains("# User instructions\n\nThe user wrote these"));
+    assert!(!systems[1].contains("User instructions"), "{}", systems[1]);
+    running.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn skills_are_listed_loaded_by_the_model_or_a_slash_word_and_deleted() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let write = |file: &str, name: &str, extra: &str| {
+        let path = folder.0.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let text =
+            format!("---\nname: {name}\ndescription: about {name}\n{extra}---\nDo {name}.\n");
+        std::fs::write(&path, text).unwrap();
+        path
+    };
+    write("work/.claude/skills/review/SKILL.md", "review", "");
+    let notes = write(
+        "user/.agents/skills/notes.md",
+        "notes",
+        "disable-model-invocation: true\n",
+    );
+    let gate = Arc::new(Notify::new());
+    let script = Script::new([
+        Step::Tool("skill", json!({ "name": "review" })),
+        Step::Tool("skill", json!({ "name": "notes" })),
+        Step::After(gate.clone(), Box::new(Step::Tool("ls", json!({})))),
+        Step::Text("見ました"),
+    ]);
+    let (running, mut window) = start(&folder, &script).await;
+    let thread = create(&mut window, &work, "read-only", "/missing を確認して").await;
+    while script.requests() < 3 {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let steered = window
+        .ok(
+            "thread.steer",
+            json!({ "threadId": thread, "messageId": new_id(), "text": "/notes も", "images": [] }),
+        )
+        .await;
+    assert_eq!(steered["steered"], true, "{steered}");
+    gate.notify_one();
+    let turn = window.turn_ended(&thread).await;
+    assert_eq!(turn["status"], "done", "{turn}");
+    // The window shows the user's words, not what came with them.
+    assert!(
+        !turn.to_string().contains("<skill_content name=\\\"notes"),
+        "{turn}"
+    );
+
+    let system = script.systems.lock().unwrap()[0].clone();
+    assert!(
+        system.contains("<available_skills>\n- `review`: about review\n</available_skills>"),
+        "{system}"
+    );
+    assert!(script.offered.lock().unwrap()[0].contains(&"skill".to_string()));
+    assert_eq!(script.texts(0), ["/missing を確認して"]);
+    let loaded = script.texts(1);
+    assert!(
+        loaded
+            .last()
+            .unwrap()
+            .starts_with("<skill_content name=\"review\">"),
+        "{loaded:?}"
+    );
+    assert!(loaded.last().unwrap().contains("Do review."));
+    let refused = script.texts(2);
+    assert!(
+        refused
+            .last()
+            .unwrap()
+            .contains("not available for model invocation"),
+        "{refused:?}"
+    );
+    let steered = script.texts(3).join("\n");
+    assert!(
+        steered.contains("/notes も\n<skill_content name=\"notes\">"),
+        "{steered}"
+    );
+
+    let listed = window
+        .ok("skills.list", json!({ "threadId": thread }))
+        .await;
+    assert_eq!(
+        listed["skills"],
+        json!([
+            { "name": "notes", "description": "about notes" },
+            { "name": "review", "description": "about review" },
+        ])
+    );
+    let place = json!({ "workspace": work.to_string_lossy() });
+    let overview = window.ok("skills.overview", place).await;
+    let row = &overview["skills"][1];
+    assert_eq!(row["name"], "notes");
+    assert_eq!(row["scope"], "user");
+    assert_eq!(row["root"], ".agents/skills");
+    assert_eq!(row["modelInvocable"], false);
+    assert_eq!(row["translatable"], false);
+    let delete =
+        |target: &str| json!({ "threadId": thread, "file": row["file"], "target": target });
+    let moved = window
+        .request("skills.delete", delete(&work.to_string_lossy()))
+        .await
+        .unwrap_err();
+    assert_eq!(moved, "削除対象が変わりました。一覧を確認してください");
+    let target = row["target"].as_str().unwrap();
+    let deleted = window.ok("skills.delete", delete(target)).await;
+    assert_eq!(deleted["deleted"], target);
+    assert!(!notes.exists() && work.exists());
+    let again = window
+        .request("skills.delete", delete(target))
+        .await
+        .unwrap_err();
+    assert_eq!(again, "この skill は見つかりません");
+    let nowhere = window
+        .request("skills.list", json!({ "workspace": "relative" }))
+        .await
+        .unwrap_err();
+    assert_eq!(nowhere, "ワークスペースがありません");
+    running.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn the_speed_of_an_answer_is_sent_while_it_arrives_and_kept_with_the_turn() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let script = Script::new([Step::Paced]);
+    let (running, mut window) = start(&folder, &script).await;
+    let thread = create(&mut window, &work, "read-only", "長く答えて").await;
+    let live = window
+        .wait_for("live speed", |frame| {
+            frame["event"] == "turnSpeed" && frame["speed"].is_object()
+        })
+        .await;
+    assert_eq!(live["threadId"], thread.as_str());
+    assert_eq!(live["speed"]["state"], "streaming", "{live}");
+    let turn = window.turn_ended(&thread).await;
+    assert_eq!(turn["status"], "done", "{turn}");
+    assert_eq!(turn["outputSpeed"]["state"], "done", "{turn}");
+    // 10 reported output tokens over the response.
+    assert_eq!(turn["outputSpeed"]["basis"], "usage", "{turn}");
+    let rate = turn["outputSpeed"]["tokensPerSecond"].as_f64().unwrap();
+    assert!((1.0..10.0).contains(&rate), "{rate}");
+    let kept = window.ok("thread.get", json!({ "threadId": thread })).await;
+    assert_eq!(kept["turns"][0]["outputSpeed"], turn["outputSpeed"]);
     running.stop().await.unwrap();
 }
