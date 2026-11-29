@@ -1,7 +1,8 @@
 // An ordinary task through the built UI in a headless browser, against a fake OpenAI-compatible
 // server on 127.0.0.1: connect it as the local LLM in the settings → create → send → streamed
-// reply → approve a tool call → stop → restart the server → continue the same conversation. No
-// real model is called.
+// reply → approve a tool call → stop → restart the server → continue the same conversation →
+// steer a running turn and queue a follow-up → run a /goal → load a /skill. No real model is
+// called.
 //
 //   npm run build && cargo build -p ad-server && node scripts/e2e-task.mjs
 //
@@ -12,7 +13,7 @@ import fs from 'node:fs'
 import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
-import { builds, openBrowser, option, removeScratch, startServer, stopServer, until } from './browser.mjs'
+import { builds, isolatedEnv, openBrowser, option, removeScratch, startServer, stopServer, until } from './browser.mjs'
 
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'ad-e2e-task-'))
 const out = option('--out', path.join(scratch, 'screenshots'))
@@ -32,8 +33,21 @@ const textOf = (message) => typeof message?.content === 'string'
 /** What the fake model answers, from the last message it was sent. */
 function plan(messages) {
   const last = messages.at(-1)
-  if (last.role === 'tool') return { text: 'ファイルを作成しました。' }
+  if (last.role === 'tool') {
+    return { text: textOf(last).includes('<goal_complete>') ? '目標を達成しました。' : 'ファイルを作成しました。' }
+  }
   const asked = textOf(last)
+  if (asked.startsWith('<goal_round>')) {
+    // The goal was named in the message the app added to /goal.
+    const told = messages.map(textOf).find((text) => text.includes("session's goal: ")).split("session's goal: ")[1]
+    const args = { goal_id: told.match(/"id":"([^"]+)"/)[1], revision: Number(told.match(/"revision":(\d+)/)[1]), action: 'complete' }
+    return { tool: { name: 'update_goal', arguments: args } }
+  }
+  if (asked.includes('[Agent Desk /goal]')) return { text: '目標に取りかかります。' }
+  if (asked.includes('<skill_content')) return { text: 'スキルを読みました。' }
+  if (asked.includes('ゆっくり返事')) return { text: 'ゆっくりと少しずつ返事をします。しばらくお待ちください。', slow: true }
+  if (asked.includes('割り込みの指示')) return { text: '割り込みを受け取りました。' }
+  if (asked.includes('予約の依頼')) return { text: '予約を受け取りました。' }
   if (asked.includes('ファイルを作って')) {
     return {
       tool: {
@@ -61,6 +75,21 @@ function answer(response, body) {
     chunk({ tool_calls: [{ index: 0, id: `call_${requests.length}`, type: 'function', function: { name: reply.tool.name, arguments: text.slice(0, 20) } }] })
     chunk({ tool_calls: [{ index: 0, function: { arguments: text.slice(20) } }] })
     chunk({}, 'tool_calls', { usage })
+  } else if (reply.slow) {
+    // Long enough for the user to steer and queue messages meanwhile.
+    let at = 0
+    const timer = setInterval(() => {
+      if (at < reply.text.length) {
+        chunk({ content: reply.text.slice(at, at + 4) })
+        at += 4
+        return
+      }
+      clearInterval(timer)
+      chunk({}, 'stop', { usage })
+      response.end('data: [DONE]\n\n')
+    }, 700)
+    response.on('close', () => clearInterval(timer))
+    return
   } else {
     // In pieces, as a model streams.
     for (let at = 0; at < reply.text.length; at += 4) chunk({ content: reply.text.slice(at, at + 4) })
@@ -106,10 +135,10 @@ try {
   fs.mkdirSync(out, { recursive: true })
   await new Promise((resolve) => model.listen(0, '127.0.0.1', resolve))
   const personal = path.join(scratch, 'user')
-  fs.mkdirSync(personal)
-  // Nothing from the caller's environment may point the server at another model.
-  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.toUpperCase().startsWith('AGENT_DESK')))
-  Object.assign(env, { USERPROFILE: personal, HOME: personal })
+  const env = isolatedEnv(personal)
+  const skill = path.join(personal, '.agents', 'skills', 'e2e-skill')
+  fs.mkdirSync(skill, { recursive: true })
+  fs.writeFileSync(path.join(skill, 'SKILL.md'), '---\nname: e2e-skill\ndescription: e2e のためのスキル\n---\nこのスキルの本文です。\n')
   const start = () => startServer({ binary, webDist, home, env })
 
   server = await start()
@@ -228,6 +257,39 @@ try {
   check(settings.defaultPermissionMode === 'read-only', 'the new task did not remember its permission mode')
   const saved = fs.readdirSync(path.join(home, 'threads'))
   check(saved.length === 1 && saved[0].endsWith('.json') && !saved[0].endsWith('.live.json'), `unexpected task files: ${saved}`)
+
+  // While a reply streams, steer one queued message into the turn and leave another queued.
+  const asksFor = (text) => requests.findIndex((body) => textOf(body.messages.at(-1)).includes(text))
+  await say('ゆっくり返事して')
+  await see('ゆっくり')
+  await say('割り込みの指示です')
+  await press('.queued .steer-button', '割り込む')
+  await say('予約の依頼です')
+  await shot('9-queued')
+  await see('割り込みを受け取りました。')
+  await see('予約を受け取りました。')
+  await idle()
+  await shot('10-steered')
+  check(!await exists('.queued'), 'a message stayed in the queue')
+  const [slow, steered, followed] = ['ゆっくり返事', '割り込みの指示', '予約の依頼'].map(asksFor)
+  check(slow >= 0 && steered === slow + 1 && followed === steered + 1, `unexpected order of requests: ${[slow, steered, followed]}`)
+
+  // A goal runs its own rounds until the model marks it complete.
+  const before = requests.length
+  await say('/goal テストを通す')
+  await see('目標を達成しました。')
+  await idle()
+  await shot('11-goal')
+  check(requests.length === before + 3, `the goal took ${requests.length - before} requests`)
+  const goalTools = (requests.at(-1).tools ?? []).map((tool) => tool.function?.name)
+  check(goalTools.includes('update_goal') && !goalTools.includes('create_goal'), `unexpected goal tools: ${goalTools}`)
+
+  // A /name in the message loads that skill.
+  await say('/e2e-skill を使って')
+  await see('スキルを読みました。')
+  await idle()
+  await shot('12-skill')
+  check(textOf(requests.at(-1).messages.at(-1)).includes('このスキルの本文です。'), 'the model did not get the skill')
   for (const failure of rpc.refused) problems.push(`request refused: ${failure}`)
 
   console.log(`requests answered: ${[...rpc.called].sort().join(', ')}`)
@@ -252,4 +314,4 @@ if (problems.length) {
   console.error(`FAILED (${problems.length})\n- ${problems.join('\n- ')}`)
   process.exit(1)
 }
-console.log('ok: connect, create, stream, approve, stop, restart and continue all worked')
+console.log('ok: connect, create, stream, approve, stop, restart, continue, steer, queue, goal and skill all worked')
