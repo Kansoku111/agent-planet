@@ -23,7 +23,9 @@ use tokio::time::Instant;
 use super::approval::{self, Answer, Ask, Escalatable, Grants};
 use super::command::Command;
 use super::model::{Item, Thread, TurnStatus};
+use super::speed::{self, Speed, SpeedMeter};
 use super::{AgentSlot, LiveTask, Tasks, errors, prompt};
+use crate::skills;
 
 /// Windows get at most one `turn` frame per this long.
 const PUBLISH_AFTER: Duration = Duration::from_millis(60);
@@ -107,6 +109,9 @@ struct Turnkeeper {
     session: SessionLog,
     model: ModelRef,
     instructions: Option<Arc<Mutex<ProjectInstructions>>>,
+    meter: SpeedMeter,
+    /// The live rate the windows were last told.
+    sent_speed: Option<Speed>,
 }
 
 async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Result<Ending> {
@@ -189,7 +194,15 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
             None
         }
     };
+    let skills = match tasks.skills(&workspace).await {
+        Ok(found) => skills::catalog_prompt(&found),
+        Err(error) => {
+            live.notice("warning", &format!("スキルを読めませんでした: {error:#}"));
+            None
+        }
+    };
     let mut system = prompt::system_prompt(&workspace, mode, shell_name, &tools);
+    tools.push(Arc::new(tasks.skill_tool()));
     tools.extend(mcp.tools);
     if let Some(text) = &mcp.instructions {
         system = format!("{system}\n\n{text}");
@@ -199,6 +212,9 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .system_prompt(&system);
+    }
+    if let Some(catalog) = skills {
+        system = format!("{system}\n\n{catalog}");
     }
     if let Some(text) = prompt::user_instructions(&tasks.setup.custom_instructions()) {
         system = format!("{system}\n\n{text}");
@@ -259,6 +275,8 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
         },
         model,
         instructions,
+        meter: SpeedMeter::default(),
+        sent_speed: None,
     };
 
     if let Some(Command::Compact { instructions }) = job.command {
@@ -296,6 +314,7 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
         ending.undelivered = undelivered;
         break ending;
     };
+    keeper.settle_speed();
     keeper.finish_session(&agent).await;
     Ok(ending)
 }
@@ -344,7 +363,7 @@ impl Turnkeeper {
         let live = self.live.clone();
         tokio::pin!(work);
         let mut aborting = false;
-        let (mut publish_at, mut save_at) = (None, None);
+        let (mut publish_at, mut save_at, mut speed_at) = (None, None, None);
         let outcome = loop {
             let dirty = tokio::select! {
                 biased;
@@ -356,6 +375,11 @@ impl Turnkeeper {
                 _ = until(publish_at), if publish_at.is_some() => {
                     publish_at = None;
                     self.tasks.publish_turn(&live);
+                    false
+                }
+                _ = until(speed_at), if speed_at.is_some() => {
+                    speed_at = None;
+                    self.meter.tick(std::time::Instant::now());
                     false
                 }
                 _ = until(save_at), if save_at.is_some() => {
@@ -380,6 +404,10 @@ impl Turnkeeper {
                 _ = live.changed.notified() => true,
                 outcome = &mut work => break outcome,
             };
+            self.publish_speed();
+            if self.meter.streaming() {
+                speed_at.get_or_insert_with(|| Instant::now() + speed::INTERVAL);
+            }
             if dirty {
                 publish_at.get_or_insert_with(|| Instant::now() + PUBLISH_AFTER);
                 save_at.get_or_insert_with(|| Instant::now() + SAVE_AFTER);
@@ -417,6 +445,29 @@ impl Turnkeeper {
             Err(AgentError::Compaction(_)) => Ending::done("end_turn"),
             Err(error) => return Err(error.into()),
         })
+    }
+
+    /// Tells the windows when the live rate changed. The turn carries it too, so that a
+    /// turn frame does not take it off the screen.
+    fn publish_speed(&mut self) {
+        let speed = self.meter.shown();
+        if speed == self.sent_speed.as_ref() {
+            return;
+        }
+        self.sent_speed = speed.cloned();
+        let value = speed.and_then(|speed| serde_json::to_value(speed).ok());
+        self.live.lock().turn().output_speed = value;
+        self.tasks
+            .publish_speed(&self.live, self.sent_speed.as_ref());
+    }
+
+    /// The turn is over: it keeps the last response's rate, if there is one.
+    fn settle_speed(&mut self) {
+        let value = self
+            .meter
+            .finish()
+            .and_then(|speed| serde_json::to_value(speed).ok());
+        self.live.lock().turn().output_speed = value;
     }
 
     fn forget_instructions(&self) {
@@ -513,6 +564,8 @@ impl Turnkeeper {
                 let mut state = self.live.lock();
                 let (recorder, turn) = state.parts();
                 recorder.extra_usage(turn, &message.usage, &message.provider, &message.model);
+                // What was received is thrown away with the response.
+                self.meter.pause(true);
                 recorder.retrying(
                     turn,
                     format!("応答を受け取れなかったので送り直しています（{attempt}/{max_attempts}）: {reason}"),
@@ -554,18 +607,30 @@ impl Turnkeeper {
         match event {
             AgentEvent::MessageStart {
                 message: Message::Assistant(_),
-            } => recorder.message_start(),
+            } => {
+                self.meter.start();
+                recorder.message_start();
+            }
             AgentEvent::MessageUpdate { event } => match event {
                 StreamEvent::TextDelta { index, delta } => {
+                    self.meter.push(std::time::Instant::now(), index, &delta);
                     recorder.delta(turn, index, &delta, false);
                 }
                 StreamEvent::ThinkingDelta { index, delta } => {
+                    self.meter.push(std::time::Instant::now(), index, &delta);
                     recorder.delta(turn, index, &delta, true);
+                }
+                // Tool arguments are not text to be read.
+                StreamEvent::ToolCallStart { .. } | StreamEvent::ToolCallDelta { .. } => {
+                    self.meter.pause(true);
                 }
                 _ => {}
             },
             AgentEvent::MessageEnd { message } => {
                 if let Message::Assistant(reply) = &message {
+                    self.meter
+                        .usage(std::time::Instant::now(), reply.usage.output);
+                    self.meter.pause(false);
                     recorder.message_end(turn, reply, &self.model);
                 }
                 return Some(message);

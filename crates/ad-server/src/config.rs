@@ -139,6 +139,30 @@ fn default_web_dist() -> PathBuf {
         })
 }
 
+/// Where the user's own files for agents are, apart from the app's data folder. Tests point
+/// these at their temporary folder, so that they never read the user's.
+#[derive(Clone, Debug, Default)]
+pub struct UserFolders {
+    /// `~`, for `.codex` and `.claude`.
+    pub home: Option<PathBuf>,
+    /// What all agents share: `~/.agents`, or `DSH_AGENTS_HOME` as in the old app.
+    pub agents: Option<PathBuf>,
+}
+
+impl UserFolders {
+    pub fn from_env(env: &dyn Fn(&str) -> Option<String>) -> Self {
+        let set = |name: &str| {
+            env(name)
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from)
+        };
+        let home = set(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
+        let agents =
+            set("DSH_AGENTS_HOME").or_else(|| home.as_ref().map(|home| home.join(".agents")));
+        UserFolders { home, agents }
+    }
+}
+
 /// Where this app keeps its data, all under one folder.
 #[derive(Clone, Debug)]
 pub struct AppPaths {
@@ -269,6 +293,21 @@ mod tests {
         assert_eq!(options.port, 0);
         assert!(run(&["--port", "x"], BASE).is_err());
         assert!(run(&["--nope"], BASE).is_err());
+    }
+
+    #[test]
+    fn the_shared_agents_folder_can_be_moved() {
+        let home = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+        let folders = |moved: &str| {
+            let moved = moved.to_string();
+            UserFolders::from_env(&move |name| match name {
+                "DSH_AGENTS_HOME" => Some(moved.clone()),
+                other => (other == home).then(|| "/u".to_string()),
+            })
+        };
+        assert_eq!(folders("").agents, Some(Path::new("/u").join(".agents")));
+        assert_eq!(folders("/shared").agents, Some(PathBuf::from("/shared")));
+        assert_eq!(folders("/shared").home, Some(PathBuf::from("/u")));
     }
 
     #[test]

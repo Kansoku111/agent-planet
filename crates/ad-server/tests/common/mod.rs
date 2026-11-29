@@ -172,6 +172,10 @@ pub async fn start_on(
         backend,
         setup,
         desktop,
+        user: ad_server::config::UserFolders {
+            home: Some(folder.0.join("user")),
+            agents: Some(folder.0.join("user").join(".agents")),
+        },
     };
     server::start(config, server::bind(0, 1).await.unwrap()).unwrap()
 }

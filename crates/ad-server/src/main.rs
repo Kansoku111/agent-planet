@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use ad_server::backend::BackendOptions;
 use ad_server::claude::ClaudeOptions;
-use ad_server::config::{self, AppPaths, Command, Options};
+use ad_server::config::{self, AppPaths, Command, Options, UserFolders};
 use ad_server::desktop::SystemDesktop;
 use ad_server::instance::{Claim, Launch, ServerInfo, write_json};
 use ad_server::server::{self, IDLE_EXIT_AFTER, ServerConfig};
@@ -86,6 +86,7 @@ async fn serve(options: Options, stamp: String, exe: PathBuf) -> anyhow::Result<
             backend: BackendOptions::default(),
             setup: None,
             desktop: Arc::new(SystemDesktop::new(paths.home.join("scripts"))),
+            user: UserFolders::from_env(&|name| std::env::var(name).ok()),
             claude: ClaudeOptions::system(exe),
         },
         listener,
