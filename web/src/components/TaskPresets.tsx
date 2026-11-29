@@ -21,7 +21,7 @@ import { ClaudeAuthConsent } from './ClaudeAuthConsent'
 import type { AuthConsentState } from '../team-auth-consent'
 const LABEL = { delegate: '子に委託', review: '独立レビュー' }
 const PHASE: Record<string, string> = { preparing: '親が指示を作成中', running: '作業中', verifying: '検証中', stopping: '停止中', completed: '完了', 'needs-attention': '要確認', stopped: '停止' }
-const CHECK: Record<string, string> = { passed: '成功', failed: '失敗', unverified: 'コマンド未選択', cancelled: '中断', invalidated: '再検証が必要', error: '取得できません' }
+const CHECK: Record<string, string> = { passed: '成功', failed: '失敗', unverified: 'コマンド未選択', cancelled: '中断', timeout: '時間切れ', stale: '検証中にファイルが変わりました', invalidated: '再検証が必要', error: '取得できません' }
 const active = (run: TaskPresetRun) => ['preparing', 'running', 'verifying', 'stopping'].includes(run.phase)
 interface Inspection { workspace: string; title: string }
 

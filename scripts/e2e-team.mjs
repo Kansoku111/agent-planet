@@ -1,0 +1,277 @@
+// An agent team and a delegated task through the built UI in a headless browser, against a fake
+// OpenAI-compatible server on 127.0.0.1 (connected as the local LLM): delegate a task from its
+// menu → the parent writes the brief → the worker writes a file → the typed check runs → the
+// result is returned to the parent; then start a team in the same folder → the leader spawns a
+// child → the child's report reaches the leader. No real model is called.
+//
+//   npm run build && cargo build -p ad-server && node scripts/e2e-team.mjs
+//
+// Options: --bin <ad-server executable>  --web-dist <built UI>  --out <folder for screenshots>
+// The server gets a temporary data folder (and a temporary home folder, so no personal
+// instruction file is read) and free ports; everything is stopped at the end.
+import fs from 'node:fs'
+import http from 'node:http'
+import os from 'node:os'
+import path from 'node:path'
+import { builds, isolatedEnv, openBrowser, option, removeScratch, startServer, stopServer, until } from './browser.mjs'
+
+const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'ad-e2e-team-'))
+const out = option('--out', path.join(scratch, 'screenshots'))
+const home = path.join(scratch, 'home')
+const MODEL = 'fake-model'
+const CHECK = process.platform === 'win32'
+  ? 'if (Test-Path e2e-preset.txt) { exit 0 } else { exit 1 }'
+  : 'test -f e2e-preset.txt'
+
+const requests = []
+const textOf = (message) => typeof message?.content === 'string'
+  ? message.content
+  : (message?.content ?? []).map((part) => part.text ?? '').join('')
+
+/** Who is asking, by what only their requests carry. */
+function agentOf(messages) {
+  const system = messages.filter((message) => message.role === 'system').map(textOf).join('\n')
+  if (system.includes('# Agent Desk team: you are the leader')) return 'leader'
+  if (system.includes('You are the worker for a human-started task preset')) return 'worker'
+  if (messages.some((message) => textOf(message).includes('You are the child agent "alpha"'))) return 'child'
+  return 'task'
+}
+
+const block = (value) => '```task-preset\n' + JSON.stringify(value) + '\n```'
+
+/** What the fake model answers. */
+function plan(messages) {
+  const agent = agentOf(messages)
+  const last = messages.at(-1)
+  const asked = textOf(last)
+  if (agent === 'child') return { text: '子の報告: 3 件でした。' }
+  if (agent === 'worker') {
+    if (last.role !== 'tool') return { tool: { name: 'write', arguments: { file_path: 'e2e-preset.txt', content: 'from the worker\n' } } }
+    const id = messages.map(textOf).join('\n').match(/"requestId":"([0-9a-f-]{36})"/)[1]
+    const result = { version: 1, requestId: id, status: 'complete', remaining: '', blocker: '', summary: 'e2e-preset.txt を作りました。' }
+    return { text: `作りました。\n${block(result)}` }
+  }
+  if (agent === 'leader') {
+    if (last.role === 'tool') return { text: 'alpha の報告を待ちます。' }
+    if (asked.includes('[Agent Desk チーム]')) return { text: 'チームの結果をまとめました。' }
+    return {
+      tool: {
+        name: 'mcp__agent-team__spawn',
+        arguments: { name: 'alpha', title: 'e2e の子の仕事', task: '数を数えてください', provider: 'local', tier: 'low' },
+      },
+    }
+  }
+  if (asked.includes('別モデルへ渡す短い指示')) {
+    const id = asked.match(/\[Agent Desk: 子に委託 \/ ([0-9a-f-]{36})\]/)[1]
+    const brief = { version: 1, requestId: id, kind: 'delegate', status: 'ready', brief: 'e2e-preset.txt を作る', questions: '' }
+    return { text: `指示をまとめました。\n${block(brief)}` }
+  }
+  if (asked.includes('[Agent Desk: 子に委託の結果')) return { text: '委託の結果を受け取りました。' }
+  return { text: 'こんにちは。偽のモデルです。' }
+}
+
+function answer(response, body) {
+  const reply = plan(body.messages)
+  response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' })
+  const chunk = (delta, finish = null, extra = {}) => response.write(`data: ${JSON.stringify({
+    id: `chatcmpl-${requests.length}`, object: 'chat.completion.chunk', model: MODEL,
+    choices: [{ index: 0, delta, finish_reason: finish }], ...extra,
+  })}\n\n`)
+  const usage = { prompt_tokens: 120, completion_tokens: 12, total_tokens: 132 }
+  chunk({ role: 'assistant', content: '' })
+  if (reply.tool) {
+    chunk({ tool_calls: [{ index: 0, id: `call_${requests.length}`, type: 'function', function: { name: reply.tool.name, arguments: JSON.stringify(reply.tool.arguments) } }] })
+    chunk({}, 'tool_calls', { usage })
+  } else {
+    for (let at = 0; at < reply.text.length; at += 8) chunk({ content: reply.text.slice(at, at + 8) })
+    chunk({}, 'stop', { usage })
+  }
+  response.end('data: [DONE]\n\n')
+}
+
+const model = http.createServer((request, response) => {
+  let raw = ''
+  request.setEncoding('utf8')
+  request.on('data', (part) => { raw += part })
+  request.on('end', () => {
+    if (request.method === 'GET' && request.url === '/v1/models') {
+      response.writeHead(200, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({ data: [{ id: MODEL, context_length: 100_000 }] }))
+      return
+    }
+    if (request.method !== 'POST' || request.url !== '/v1/chat/completions') {
+      response.writeHead(404).end()
+      return
+    }
+    const body = JSON.parse(raw)
+    requests.push(body)
+    answer(response, body)
+  })
+})
+
+const problems = []
+let server = null
+let browser = null
+
+const check = (condition, message) => {
+  if (!condition) problems.push(message)
+}
+
+try {
+  const { binary, webDist } = builds()
+  fs.mkdirSync(out, { recursive: true })
+  await new Promise((resolve) => model.listen(0, '127.0.0.1', resolve))
+  const env = isolatedEnv(path.join(scratch, 'user'))
+  server = await startServer({ binary, webDist, home, env })
+  browser = await openBrowser(scratch, problems)
+  const { evaluate, settle, rpc, click } = browser
+  const shot = (name) => browser.shot(out, name)
+  const shows = (text) => evaluate(`(document.querySelector('.app')?.innerText ?? '').includes(${JSON.stringify(text)})`)
+  const see = async (text) => { await until(`"${text}" on screen`, () => shows(text)) }
+  const exists = (selector) => evaluate(`Boolean(document.querySelector(${JSON.stringify(selector)}))`)
+  const press = async (selector, text = null) => {
+    await until(`${selector}${text ? ` "${text}"` : ''} to click`, async () => click(selector, text))
+    await settle()
+  }
+  const type = async (selector, text) => {
+    await until(selector, () => exists(selector))
+    await evaluate(`document.querySelector(${JSON.stringify(selector)}).focus()`)
+    await browser.send('Input.insertText', { text })
+  }
+  const say = async (text) => {
+    await type('textarea[aria-label="メッセージ"]', text)
+    await until('the send button', () => exists('button[aria-label="送信"]:not([disabled])'))
+    await press('button[aria-label="送信"]')
+  }
+  const idle = () => until('the turn to end', async () => !await exists('button[aria-label="停止"]'))
+  /** A request of this script's own, over a socket of the page (the server checks its origin). */
+  let sequence = 900_000
+  const call = (method, params) => {
+    const frame = { id: ++sequence, type: method, ...params }
+    return evaluate(`new Promise((resolve, reject) => {
+      const socket = new WebSocket(location.origin.replace(/^http/, 'ws') + '/ws?t=' + ${JSON.stringify(server.info.token)})
+      socket.onmessage = ({ data }) => {
+        const reply = JSON.parse(data)
+        if (reply.event === 'hello') return socket.send(${JSON.stringify(JSON.stringify(frame))})
+        if (reply.id !== ${frame.id}) return
+        socket.close()
+        reply.ok ? resolve(reply.result) : reject(new Error(reply.error))
+      }
+      socket.onerror = () => reject(new Error('cannot connect'))
+    })`)
+  }
+
+  await browser.open(server.url)
+  await until('the home screen', () => exists('.home .home-composer textarea'))
+  await settle()
+
+  // Connect the fake server as the local LLM in 設定 → アカウント.
+  await press('.onboarding button')
+  await type('input[aria-label="ローカル LLM の URL"]', `http://127.0.0.1:${model.address().port}/v1`)
+  await press('.account-card button[type="submit"]', '接続')
+  await see('ローカル LLM のモデルを 1 件読み込みました')
+  await browser.press('Escape', 'Escape', 27)
+  await until('the settings dialog to close', async () => !await exists('[role="dialog"]'))
+  await see(MODEL)
+
+  // The choices the start screens come up with. The local model has no reasoning levels.
+  await until('the local model in the catalog', () => rpc.hello?.catalog)
+  const value = JSON.stringify(['local-llm', MODEL])
+  const local = { enabled: true, low: { enabled: true, model: MODEL, effort: null }, mid: { enabled: false, model: null, effort: null } }
+  await call('settings.update', {
+    patch: {
+      taskPresets: { delegate: { model: value, effort: '' } },
+      agentTeams: { leaderProvider: 'local', dshLeader: { provider: 'local', model: MODEL, effort: null }, local },
+    },
+  })
+  await settle()
+
+  // An ordinary task, the parent of the delegation.
+  await type('.home-composer textarea', 'こんにちは')
+  await press('button[aria-label="送信"]:not([disabled])')
+  await see('こんにちは。偽のモデルです。')
+  await idle()
+  await shot('1-task')
+
+  // 開く → 子に委託, with a check typed in.
+  await press('.main-header button.button.ghost', '開く')
+  await until('the delegate menu item', () => evaluate(`(() => {
+    const item = [...document.querySelectorAll('button.menu-item')].find((el) => el.querySelector('.menu-label')?.textContent === '子に委託')
+    item?.click()
+    return Boolean(item)
+  })()`))
+  await settle()
+  await evaluate(`document.querySelector('.preset-form details').open = true`)
+  await type('.preset-form input[placeholder="例: npm test"]', CHECK)
+  await until('the start button', () => exists('.preset-form button.primary:not([disabled])'))
+  await shot('2-delegate-dialog')
+  await press('.preset-form button.primary')
+  await see('完了')
+  await see('e2e-preset.txt を作りました。')
+  await shot('3-delegate-done')
+  const written = path.join(home, 'my-pc', 'e2e-preset.txt')
+  check(fs.existsSync(written), 'the worker did not write its file')
+  const worker = requests.find((body) => agentOf(body.messages) === 'worker')
+  check(worker && !worker.messages.some((message) => textOf(message).includes('こんにちは。偽のモデルです。')), 'the worker got the parent conversation')
+
+  await press('.preset-view-actions button.button', '詳細')
+  await until('the result dialog', () => exists('.preset-result'))
+  await see('検証: 成功')
+  await evaluate(`document.querySelectorAll('.preset-result details').forEach((el) => { el.open = true })`)
+  await see('+from the worker')
+  await shot('4-result')
+  await press('.preset-result button.primary', '本セッションに渡す')
+  await see('送信済み')
+  await browser.press('Escape', 'Escape', 27)
+  await until('the report to reach the parent', () => requests.some((body) => agentOf(body.messages) === 'task'
+    && textOf(body.messages.at(-1)).includes('[Agent Desk: 子に委託の結果')))
+  await press('.subagent-panel .team-card', '親こんにちは')
+    .catch(() => press('.thread-row:not(.draft-row) .thread-button'))
+  await see('委託の結果を受け取りました。')
+  await idle()
+  await shot('5-returned')
+
+  // A team in the same folder: the leader spawns a child and hears its report.
+  await press('button[aria-label$="でエージェントチームを始める"]')
+  await until('the team dialog', () => exists('.team-start-modal button.primary:not([disabled])'))
+  await shot('6-team-dialog')
+  await press('.team-start-modal button.primary', '始める')
+  await until('the leader to open', () => exists('textarea[aria-label="メッセージ"]'))
+  await until('the team dialog to close', async () => !await exists('.team-start-modal'))
+  await say('チームで調べて')
+  await see('チームの結果をまとめました。')
+  await idle()
+  await shot('7-team')
+  await see('e2e の子の仕事')
+  const leader = requests.find((body) => agentOf(body.messages) === 'leader')
+  const offered = (leader?.tools ?? []).map((tool) => tool.function?.name)
+  check(offered.includes('mcp__agent-team__spawn'), `the leader was not offered the team tools: ${offered}`)
+  const child = requests.find((body) => agentOf(body.messages) === 'child')
+  check(child && !(child.tools ?? []).some((tool) => tool.function?.name.startsWith('mcp__agent-team__')), 'the child got the team tools')
+  const heard = requests.filter((body) => agentOf(body.messages) === 'leader').map((body) => textOf(body.messages.at(-1)))
+  check(heard.some((text) => text.includes('子の報告: 3 件でした。')), 'the leader did not get the report')
+
+  for (const failure of rpc.refused) problems.push(`request refused: ${failure}`)
+  console.log(`requests answered: ${[...rpc.called].filter(Boolean).sort().join(', ')}`)
+  console.log(`model requests: ${requests.length}`)
+  console.log(`screenshots: ${out}`)
+} catch (error) {
+  problems.push(error.stack ?? String(error))
+  if (browser) {
+    await browser.shot(out, 'failed').catch(() => {})
+    console.error(`screenshot of the failure: ${path.join(out, 'failed.png')}`)
+  }
+} finally {
+  await browser?.close()
+  await stopServer(server, problems)
+  model.closeAllConnections()
+  model.close()
+  // A failed run keeps its screenshots.
+  await removeScratch(scratch, out, ['home', 'user', 'browser'])
+}
+
+if (problems.length) {
+  console.error(`FAILED (${problems.length})\n- ${problems.join('\n- ')}`)
+  process.exit(1)
+}
+console.log('ok: delegate, check, diff, return to the parent, team start, spawn and report all worked')
