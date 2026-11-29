@@ -44,6 +44,8 @@ use crate::tasks::model::Thread;
 use crate::tasks::owner::{self, Heard};
 use model::{Child, ChildKind, LeaderKind, QueueItem, Team};
 
+pub(crate) use fallback::workflow_effort;
+pub(crate) use tools::{effort_supported, levels_in};
 pub use user::{CreateRequest, LeaderChange};
 
 const TEAMS_FILE: &str = "teams.json";
@@ -702,6 +704,24 @@ impl Teams {
         self.home.join("teams").join(id)
     }
 
+    /// Whether a child of a team in a folder that overlaps `workspace` is still working: a
+    /// preset that writes there waits for it.
+    pub(crate) fn writing_in(&self, workspace: &str) -> bool {
+        let teams: Vec<Team> = self
+            .lock()
+            .teams
+            .iter()
+            .filter(|team| !team.is_retired_eco())
+            .cloned()
+            .collect();
+        teams.iter().any(|team| {
+            crate::presets::workspaces_overlap(workspace, &team.workspace)
+                && team.children.iter().any(|child| {
+                    matches!(self.child_state(child), "running" | "approval" | "resuming")
+                })
+        })
+    }
+
     // ------------------------------------------------------------- Codex
 
     /// What ad-codex reports, handled here in order. Never calls back into Codex.
@@ -836,7 +856,7 @@ fn read_saved(file: &std::path::Path) -> anyhow::Result<(Value, Option<String>)>
 
 /// A fixed API-price equivalent, added up as web/shared/usage-score.js does: a missing
 /// score is unknown, never free.
-fn add_scores<'a>(scores: impl Iterator<Item = &'a Value>) -> Value {
+pub(crate) fn add_scores<'a>(scores: impl Iterator<Item = &'a Value>) -> Value {
     let (mut points, mut priced, mut unpriced) = (0.0, 0u64, 0u64);
     for score in scores {
         points += score["points"].as_f64().unwrap_or(0.0);

@@ -289,23 +289,14 @@ async fn requests_get_replies_after_hello() {
         call(&mut socket, 1, "state.get").await,
         json!({ "id": 1, "ok": true, "result": state })
     );
-    // A stub that does nothing, an empty answer, and one that says it cannot.
+    // A read of nothing, and a request that cannot be met says why.
     assert_eq!(
-        call(&mut socket, 2, "preset.get").await,
-        json!({ "id": 2, "ok": true, "result": null })
+        call(&mut socket, 2, "team.childTurns").await,
+        json!({ "id": 2, "ok": true, "result": { "turns": [] } })
     );
-    assert_eq!(
-        call(&mut socket, 3, "team.childTurns").await["result"],
-        json!({ "turns": [] })
-    );
-    let refused = call(&mut socket, 4, "preset.inspect").await;
+    let refused = call(&mut socket, 3, "preset.inspect").await;
     assert_eq!(refused["ok"], false);
-    assert!(
-        refused["error"]
-            .as_str()
-            .unwrap()
-            .contains("preset.inspect")
-    );
+    assert_eq!(refused["error"], "元タスクが不正です");
     // The UI looks for this prefix to say the server is older than the window.
     assert_eq!(
         call(&mut socket, 5, "no.such").await,

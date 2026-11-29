@@ -136,6 +136,13 @@ impl Translator {
         }
     }
 
+    /// Where Claude Code is run, made if need be: how it pays can depend on the folder, so
+    /// the sign-in shown to the user is looked at here.
+    pub fn claude_folder(&self) -> anyhow::Result<PathBuf> {
+        std::fs::create_dir_all(&self.cwd).context("作業フォルダを作れません")?;
+        Ok(self.cwd.clone())
+    }
+
     /// The saved translations. A damaged file counts as none: it only costs doing it again.
     fn saved(&self) -> BTreeMap<String, String> {
         read_json(&self.file).unwrap_or_default()
@@ -220,8 +227,8 @@ impl Translator {
         let program = (self.claude.find_claude)(&env)
             .context("Claude Code（claude コマンド）が見つかりません")?;
         env.remove_session_markers();
-        std::fs::create_dir_all(&self.cwd).context("作業フォルダを作れません")?;
-        if let Some(problem) = consent.problem(&self.cwd).await {
+        let folder = self.claude_folder()?;
+        if let Some(problem) = consent.problem(&folder).await {
             bail!(problem);
         }
         Ok(Ask::Claude { program, env })

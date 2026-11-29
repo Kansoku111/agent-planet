@@ -29,7 +29,7 @@ pub(super) fn is_usage_limit(text: &str) -> bool {
 }
 
 /// A chosen level stays as it is; without one, medium or the nearest level the model has.
-pub(super) fn workflow_effort(wanted: &str, levels: Option<&[String]>) -> String {
+pub(crate) fn workflow_effort(wanted: &str, levels: Option<&[String]>) -> String {
     if !wanted.is_empty() {
         return wanted.to_string();
     }

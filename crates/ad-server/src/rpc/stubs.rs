@@ -22,17 +22,7 @@ pub enum Stub {
 
 use Stub::{Empty, Nothing, Unavailable};
 
-pub const STUBS: &[(&str, Stub)] = &[
-    // Task presets.
-    ("preset.inspect", Unavailable),
-    ("preset.create", Unavailable),
-    ("preset.get", Nothing),
-    ("preset.evidence", Nothing),
-    ("preset.stop", Nothing),
-    ("preset.resume", Nothing),
-    ("preset.message", Unavailable),
-    ("preset.deliver", Nothing),
-];
+pub const STUBS: &[(&str, Stub)] = &[];
 
 pub fn register(router: &mut Router) {
     for &(method, stub) in STUBS {

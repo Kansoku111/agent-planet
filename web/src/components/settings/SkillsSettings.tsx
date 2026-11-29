@@ -5,6 +5,8 @@ import { requestErrorMessage } from '../../rpc-client'
 import { workspaceLabel } from '../../util'
 import { openRef } from '../FileRef'
 import { ConfirmDialog } from '../Modal'
+import { ClaudeAuthConsent } from '../ClaudeAuthConsent'
+import type { AuthConsentState } from '../../team-auth-consent'
 import { FavoriteSkillButton, saveSkillButtons, SKILL_BUTTONS_MAX, useSkillButtons } from '../SkillFavorites'
 
 interface SkillEntry {
@@ -102,6 +104,8 @@ export function SkillsSettings() {
   const [translating, setTranslating] = useState(false)
   const [confirmTranslate, setConfirmTranslate] = useState(false)
   const [engine, setEngine] = useState<(typeof ENGINES)[number]['id']>('haiku')
+  // Haiku runs only on a way of paying the user agreed to; the dialog can ask for it.
+  const [auth, setAuth] = useState<AuthConsentState>({ ready: false })
   const [deleting, setDeleting] = useState<SkillEntry | null>(null)
   const [removing, setRemoving] = useState(false)
   const busy = translating || removing || deleting !== null || confirmTranslate
@@ -124,7 +128,8 @@ export function SkillsSettings() {
     if (!workspace) return
     setTranslating(true)
     try {
-      await request('skills.translate', { workspace, engine })
+      const authConfirmation = engine === 'haiku' ? auth.confirmation : undefined
+      await request('skills.translate', { workspace, engine, authConfirmation })
     } catch (reason) {
       toast(requestErrorMessage(reason), 'error')
     }
@@ -246,9 +251,11 @@ export function SkillsSettings() {
                 ))}
               </div>
               <p>{ENGINES.find((entry) => entry.id === engine)?.service} を使用します（推論 low）。課金・利用枠を消費する場合があります。</p>
+              {engine === 'haiku' && workspace && <ClaudeAuthConsent workspace={workspace} translation onChange={setAuth} />}
             </>
           )}
           confirmLabel="翻訳する"
+          disabled={engine === 'haiku' && !auth.ready}
           onConfirm={() => void translate()}
           onClose={() => setConfirmTranslate(false)}
         />

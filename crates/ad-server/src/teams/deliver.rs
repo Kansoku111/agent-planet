@@ -442,6 +442,7 @@ impl Teams {
             LeaderKind::Codex => {
                 self.mount_codex_leader(&team).await?;
                 guard.check(self)?;
+                self.preset_guard(&team.workspace, Some(&team.leader_id))?;
                 app.gp
                     .runner
                     .send(&team.leader_id, &message, Vec::new())
@@ -796,6 +797,7 @@ impl Teams {
                         .await?;
                 }
                 ChildKind::Codex => {
+                    self.preset_guard(&team.workspace, Some(&task))?;
                     app.gp.runner.send(&task, RESUME_TEXT, Vec::new()).await?;
                 }
                 ChildKind::Agent => self.run_agent(&team, child_id, RESUME_TEXT)?,

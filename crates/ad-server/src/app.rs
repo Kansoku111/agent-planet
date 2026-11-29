@@ -17,6 +17,7 @@ use crate::gp;
 use crate::hub::Hub;
 use crate::importing::ImportJob;
 use crate::ops::Ops;
+use crate::presets::Presets;
 use crate::setup::Setup;
 use crate::side_copies::SideCopies;
 use crate::skills::translate::Translator;
@@ -38,6 +39,8 @@ pub struct App {
     pub tasks: Arc<Tasks>,
     /// Agent teams, whose leaders and children are tasks of the kinds above.
     pub teams: Arc<Teams>,
+    /// Task presets: a worker started from a task, and its report back to it.
+    pub presets: Arc<Presets>,
     /// Usage and costs.
     pub ops: Arc<Ops>,
     /// Claude Code tasks.
@@ -79,6 +82,7 @@ impl App {
     pub fn busy(&self) -> bool {
         self.tasks.busy()
             || self.teams.busy()
+            || self.presets.busy()
             || self.claude.busy()
             || self.gp.busy()
             || self.bridge.busy()
@@ -143,6 +147,7 @@ impl App {
             self.ops.usage.notice.as_deref(),
             self.claude.recovery(),
             self.teams.recovery(),
+            self.presets.recovery(),
         ];
         recovered
             .into_iter()

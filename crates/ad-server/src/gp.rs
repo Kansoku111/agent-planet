@@ -124,6 +124,8 @@ fn forward_task(app: &App, event: TaskEvent) {
     let meta = |id: &str| app.gp.runner.meta(id);
     // Only queued: the team handles it after ad-codex is done with it.
     app.teams.codex_event(&event);
+    // Only queued too.
+    app.presets.codex_event(&event);
     // The one who waits for a bridged subagent hears how its task goes.
     match &event {
         TaskEvent::Turn { task_id, .. } | TaskEvent::Finished { task_id, .. }

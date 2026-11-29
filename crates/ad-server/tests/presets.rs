@@ -1,0 +1,939 @@
+//! Task presets through the WebSocket: a scripted model is the parent and the ordinary
+//! worker, the fake claude a Claude Code worker and parent, ad-codex's scripted app-server a
+//! Codex parent. The check and the snapshots run for real in the test's own folder. No
+//! model, network or sign-in of the user's is used.
+
+mod common;
+
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use ad_codex::Program;
+use ad_core::{
+    AssistantMessage, CancellationToken, ContentBlock, Context, Message, ModelRef, Provider,
+    StopReason, StreamEvent, StreamOptions, Usage,
+};
+use ad_server::server::Running;
+use ad_server::setup::{Selection, Setup};
+use async_trait::async_trait;
+use common::{Folder, Opened, TOKEN, Window, claude_options, services_at};
+use futures::StreamExt;
+use futures::stream::BoxStream;
+use serde_json::{Value, json};
+
+/// The parent's model, and another for a review, which must not be the parent's.
+const MODEL: &str = r#"["local-llm","scripted"]"#;
+const REVIEWER: &str = r#"["local-llm","reviewer"]"#;
+const PARENT: &str = "parent";
+const WORKER: &str = "worker";
+
+#[derive(Clone)]
+enum Step {
+    Text(&'static str),
+    /// The parent's answer to the request for a brief.
+    Brief(&'static str),
+    /// The worker's answer: status, what remains, what blocks it, its report.
+    Report(&'static str, &'static str, &'static str, &'static str),
+    /// Writes a file in the workspace.
+    Write(&'static str, &'static str),
+    /// Waits to be stopped.
+    Hang,
+}
+
+/// A fixed-form answer, as the prompts ask for it.
+fn block(value: Value) -> String {
+    format!("```task-preset\n{value}\n```")
+}
+
+fn report_block(run: &str, status: &str, remaining: &str, blocker: &str, summary: &str) -> String {
+    block(
+        json!({ "version": 1, "requestId": run, "status": status, "remaining": remaining,
+        "blocker": blocker, "summary": summary }),
+    )
+}
+
+#[derive(Clone)]
+struct Request {
+    agent: &'static str,
+    system: String,
+    tools: Vec<String>,
+    messages: Vec<Message>,
+}
+
+impl Request {
+    /// The texts of its messages, tool results included.
+    fn texts(&self) -> Vec<String> {
+        self.messages
+            .iter()
+            .map(|message| {
+                let content = match message {
+                    Message::User(user) => &user.content,
+                    Message::Assistant(reply) => &reply.content,
+                    Message::ToolResult(result) => &result.content,
+                };
+                content
+                    .iter()
+                    .filter_map(|block| match block {
+                        ContentBlock::Text { text } => Some(text.clone()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .collect()
+    }
+
+    fn last(&self) -> String {
+        self.texts().pop().unwrap_or_default()
+    }
+
+    fn has(&self, part: &str) -> bool {
+        self.texts().iter().any(|text| text.contains(part))
+    }
+
+    /// The run this conversation is about: the newest `requestId` shown to the model, or
+    /// the one in the heading of the request for a brief.
+    fn run_id(&self) -> String {
+        let mut texts = self.texts();
+        texts.insert(0, self.system.clone());
+        let after = |text: &str, mark: &str| {
+            text.rsplit_once(mark)
+                .and_then(|(_, rest)| rest.get(..36))
+                .map(str::to_string)
+        };
+        texts
+            .iter()
+            .rev()
+            .find_map(|text| {
+                after(text, "\"requestId\":\"")
+                    .or_else(|| after(text, "requestId: "))
+                    .or_else(|| after(text, "[Agent Desk: 子に委託 / "))
+                    .or_else(|| after(text, "[Agent Desk: 独立レビュー / "))
+            })
+            .expect("no run id in the conversation")
+    }
+}
+
+#[derive(Default)]
+struct Script {
+    lanes: Mutex<HashMap<&'static str, VecDeque<Step>>>,
+    requests: Mutex<Vec<Request>>,
+}
+
+impl Script {
+    fn new() -> Arc<Self> {
+        Arc::default()
+    }
+
+    fn push(&self, agent: &'static str, steps: impl IntoIterator<Item = Step>) {
+        let mut lanes = self.lanes.lock().unwrap();
+        lanes.entry(agent).or_default().extend(steps);
+    }
+
+    fn requests(&self, agent: &str) -> Vec<Request> {
+        let requests = self.requests.lock().unwrap();
+        requests
+            .iter()
+            .filter(|request| request.agent == agent)
+            .cloned()
+            .collect()
+    }
+
+    /// The agent's first request with `part` in its last message.
+    async fn heard(&self, agent: &str, part: &str) -> Request {
+        eventually(&format!("{agent} hearing {part}"), || {
+            self.requests(agent)
+                .into_iter()
+                .find(|request| request.last().contains(part))
+        })
+        .await
+    }
+}
+
+fn reply(content: Vec<ContentBlock>, stop_reason: StopReason) -> AssistantMessage {
+    AssistantMessage {
+        content,
+        provider: "local-llm".into(),
+        model: "scripted".into(),
+        usage: Usage {
+            input: 100,
+            output: 10,
+            ..Usage::default()
+        },
+        stop_reason,
+        error: None,
+        provider_state: None,
+        timestamp: ad_core::now_ms(),
+    }
+}
+
+fn said(text: String) -> Vec<StreamEvent> {
+    vec![
+        StreamEvent::Start,
+        StreamEvent::TextDelta {
+            index: 0,
+            delta: text.clone(),
+        },
+        StreamEvent::Done {
+            message: reply(vec![ContentBlock::text(text)], StopReason::Stop),
+        },
+    ]
+}
+
+fn events(step: &Step, request: &Request, call: &str) -> Vec<StreamEvent> {
+    match step {
+        Step::Text(text) => said(text.to_string()),
+        Step::Brief(brief) => {
+            let run = request.run_id();
+            let kind = match request.last().starts_with("[Agent Desk: 子に委託") {
+                true => "delegate",
+                false => "review",
+            };
+            said(format!(
+                "まとめました。\n{}",
+                block(json!({ "version": 1, "requestId": run, "kind": kind,
+                    "status": "ready", "brief": brief, "questions": "" }))
+            ))
+        }
+        Step::Report(status, remaining, blocker, summary) => said(format!(
+            "{summary}\n{}",
+            report_block(&request.run_id(), status, remaining, blocker, summary)
+        )),
+        Step::Write(path, content) => vec![
+            StreamEvent::Start,
+            StreamEvent::ToolCallStart {
+                index: 0,
+                id: call.into(),
+                name: "write".into(),
+            },
+            StreamEvent::ToolCallEnd { index: 0 },
+            StreamEvent::Done {
+                message: reply(
+                    vec![ContentBlock::ToolCall {
+                        id: call.into(),
+                        name: "write".into(),
+                        arguments: json!({ "file_path": path, "content": content }),
+                    }],
+                    StopReason::ToolUse,
+                ),
+            },
+        ],
+        Step::Hang => unreachable!(),
+    }
+}
+
+#[async_trait]
+impl Provider for Script {
+    fn id(&self) -> &str {
+        "local-llm"
+    }
+
+    async fn stream(
+        &self,
+        _model: &ModelRef,
+        context: &Context,
+        _options: &StreamOptions,
+        cancel: CancellationToken,
+    ) -> anyhow::Result<BoxStream<'static, StreamEvent>> {
+        let worker = context
+            .system_prompt
+            .contains("You are the worker for a human-started task preset");
+        let request = Request {
+            agent: if worker { WORKER } else { PARENT },
+            system: context.system_prompt.clone(),
+            tools: context.tools.iter().map(|tool| tool.name.clone()).collect(),
+            messages: context.messages.clone(),
+        };
+        let call = {
+            let mut requests = self.requests.lock().unwrap();
+            requests.push(request.clone());
+            format!("call-{}", requests.len())
+        };
+        let step = self
+            .lanes
+            .lock()
+            .unwrap()
+            .get_mut(request.agent)
+            .and_then(VecDeque::pop_front)
+            .unwrap_or(Step::Text("（台本の終わり）"));
+        if let Step::Hang = step {
+            let end = futures::stream::once(async move {
+                cancel.cancelled().await;
+                let mut message = reply(Vec::new(), StopReason::Aborted);
+                message.error = Some("aborted".into());
+                StreamEvent::Error { message }
+            });
+            return Ok(futures::stream::iter([StreamEvent::Start])
+                .chain(end)
+                .boxed());
+        }
+        Ok(futures::stream::iter(events(&step, &request, &call)).boxed())
+    }
+}
+
+struct ScriptSetup(Arc<Script>);
+
+impl Setup for ScriptSetup {
+    fn catalog(&self) -> Value {
+        let model = |value: &str, id: &str| {
+            json!({ "value": value, "provider": "local-llm", "id": id, "name": id,
+                "description": null })
+        };
+        json!({ "providers": { "local-llm": "ローカル LLM" }, "effortsByModel": {},
+            "fallbackEfforts": [],
+            "models": [model(MODEL, "scripted"), model(REVIEWER, "reviewer")] })
+    }
+
+    fn select(&self, model: &str, effort: &str) -> anyhow::Result<Selection> {
+        anyhow::ensure!(
+            model == MODEL || model == REVIEWER,
+            "このモデルは利用できません: {model}"
+        );
+        Ok(Selection {
+            provider: self.0.clone(),
+            model: ModelRef {
+                provider: "local-llm".into(),
+                id: "scripted".into(),
+                reasoning: Some(effort.to_string()),
+                context_window: 100_000,
+                max_output: 0,
+                supports_images: false,
+            },
+            price: None,
+        })
+    }
+}
+
+#[derive(Default)]
+struct Extras {
+    claude: bool,
+    codex: Option<PathBuf>,
+}
+
+#[cfg(windows)]
+fn fake_claude() -> PathBuf {
+    let test = std::env::current_exe().unwrap();
+    let fake = test
+        .parent()
+        .and_then(Path::parent)
+        .unwrap()
+        .join("examples")
+        .join("fake-claude-server.exe");
+    assert!(fake.is_file(), "{} is missing", fake.display());
+    fake
+}
+
+/// ad-codex's scripted app-server, logging to `log`.
+fn fake_codex(folder: &Folder, log: &Path) -> Program {
+    let script = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../ad-codex/tests/fake/app-server.mjs"
+    );
+    let control = folder.0.join("codex-control.json");
+    Program {
+        path: "node".into(),
+        args: [
+            script.to_string(),
+            "--log".into(),
+            log.to_string_lossy().into_owned(),
+            "--control".into(),
+            control.to_string_lossy().into_owned(),
+        ]
+        .to_vec(),
+    }
+}
+
+async fn start(folder: &Folder, script: &Arc<Script>, extras: &Extras) -> (Running, Window) {
+    let backend = match &extras.codex {
+        Some(log) => {
+            let program = fake_codex(folder, log);
+            let mut backend = services_at("http://127.0.0.1:9", Opened::default());
+            backend.codex = Some(Arc::new(move || Ok(program.clone())));
+            backend
+        }
+        None => common::offline(),
+    };
+    let setup: Arc<dyn Setup> = Arc::new(ScriptSetup(script.clone()));
+    let desktop = Arc::new(common::FakeDesktop::default());
+    let mut config = common::config(folder, "s", TOKEN, backend, Some(setup), desktop);
+    #[cfg(windows)]
+    if extras.claude {
+        let log = folder.0.join("starts.jsonl").to_string_lossy().into_owned();
+        config.claude = claude_options(folder, Some(fake_claude()), &[("FAKE_CLAUDE_LOG", &log)]);
+    }
+    let running = common::start_config(config).await;
+    let window = Window::open(&running).await;
+    (running, window)
+}
+
+/// A folder with one file the user had before.
+fn workspace(folder: &Folder) -> PathBuf {
+    let path = folder.0.join("work");
+    std::fs::create_dir_all(&path).unwrap();
+    std::fs::write(path.join("kept.txt"), "before\r\n").unwrap();
+    path
+}
+
+fn new_id() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
+async fn eventually<T>(what: &str, mut found: impl FnMut() -> Option<T>) -> T {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    loop {
+        if let Some(value) = found() {
+            return value;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "timed out: {what}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// The parent: an ordinary task that has had one turn.
+async fn parent(window: &mut Window, script: &Script, work: &Path) -> String {
+    script.push(PARENT, [Step::Text("直す方針を決めました")]);
+    let created = window
+        .ok(
+            "thread.create",
+            json!({ "workspace": work, "model": MODEL, "effort": "medium",
+                "permissionMode": "danger-full-access", "text": "方針を決めて", "images": [],
+                "creationId": new_id(), "messageId": new_id() }),
+        )
+        .await;
+    let id = created["thread"]["id"].as_str().unwrap().to_string();
+    window.turn_ended(&id).await;
+    id
+}
+
+async fn choose(window: &mut Window, role: &str, model: &str, effort: &str) {
+    let patch = json!({ "taskPresets": { role: { "model": model, "effort": effort } } });
+    window
+        .ok("settings.update", json!({ "patch": patch }))
+        .await;
+}
+
+fn thread_source(id: &str) -> Value {
+    json!({ "kind": "thread", "id": id })
+}
+
+/// The run once `found` accepts it, as `preset.get` shows it.
+async fn run_where(
+    window: &mut Window,
+    id: &str,
+    what: &str,
+    found: impl Fn(&Value) -> bool,
+) -> Value {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    loop {
+        let got = window.ok("preset.get", json!({ "runId": id })).await;
+        if found(&got["run"]) {
+            return got["run"].clone();
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out: {what}: {:#}",
+            got["run"]
+        );
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+}
+
+async fn in_phase(window: &mut Window, id: &str, phase: &str) -> Value {
+    run_where(window, id, phase, |run| run["phase"] == phase).await
+}
+
+async fn evidence(window: &mut Window, run: &str, kind: &str, index: u64) -> String {
+    let found = window
+        .ok(
+            "preset.evidence",
+            json!({ "runId": run, "kind": kind, "index": index }),
+        )
+        .await;
+    found["text"].as_str().unwrap().to_string()
+}
+
+/// A command of this system's shell that succeeds once `done.txt` exists.
+const CHECK: &str = if cfg!(windows) {
+    "if (Test-Path done.txt) { Write-Output 'found'; exit 0 } else { Write-Output 'missing done.txt'; exit 1 }"
+} else {
+    "if [ -f done.txt ]; then echo found; else echo 'missing done.txt'; exit 1; fi"
+};
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_delegate_works_is_checked_sent_back_and_returned_to_its_parent() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let script = Script::new();
+    let (running, mut window) = start(&folder, &script, &Extras::default()).await;
+    let source = parent(&mut window, &script, &work).await;
+    choose(&mut window, "delegate", MODEL, "medium").await;
+
+    let first = work.join("work.txt").to_string_lossy().into_owned();
+    let done = work.join("done.txt").to_string_lossy().into_owned();
+    let (first, done): (&'static str, &'static str) = (first.leak(), done.leak());
+    script.push(PARENT, [Step::Brief("work.txt と done.txt を作る")]);
+    script.push(
+        WORKER,
+        [
+            Step::Write(first, "one\n"),
+            // Claims to be done, but the check disagrees and sends it back.
+            Step::Report("complete", "", "", "作りました"),
+            Step::Write(done, "two\n"),
+            Step::Report("complete", "", "", "done.txt も作りました"),
+        ],
+    );
+    let shown = window
+        .ok(
+            "preset.inspect",
+            json!({ "source": thread_source(&source) }),
+        )
+        .await;
+    assert_eq!(shown["model"], MODEL, "{shown}");
+    let request = json!({ "requestId": new_id(), "source": thread_source(&source),
+        "kind": "delegate", "instruction": "小さく", "permissionMode": "danger-full-access",
+        "command": CHECK, "expectedModel": MODEL, "expectedEffort": "medium" });
+    let created = window.ok("preset.create", request.clone()).await;
+    let id = created["run"]["id"].as_str().unwrap().to_string();
+    // The same request again is the same run, and another with its ID is refused.
+    let again = window.ok("preset.create", request.clone()).await;
+    assert_eq!(again["run"]["id"], id.as_str());
+    let mut other = request;
+    other["instruction"] = "大きく".into();
+    let refused = window.request("preset.create", other).await.unwrap_err();
+    assert_eq!(refused, "同じ要求IDに異なる設定は使えません");
+
+    let run = in_phase(&mut window, &id, "completed").await;
+    assert_eq!(run["result"]["status"], "complete", "{run:#}");
+    assert_eq!(run["verification"]["status"], "passed", "{run:#}");
+    assert!(
+        run["deliveredAt"].is_null(),
+        "a delegate waits for the user"
+    );
+    let changed: Vec<&str> = run["changedFiles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| file["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(changed, ["done.txt", "work.txt"], "{run:#}");
+    let patch = evidence(&mut window, &id, "patch", 0).await;
+    assert!(patch.contains("+one") && patch.contains("+two"), "{patch}");
+    assert!(!patch.contains("kept.txt"), "{patch}");
+    let log = evidence(&mut window, &id, "check", 0).await;
+    assert!(log.contains("found"), "{log}");
+
+    // The brief was asked of the parent alone; the worker had none of its conversation.
+    let asked = script.heard(PARENT, "別モデルへ渡す短い指示").await;
+    assert!(asked.last().contains("小さく"));
+    let worker = script.requests(WORKER);
+    assert!(worker[0].has("work.txt と done.txt を作る"));
+    assert!(!worker[0].has("直す方針を決めました"));
+    assert!(worker[0].last().starts_with("[Agent Desk: 委託の指示]"));
+    assert!(worker[0].tools.iter().any(|tool| tool == "write"));
+    assert!(
+        !worker[0]
+            .tools
+            .iter()
+            .any(|tool| tool.starts_with("subagent") || tool == "create_goal"),
+        "{:?}",
+        worker[0].tools
+    );
+    let sent_back = script.heard(WORKER, "アプリの検証が失敗しました").await;
+    assert!(sent_back.last().contains(&id));
+
+    // The worker is a task of the run's: only the result screen writes to it.
+    let task = run["worker"]["id"].as_str().unwrap().to_string();
+    let message = json!({ "threadId": task, "messageId": new_id(), "text": "直接", "images": [] });
+    let refused = window.request("thread.send", message).await.unwrap_err();
+    assert_eq!(refused, "委託の担当には結果画面から操作してください");
+    let change = json!({ "threadId": task, "permissionMode": "read-only" });
+    let refused = window.request("thread.update", change).await.unwrap_err();
+    assert_eq!(refused, "委託担当のモデルと実行設定は変更できません");
+
+    script.push(PARENT, [Step::Text("受け取りました")]);
+    window.ok("preset.deliver", json!({ "runId": id })).await;
+    let report = script.heard(PARENT, "done.txt も作りました").await;
+    assert!(report.last().contains("検証: passed"), "{}", report.last());
+    assert!(report.last().contains("changes.patch"), "{}", report.last());
+    let heard = script.requests(PARENT).len();
+    let again = window.ok("preset.deliver", json!({ "runId": id })).await;
+    assert_eq!(again["sent"], true);
+    let run = in_phase(&mut window, &id, "completed").await;
+    assert!(run["deliveredAt"].is_number(), "{run:#}");
+    window.turn_ended(&source).await;
+    assert_eq!(script.requests(PARENT).len(), heard);
+    assert!(
+        window.hello["taskPresets"].as_array().unwrap().is_empty(),
+        "the first window opened before the run"
+    );
+    let listed = Window::open(&running).await.hello["taskPresets"].clone();
+    assert_eq!(listed[0]["id"], id.as_str());
+    assert!(listed[0].get("baseline").is_none(), "{listed}");
+    running.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_holds_its_folder_until_it_is_stopped_and_can_go_on() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let script = Script::new();
+    let (running, mut window) = start(&folder, &script, &Extras::default()).await;
+    let source = parent(&mut window, &script, &work).await;
+    choose(&mut window, "delegate", MODEL, "medium").await;
+    script.push(PARENT, [Step::Brief("調べる")]);
+    script.push(WORKER, [Step::Hang]);
+    let created = window
+        .ok(
+            "preset.create",
+            json!({ "requestId": new_id(), "source": thread_source(&source),
+                "kind": "delegate", "permissionMode": "danger-full-access" }),
+        )
+        .await;
+    let id = created["run"]["id"].as_str().unwrap().to_string();
+    in_phase(&mut window, &id, "running").await;
+    eventually("the worker working", || {
+        (!script.requests(WORKER).is_empty()).then_some(())
+    })
+    .await;
+
+    // The parent waits while another writes in its folder.
+    let message = json!({ "threadId": source, "messageId": new_id(), "text": "並行して",
+        "images": [] });
+    let refused = window.request("thread.send", message).await.unwrap_err();
+    assert!(refused.contains("子に委託が実行中です"), "{refused}");
+    // A second writer from the same parent cannot start either.
+    let second = window
+        .request(
+            "preset.create",
+            json!({ "requestId": new_id(), "source": thread_source(&source),
+                "kind": "delegate", "permissionMode": "danger-full-access" }),
+        )
+        .await
+        .unwrap_err();
+    assert!(second.contains("実行中です"), "{second}");
+
+    let stopped = window.ok("preset.stop", json!({ "runId": id })).await;
+    assert_eq!(stopped["run"]["phase"], "stopped", "{stopped:#}");
+    let task = stopped["run"]["worker"]["id"].as_str().unwrap().to_string();
+    assert!(!running.app.tasks.running(&task));
+    assert!(!running.app.presets.busy());
+    let undelivered = window
+        .request("preset.deliver", json!({ "runId": id }))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        undelivered,
+        "担当からの報告はまだありません。結果画面で開始状況を確認してください。"
+    );
+
+    // A reply that changes nothing is only talk: the run stays stopped.
+    script.push(WORKER, [Step::Text("まだ調べていません")]);
+    window
+        .ok(
+            "preset.message",
+            json!({ "runId": id, "text": "どこまで進んだ？" }),
+        )
+        .await;
+    let heard = script.heard(WORKER, "どこまで進んだ？").await;
+    assert_eq!(heard.last(), "どこまで進んだ？", "the user's own words");
+    let after = run_where(&mut window, &id, "the reply", |run| {
+        run["phase"] == "stopped" && run["report"] == ""
+    })
+    .await;
+    assert!(after["replying"].is_null(), "{after:#}");
+
+    // Going on sends the instructions and what was left again.
+    script.push(
+        WORKER,
+        [Step::Report(
+            "blocked",
+            "残り",
+            "鍵がありません",
+            "調べました",
+        )],
+    );
+    window.ok("preset.resume", json!({ "runId": id })).await;
+    let blocked = in_phase(&mut window, &id, "needs-attention").await;
+    assert_eq!(blocked["error"], "鍵がありません\n残り", "{blocked:#}");
+    let resumed = script.heard(WORKER, "依頼を途中から再開し").await;
+    assert!(resumed.last().starts_with("[Agent Desk: 委託の指示]"));
+
+    // Unfinished work that makes no progress is not repeated for ever.
+    script.push(
+        WORKER,
+        [
+            Step::Report("continue", "残り", "", "途中"),
+            Step::Report("continue", "残り", "", "途中のまま"),
+        ],
+    );
+    window.ok("preset.resume", json!({ "runId": id })).await;
+    let stuck = run_where(&mut window, &id, "no progress", |run| {
+        run["phase"] == "needs-attention"
+            && run["report"].as_str().unwrap_or("") != "調べました"
+            && run["error"]
+                .as_str()
+                .is_some_and(|error| error.contains("進捗"))
+    })
+    .await;
+    assert!(
+        stuck["error"].as_str().unwrap().contains("残り"),
+        "{stuck:#}"
+    );
+
+    // The parent may be used again once nothing of the run works.
+    script.push(PARENT, [Step::Text("はい")]);
+    let message = json!({ "threadId": source, "messageId": new_id(), "text": "続き",
+        "images": [] });
+    window.ok("thread.send", message).await;
+    window.turn_ended(&source).await;
+
+    // Its parent gone, the run stays to be read.
+    window
+        .ok("thread.remove", json!({ "threadId": source }))
+        .await;
+    let orphan = run_where(&mut window, &id, "the parent going", |run| {
+        run["sourceGone"] == true
+    })
+    .await;
+    assert_eq!(orphan["phase"], "needs-attention");
+    running.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_opinion_is_only_read_and_goes_back_by_itself() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let script = Script::new();
+    let (running, mut window) = start(&folder, &script, &Extras::default()).await;
+    let source = parent(&mut window, &script, &work).await;
+    choose(&mut window, "reviewSelected", MODEL, "medium").await;
+    let request = |id: String| {
+        json!({ "requestId": id, "source": thread_source(&source), "kind": "review",
+            "reviewMode": "opinion" })
+    };
+    // The parent's own model is no independent opinion.
+    let refused = window
+        .request("preset.create", request(new_id()))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        refused,
+        "独立レビューには実装とは別のモデルを選択してください"
+    );
+
+    choose(&mut window, "reviewSelected", REVIEWER, "high").await;
+    script.push(
+        PARENT,
+        [
+            Step::Brief("方針の是非を評価する"),
+            Step::Text("意見を読みます"),
+        ],
+    );
+    script.push(
+        WORKER,
+        [Step::Report("complete", "", "", "方針で問題ありません")],
+    );
+    let created = window.ok("preset.create", request(new_id())).await;
+    let id = created["run"]["id"].as_str().unwrap().to_string();
+    let run = run_where(&mut window, &id, "delivered", |run| {
+        run["deliveredAt"].is_number()
+    })
+    .await;
+    assert_eq!(run["phase"], "completed", "{run:#}");
+    assert_eq!(run["permissionMode"], "read-only");
+    assert_eq!(run["changedFiles"], json!([]), "{run:#}");
+    assert_eq!(run["verification"]["status"], "unverified", "{run:#}");
+    let task = run["worker"]["id"].as_str().unwrap().to_string();
+    let thread = window.ok("thread.get", json!({ "threadId": task })).await;
+    assert_eq!(thread["thread"]["permissionMode"], "read-only");
+    assert_eq!(thread["thread"]["effort"], "high");
+    let report = script.heard(PARENT, "方針で問題ありません").await;
+    assert!(report.last().contains("独立レビュー"), "{}", report.last());
+    running.stop().await.unwrap();
+}
+
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_claude_code_worker_runs_only_on_a_confirmed_sign_in() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let script = Script::new();
+    let extras = Extras {
+        claude: true,
+        ..Extras::default()
+    };
+    let (running, mut window) = start(&folder, &script, &extras).await;
+    let source = parent(&mut window, &script, &work).await;
+    choose(&mut window, "delegate", "claude:haiku", "low").await;
+    let mut request = json!({ "requestId": new_id(), "source": thread_source(&source),
+        "kind": "delegate" });
+    let refused = window
+        .request("preset.create", request.clone())
+        .await
+        .unwrap_err();
+    assert!(refused.contains("認証方法の確認が必要です"), "{refused}");
+
+    // The fake answers with the message it got, which has no result.
+    script.push(PARENT, [Step::Brief("echo me")]);
+    let shown = window
+        .ok("team.claudeAuth", json!({ "workspace": work }))
+        .await;
+    request["authConfirmation"] = json!({ "challenge": shown["challenge"] });
+    let created = window.ok("preset.create", request).await;
+    let id = created["run"]["id"].as_str().unwrap().to_string();
+    let run = run_where(&mut window, &id, "an answer without the block", |run| {
+        run["phase"] == "needs-attention"
+    })
+    .await;
+    // The echo has no result, twice: no progress was made.
+    assert!(
+        run["error"]
+            .as_str()
+            .unwrap()
+            .contains("進捗を確認できません"),
+        "{run:#}"
+    );
+    assert_eq!(run["worker"]["kind"], "claude");
+    assert_eq!(run["permissionMode"], "danger-full-access");
+    assert!(
+        run["report"].as_str().unwrap().starts_with("echo: "),
+        "{run:#}"
+    );
+
+    let starts: Vec<Value> = std::fs::read_to_string(folder.0.join("starts.jsonl"))
+        .unwrap()
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect();
+    let args: Vec<String> = starts
+        .iter()
+        .filter_map(|start| serde_json::from_value::<Vec<String>>(start["args"].clone()).ok())
+        .find(|args| args.iter().any(|arg| arg == "-p"))
+        .unwrap();
+    let after = |flag: &str| {
+        let at = args.iter().position(|arg| arg == flag);
+        let at = at.unwrap_or_else(|| panic!("no {flag}: {args:?}"));
+        args[at + 1].clone()
+    };
+    assert_eq!(after("--model"), "haiku");
+    assert_eq!(after("--effort"), "low");
+    assert_eq!(after("--permission-mode"), "bypassPermissions");
+    assert!(after("--disallowedTools").starts_with("Agent,Task,"));
+    assert!(!args.iter().any(|arg| arg == "--tools"), "{args:?}");
+    let prompt = after("--append-system-prompt");
+    assert!(prompt.contains("task-execution worker"), "{prompt}");
+
+    // The user's reply reaches it in the same conversation.
+    window
+        .ok("preset.message", json!({ "runId": id, "text": "もう一度" }))
+        .await;
+    // It says nothing new, so what the run said before stands.
+    let replied = run_where(&mut window, &id, "the reply", |run| {
+        run["phase"] == "needs-attention" && run["replying"].is_null()
+    })
+    .await;
+    assert_eq!(replied["report"], run["report"], "{replied:#}");
+    let got = window.ok("preset.get", json!({ "runId": id })).await;
+    let turns = got["turns"].to_string();
+    assert!(turns.contains("echo: もう一度"), "{turns}");
+    running.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_parents_answer_is_found_in_its_conversation() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let log = folder.0.join("codex.log");
+    let script = Script::new();
+    let extras = Extras {
+        codex: Some(log.clone()),
+        ..Extras::default()
+    };
+    let (running, mut window) = start(&folder, &script, &extras).await;
+    let created = window
+        .ok(
+            "codex.task.create",
+            json!({ "workspace": work, "model": "gpt-6-luna", "effort": "low",
+                "permissionMode": "danger-full-access", "text": "方針を決めて", "images": [],
+                "creationId": new_id() }),
+        )
+        .await;
+    let source = created["task"]["id"].as_str().unwrap().to_string();
+    eventually("the first turn", || {
+        (!running.app.gp.runner.running(&source)).then_some(())
+    })
+    .await;
+    choose(&mut window, "delegate", MODEL, "medium").await;
+    let created = window
+        .ok(
+            "preset.create",
+            json!({ "requestId": new_id(),
+                "source": { "kind": "codex", "id": source }, "kind": "delegate",
+                "permissionMode": "danger-full-access" }),
+        )
+        .await;
+    let id = created["run"]["id"].as_str().unwrap().to_string();
+    // The fake only greets, so the answer is found and then refused for its form.
+    let run = in_phase(&mut window, &id, "needs-attention").await;
+    assert_eq!(
+        run["error"], "task-preset のJSONブロックを1つ返してください",
+        "{run:#}"
+    );
+    assert_eq!(run["parentReport"], "Hello from the fake.", "{run:#}");
+    assert!(script.requests(WORKER).is_empty());
+    running.stop().await.unwrap();
+}
+
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_claude_code_terminal_parent_is_asked_in_its_terminal() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let script = Script::new();
+    let extras = Extras {
+        claude: true,
+        ..Extras::default()
+    };
+    let (running, mut window) = start(&folder, &script, &extras).await;
+    let created = window
+        .ok(
+            "terminal.create",
+            json!({ "workspace": work, "size": { "cols": 100, "rows": 30 } }),
+        )
+        .await;
+    let source = created["terminal"]["id"].as_str().unwrap().to_string();
+    let ready = |running: &Running| {
+        running.app.claude.summary(&source).ok().filter(|task| {
+            task.model_in_use.is_some() && task.activity == ad_claude::hooks::Activity::Idle
+        })
+    };
+    eventually("Claude Code at its prompt", || ready(&running)).await;
+    choose(&mut window, "delegate", MODEL, "medium").await;
+    let created = window
+        .ok(
+            "preset.create",
+            json!({ "requestId": new_id(),
+                "source": { "kind": "terminal", "id": source }, "kind": "delegate",
+                "permissionMode": "danger-full-access" }),
+        )
+        .await;
+    let id = created["run"]["id"].as_str().unwrap().to_string();
+    // The fake echoes the request, which carries the example block: a brief that is the
+    // example's, so the worker starts.
+    script.push(
+        WORKER,
+        [Step::Report("complete", "", "", "端末の依頼を終えました")],
+    );
+    let run = in_phase(&mut window, &id, "completed").await;
+    assert_eq!(run["brief"], "委託指示", "{run:#}");
+    assert!(run["parentReport"].as_str().unwrap().starts_with("echo: "));
+
+    // The report is typed into the terminal.
+    eventually("Claude Code at its prompt again", || ready(&running)).await;
+    window.ok("preset.deliver", json!({ "runId": id })).await;
+    let delivered = in_phase(&mut window, &id, "completed").await;
+    assert!(delivered["deliveredAt"].is_number(), "{delivered:#}");
+    running.stop().await.unwrap();
+}

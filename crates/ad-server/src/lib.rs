@@ -20,6 +20,7 @@ pub mod importing;
 pub mod instance;
 pub mod key_check;
 pub mod ops;
+pub mod presets;
 pub mod rpc;
 pub mod server;
 pub mod setup;

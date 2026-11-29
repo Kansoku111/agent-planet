@@ -20,10 +20,12 @@ use crate::desktop::Desktop;
 use crate::gp;
 use crate::hub::Hub;
 use crate::ops::{Ops, OpsOptions};
+use crate::presets::Presets;
 use crate::setup::Setup;
 use crate::side_copies::{self, SideCopies};
 use crate::skills::translate::Translator;
 use crate::tasks::Tasks;
+use crate::tasks::owner::Owners;
 use crate::teams::Teams;
 use crate::{claude, code_stamp, http, rpc};
 
@@ -84,6 +86,8 @@ impl Running {
         let served = self.serve().await;
         // The teams first: a turn the app's end cuts off must stay awaited, not reported.
         self.app.teams.stop_hearing();
+        // The presets stop their runs while the tasks they run on still do.
+        self.app.presets.shutdown().await;
         tokio::join!(
             self.app.tasks.shutdown(),
             self.app.claude.shutdown(),
@@ -223,7 +227,14 @@ pub fn start(config: ServerConfig, listener: TcpListener) -> anyhow::Result<Runn
         backend.clone(),
         &claude_auth,
     )?;
-    tasks.owned_by(teams.clone());
+    let presets = Presets::load(
+        &config.paths,
+        slot.clone(),
+        &config.claude,
+        backend.clone(),
+        &claude_auth,
+    )?;
+    tasks.owned_by(Arc::new(Owners(vec![teams.clone(), presets.clone()])));
     let claude = claude::start(
         config.claude,
         &config.paths,
@@ -246,6 +257,7 @@ pub fn start(config: ServerConfig, listener: TcpListener) -> anyhow::Result<Runn
         setup,
         tasks,
         teams,
+        presets,
         ops,
         claude,
         claude_auth,
@@ -267,6 +279,7 @@ pub fn start(config: ServerConfig, listener: TcpListener) -> anyhow::Result<Runn
     app.gp.start();
     // After Codex: a team may report to a Codex leader as it picks up.
     app.teams.start();
+    app.presets.start();
     let site = Arc::new(Site {
         app: app.clone(),
         rpc: Arc::new(rpc::router()),

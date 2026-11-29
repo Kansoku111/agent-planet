@@ -285,6 +285,9 @@ fn register_tasks(router: &mut Router) {
             bail!(USE_TEAM_VIEW);
         }
         let images = check_images(&ctx.app.paths.attachments, &message.images)?;
+        // A preset run may hold the task's folder.
+        let member = meta.team.is_some() || ctx.app.teams.codex_team(&message.task_id).is_some();
+        ctx.app.presets.guard_codex(&meta, member)?;
         // A leader needs its team's tools before the turn starts.
         ctx.app.teams.prepare_codex(&message.task_id).await?;
         // The turn it starts gets the subagent tool as the settings say now. A team's task

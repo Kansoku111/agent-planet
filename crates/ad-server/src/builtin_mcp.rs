@@ -162,6 +162,30 @@ impl BuiltinMcp {
         Ok((grant, spec))
     }
 
+    /// The browser server alone, as entries of a headless Claude Code's `mcpServers` (a
+    /// preset's worker whose start screen asked for the browser). Claude Code starts the
+    /// browser itself.
+    pub fn browser_for_claude(&self, workspace: &Path) -> Map<String, Value> {
+        let Some(program) = self.program.get() else {
+            return Map::new();
+        };
+        let mut browser = switches(&self.backend.settings.get());
+        browser.desktop = false;
+        browser.history = false;
+        let built = builtin_servers(&BuiltinRequest {
+            program,
+            home: &self.home,
+            workspace,
+            switches: browser,
+            chrome_start: ChromeStart::ByServer,
+        });
+        built
+            .servers
+            .iter()
+            .map(|spec| (spec.name.clone(), spec.claude_entry()))
+            .collect()
+    }
+
     /// The built-in servers of a Claude Code task, as entries of its `mcpServers`: only the
     /// desktop tool, as in the old app, which gave Claude Code neither the browser tool nor the
     /// history search. (Image generation is added by src/claude; the subagent bridge is not
@@ -191,17 +215,22 @@ impl BuiltinMcp {
 
     /// Adds the built-in servers of a task in `workspace` to `servers`, the user's own. A name
     /// the user's list already uses is left to the user's server (two servers of one name
-    /// would cost the task all its MCP tools).
+    /// would cost the task all its MCP tools). `browser_only`: of them the browser alone.
     pub async fn add_to(
         &self,
         workspace: &Path,
         servers: &mut Vec<McpServerConfig>,
+        browser_only: bool,
     ) -> TurnBuiltins {
         let mut turn = TurnBuiltins::default();
         let Some(program) = self.program.get().cloned() else {
             return turn;
         };
-        let switches = switches(&self.backend.settings.get());
+        let mut switches = switches(&self.backend.settings.get());
+        if browser_only {
+            switches.desktop = false;
+            switches.history = false;
+        }
         let home = self.home.clone();
         let workspace = workspace.to_path_buf();
         // It may write the browser's port file.

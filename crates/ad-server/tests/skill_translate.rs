@@ -152,16 +152,23 @@ async fn haiku_translates_only_with_a_confirmed_sign_in() {
     assert!(refused.starts_with(AUTH_REQUIRED), "{refused}");
     assert_eq!(claude_runs(&folder).len(), 0);
 
-    let place = json!({ "workspace": work.to_string_lossy() });
-    let shown = window.ok("team.claudeAuth", place).await;
-    let confirmation = json!({ "workspace": work.to_string_lossy(),
-        "confirmation": { "challenge": shown["challenge"] } });
-    window.ok("fallback.confirmClaude", confirmation).await;
+    // The dialog shows it, and the consent given there is saved with the request.
+    let shown = window.ok("skills.claudeAuth", json!({})).await;
+    assert_eq!(shown["confirmed"], false, "{shown}");
+    let mut agreed = translate(&work, "haiku");
+    agreed["authConfirmation"] = json!({ "challenge": "never shown" });
+    let refused = window
+        .request("skills.translate", agreed.clone())
+        .await
+        .unwrap_err();
+    assert!(refused.starts_with(AUTH_REQUIRED), "{refused}");
+    assert_eq!(claude_runs(&folder).len(), 0);
+    agreed["authConfirmation"] = json!({ "challenge": shown["challenge"] });
 
-    let done = window
-        .ok("skills.translate", translate(&work, "haiku"))
-        .await;
+    let done = window.ok("skills.translate", agreed).await;
     assert_eq!(done, json!({ "translated": 12 }));
+    let shown = window.ok("skills.claudeAuth", json!({})).await;
+    assert_eq!(shown["confirmed"], true, "{shown}");
     let runs = claude_runs(&folder);
     assert_eq!(runs.len(), 2, "ten at a time");
     let args: Vec<&str> = runs[0]["args"]

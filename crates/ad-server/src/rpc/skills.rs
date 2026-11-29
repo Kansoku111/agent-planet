@@ -20,6 +20,10 @@ struct Place {
     target: Option<String>,
     /// For `skills.translate`: the model the user picked.
     engine: Option<String>,
+    /// For `skills.translate`: sent only when the user ticked the consent to how Claude
+    /// Code pays, which is then saved.
+    #[serde(default)]
+    auth_confirmation: Value,
 }
 
 pub fn register(router: &mut Router) {
@@ -32,6 +36,12 @@ pub fn register(router: &mut Router) {
         let mut rows = skills::overview(&found);
         ctx.app.translator.annotate(&mut rows);
         Ok(json!({ "skills": rows }))
+    });
+    // How Claude Code pays where it translates; asks no model.
+    router.add("skills.claudeAuth", |ctx, _| async move {
+        let folder = ctx.app.translator.claude_folder()?;
+        let folder = folder.to_string_lossy();
+        ctx.app.teams.inspect_claude_auth(&folder, None).await
     });
     // Billed model calls, made only for this request (skills/translate.rs).
     router.add("skills.translate", |ctx, params| async move {
@@ -58,6 +68,15 @@ async fn discover(ctx: &Ctx, place: &Place) -> anyhow::Result<Vec<Skill>> {
 /// The descriptions of the skills the overview lists, so that no other text can be sent.
 async fn translate(ctx: Ctx, place: Place) -> Reply {
     let engine = Engine::parse(place.engine.as_deref())?;
+    if matches!(engine, Engine::Haiku)
+        && let Some(confirmation) = super::teams::confirmation(&place.auth_confirmation)?
+    {
+        let folder = ctx.app.translator.claude_folder()?;
+        ctx.app
+            .teams
+            .confirm_claude(&folder, &confirmation, None)
+            .await?;
+    }
     let descriptions = discover(&ctx, &place)
         .await?
         .into_iter()

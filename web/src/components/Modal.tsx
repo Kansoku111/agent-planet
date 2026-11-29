@@ -46,11 +46,12 @@ export function Modal({ title, onClose, children, width = 520, className }: {
   )
 }
 
-export function ConfirmDialog({ title, body, confirmLabel, danger, onConfirm, onClose }: {
+export function ConfirmDialog({ title, body, confirmLabel, danger, disabled, onConfirm, onClose }: {
   title: string
   body: ReactNode
   confirmLabel: string
   danger?: boolean
+  disabled?: boolean
   onConfirm: () => void
   onClose: () => void
 }) {
@@ -63,6 +64,7 @@ export function ConfirmDialog({ title, body, confirmLabel, danger, onConfirm, on
           type="button"
           className={`button ${danger ? 'danger' : 'primary'}`}
           autoFocus
+          disabled={disabled}
           onClick={() => {
             onConfirm()
             onClose()

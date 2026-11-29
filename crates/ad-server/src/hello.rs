@@ -32,7 +32,7 @@ pub fn full_state(app: &App) -> Value {
         "settings": app.backend.settings_json(),
         "accounts": app.accounts_json(),
         "catalog": app.catalog(),
-        "taskPresets": [],
+        "taskPresets": app.presets.list(),
         "threads": app.tasks.summaries(),
         "codexTasks": codex_tasks(app),
         "codexModels": app.gp.runner.cached_models(),

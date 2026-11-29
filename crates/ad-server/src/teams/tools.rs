@@ -59,7 +59,7 @@ pub(super) fn model_value_in(catalog: &Value, provider: &str, model: &str) -> St
 }
 
 /// A model's reasoning levels; None when the list does not say.
-pub(super) fn levels_in(catalog: &Value, value: &str) -> Option<Vec<String>> {
+pub(crate) fn levels_in(catalog: &Value, value: &str) -> Option<Vec<String>> {
     let levels = catalog["effortsByModel"].get(value)?.as_array()?;
     Some(
         levels
@@ -71,7 +71,7 @@ pub(super) fn levels_in(catalog: &Value, value: &str) -> Option<Vec<String>> {
     )
 }
 
-pub(super) fn effort_supported(effort: &str, levels: Option<&[String]>) -> bool {
+pub(crate) fn effort_supported(effort: &str, levels: Option<&[String]>) -> bool {
     match levels {
         None => true,
         Some(levels) if effort.is_empty() => levels.is_empty(),

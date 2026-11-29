@@ -37,6 +37,17 @@ fn claude(ctx: &Ctx) -> &Manager {
     &ctx.app.claude
 }
 
+/// A preset run may hold the folder of the task something is being sent into.
+fn preset_guard(ctx: &Ctx, id: &str) -> anyhow::Result<()> {
+    // An unknown task is refused by what comes after.
+    let Ok(task) = claude(ctx).summary(id) else {
+        return Ok(());
+    };
+    ctx.app
+        .presets
+        .guard_terminal(id, &task.workspace, !task.team.is_null())
+}
+
 /// A model or level: left out keeps the current one, `null` is Claude Code's default.
 fn choice(params: &Value, name: &str, wrong: &str) -> anyhow::Result<Option<Option<String>>> {
     match params.get(name) {
@@ -155,7 +166,12 @@ pub fn register(router: &mut Router) {
     });
     router.add("terminal.input", |ctx, params| async move {
         let reply = params["reply"] == true;
-        claude(&ctx).input(id(&params), ctx.client.id, text(&params, "data"), reply);
+        let data = text(&params, "data");
+        // The terminal's own answers and the keys that stop it always go through.
+        if !reply && data != "" && data != "" {
+            preset_guard(&ctx, id(&params))?;
+        }
+        claude(&ctx).input(id(&params), ctx.client.id, data, reply);
         Ok(Value::Null)
     });
     router.add("terminal.interrupt", |ctx, params| async move {
@@ -212,6 +228,7 @@ pub fn register(router: &mut Router) {
         let Some(message) = params["text"].as_str() else {
             bail!("送る文章がありません");
         };
+        preset_guard(&ctx, id(&params))?;
         claude(&ctx)
             .send_message(id(&params), message.to_string())
             .await?;

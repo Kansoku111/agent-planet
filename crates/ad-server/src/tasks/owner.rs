@@ -1,6 +1,7 @@
-//! What owns some ordinary tasks: agent teams, whose leader and children are tasks too.
-//! Tasks asks the owner how such a task's turn runs and tells it what happens; the owner
-//! never calls Tasks back from inside these calls ([`Owner::heard`] only queues).
+//! What owns some ordinary tasks: agent teams, whose leader and children are tasks too, and
+//! task presets, whose workers are (and whose parents they watch). Tasks asks the owners how
+//! such a task's turn runs and tells them what happens; an owner never calls Tasks back from
+//! inside these calls ([`Owner::heard`] only queues).
 //!
 //! A team's task carries `team` in its saved record (`{id, childId}` of a child,
 //! `{id, role: "leader"}` of a leader), which the windows read to place it.
@@ -25,8 +26,20 @@ pub struct TurnPolicy {
     pub goals: bool,
     /// The built-in MCP servers and image generation; a lean child goes without them.
     pub builtin_tools: bool,
+    /// Which MCP servers the turn gets.
+    pub mcp: McpScope,
+    /// Calls may ask to go beyond the task's permissions; nobody watches a preset's worker.
+    pub escalation: bool,
     /// Compaction starts no later than at this many tokens.
     pub compaction_cap: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum McpScope {
+    /// The user's servers, and the built-in ones as [`TurnPolicy::builtin_tools`] says.
+    All,
+    /// None of the user's; of the built-in ones the browser alone, when asked for.
+    Browser(bool),
 }
 
 /// A turn that closed.
@@ -102,8 +115,31 @@ pub struct OwnedTask {
     pub model: String,
     pub effort: String,
     pub mode: ad_core::PermissionMode,
-    /// The record's `team`.
-    pub team: Value,
+    /// Whose it is, in the saved record: `team` of an agent team, `preset` of a run.
+    pub mark: (&'static str, Value),
+}
+
+/// Both owners of ordinary tasks as one.
+pub struct Owners(pub Vec<Arc<dyn Owner>>);
+
+impl Owner for Owners {
+    fn guard(&self, thread: &Thread) -> anyhow::Result<()> {
+        self.0.iter().try_for_each(|owner| owner.guard(thread))
+    }
+
+    fn policy(&self, thread: &Thread) -> Option<TurnPolicy> {
+        self.0.iter().find_map(|owner| owner.policy(thread))
+    }
+
+    fn goal_parked(&self, thread_id: &str) -> bool {
+        self.0.iter().any(|owner| owner.goal_parked(thread_id))
+    }
+
+    fn heard(&self, heard: Heard) {
+        for owner in &self.0 {
+            owner.heard(heard.clone());
+        }
+    }
 }
 
 impl Tasks {
@@ -159,7 +195,7 @@ impl Tasks {
         let now = model::now_ms();
         let id = uuid::Uuid::new_v4().to_string();
         let mut extra = Map::new();
-        extra.insert("team".into(), new.team);
+        extra.insert(new.mark.0.into(), new.mark.1);
         let thread = Thread {
             id: id.clone(),
             title: title.to_string(),
@@ -196,10 +232,26 @@ impl Tasks {
         text: String,
         images: Vec<FileRef>,
     ) -> anyhow::Result<Value> {
-        let payload = Payload { text, images };
         let message_id = uuid::Uuid::new_v4().to_string();
+        self.send_from_app_as(id, text, images, message_id).await
+    }
+
+    /// [`Tasks::send_from_app`] with a chosen message ID, which the turn keeps.
+    pub async fn send_from_app_as(
+        self: &Arc<Self>,
+        id: &str,
+        text: String,
+        images: Vec<FileRef>,
+        message_id: String,
+    ) -> anyhow::Result<Value> {
+        let payload = Payload { text, images };
         self.send_with(id, payload, message_id, super::Origin::App)
             .await
+    }
+
+    /// The saved record of a task.
+    pub fn record(&self, id: &str) -> Option<Thread> {
+        self.thread(id)
     }
 
     /// An instruction the app adds to a running turn; false when there is none to add it to.

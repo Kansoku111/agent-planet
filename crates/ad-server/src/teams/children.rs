@@ -20,7 +20,7 @@ use super::{Teams, now_ms, tools};
 use crate::gp;
 use crate::tasks::Changes;
 use crate::tasks::model::Thread;
-use crate::tasks::owner::{self, OwnedTask, TurnPolicy};
+use crate::tasks::owner::{self, McpScope, OwnedTask, TurnPolicy};
 
 /// A team's child compacts no later than at this many tokens (features.md 2.6).
 pub const CHILD_COMPACTION_CAP: u64 = 400_000;
@@ -272,6 +272,8 @@ impl Teams {
                 personalize: self.personalizes(&team, false),
                 goals: false,
                 builtin_tools: !self.lean(&team, child),
+                mcp: McpScope::All,
+                escalation: true,
                 compaction_cap: Some(CHILD_COMPACTION_CAP),
             });
         }
@@ -284,6 +286,8 @@ impl Teams {
             personalize: self.personalizes(&team, true),
             goals: true,
             builtin_tools: true,
+            mcp: McpScope::All,
+            escalation: true,
             compaction_cap: None,
         })
     }
@@ -455,6 +459,7 @@ impl Teams {
         if child.closed {
             bail!("子「{}」は作業開始前に終了されました", child.name);
         }
+        self.preset_guard(&team.workspace, child.task_id.as_deref())?;
         Ok((team, child))
     }
 
@@ -502,7 +507,7 @@ impl Teams {
                             model,
                             effort: child.effort.clone().unwrap_or_default(),
                             mode: PermissionMode::FullAccess,
-                            team: json!({ "id": team_id, "childId": child_id }),
+                            mark: ("team", json!({ "id": team_id, "childId": child_id })),
                         },
                         &task_title,
                     )
@@ -585,6 +590,12 @@ impl Teams {
         Ok(())
     }
 
+    /// A preset run that writes in a folder holds it. Members that are ordinary tasks are
+    /// asked about by Tasks; the others ask here before they start a turn.
+    pub(super) fn preset_guard(&self, workspace: &str, task: Option<&str>) -> anyhow::Result<()> {
+        self.app()?.presets.guard_member(workspace, task)
+    }
+
     // ------------------------------------------------------------- messages
 
     /// Hands a message to the child's conversation; how it got there.
@@ -632,6 +643,7 @@ impl Teams {
                     guard.check(self)?;
                     return Ok(if steered { STEERED } else { later(self) });
                 }
+                self.preset_guard(&team.workspace, Some(&task))?;
                 app.gp.runner.send(&task, body, Vec::new()).await?;
             }
             ChildKind::Agent => {
@@ -653,6 +665,7 @@ impl Teams {
     pub(super) fn run_agent(&self, team: &Team, child_id: &str, text: &str) -> anyhow::Result<()> {
         let child = team.child(child_id).context("この子は見つかりません")?;
         let task = child.task_id.as_deref().context("この子は起動中です")?;
+        self.preset_guard(&team.workspace, Some(task))?;
         self.write_child_prompt(team, child)?;
         // The grant of the image server ends with the app, so the flags are written again.
         let args = self.agent_args(team, child)?;
@@ -712,7 +725,10 @@ impl Teams {
                 .send_from_app(&task, text, Vec::new())
                 .await
                 .map(|_| ()),
-            (ChildKind::Codex, Ok(app)) => app.gp.runner.send(&task, &text, Vec::new()).await,
+            (ChildKind::Codex, Ok(app)) => match self.preset_guard(&team.workspace, Some(&task)) {
+                Ok(()) => app.gp.runner.send(&task, &text, Vec::new()).await,
+                Err(error) => Err(error),
+            },
             (ChildKind::Agent, Ok(_)) => self.run_agent(&team, child_id, &text),
         };
         if let Err(error) = sent {
