@@ -7,7 +7,7 @@
 
 後回し（公開や配布を決めたときに）: Linux・macOS 対応、MCP のリソース用ツール、配布用の依存ライブラリの帰属表示。
 
-判断待ち: GPT の hosted web_search（通常タスクでモデルが Web を調べる機能）。旧版で削除済みの Plan・eco・チャット＋Web 検索・高速モード・AB・チェックポイント。
+入れる（2026-11-30 利用者が判断）: GPT の hosted web_search（通常タスクでモデルが Web を調べる機能）。担当 websearch（F:\Agent-Desk-Pi-wt\websearch、wave4/websearch）。旧版で削除済みの Plan・eco・チャット＋Web 検索・高速モード・AB・チェックポイント。
 
 ## 構成
 - `web/`: 旧版の画面をコピー。サーバーとのやり取り（WebSocket JSON-RPC と HTTP）は旧版と同じ形を保ち、画面側の変更は最小にする。
