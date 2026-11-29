@@ -2,6 +2,7 @@
 //! built-in MCP servers and image generation, and to the windows. The requests are in
 //! `rpc/terminals.rs`; the paths Claude Code's hooks report to are in [`hooks`].
 
+pub mod fallback;
 pub mod hooks;
 mod settings;
 
@@ -13,7 +14,8 @@ use ad_builtin_mcp::ServerSpec;
 use ad_claude::auth::Auth;
 use ad_claude::launch::{self, Env};
 use ad_claude::manager::{
-    Environment, Event, FindClaude, Host, Lease, Manager, Options, TaskMcp, TaskSettings, Timing,
+    Environment, Event, FindClaude, Host, Lease, LimitedTurn, Manager, Options, TaskMcp,
+    TaskSettings, Timing,
 };
 use ad_claude::pty::NativePty;
 use ad_claude::usage::{Pricer, Rates};
@@ -65,6 +67,8 @@ enum Report {
     /// A task is gone: what its subagents showed goes with it.
     Removed(String),
     TurnEnded,
+    /// A usage limit stopped a task's turn.
+    UsageLimit(String, Box<LimitedTurn>),
 }
 
 /// What the manager needs from the server.
@@ -155,6 +159,10 @@ impl Host for ServerHost {
 
     fn event(&self, event: Event) {
         let message = match event {
+            Event::UsageLimit { id, turn } => {
+                let _ = self.reports.send(Report::UsageLimit(id, turn));
+                return;
+            }
             Event::Terminal(terminal) => ("terminal", json!({ "terminal": terminal })),
             Event::Removed { id } => {
                 let _ = self.reports.send(Report::Removed(id.clone()));
@@ -272,6 +280,12 @@ pub fn start(
                     }
                 }
                 Report::TurnEnded => gp.ordinary_turn_ended(),
+                // The app is there: no task's Claude Code starts before it.
+                Report::UsageLimit(task, turn) => {
+                    if let Some(app) = slot.get().and_then(Weak::upgrade) {
+                        fallback::spawn(app, task, *turn);
+                    }
+                }
             }
         }
     });

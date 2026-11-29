@@ -150,6 +150,8 @@ impl Manager {
         let mut guard = self.state();
         let state: &mut State = &mut guard;
         state.record(id).ok_or_else(not_found)?;
+        state.refuse_handed_over(id)?;
+        state.call_off_switch(id);
         if !state.live.get(id).is_some_and(|live| live.alive) {
             bail!("質問への操作中です。表示の更新を待ってください");
         }
@@ -302,6 +304,8 @@ impl Manager {
         let mut guard = self.state();
         let state: &mut State = &mut guard;
         state.record(id).ok_or_else(not_found)?;
+        state.refuse_handed_over(id)?;
+        state.call_off_switch(id);
         let live = state.live.get_mut(id).filter(|live| live.alive);
         let Some(live) = live.filter(|live| {
             live.question

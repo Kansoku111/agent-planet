@@ -86,7 +86,35 @@ impl Manager {
     /// once Enter is pressed. Messages to one task are typed one at a time, in
     /// the order sent.
     pub async fn send_message(&self, id: &str, text: String) -> anyhow::Result<()> {
+        self.take_up(id)?;
         let generation = self.when_ready(id).await?;
+        self.queue_message(id, generation, text).await
+    }
+
+    /// Sends the carried over work to a switch's new task, hidden or not. `guard` runs
+    /// once Claude Code can take a message, before anything is typed: the switch is given
+    /// up when it fails.
+    pub async fn send_for_switch(
+        &self,
+        id: &str,
+        text: String,
+        guard: impl FnOnce() -> anyhow::Result<()> + Send,
+    ) -> anyhow::Result<()> {
+        let generation = self.when_ready(id).await?;
+        guard()?;
+        self.queue_message(id, generation, text).await
+    }
+
+    /// The user (or a team) works in the task: refused where its work moved on, and a
+    /// switch from it is called off.
+    fn take_up(&self, id: &str) -> anyhow::Result<()> {
+        let mut state = self.state();
+        state.refuse_handed_over(id)?;
+        state.call_off_switch(id);
+        Ok(())
+    }
+
+    async fn queue_message(&self, id: &str, generation: u64, text: String) -> anyhow::Result<()> {
         let (delivered, delivery) = oneshot::channel();
         {
             let mut state = self.state();
@@ -175,6 +203,7 @@ impl Manager {
 
     /// Types a file's path into Claude Code (an image from the window).
     pub async fn insert_path(&self, id: &str, file: &str) -> anyhow::Result<()> {
+        self.take_up(id)?;
         let generation = self.when_ready(id).await?;
         let path = if file.chars().any(char::is_whitespace) {
             format!("\"{file}\"")

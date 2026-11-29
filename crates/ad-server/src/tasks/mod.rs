@@ -14,6 +14,7 @@ mod command;
 mod errors;
 mod fallback;
 mod goal;
+mod handoff;
 mod import;
 mod mcp;
 pub mod model;
@@ -49,6 +50,9 @@ use crate::hub::Hub;
 use crate::setup::Setup;
 use crate::skills::{self, Skill, SkillTool};
 use approval::{Answer, Ask};
+pub(crate) use fallback::choose as choose_route;
+pub use handoff::{ClaudeTarget, ClaudeTargets, Guard};
+pub(crate) use handoff::{carryover_text, has_goal_history};
 use model::{
     CreateReceipt, Decision, FileRef, Index, Item, NEW_TITLE, Payload, Permission, Receipt,
     ReceiptStatus, SendKind, SideChatOf, SteerItem, Thread, ToolStatus, Transcript, Turn,
@@ -98,6 +102,9 @@ enum Origin {
     /// The app, after switching the model because of a usage limit; `from` is the turn the
     /// limit stopped.
     Switch { from: String, to: FallbackRoute },
+    /// The app, carrying a Claude Code task's work over after a usage limit; `from` says
+    /// where it came from.
+    Takeover { from: Value },
 }
 
 /// The parameters of `thread.update`.
@@ -225,6 +232,7 @@ pub struct Tasks {
     extensions: OnceLock<Arc<dyn Extensions>>,
     builtin_mcp: OnceLock<Arc<BuiltinMcp>>,
     bridge: OnceLock<Arc<dyn subagents::SubagentBridge>>,
+    claude_targets: OnceLock<Arc<dyn ClaudeTargets>>,
     side: side_chat::SideChats,
     closing: CancellationToken,
     recovery: Option<String>,
@@ -238,7 +246,12 @@ impl Tasks {
         setup: Arc<dyn Setup>,
     ) -> anyhow::Result<Arc<Self>> {
         let store = Store::new(&paths.home);
-        let (index, recovery) = store.load_index()?;
+        let (mut index, recovery) = store.load_index()?;
+        if handoff::close_cut_off(&mut index.threads)
+            && let Err(error) = store.save_index(&index)
+        {
+            tracing::warn!("cannot save the task list: {error:#}");
+        }
         let sandbox = Arc::new(SandboxRunner::new(SandboxOptions::new(
             paths.home.join("sandbox"),
         )));
@@ -262,6 +275,7 @@ impl Tasks {
             extensions: OnceLock::new(),
             builtin_mcp: OnceLock::new(),
             bridge: OnceLock::new(),
+            claude_targets: OnceLock::new(),
             side: Default::default(),
             closing: CancellationToken::new(),
             recovery,
@@ -406,7 +420,7 @@ impl Tasks {
     /// Every task, the most recently changed first (for the hello frame).
     pub fn summaries(&self) -> Vec<Value> {
         let mut threads = lock(&self.index).threads.clone();
-        threads.retain(|thread| thread.side_chat_of.is_none());
+        threads.retain(|thread| thread.side_chat_of.is_none() && !handoff::is_hidden(thread));
         threads.sort_by_key(|thread| std::cmp::Reverse(thread.updated_at));
         threads
             .iter()
@@ -419,7 +433,7 @@ impl Tasks {
 
     fn publish_thread(&self, id: &str) {
         let _order = lock(&self.publishing);
-        let Some(thread) = self.thread(id) else {
+        let Some(thread) = self.thread(id).filter(|thread| !handoff::is_hidden(thread)) else {
             return;
         };
         if let Some(of) = &thread.side_chat_of {
@@ -430,6 +444,9 @@ impl Tasks {
     }
 
     fn publish_turn(&self, live: &LiveTask) {
+        if self.is_pending(&live.thread_id) {
+            return;
+        }
         let _order = lock(&self.publishing);
         let turn = live.lock().turn().clone();
         match &live.side_chat {
@@ -442,6 +459,9 @@ impl Tasks {
 
     /// A turn of an ordinary task that is not the running one.
     fn publish_other_turn(&self, id: &str, turn: &Turn) {
+        if self.is_pending(id) {
+            return;
+        }
         let _order = lock(&self.publishing);
         self.hub
             .broadcast("turn", json!({ "threadId": id, "turn": turn }));
@@ -450,7 +470,7 @@ impl Tasks {
     /// The live rate goes on its own, without the whole turn.
     fn publish_speed(&self, live: &LiveTask, speed: Option<&speed::Speed>) {
         // A side chat has no frame for it; its turns carry the rate.
-        if live.side_chat.is_some() {
+        if live.side_chat.is_some() || self.is_pending(&live.thread_id) {
             return;
         }
         let _order = lock(&self.publishing);
@@ -778,6 +798,9 @@ impl Tasks {
         }
         check_not_empty(&payload)?;
         let from_user = matches!(origin, Origin::User);
+        if from_user && handoff::is_hidden(&thread) {
+            bail!(handoff::NOT_YET);
+        }
         if from_user && handed_over(&thread) {
             bail!(HANDED_OVER);
         }
@@ -836,6 +859,10 @@ impl Tasks {
                 }
             }
             Origin::Switch { from, to } => fallback::mark_continuation(&mut turn, from, to),
+            // Also keeps the turn from leading to another switch.
+            Origin::Takeover { from } => {
+                turn.extra.insert(fallback::STATE.into(), from.clone());
+            }
             Origin::User | Origin::SideChat { .. } => {}
         }
         let receipt = Receipt {
@@ -851,7 +878,7 @@ impl Tasks {
         // Saved together with the new turn, so that one switch makes at most one.
         let switched = match &origin {
             Origin::Switch { from, to } => fallback::mark_started(&mut transcript.turns, from, to),
-            Origin::User | Origin::SideChat { .. } => None,
+            Origin::User | Origin::SideChat { .. } | Origin::Takeover { .. } => None,
         };
         transcript.turns.push(turn);
         transcript.receipts.push(receipt);
@@ -1067,6 +1094,9 @@ impl Tasks {
         let operation = self.operation(id);
         let _operation = operation.lock().await;
         let thread = self.check_open(id)?;
+        if handoff::is_hidden(&thread) {
+            bail!(handoff::NOT_YET);
+        }
         if let Some(mode) = changes.permission_mode
             && mode != thread.permission_mode
             && self.live_task(id).is_some()
@@ -1129,6 +1159,9 @@ impl Tasks {
         let Some(thread) = self.thread(id) else {
             return Ok(());
         };
+        if handoff::is_hidden(&thread) {
+            bail!(handoff::NOT_YET);
+        }
         if self.closing.is_cancelled() {
             bail!(CLOSING);
         }
@@ -1169,6 +1202,8 @@ impl Tasks {
         // Read before deleting, to find the attachments. A damaged conversation can still be
         // deleted; its attachments stay.
         let files = match self.transcript_of(id).await {
+            // A switch's two tasks share the attachments; neither deletes them.
+            Ok(_) if handoff::shares_attachments(thread) => Vec::new(),
             Ok(transcript) => attachment_files(&transcript),
             Err(error) => {
                 tracing::warn!("cannot read the conversation to delete: {error:#}");
@@ -1211,7 +1246,7 @@ impl Tasks {
         }
         lock(&self.instructions).remove(id);
         lock(&self.operations).remove(id);
-        if thread.side_chat_of.is_none() {
+        if thread.side_chat_of.is_none() && !handoff::is_hidden(thread) {
             let _order = lock(&self.publishing);
             self.hub.broadcast("removed", json!({ "threadId": id }));
         }
@@ -1252,6 +1287,9 @@ impl Tasks {
         };
         self.publish_turn(live);
         self.publish_thread(&live.thread_id);
+        if self.is_pending(&live.thread_id) {
+            return;
+        }
         let title = self
             .thread(&live.thread_id)
             .map(|thread| thread.title)
@@ -1387,7 +1425,7 @@ impl Tasks {
         lock(&self.live).remove(&live.thread_id);
         self.publish_turn(live);
         self.publish_thread(&live.thread_id);
-        if live.side_chat.is_none() {
+        if live.side_chat.is_none() && !self.is_pending(&live.thread_id) {
             let title = self
                 .thread(&live.thread_id)
                 .map(|thread| thread.title)

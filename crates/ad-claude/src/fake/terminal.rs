@@ -1,7 +1,8 @@
 //! The fake's interactive terminal. A message's first word picks what happens:
 //! `work` (runs until Esc), `ask` (AskUserQuestion), `approve` (an approval on
 //! screen), `subagent` and `subagent-done`, `nostop` (a turn that ends without
-//! its Stop hook), `/quit`; anything else is answered with an echo.
+//! its Stop hook), `limit` (a turn a used up usage limit stops), `/quit`; anything
+//! else is answered with an echo.
 
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
@@ -241,9 +242,22 @@ impl Terminal {
             }
             _ => {}
         }
-        self.run_hooks("UserPromptSubmit", json!({ "prompt": text }));
+        self.run_hooks(
+            "UserPromptSubmit",
+            json!({ "prompt": text, "permission_mode": "default" }),
+        );
         self.record_user(json!(text));
         match first.as_str() {
+            "limit" => {
+                show("\r\n⎿ You've hit your limit · resets 3pm");
+                self.run_hooks(
+                    "StopFailure",
+                    json!({ "error": "rate_limit",
+                        "error_details": "You've hit your limit · resets 3pm" }),
+                );
+                self.mode = Mode::Idle;
+                self.prompt();
+            }
             "work" => {
                 show("\r\n● Working… (esc to interrupt)");
                 self.mode = Mode::Working;

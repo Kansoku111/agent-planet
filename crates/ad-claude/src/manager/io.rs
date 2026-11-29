@@ -145,7 +145,10 @@ impl Manager {
         let mut guard = self.state();
         let state: &mut State = &mut guard;
         state.record(id).ok_or_else(not_found)?;
+        state.refuse_preparing(id)?;
         if !state.live.contains_key(id) {
+            // A task whose work moved on is not started again.
+            state.refuse_handed_over(id)?;
             self.start(state, id, size, None)?;
             self.changed(state, id);
         }
@@ -247,12 +250,18 @@ impl Manager {
     }
 
     fn type_into(&self, state: &mut State, id: &str, viewer: u64, data: &str, reply: bool) -> bool {
-        let Some(live) = state.live.get_mut(id).filter(|live| live.alive) else {
-            return false;
-        };
-        if data.is_empty() {
+        if !state.live.get(id).is_some_and(|live| live.alive) {
             return false;
         }
+        if data.is_empty() || state.refuse_handed_over(id).is_err() {
+            return false;
+        }
+        if !reply {
+            state.call_off_switch(id);
+        }
+        let Some(live) = state.live.get_mut(id) else {
+            return false;
+        };
         if reply {
             if live
                 .controller
@@ -290,6 +299,9 @@ impl Manager {
     /// without, it is kept for when that window types next.
     pub fn resize(&self, id: &str, viewer: u64, size: Size, claim: bool) {
         let mut guard = self.state();
+        if guard.refuse_preparing(id).is_err() {
+            return;
+        }
         let Some(live) = guard.live.get_mut(id) else {
             return;
         };

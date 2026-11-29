@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 use crate::EFFORTS;
 use crate::hooks::{EFFORT_COMMAND, HOOK_COMMAND, QUESTION_COMMAND};
+use crate::usage_limit::{FALLBACK_MARK, prompt_hash};
 
 pub const HOOK_URL_ENV: &str = "AGENT_DESK_TERMINAL_HOOK";
 pub const ID_ENV: &str = "AGENT_DESK_TERMINAL_ID";
@@ -94,6 +95,16 @@ fn target(env: &dyn Fn(&str) -> Option<String>) -> Option<Target> {
 /// needed and can be large.
 fn report_of(mut event: Value) -> Value {
     if let Some(fields) = event.as_object_mut() {
+        // A usage fallback needs to know whether the app wrote the prompt, and to find it
+        // in the conversation again.
+        if fields.get("hook_event_name").and_then(Value::as_str) == Some("UserPromptSubmit")
+            && let Some(prompt) = fields.get("prompt").and_then(Value::as_str)
+        {
+            let automatic = prompt.contains(FALLBACK_MARK);
+            let hash = prompt_hash(prompt);
+            fields.insert("usage_fallback_auto".into(), automatic.into());
+            fields.insert("usage_fallback_hash".into(), hash.into());
+        }
         fields.remove("prompt");
         fields.remove("tool_input");
         fields.remove("tool_response");
@@ -281,6 +292,23 @@ mod tests {
             sent["last_assistant_message"].as_str().unwrap(),
             format!("{}\n…", "あ".repeat(MESSAGE_MAX))
         );
+    }
+
+    #[test]
+    fn a_prompt_is_reported_only_as_its_hash_and_who_wrote_it() {
+        for (prompt, automatic) in [
+            ("  fix it \n", false),
+            ("history\n\n[Agent Desk 利用上限フォールバック] go on", true),
+        ] {
+            let report = report_of(json!({ "hook_event_name": "UserPromptSubmit",
+                "permission_mode": "default", "prompt": prompt }));
+            assert_eq!(report["usage_fallback_auto"], automatic);
+            assert_eq!(report["usage_fallback_hash"], prompt_hash(prompt.trim()));
+            assert_eq!(report["permission_mode"], "default");
+            assert!(report.get("prompt").is_none());
+        }
+        let stop = report_of(json!({ "hook_event_name": "Stop", "prompt": "x" }));
+        assert_eq!(stop, json!({ "hook_event_name": "Stop" }));
     }
 
     #[test]

@@ -10,8 +10,7 @@
 //! The switch is saved step by step on the turn that failed (`usageFallback`), so that one
 //! the app's end cut off is shown as such and never carried on by itself.
 //!
-//! A route to Claude Code (`claude:…`) is refused: handing a task over to a CL task (the old
-//! normal-fallback-handoff.js) is not here yet.
+//! A route to Claude Code (`claude:…`) moves the work to a new CL task instead (handoff.rs).
 
 use std::future::Future;
 use std::pin::Pin;
@@ -24,14 +23,14 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use super::model::{Item, Payload, Thread, Transcript, Turn, TurnError};
-use super::{CLOSING, LiveTask, Origin, Tasks, blocking, errors, lock};
+use super::{CLOSING, LiveTask, Origin, Tasks, blocking, errors, has_goal_history, lock};
 use crate::attachments;
 
 /// The routes saved with a user's message, as they were then.
 pub(super) const ROUTES: &str = "usageFallbackRoutes";
 /// On a turn that failed: the switch made for it. On the turn sent for a switch: where it
 /// came from.
-const STATE: &str = "usageFallback";
+pub(super) const STATE: &str = "usageFallback";
 
 const CHANGED: &str = "実行中にモデルまたは推論レベルが変更されたため、自動切り替えしません。選択と作業状態を確認してください。";
 const CUT_OFF_SWITCH: &str =
@@ -74,38 +73,11 @@ fn provider_of(model: &str) -> Option<String> {
 }
 
 /// The first of the user's routes at another provider than `current`'s.
-fn choose<'a>(routes: &'a [FallbackRoute], current: &str) -> Option<&'a FallbackRoute> {
+pub(crate) fn choose<'a>(routes: &'a [FallbackRoute], current: &str) -> Option<&'a FallbackRoute> {
     let current = provider_of(current)?;
     routes
         .iter()
         .find(|route| provider_of(&route.model).is_some_and(|provider| provider != current))
-}
-
-/// A conversation cannot show that a goal is over, so one that ever had a goal is not moved.
-fn has_goal_history(turns: &[Turn]) -> bool {
-    let command = |text: &str| {
-        let text = text.trim_start();
-        text.get(..5)
-            .is_some_and(|word| word.eq_ignore_ascii_case("/goal"))
-            && text[5..].chars().next().is_none_or(char::is_whitespace)
-    };
-    // The old app's models could make goals themselves, also from PTC programs.
-    let made = |item: &Item| {
-        let Item::Tool(tool) = item else { return false };
-        let name = tool.name.to_lowercase();
-        let named = name
-            .strip_suffix("create_goal")
-            .is_some_and(|before| before.is_empty() || before.ends_with(['.', '_', '/']));
-        let code = tool
-            .input
-            .as_ref()
-            .and_then(|input| input["code"].as_str())
-            .unwrap_or_default();
-        named || (code.contains("tools") && code.contains("create_goal"))
-    };
-    turns
-        .iter()
-        .any(|turn| command(&turn.user.text) || turn.items.iter().any(made))
 }
 
 /// Closes a switch that the app's end cut off, as a conversation is read.
@@ -134,18 +106,18 @@ fn notice(id: String, level: &str, text: &str) -> Item {
     item
 }
 
-fn state(status: &str, route: &FallbackRoute) -> Value {
+pub(super) fn state(status: &str, route: &FallbackRoute) -> Value {
     json!({ "status": status, "model": route.model, "effort": route.effort })
 }
 
 /// A switch decided as a turn ended.
 pub(super) struct Planned {
     /// The turn that the limit stopped.
-    turn_id: String,
+    pub(super) turn_id: String,
     /// The model it ran on, and the level selected as it ended.
-    from: String,
+    pub(super) from: String,
     effort: String,
-    to: FallbackRoute,
+    pub(super) to: FallbackRoute,
 }
 
 /// What a turn that just ended leads to. A selection the user changed meanwhile is left
@@ -274,11 +246,18 @@ impl Tasks {
         };
         let to = &planned.to;
         let after = (to.model.as_str(), to.effort.as_str());
-        if has_goal_history(&transcript.turns) {
+        let turns: Vec<Value> = transcript
+            .turns
+            .iter()
+            .map(serde_json::to_value)
+            .collect::<Result<_, _>>()?;
+        if has_goal_history(&turns) {
             bail!("ゴールの状態を確認できないため自動では切り替えません");
         }
         if to.model.starts_with("claude:") {
-            bail!("Claude Codeへの切り替えを利用できません");
+            return self
+                .hand_to_claude(planned, &thread, &transcript, cancel)
+                .await;
         }
         let provider = provider_of(&to.model).unwrap_or_default();
         let pictured = transcript.turns.iter().any(|turn| {
@@ -296,15 +275,7 @@ impl Tasks {
         // A route without its key or sign-in is refused before anything changes.
         self.setup.select(&to.model, &to.effort)?;
 
-        let name = self.model_name(&to.model);
-        self.amend(id, &planned.turn_id, |turn| {
-            turn.extra.insert(STATE.into(), state("pending", to));
-            let id = format!("fallback-{}", turn.id);
-            let text = format!("利用上限のため {name} に切り替えて続けます。");
-            turn.items.push(notice(id, "info", &text));
-            true
-        })
-        .await?;
+        self.note_pending(id, planned).await?;
         if self.unchanged(id, planned, before, cancel).await?.is_none() {
             return Ok(());
         }
@@ -347,9 +318,23 @@ impl Tasks {
         Ok(())
     }
 
+    /// Saves on the failed turn that a switch is being made.
+    pub(super) async fn note_pending(&self, id: &str, planned: &Planned) -> anyhow::Result<()> {
+        let name = self.model_name(&planned.to.model);
+        self.amend(id, &planned.turn_id, |turn| {
+            turn.extra
+                .insert(STATE.into(), state("pending", &planned.to));
+            let id = format!("fallback-{}", turn.id);
+            let text = format!("利用上限のため {name} に切り替えて続けます。");
+            turn.items.push(notice(id, "info", &text));
+            true
+        })
+        .await
+    }
+
     /// Changes a turn of a task that is not running, saves it and tells the windows when
     /// `change` says it did something. The caller holds the task's operation lock.
-    async fn amend(
+    pub(super) async fn amend(
         &self,
         id: &str,
         turn_id: &str,
@@ -459,36 +444,5 @@ mod tests {
         assert_eq!(at("claude:opus"), Some(r#"["openai-codex","a"]"#));
         assert_eq!(at("nonsense"), None);
         assert_eq!(choose(&routes[..1], r#"["openai-codex","z"]"#), None);
-    }
-
-    #[test]
-    fn a_goal_anywhere_in_the_conversation_counts() {
-        let turn = |text: &str, items: Value| -> Turn {
-            serde_json::from_value(json!({
-                "id": "t", "startedAt": 1, "status": "done", "user": { "text": text }, "items": items,
-            }))
-            .unwrap()
-        };
-        let tool = |name: &str, input: Value| {
-            json!([{ "type": "tool", "id": "c", "name": name, "kind": "other",
-                     "status": "completed", "input": input }])
-        };
-        for yes in [
-            turn("  /Goal 直して", json!([])),
-            turn("x", tool("mcp__a__create_goal", json!({}))),
-            turn(
-                "x",
-                tool("code", json!({ "code": "await tools.create_goal({})" })),
-            ),
-        ] {
-            assert!(has_goal_history(&[yes]));
-        }
-        for no in [
-            turn("/goals", json!([])),
-            turn("about /goal", tool("recreate_goal", json!({}))),
-            turn("あ", tool("get_goal", json!({}))),
-        ] {
-            assert!(!has_goal_history(&[no]));
-        }
     }
 }

@@ -36,6 +36,23 @@ pub struct Record {
     /// only with Code Mode on.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub code_mode: bool,
+    /// A switch's new task: hidden until the work was handed to it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub usage_fallback_pending: bool,
+    /// A switch from this task is being made.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub usage_fallback_preparing: bool,
+    /// The app ended while a switch was made.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub usage_fallback_interrupted: bool,
+    /// The task a switch made this one from (`{kind, id, turnId}`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage_fallback_from: Option<Value>,
+    /// The task this one's work moved to (`{kind, id}`): this one is not started again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fallback_to: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage_fallback_error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub score: Option<Score>,
     #[serde(
@@ -160,7 +177,8 @@ pub fn write_atomic(file: &Path, content: &[u8]) -> io::Result<()> {
 
 enum Job {
     Write(Vec<u8>),
-    Done(mpsc::Sender<()>),
+    /// Answered with why the last write failed, if it did.
+    Done(mpsc::Sender<Option<String>>),
 }
 
 /// Writes the list on a thread of its own, in order; of several waiting copies
@@ -175,6 +193,7 @@ impl Saver {
         thread::Builder::new()
             .name("claude-tasks-save".into())
             .spawn(move || {
+                let mut failure = None;
                 while let Ok(first) = waiting.recv() {
                     let mut content = None;
                     let mut done = Vec::new();
@@ -184,13 +203,14 @@ impl Saver {
                             Job::Done(reply) => done.push(reply),
                         }
                     }
-                    if let Some(content) = content
-                        && let Err(error) = write_atomic(&file, &content)
-                    {
-                        tracing::warn!("cannot save the Claude Code tasks: {error}");
+                    if let Some(content) = content {
+                        failure = write_atomic(&file, &content).err().map(|error| {
+                            tracing::warn!("cannot save the Claude Code tasks: {error}");
+                            error.to_string()
+                        });
                     }
                     for reply in done {
-                        let _ = reply.send(());
+                        let _ = reply.send(failure.clone());
                     }
                 }
             })?;
@@ -215,11 +235,16 @@ impl Saver {
         }
     }
 
-    /// Returns once everything handed over so far is on disk (or failed).
-    pub fn flush(&self) {
+    /// Returns once everything handed over so far is on disk, or says why it is not.
+    pub fn flush(&self) -> Result<(), String> {
         let (reply, done) = mpsc::channel();
-        if self.jobs.send(Job::Done(reply)).is_ok() {
-            let _ = done.recv_timeout(Duration::from_secs(10));
+        if self.jobs.send(Job::Done(reply)).is_err() {
+            return Err("the saving thread ended".into());
+        }
+        match done.recv_timeout(Duration::from_secs(10)) {
+            Ok(None) => Ok(()),
+            Ok(Some(failure)) => Err(failure),
+            Err(_) => Err("saving takes too long".into()),
         }
     }
 }
@@ -258,7 +283,7 @@ mod tests {
             .insert("n".into(), SavedScore::default());
         let saver = Saver::new(file.clone()).unwrap();
         saver.write(&saved.defaults, saved.terminals.iter());
-        saver.flush();
+        saver.flush().unwrap();
         let written: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
         let first = &written["terminals"][0];
         assert_eq!(first["team"], json!({ "id": "x" }));

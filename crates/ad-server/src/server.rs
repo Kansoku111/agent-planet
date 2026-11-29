@@ -216,6 +216,8 @@ pub fn start(config: ServerConfig, listener: TcpListener) -> anyhow::Result<Runn
     });
     // Filled before anything of GP runs, so that no report is lost.
     let _ = slot.set(Arc::downgrade(&app));
+    app.tasks
+        .claude_targets(Arc::new(claude::fallback::Targets(slot.clone())));
     app.gp.start();
     let site = Arc::new(Site {
         app: app.clone(),
