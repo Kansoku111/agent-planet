@@ -524,6 +524,11 @@ impl CodexProvider {
         }
     }
 
+    /// One request without a session (so over HTTP) and without retries.
+    pub(crate) async fn open_once(&self, body: Value) -> Result<Events, ProviderError> {
+        self.core.open(&Prepared { body, session: None }).await
+    }
+
     pub(crate) fn chatgpt(&self) -> (&reqwest::Client, &str, Option<&ChatGptAuth>) {
         let auth = match &self.core.credentials {
             Credentials::ChatGpt(auth) => Some(auth),

@@ -286,7 +286,12 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
             None
         }
     };
+    // A team's turn without the built-in tools gets no web search either.
+    let searching = builtin_tools_on && crate::web_search::offer(tasks.setup.as_ref(), &mut tools);
     let mut system = prompt::system_prompt(&workspace, mode, shell.name, &tools, !side);
+    if searching {
+        system = format!("{system}\n\n{}", crate::web_search::GUIDANCE);
+    }
     tools.push(Arc::new(tasks.skill_tool()));
     let goals = GoalRun::new(tasks.clone(), &thread.id);
     if !side && policy.as_ref().is_none_or(|policy| policy.goals) {

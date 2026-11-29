@@ -397,6 +397,14 @@ function computeSummary(item: ToolItem, workspace?: string | null): ToolSummary 
   if (name === 'read' || name === 'read_image' || name === 'view') {
     return { icon: name === 'read_image' ? 'image' : 'read', verb: '読み込み', target: relativePath(filePath(input), workspace), detail: output ? { kind: 'code', text: output } : null }
   }
+  // The app's web_search ({queries}) and Codex's webSearch item ({query, action}). The output
+  // is what the model read: the digest and its "Sources:" list.
+  if (name === 'web_search') {
+    const queries = Array.isArray(input.queries) ? input.queries.map(str).join(', ') : ''
+    const action = (input.action ?? {}) as Record<string, unknown>
+    const target = queries || str(input.query || action.query || '')
+    return { icon: 'web', verb: 'Web 検索', target: firstLine(target), detail: output ? { kind: 'code', text: output } : null }
+  }
   if (name === 'glob' || name === 'grep' || name.includes('search') && !name.includes('web')) {
     const pattern = str(input.pattern ?? input.query ?? input.glob)
     return { icon: 'search', verb: '検索', target: pattern, detail: output ? { kind: 'code', text: output } : null }

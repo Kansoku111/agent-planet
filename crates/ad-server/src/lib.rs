@@ -28,4 +28,5 @@ pub mod side_copies;
 pub mod skills;
 pub mod tasks;
 pub mod teams;
+pub mod web_search;
 pub mod ws;

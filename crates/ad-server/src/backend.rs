@@ -302,6 +302,16 @@ impl Setup for Backend {
         self.snapshot().to_json()
     }
 
+    fn web_search(&self) -> Option<Arc<dyn ad_core::Tool>> {
+        // Searching needs the plan's use allowed, as a GPT task's request does.
+        let account = self.credentials.chatgpt_account().ok()?;
+        if !(account.signed_in && account.plan_enabled) {
+            return None;
+        }
+        let codex = self.factory.chatgpt_provider().ok()?;
+        Some(crate::web_search::WebSearchTool::shared(Arc::new(codex)))
+    }
+
     fn select(&self, model: &str, effort: &str) -> anyhow::Result<Selection> {
         let settings = self.settings.get();
         let accounts = Accounts::read(&self.credentials)?;
