@@ -458,3 +458,45 @@ async fn a_turn_starts_only_after_the_user_confirmed_how_it_is_paid() {
     assert_eq!(logged_out.inspect(&work).await.challenge, None);
     assert_eq!(logged_out.problem(&work).await.as_deref(), Some(LOGGED_OUT));
 }
+
+#[tokio::test]
+async fn the_speed_of_a_reply_is_shown_while_it_arrives_and_kept_with_the_turn() {
+    let setup = Setup::new();
+    let (runner, mut events) = Runner::load(setup.options(Waits::default())).unwrap();
+    let id = setup.session(&runner);
+
+    // The rates shown while the turn ran, and the turn as it ended.
+    async fn measured(runner: &Runner, events: &mut Events, id: &str) -> (Vec<Value>, Value) {
+        let mut shown = Vec::new();
+        let mut last = Value::Null;
+        loop {
+            match next(events).await {
+                RunnerEvent::Speed { turn_id, speed, .. } => {
+                    assert_eq!(turn_id, runner.turns(id).unwrap().last().unwrap()["id"]);
+                    shown.push(serde_json::to_value(speed).unwrap());
+                }
+                RunnerEvent::Turn { turn, .. } => last = turn,
+                RunnerEvent::Finished { .. } => return (shown, last),
+                _ => {}
+            }
+        }
+    }
+
+    runner.run(&id, "stream", Extras::default()).unwrap();
+    let (shown, turn) = measured(&runner, &mut events, &id).await;
+    assert!(
+        shown.iter().any(|speed| speed["state"] == "streaming"),
+        "{shown:?}"
+    );
+    assert_eq!(turn["outputSpeed"]["state"], "done", "{turn}");
+    assert!(turn["outputSpeed"]["tokensPerSecond"].as_f64().unwrap() > 10.0);
+    runner.flush().await;
+    let saved = std::fs::read_to_string(setup.path("runs").join(format!("{id}.json"))).unwrap();
+    assert!(saved.contains("tokensPerSecond"));
+
+    // A reply that ends in a tool call leaves no speed.
+    runner.run(&id, "stream-tool", Extras::default()).unwrap();
+    let (shown, turn) = measured(&runner, &mut events, &id).await;
+    assert_eq!(shown.last(), Some(&Value::Null), "{shown:?}");
+    assert_eq!(turn.get("outputSpeed"), None, "{turn}");
+}

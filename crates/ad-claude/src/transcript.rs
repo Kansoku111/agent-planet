@@ -148,6 +148,9 @@ pub struct Turn {
     /// The task's score up to the end of this turn.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub total_score: Option<Score>,
+    /// Only a turn run without a terminal measures it; once over, it keeps the settled one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_speed: Option<crate::speed::Speed>,
     #[serde(skip)]
     pub(crate) rev: u64,
 }
@@ -411,6 +414,7 @@ impl Conversation {
             items: Vec::new(),
             usage: None,
             total_score: None,
+            output_speed: None,
             rev: 0,
         });
         self.touch(self.turns.len() - 1);
