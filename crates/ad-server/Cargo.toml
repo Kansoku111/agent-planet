@@ -26,6 +26,8 @@ uuid.workspace = true
 chrono.workspace = true
 # MIT OR Apache-2.0: attachments.
 base64 = "0.22"
+# MIT OR Apache-2.0: API key checks; the same version and TLS setup as ad-config.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "http2", "system-proxy"] }
 # MIT: HTTP and the WebSocket behind the window.
 axum = { version = "0.8", features = ["ws"] }
 # MIT OR Apache-2.0: the access token.

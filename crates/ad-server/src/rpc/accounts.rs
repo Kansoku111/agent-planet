@@ -1,8 +1,7 @@
-//! Accounts: API keys, the local server and the ChatGPT sign-in (docs/spec/protocol.md §5).
-//!
-//! Unlike the old app, a key is saved without a test request, so every check answers
-//! "unverified" (the UI says the key is checked at its first use) or null. A key itself never
-//! goes back to a window: `accounts` has only masked forms.
+//! Accounts: API keys, the local server and the ChatGPT sign-in (docs/spec/protocol.md §5, the
+//! old server/rpc-handlers-accounts.js). A key is checked with its service before it is saved
+//! (crate::key_check). A key itself never goes back to a window: `accounts` has only masked
+//! forms.
 
 use std::sync::{Arc, PoisonError};
 
@@ -17,6 +16,7 @@ use super::{Ctx, Router, parse};
 use crate::app::App;
 use crate::backend::{Attempt, Lists, codex_account};
 use crate::hello;
+use crate::key_check::{Check, Status, anthropic_key_problem};
 
 const SIGN_IN_FAILED: &str =
     "ChatGPT sign-in failed. Retry Continue with ChatGPT; previous credentials were preserved.";
@@ -31,6 +31,9 @@ struct SetKey {
     provider: String,
     #[serde(default)]
     key: Option<String>,
+    /// Save the key even though its service refused it.
+    #[serde(default)]
+    force: bool,
 }
 
 #[derive(Deserialize)]
@@ -72,35 +75,121 @@ fn accounts_reply(app: &App) -> Value {
     json!({ "accounts": app.backend.accounts_json() })
 }
 
+/// The check of a Claude key before it is saved.
+async fn check_new_claude_key(app: &App, key: &str) -> anyhow::Result<Check> {
+    if let Some(problem) = anthropic_key_problem(key) {
+        bail!("{problem}");
+    }
+    let stored = app.backend.settings.get().anthropic_workspace_id.clone();
+    let check = app
+        .backend
+        .key_checks
+        .anthropic(key, stored.as_deref())
+        .await;
+    if stored.is_none() || check.status != Status::WorkspaceInvalid {
+        return Ok(check);
+    }
+    // A workspace id kept from an earlier key may not fit this one.
+    let check = app.backend.key_checks.anthropic(key, None).await;
+    if check.status != Status::Invalid {
+        save_workspace(app, None)?;
+    }
+    Ok(check)
+}
+
 async fn set_key(app: Arc<App>, request: SetKey) -> super::Reply {
     let kind = key_kind(&request.provider)?;
     let key = request.key.unwrap_or_default();
-    if key.trim().is_empty() {
+    let key = key.trim();
+    if key.is_empty() {
         bail!("API キーを入力してください");
     }
+    let checks = &app.backend.key_checks;
+    let check = match kind {
+        ApiKeyKind::Anthropic => check_new_claude_key(&app, key).await?,
+        ApiKeyKind::OpenAi => checks.openai(key).await,
+        ApiKeyKind::DeepSeek => checks.deepseek(key).await,
+        ApiKeyKind::OpencodeGo => checks.opencode_go(key).await,
+        ApiKeyKind::CommandCode => {
+            if key.contains(char::is_whitespace) {
+                bail!("キーに空白や改行が含まれています。キーだけを貼り付けてください。");
+            }
+            // Its model list answers without a key; only a request to a model checks one.
+            Check::new(Status::Unverified)
+        }
+        // Not keys of this screen (`key_kind` never names them).
+        ApiKeyKind::AnthropicAdmin | ApiKeyKind::LocalLlm => bail!("不明なプロバイダーです"),
+    };
+    // The UI offers to save it anyway when the message says the check failed.
+    if check.status == Status::Invalid && !request.force {
+        bail!("この API キーは認証に失敗しました。キーを確認してください。");
+    }
     let before = app.config_view();
-    app.backend.credentials.set_api_key(kind, &key)?;
+    app.backend.credentials.set_api_key(kind, key)?;
     app.publish_config(&before);
     match kind {
         ApiKeyKind::OpencodeGo => refresh_list(&app, "opencode-go").await,
         ApiKeyKind::CommandCode => refresh_list(&app, "command-code").await,
         _ => {}
     }
-    Ok(json!({ "check": { "status": "unverified" }, "accounts": app.backend.accounts_json() }))
+    Ok(json!({ "check": check, "accounts": app.backend.accounts_json() }))
 }
 
-fn set_workspace(app: &App, request: Workspace) -> super::Reply {
-    let id = match request.workspace_id {
-        Some(text) => anthropic_workspace_id(&text).map_err(anyhow::Error::msg)?,
-        None => None,
+/// Checks a saved key again, e.g. when the settings screen opens; null with no key or no way to
+/// tell.
+async fn verify(app: Arc<App>, request: Provider) -> super::Reply {
+    let kind = key_kind(&request.provider)?;
+    let Some(key) = app.backend.credentials.api_key(kind)? else {
+        return Ok(json!({ "check": null }));
     };
+    let checks = &app.backend.key_checks;
+    let check = match kind {
+        ApiKeyKind::Anthropic => {
+            let workspace = app.backend.settings.get().anthropic_workspace_id.clone();
+            Some(checks.anthropic(&key, workspace.as_deref()).await)
+        }
+        ApiKeyKind::OpenAi => Some(checks.openai(&key).await),
+        ApiKeyKind::DeepSeek => Some(checks.deepseek(&key).await),
+        ApiKeyKind::OpencodeGo => Some(checks.opencode_go(&key).await),
+        ApiKeyKind::CommandCode | ApiKeyKind::AnthropicAdmin | ApiKeyKind::LocalLlm => None,
+    };
+    Ok(json!({ "check": check }))
+}
+
+fn save_workspace(app: &App, id: Option<String>) -> anyhow::Result<()> {
     let before = app.config_view();
     app.backend.settings.mutate(|settings| {
         settings.anthropic_workspace_id = id;
         Ok(())
     })?;
     app.publish_config(&before);
-    Ok(json!({ "check": null, "accounts": app.backend.accounts_json() }))
+    Ok(())
+}
+
+async fn set_workspace(app: Arc<App>, request: Workspace) -> super::Reply {
+    let id = match request.workspace_id {
+        Some(text) => anthropic_workspace_id(&text).map_err(anyhow::Error::msg)?,
+        None => None,
+    };
+    let mut check = None;
+    if let Some(workspace) = &id
+        && let Some(key) = app.backend.credentials.api_key(ApiKeyKind::Anthropic)?
+    {
+        let found = app
+            .backend
+            .key_checks
+            .anthropic(&key, Some(workspace))
+            .await;
+        match found.status {
+            Status::WorkspaceInvalid => {
+                bail!("このワークスペースは見つからないか、キーの持ち主に利用権限がありません")
+            }
+            Status::Invalid => bail!("API キーの認証に失敗しました。キーを確認してください。"),
+            _ => check = Some(found),
+        }
+    }
+    save_workspace(&app, id)?;
+    Ok(json!({ "check": check, "accounts": app.backend.accounts_json() }))
 }
 
 async fn connect_local(app: Arc<App>, request: LocalServer) -> super::Reply {
@@ -202,14 +291,11 @@ pub fn register(router: &mut Router) {
     router.add("account.setKey", |ctx: Ctx, params| async move {
         set_key(ctx.app, parse(params)?).await
     });
-    router.add("account.verify", |_, params| async move {
-        let Provider { provider } = parse(params)?;
-        key_kind(&provider)?;
-        // Nothing is sent to check a key; null hides the check's line.
-        Ok(json!({ "check": null }))
+    router.add("account.verify", |ctx: Ctx, params| async move {
+        verify(ctx.app, parse(params)?).await
     });
     router.add("account.setWorkspace", |ctx: Ctx, params| async move {
-        set_workspace(&ctx.app, parse(params)?)
+        set_workspace(ctx.app, parse(params)?).await
     });
     router.add("account.removeKey", |ctx: Ctx, params| async move {
         let Provider { provider } = parse(params)?;
