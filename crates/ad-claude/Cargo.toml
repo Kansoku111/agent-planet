@@ -35,9 +35,15 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [features]
-# A stand-in for the claude CLI. Tests never run the real one: it would use the
-# user's account.
+# A stand-in for the claude CLI (src/fake). Tests never run the real one: it
+# would use the user's account.
 fake = []
 
+[[example]]
+name = "fake-claude"
+required-features = ["fake"]
+
 [dev-dependencies]
+# The crate's own tests run the fake claude.
+ad-claude = { path = ".", features = ["fake"] }
 tempfile = "3"

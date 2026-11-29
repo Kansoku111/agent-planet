@@ -2,6 +2,8 @@
 //! headless (`claude -p`).
 
 pub mod dialog;
+#[cfg(feature = "fake")]
+pub mod fake;
 pub mod hook_client;
 pub mod hooks;
 pub mod launch;
