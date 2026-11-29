@@ -281,3 +281,70 @@ async fn the_ui_tools_run_the_cli_with_its_own_state_folder() {
     assert_eq!(folder.seen().0, 0);
     server.shutdown().await;
 }
+
+/// The real helper (and, when installed, the real UI CLI), only reading: it moves and
+/// types nothing. Run by hand with
+/// `cargo test -p ad-builtin-mcp --test desktop -- --ignored`. What is on the screen is
+/// never printed, also not by a failing check.
+#[cfg(windows)]
+#[tokio::test]
+#[ignore = "reads the real screen of this PC"]
+async fn the_real_helper_reads_the_screen() {
+    let folder = Folder::new();
+    let app = App::start().await;
+    let desktop = DesktopServer::new(&folder.0).unwrap();
+    let grant = app.host.grant(Arc::new(desktop)).unwrap();
+    let server = connect(config(grant.spec("desktop", &app.base())))
+        .await
+        .unwrap();
+    let image_size = |result: &Value| {
+        assert_ne!(result["isError"], true, "{}", text(result));
+        let data = base64::engine::general_purpose::STANDARD
+            .decode(result["content"][1]["data"].as_str().expect("no image"))
+            .unwrap();
+        assert_eq!(&data[..2], [0xff, 0xd8], "not a JPEG");
+        data.len()
+    };
+    let shot = call(&server, "screenshot", json!({})).await.unwrap();
+    assert!(text(&shot).starts_with("Display 0"), "{}", text(&shot));
+    println!("{} ({} bytes)", text(&shot), image_size(&shot));
+    let corner = json!({ "x1": 0, "y1": 0, "x2": 100, "y2": 100 });
+    let zoomed = call(&server, "zoom", corner).await.unwrap();
+    println!("zoom: {} bytes", image_size(&zoomed));
+
+    let windows = call(&server, "list_windows", json!({})).await.unwrap();
+    assert_ne!(windows["isError"], true);
+    let listed = text(&windows);
+    let count = listed
+        .lines()
+        .filter(|line| line.starts_with("handle="))
+        .count();
+    assert!(count > 0, "no window line");
+    println!("windows: {count}");
+
+    if names(&server).iter().any(|name| name == "ui_list") {
+        let apps = call(&server, "ui_list", json!({ "kind": "windows" }))
+            .await
+            .unwrap();
+        let envelope: Value = serde_json::from_str(&text(&apps)).expect("no JSON envelope");
+        assert_eq!(
+            envelope["ok"], true,
+            "ui_list failed: {}",
+            envelope["error"]
+        );
+        println!("ui_list: ok");
+    } else {
+        println!("ui_list: agent-desktop is not installed");
+    }
+
+    server.shutdown().await;
+    // The helper ends with the grant's sessions; then its folder can go.
+    app.host.revoke(&grant.id);
+    for _ in 0..100 {
+        if std::fs::remove_dir_all(&folder.0).is_ok() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(!folder.0.exists(), "the helper did not end");
+}
