@@ -31,5 +31,8 @@
     "remark-gfm": "^4.0.1",
     "typescript": "^5.9.3",
     "vite": "^7.3.7"
+  },
+  "dependencies": {
+    "@openai/codex": "0.169.0"
   }
 }
