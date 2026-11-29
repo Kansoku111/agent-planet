@@ -159,7 +159,7 @@ pub fn register(router: &mut Router) {
                 Nothing => Ok(Value::Null),
                 Empty(reply) => Ok(reply()),
                 Unavailable => {
-                    bail!("この操作は Agent Desk Pi ではまだ使えません（未実装: {method}）")
+                    bail!("この機能はまだ移していません（{method}）")
                 }
             }
         });

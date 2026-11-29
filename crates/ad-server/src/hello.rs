@@ -75,7 +75,7 @@ fn app_info(app: &App) -> Value {
 /// forever.
 pub fn chatgpt_usage(accounts: &Value) -> Value {
     if accounts["chatgpt"]["signedIn"] == true {
-        json!({ "status": "error", "message": "ChatGPT の利用状況の表示はまだ対応していません" })
+        json!({ "status": "error", "message": "ChatGPT の利用状況の表示はまだ移していません" })
     } else {
         json!({ "status": "signed-out" })
     }
