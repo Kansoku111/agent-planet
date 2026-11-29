@@ -38,3 +38,13 @@
 | mcp | `crates/ad-mcp/` |
 | server | `crates/ad-server/`、`web/`、`package.json`、`package-lock.json`、`scripts/` |
 | 統合担当（リーダー） | ルート `Cargo.toml`、`Cargo.lock`、`crates/ad-core/`、`AGENTS.md`、`docs/plan.md` |
+
+## 担当範囲（第3波、2026-11-29）
+第1波と統合（通常タスクが一周）は完了。第3波は git worktree で分ける。
+| 担当 | 作業場所（ブランチ） | 書いてよい場所 |
+|---|---|---|
+| server | F:\Agent-Desk-Pi（main） | 段 2・3 と goal。crates/ad-server、crates/ad-agent、web/、scripts/ |
+| gp | F:\Agent-Desk-Pi-wt\gp（wave3/gp） | 段 4a。新クレート crates/ad-codex、ad-server の GP 用モジュールと登録、web の GP 画面、package.json（@openai/codex の追加） |
+| cl | F:\Agent-Desk-Pi-wt\cl（wave3/cl） | 段 4b。新クレート crates/ad-claude、ad-server の CL 用モジュールと登録、web の CL 画面 |
+| mcpsrv | F:\Agent-Desk-Pi-wt\mcpsrv（wave3/mcpsrv） | Agent Desk が外部エージェントに出す MCP の土台と、組み込み MCP（デスクトップ操作・会話履歴の検索・ブラウザー操作の起動）。新クレート crates/ad-builtin-mcp、ad-server の登録 |
+worktree の担当は、終える前に main を取り込み（git merge main）、衝突を解いてテストを通してから報告する。main への取り込みはリーダーが行う。ad-core とルート Cargo.toml の変更は報告で依頼する。
