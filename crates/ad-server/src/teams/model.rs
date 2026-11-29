@@ -260,21 +260,32 @@ impl Team {
 pub fn restore(saved: &Value) -> (Vec<Team>, Vec<Value>) {
     let mut teams = Vec::new();
     let mut unread = Vec::new();
-    for entry in saved["teams"].as_array().into_iter().flatten() {
-        let mut entry = entry.clone();
+    for original in saved["teams"].as_array().into_iter().flatten() {
+        let mut entry = original.clone();
+        if let Some(fields) = entry.as_object_mut() {
+            // A save cut short, or one brought over from the old app, may lack a list or
+            // have null for it: none of it is then read as empty.
+            for list in ["children", "queue", "asks"] {
+                if fields.get(list).is_some_and(Value::is_null) {
+                    fields.remove(list);
+                }
+            }
+        }
         // Claude children used to be terminal tasks; those are plain Claude Code tasks now.
-        if let Some(children) = entry["children"].as_array_mut() {
+        // (`get_mut`: indexing for writing would add a missing key as null.)
+        if let Some(children) = entry.get_mut("children").and_then(Value::as_array_mut) {
             children.retain(|child| {
                 matches!(child["kind"].as_str(), Some("thread" | "agent" | "codex"))
             });
         }
         // An approval waits on a running turn, which a restart ended.
-        if let Some(queue) = entry["queue"].as_array_mut() {
+        if let Some(queue) = entry.get_mut("queue").and_then(Value::as_array_mut) {
             queue.retain(|item| item["kind"] != json!("approval"));
         }
-        match serde_json::from_value::<Team>(entry.clone()) {
+        match serde_json::from_value::<Team>(entry) {
             Ok(team) if !team.leader_id.is_empty() => teams.push(team),
-            _ => unread.push(entry),
+            // As it was saved.
+            _ => unread.push(original.clone()),
         }
     }
     (teams, unread)
@@ -316,5 +327,25 @@ mod tests {
         assert_eq!(again["children"][0]["pending"], json!(["a"]));
         assert_eq!(again["leaderKind"], "terminal");
         assert!(again.get("deliveryFailed").is_none());
+    }
+
+    #[test]
+    fn a_team_without_its_lists_is_read_with_empty_ones() {
+        let bare = json!({ "id": "t1", "secret": "s", "workspace": "w", "leaderId": "lead" });
+        let mut nulled = bare.clone();
+        nulled["id"] = "t2".into();
+        for list in ["children", "queue", "asks"] {
+            nulled[list] = Value::Null;
+        }
+        let broken = json!({ "id": "t3", "leaderId": "" });
+        let saved = json!({ "teams": [bare, nulled, broken, "not a team"] });
+        let (teams, unread) = restore(&saved);
+        let ids: Vec<&str> = teams.iter().map(|team| team.id.as_str()).collect();
+        assert_eq!(ids, ["t1", "t2"]);
+        assert!(teams.iter().all(|team| {
+            team.children.is_empty() && team.queue.is_empty() && team.asks.is_empty()
+        }));
+        // What cannot be read is kept exactly as it was.
+        assert_eq!(unread, [broken, json!("not a team")]);
     }
 }
