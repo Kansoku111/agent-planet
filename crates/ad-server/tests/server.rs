@@ -291,20 +291,20 @@ async fn requests_get_replies_after_hello() {
     );
     // A stub that does nothing, an empty answer, and one that says it cannot.
     assert_eq!(
-        call(&mut socket, 2, "remote.set").await,
+        call(&mut socket, 2, "terminal.create").await,
         json!({ "id": 2, "ok": true, "result": null })
     );
     assert_eq!(
         call(&mut socket, 3, "subagents.list").await["result"],
         json!({ "subagents": [] })
     );
-    let refused = call(&mut socket, 4, "usage.setAdminKey").await;
+    let refused = call(&mut socket, 4, "skills.translate").await;
     assert_eq!(refused["ok"], false);
     assert!(
         refused["error"]
             .as_str()
             .unwrap()
-            .contains("usage.setAdminKey")
+            .contains("skills.translate")
     );
     // The UI looks for this prefix to say the server is older than the window.
     assert_eq!(

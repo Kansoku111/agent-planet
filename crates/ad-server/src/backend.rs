@@ -80,6 +80,8 @@ pub enum Lists {
     OlderThan(Duration),
     /// This provider's list, whatever its age (after its key changed).
     Of(&'static str),
+    /// Every list, whatever its age (the user asked to check now).
+    All,
 }
 
 pub struct Backend {
@@ -156,17 +158,23 @@ impl Backend {
         self.catalog.snapshot(&self.settings.get(), &accounts)
     }
 
-    /// Reads the wanted service model lists of the accounts that are set up; true when one
-    /// changed. A failed read keeps the previous list.
-    pub async fn refresh_lists(&self, wanted: Lists) -> bool {
+    /// The wanted service model lists of the accounts that are set up. With the sync of
+    /// 設定 → モデル off, OpenCode Go is left alone, and Command Code is read only when asked for.
+    pub fn due_lists(&self, wanted: Lists) -> Vec<&'static str> {
         let accounts = match Accounts::read(&self.credentials) {
             Ok(accounts) => accounts,
             Err(error) => {
                 tracing::warn!("cannot refresh the model lists: {error}");
-                return false;
+                return Vec::new();
             }
         };
+        let signed_in = self
+            .credentials
+            .chatgpt_account()
+            .is_ok_and(|account| account.signed_in);
+        let auto = self.settings.get().model_auto_update;
         let due = |provider: &str| match wanted {
+            Lists::All => true,
             Lists::Of(one) => one == provider,
             Lists::OlderThan(max_age) => {
                 let max_age = i64::try_from(max_age.as_millis()).unwrap_or(i64::MAX);
@@ -175,35 +183,49 @@ impl Backend {
                     .is_none_or(|at| ad_core::now_ms().saturating_sub(at) >= max_age)
             }
         };
-        let mut changed = false;
-        let mut note = |result: Result<bool, ad_config::catalog::ListError>| match result {
-            Ok(list_changed) => changed |= list_changed,
-            Err(error) => tracing::warn!("{error}"),
-        };
-        let signed_in = self
-            .credentials
-            .chatgpt_account()
-            .is_ok_and(|account| account.signed_in);
-        if let Some(identity) = &accounts.chatgpt_identity
-            && signed_in
-            && due("openai-codex")
-        {
-            match self.factory.chatgpt_provider() {
-                Ok(codex) => note(self.catalog.refresh_chatgpt(&codex, identity).await),
-                Err(error) => tracing::warn!("{error}"),
+        let command_code_asked = !matches!(wanted, Lists::OlderThan(_));
+        [
+            (
+                "openai-codex",
+                accounts.chatgpt_identity.is_some() && signed_in,
+            ),
+            (
+                "opencode-go",
+                accounts.keys.contains(&ApiKeyKind::OpencodeGo) && auto,
+            ),
+            (
+                "command-code",
+                accounts.keys.contains(&ApiKeyKind::CommandCode) && (auto || command_code_asked),
+            ),
+        ]
+        .into_iter()
+        .filter(|(provider, connected)| *connected && due(provider))
+        .map(|(provider, _)| provider)
+        .collect()
+    }
+
+    /// Reads one list of [`Self::due_lists`]; true when it changed. A failed read keeps the
+    /// previous list.
+    pub async fn read_list(&self, provider: &str) -> anyhow::Result<bool> {
+        match provider {
+            "openai-codex" => {
+                let accounts = Accounts::read(&self.credentials)?;
+                let identity = accounts
+                    .chatgpt_identity
+                    .context("ChatGPT にサインインしていません")?;
+                let codex = self.factory.chatgpt_provider()?;
+                Ok(self.catalog.refresh_chatgpt(&codex, &identity).await?)
             }
+            "opencode-go" => {
+                let key = self
+                    .credentials
+                    .api_key(ApiKeyKind::OpencodeGo)?
+                    .context("OpenCode Go のキーがありません")?;
+                Ok(self.catalog.refresh_opencode_go(&key).await?)
+            }
+            "command-code" => Ok(self.catalog.refresh_command_code().await?),
+            _ => bail!("不明なモデル一覧です: {provider}"),
         }
-        if accounts.keys.contains(&ApiKeyKind::OpencodeGo)
-            && self.settings.get().model_auto_update
-            && due("opencode-go")
-            && let Ok(Some(key)) = self.credentials.api_key(ApiKeyKind::OpencodeGo)
-        {
-            note(self.catalog.refresh_opencode_go(&key).await);
-        }
-        if accounts.keys.contains(&ApiKeyKind::CommandCode) && due("command-code") {
-            note(self.catalog.refresh_command_code().await);
-        }
-        changed
     }
 
     /// What the old app saved after creating a task, so the next one starts the same way.

@@ -204,13 +204,9 @@ pub fn start(config: ServerConfig, listener: TcpListener) -> anyhow::Result<Runn
 /// Keeps the model lists of the connected services current while the app runs.
 pub async fn keep_lists_current(app: Arc<App>) {
     loop {
-        let before = app.config_view();
-        let changed = tokio::select! {
-            changed = app.backend.refresh_lists(Lists::OlderThan(LIST_MAX_AGE)) => changed,
+        tokio::select! {
+            _ = app.ops.models.check(&app, Lists::OlderThan(LIST_MAX_AGE)) => {}
             _ = app.shutdown.cancelled() => return,
-        };
-        if changed {
-            app.publish_config(&before);
         }
         tokio::select! {
             _ = tokio::time::sleep(LIST_CHECK_EVERY) => {}

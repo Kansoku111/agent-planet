@@ -114,6 +114,9 @@ pub struct History {
     dirty: bool,
     /// A newer format than this build knows: never overwritten.
     read_only: bool,
+    /// When the sums last changed (or were read). Not the time of asking, so that two states
+    /// without a change in between are equal.
+    updated_at: i64,
 }
 
 impl History {
@@ -126,6 +129,7 @@ impl History {
             data: Saved::default(),
             dirty: false,
             read_only: false,
+            updated_at: ad_core::now_ms(),
         };
         let bytes = match std::fs::read(&history.file) {
             Ok(bytes) => bytes,
@@ -218,7 +222,12 @@ impl History {
             .entry(model)
             .or_default()
             .add(&one);
+        self.touch();
+    }
+
+    fn touch(&mut self) {
         self.dirty = true;
+        self.updated_at = ad_core::now_ms();
     }
 
     /// Takes over the old app's `usage-history.json` (its parsed content) under `label`,
@@ -231,7 +240,7 @@ impl History {
         let days = from_old(old);
         let count = days.len();
         self.data.imported.insert(label.to_string(), days);
-        self.dirty = true;
+        self.touch();
         Ok(count)
     }
 
@@ -258,10 +267,12 @@ impl History {
     /// `LocalUsage` in web/src/types.ts: today, this month and all time, overall and per model
     /// and provider, plus the last 30 days for the chart.
     pub fn summary(&self, now: i64) -> Value {
-        summarize(
+        let mut summary = summarize(
             std::iter::once(&self.data.days).chain(self.data.imported.values()),
             now,
-        )
+        );
+        summary["updatedAt"] = self.updated_at.into();
+        summary
     }
 }
 
@@ -453,7 +464,6 @@ fn summarize<'a>(tables: impl Iterator<Item = &'a DayTable>, now: i64) -> Value 
             .map(|(model, scopes)| json!({ "model": model, "month": scopes.month, "all": scopes.all }))
             .collect::<Vec<_>>(),
         "daily": daily,
-        "updatedAt": now,
     })
 }
 

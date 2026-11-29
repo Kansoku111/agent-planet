@@ -49,6 +49,7 @@ pub struct ConfigView {
     settings: Value,
     accounts: Value,
     catalog: Value,
+    model_update: Value,
 }
 
 impl App {
@@ -76,6 +77,7 @@ impl App {
             settings: self.backend.settings_json(),
             accounts: self.accounts_json(),
             catalog: self.catalog(),
+            model_update: self.ops.models.view(),
         }
     }
 
@@ -97,6 +99,11 @@ impl App {
         if now.catalog != before.catalog {
             self.hub
                 .broadcast("catalog", json!({ "catalog": now.catalog }));
+        }
+        // Which lists are followed depends on the keys and the sync setting.
+        if now.model_update != before.model_update {
+            self.hub
+                .broadcast("modelUpdate", json!({ "modelUpdate": now.model_update }));
         }
     }
 

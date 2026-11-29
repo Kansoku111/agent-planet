@@ -1,5 +1,6 @@
-//! Running the app (docs/spec/features.md 段 7): usage and costs.
+//! Running the app (docs/spec/features.md 段 7): usage and costs, and the model lists.
 
+pub mod models;
 pub mod usage;
 
 use std::sync::Arc;
@@ -9,6 +10,7 @@ use tokio_util::sync::CancellationToken;
 use crate::backend::Backend;
 use crate::config::AppPaths;
 use crate::hub::Hub;
+use models::ModelUpdates;
 use usage::Usage;
 
 /// Where the services this part reaches are. Tests point everything at this PC.
@@ -36,13 +38,14 @@ impl OpsOptions {
 
 pub struct Ops {
     pub usage: Arc<Usage>,
+    pub models: ModelUpdates,
 }
 
 impl Ops {
     pub fn open(
         paths: &AppPaths,
         options: OpsOptions,
-        backend: &Backend,
+        backend: &Arc<Backend>,
         hub: Arc<Hub>,
     ) -> anyhow::Result<Arc<Ops>> {
         let usage = Usage::open(
@@ -51,7 +54,8 @@ impl Ops {
             backend.credentials.clone(),
             hub,
         )?;
-        Ok(Arc::new(Ops { usage }))
+        let models = ModelUpdates::open(&paths.home, backend.clone());
+        Ok(Arc::new(Ops { usage, models }))
     }
 
     /// What runs whenever the server does. What reaches out on its own is started by the app

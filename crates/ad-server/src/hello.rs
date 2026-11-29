@@ -36,7 +36,7 @@ pub fn full_state(app: &App) -> Value {
         "openTargets": { "terminal": desktop::has_terminal() },
         "permissionModes": PERMISSION_MODES,
         "updates": updates(),
-        "modelUpdate": model_update(),
+        "modelUpdate": app.ops.models.view(),
         "usage": app.ops.usage.state(),
         "remoteAccess": remote_access(),
     })
@@ -85,21 +85,6 @@ pub fn updates() -> Value {
         "codex": codex,
         "claude": { "installed": null, "available": null, "error": null, "updating": false },
         "app": null,
-    })
-}
-
-pub fn model_update() -> Value {
-    json!({
-        "phase": "idle",
-        "checkedAt": null,
-        "latest": null,
-        "source": null,
-        "error": null,
-        "lastAdded": null,
-        "models": [],
-        "account": { "status": null, "checkedAt": null, "retired": [] },
-        "commandCode": { "checkedAt": null, "error": false, "skipped": 0, "checking": false, "applied": false, "applyError": false },
-        "opencodeGo": null,
     })
 }
 

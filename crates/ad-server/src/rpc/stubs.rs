@@ -33,7 +33,7 @@ pub const STUBS: &[(&str, Stub)] = &[
     ("skills.translate", Unavailable),
     // The app.
     ("app.restart", Unavailable),
-    // Updates and models.
+    // Updates.
     (
         "updates.check",
         Empty(|| json!({ "updates": hello::updates() })),
@@ -45,10 +45,6 @@ pub const STUBS: &[(&str, Stub)] = &[
     (
         "updates.installApp",
         Empty(|| json!({ "updates": hello::updates() })),
-    ),
-    (
-        "modelUpdate.check",
-        Empty(|| json!({ "modelUpdate": hello::model_update(), "busy": false })),
     ),
     // CL (Claude Code) and its terminal.
     ("terminal.create", Nothing),

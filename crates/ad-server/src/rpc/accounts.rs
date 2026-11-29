@@ -62,12 +62,9 @@ fn key_kind(provider: &str) -> anyhow::Result<ApiKeyKind> {
     })
 }
 
-/// Reads one service's model list again and tells the windows when it changed.
+/// Reads one service's model list again and tells the windows what changed.
 async fn refresh_list(app: &App, provider: &'static str) {
-    let before = app.config_view();
-    if app.backend.refresh_lists(Lists::Of(provider)).await {
-        app.publish_config(&before);
-    }
+    app.ops.models.check(app, Lists::Of(provider)).await;
 }
 
 fn accounts_reply(app: &App) -> Value {
