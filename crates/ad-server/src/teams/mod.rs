@@ -273,7 +273,12 @@ impl Teams {
 
     /// Children whose work an earlier run of the app cut off.
     async fn recover(self: Arc<Self>) {
-        let ids: Vec<String> = self.lock().teams.iter().map(|team| team.id.clone()).collect();
+        let ids: Vec<String> = self
+            .lock()
+            .teams
+            .iter()
+            .map(|team| team.id.clone())
+            .collect();
         for id in ids {
             let Some(team) = self.team(&id) else { continue };
             if team.is_retired_eco() {
@@ -433,7 +438,12 @@ impl Teams {
 
     /// The `teams` of the hello frame.
     pub fn list(&self) -> Vec<Value> {
-        let ids: Vec<String> = self.lock().teams.iter().map(|team| team.id.clone()).collect();
+        let ids: Vec<String> = self
+            .lock()
+            .teams
+            .iter()
+            .map(|team| team.id.clone())
+            .collect();
         ids.iter().filter_map(|id| self.summary(id)).collect()
     }
 
@@ -753,7 +763,10 @@ impl owner::Owner for Teams {
             }
             return Ok(());
         };
-        if team.retired_leaders.iter().any(|entry| entry.id == thread.id)
+        if team
+            .retired_leaders
+            .iter()
+            .any(|entry| entry.id == thread.id)
             || (mark["role"] == "leader"
                 && !team.leader_id.is_empty()
                 && team.leader_id != thread.id

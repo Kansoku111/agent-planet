@@ -18,6 +18,7 @@ mod state;
 pub mod stubs;
 mod subagents;
 mod system;
+mod teams;
 mod terminals;
 mod threads;
 mod updates;
@@ -133,6 +134,7 @@ pub fn router() -> Router {
     subagents::register(&mut router);
     side_chat::register(&mut router);
     system::register(&mut router);
+    teams::register(&mut router);
     terminals::register(&mut router);
     threads::register(&mut router);
     usage::register(&mut router);

@@ -16,7 +16,10 @@ use serde_json::{Map, Value, json};
 use super::children::resume_key;
 use super::model::{ChildKind, LeaderKind, QueueItem, Report, Team};
 use super::prompts::{self, describe_tool};
-use super::{Approval, Delivery, RETIRED, Teams, add_member_score, fallback, now_ms, report, retired_message, tools};
+use super::{
+    Approval, Delivery, RETIRED, Teams, add_member_score, fallback, now_ms, report,
+    retired_message, tools,
+};
 use crate::gp;
 use crate::tasks::model::TurnStatus;
 use crate::tasks::owner::{Heard, TurnEnded};
@@ -122,9 +125,21 @@ fn has_word(text: &str, word: &str) -> bool {
 pub(super) fn transient(message: &str) -> bool {
     let text = message.to_lowercase();
     let passing = PASSING.iter().any(|sign| text.contains(sign))
-        || ["500", "502", "503", "504", "529", "520", "521", "522", "523", "524", "terminated"]
-            .iter()
-            .any(|word| has_word(&text, word));
+        || [
+            "500",
+            "502",
+            "503",
+            "504",
+            "529",
+            "520",
+            "521",
+            "522",
+            "523",
+            "524",
+            "terminated",
+        ]
+        .iter()
+        .any(|word| has_word(&text, word));
     let lasting = LASTING
         .iter()
         .chain(LASTING_MORE.iter())
@@ -159,7 +174,13 @@ fn gather_wait(team: &Team, gather: std::time::Duration, now: u64) -> std::time:
         .children
         .iter()
         .any(|child| !child.closed && !queued.contains(child.id.as_str()) && child.awaiting);
-    let Some(oldest) = team.queue.iter().map(|item| item.at).min().filter(|_| working) else {
+    let Some(oldest) = team
+        .queue
+        .iter()
+        .map(|item| item.at)
+        .min()
+        .filter(|_| working)
+    else {
         return zero;
     };
     let until = oldest.saturating_add(gather.as_millis() as u64);
@@ -312,7 +333,10 @@ impl Teams {
             // An approval decided while it waited needs no message any more.
             team.queue.retain(|item| {
                 item.kind != "approval"
-                    || item.approval_id.as_ref().is_some_and(|id| open.contains(id))
+                    || item
+                        .approval_id
+                        .as_ref()
+                        .is_some_and(|id| open.contains(id))
             });
             if team.queue.is_empty() {
                 return;
@@ -442,8 +466,8 @@ impl Teams {
             SERVER_NAME.to_string(),
             gp::codex_mcp_entry(&spec.with_tool_timeout(TOOL_LIMIT)),
         );
-        let images = gp::grant_image_server(&app, team.workspace.clone().into())
-            .unwrap_or_else(|error| {
+        let images =
+            gp::grant_image_server(&app, team.workspace.clone().into()).unwrap_or_else(|error| {
                 tracing::warn!("a Codex leader starts without image generation: {error:#}");
                 None
             });
@@ -521,7 +545,7 @@ impl Teams {
     }
 
     /// The user's own message to a leader answers its questions.
-    pub(super) async fn user_wrote(self: &Arc<Self>, task_id: &str) {
+    pub(crate) async fn user_wrote(self: &Arc<Self>, task_id: &str) {
         let team_id = {
             let mut state = self.lock();
             let Some((team_id, None)) = state.by_task(task_id) else {
@@ -547,7 +571,11 @@ impl Teams {
                 && let Some(score) = &ended.score
                 && let Some(team) = state.team_mut(team_id)
             {
-                add_member_score(&mut team.score_members, &ended.thread_id, Some(score.clone()));
+                add_member_score(
+                    &mut team.score_members,
+                    &ended.thread_id,
+                    Some(score.clone()),
+                );
             }
             found
         };
@@ -569,15 +597,15 @@ impl Teams {
                     return;
                 }
                 if team.leader_fallback_used {
-                    let message = if fallback::is_usage_limit(&error_text.clone().unwrap_or_default())
-                    {
-                        "切り替え先も利用上限に達しました".to_string()
-                    } else {
-                        ended
-                            .error
-                            .clone()
-                            .unwrap_or_else(|| "切り替え先でエラーが発生しました".into())
-                    };
+                    let message =
+                        if fallback::is_usage_limit(&error_text.clone().unwrap_or_default()) {
+                            "切り替え先も利用上限に達しました".to_string()
+                        } else {
+                            ended
+                                .error
+                                .clone()
+                                .unwrap_or_else(|| "切り替え先でエラーが発生しました".into())
+                        };
                     if let Some(team) = self.lock().team_mut(&team_id) {
                         team.leader_fallback_error = Some(message);
                     }
@@ -603,8 +631,16 @@ impl Teams {
             transient_text: error_text,
             shown: ended.error.clone(),
         };
-        self.on_child_finished(&team_id, &child_id, status, &ended.answer, failure, "", by_user)
-            .await;
+        self.on_child_finished(
+            &team_id,
+            &child_id,
+            status,
+            &ended.answer,
+            failure,
+            "",
+            by_user,
+        )
+        .await;
     }
 
     /// A child's finished turn goes to the leader: the work the leader sent, and also a
@@ -1105,7 +1141,10 @@ impl Teams {
             String::new()
         } else {
             let lines: Vec<String> = denied.iter().map(|line| format!("- {line}")).collect();
-            format!("（承認が必要なため実行されなかった操作）\n{}", lines.join("\n"))
+            format!(
+                "（承認が必要なため実行されなかった操作）\n{}",
+                lines.join("\n")
+            )
         };
         let failure = Failure {
             transient_text: error.clone(),
@@ -1130,11 +1169,7 @@ impl Teams {
                         .broadcast("agentTurn", json!({ "id": id, "turn": turn }));
                 }
             }
-            RunnerEvent::Finished {
-                id,
-                report,
-                score,
-            } => {
+            RunnerEvent::Finished { id, report, score } => {
                 let Some((team_id, Some(child_id))) = self.lock().by_task(&id) else {
                     return;
                 };

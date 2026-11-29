@@ -82,8 +82,12 @@ pub fn open(
         // The old app gave GP the instructions meant for dsh.
         instructions: Arc::new(move || instructions.settings.get().custom_instructions(false)),
         price: price(backend.clone()),
-        // The app's own servers run without asking.
-        trusted_mcp: vec![bridge::SERVER.into()],
+        // The app's own servers run without asking: the subagent bridge, and the team
+        // tools of a Codex leader, which the user chose by starting a team.
+        trusted_mcp: vec![
+            bridge::SERVER.into(),
+            ad_builtin_mcp::team::SERVER_NAME.to_string(),
+        ],
         mcp_guidance: vec![(bridge::SERVER.into(), bridge::CODEX_GUIDANCE.into())],
         sink: Arc::new(move |event| {
             if let Some(app) = app.get().and_then(Weak::upgrade) {
@@ -118,6 +122,8 @@ fn forward(app: &App, event: Event) {
 
 fn forward_task(app: &App, event: TaskEvent) {
     let meta = |id: &str| app.gp.runner.meta(id);
+    // Only queued: the team handles it after ad-codex is done with it.
+    app.teams.codex_event(&event);
     // The one who waits for a bridged subagent hears how its task goes.
     match &event {
         TaskEvent::Turn { task_id, .. } | TaskEvent::Finished { task_id, .. }
@@ -131,12 +137,15 @@ fn forward_task(app: &App, event: TaskEvent) {
     match event {
         // A bridged subagent's session and a side chat are their owner's: the task list never
         // shows them.
-        TaskEvent::Task(task) => {
+        TaskEvent::Task(mut task) => {
             let id = task["id"].as_str().unwrap_or_default();
             match meta(id) {
                 Some(meta) if meta.is_side_chat() => app.tasks.side_copy_changed(CODEX, id),
                 Some(meta) if meta.is_subagent() => {}
-                _ => app.hub.broadcast("codexTask", json!({ "task": task })),
+                _ => {
+                    app.teams.decorate_codex(&mut task);
+                    app.hub.broadcast("codexTask", json!({ "task": task }));
+                }
             }
         }
         TaskEvent::Turn { task_id, turn } => {
@@ -180,7 +189,11 @@ fn notify(app: &App, id: &str, status: &str) {
         return;
     };
     // Their owner hears of them.
-    if meta.is_subagent() || meta.is_side_chat() || meta.is_team_child() {
+    if meta.is_subagent()
+        || meta.is_side_chat()
+        || meta.is_team_child()
+        || app.teams.is_codex_child(id)
+    {
         return;
     }
     app.hub.broadcast(

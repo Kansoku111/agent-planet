@@ -1,0 +1,1102 @@
+//! Agent teams through the WebSocket: a scripted model leads and works as ordinary-task
+//! children, the fake claude as Claude children and ad-codex's scripted app-server as Codex
+//! members. No model, network or sign-in of the user's is used.
+
+mod common;
+
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use ad_codex::Program;
+use ad_core::{
+    AssistantMessage, CancellationToken, ContentBlock, Context, Message, ModelRef, Provider,
+    StopReason, StreamEvent, StreamOptions, Usage,
+};
+use ad_mcp::{McpServer, McpServerConfig, McpTransport};
+use ad_server::server::Running;
+use ad_server::setup::{Selection, Setup};
+use ad_server::teams::Timing;
+use async_trait::async_trait;
+use common::{Folder, Opened, TOKEN, Window, claude_options, services_at};
+use futures::StreamExt;
+use futures::stream::BoxStream;
+use serde_json::{Value, json};
+
+const MODEL: &str = r#"["local-llm","scripted"]"#;
+const LEAD: &str = "lead";
+const TOOL: &str = "mcp__agent-team__";
+
+#[derive(Clone)]
+enum Step {
+    Text(&'static str),
+    /// A tool call with these arguments.
+    Tool(&'static str, Value),
+    /// Fails the request with this error.
+    Error(&'static str),
+    /// Waits to be stopped.
+    Hang,
+}
+
+fn team_tool(name: &'static str, arguments: Value) -> Step {
+    let name: &'static str = Box::leak(format!("{TOOL}{name}").into_boxed_str());
+    Step::Tool(name, arguments)
+}
+
+fn spawn(name: &str, provider: &str, tier: &str) -> Step {
+    team_tool(
+        "spawn",
+        json!({ "name": name, "title": format!("{name} の仕事"), "task": "数を数えてください",
+            "provider": provider, "tier": tier }),
+    )
+}
+
+/// One request the scripted model got.
+#[derive(Clone)]
+struct Request {
+    agent: String,
+    system: String,
+    tools: Vec<String>,
+    messages: Vec<Message>,
+}
+
+impl Request {
+    /// The texts of its messages, tool results included.
+    fn texts(&self) -> Vec<String> {
+        self.messages
+            .iter()
+            .map(|message| {
+                let content = match message {
+                    Message::User(user) => &user.content,
+                    Message::Assistant(reply) => &reply.content,
+                    Message::ToolResult(result) => &result.content,
+                };
+                content
+                    .iter()
+                    .filter_map(|block| match block {
+                        ContentBlock::Text { text } => Some(text.clone()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .collect()
+    }
+
+    /// The text of its last message.
+    fn last(&self) -> String {
+        self.texts().pop().unwrap_or_default()
+    }
+
+    fn has(&self, part: &str) -> bool {
+        self.texts().iter().any(|text| text.contains(part))
+    }
+}
+
+#[derive(Default)]
+struct Script {
+    /// Steps by agent: `lead`, or a child's name.
+    lanes: Mutex<HashMap<String, VecDeque<Step>>>,
+    requests: Mutex<Vec<Request>>,
+}
+
+impl Script {
+    fn new() -> Arc<Self> {
+        Arc::default()
+    }
+
+    fn push(&self, agent: &str, steps: impl IntoIterator<Item = Step>) {
+        let mut lanes = self.lanes.lock().unwrap();
+        lanes.entry(agent.into()).or_default().extend(steps);
+    }
+
+    /// The requests of one agent.
+    fn requests(&self, agent: &str) -> Vec<Request> {
+        let requests = self.requests.lock().unwrap();
+        requests
+            .iter()
+            .filter(|request| request.agent == agent)
+            .cloned()
+            .collect()
+    }
+
+    /// The leader's first request with `part` in its last message.
+    async fn lead_heard(&self, part: &str) -> Request {
+        eventually(&format!("the leader hearing {part}"), || {
+            self.requests(LEAD)
+                .into_iter()
+                .find(|request| request.last().contains(part))
+        })
+        .await
+    }
+}
+
+/// A leader's instructions say so; a child is named by its first message.
+fn agent_of(system: &str, messages: &[Message]) -> String {
+    if system.contains("# Agent Desk team: you are the leader") {
+        return LEAD.into();
+    }
+    let first = Request {
+        agent: String::new(),
+        system: String::new(),
+        tools: Vec::new(),
+        messages: messages.to_vec(),
+    };
+    first
+        .texts()
+        .iter()
+        .find_map(|text| text.split_once("You are the child agent \""))
+        .and_then(|(_, after)| after.split_once('"'))
+        .map_or_else(|| "?".into(), |(name, _)| name.to_string())
+}
+
+fn reply(content: Vec<ContentBlock>, stop_reason: StopReason) -> AssistantMessage {
+    AssistantMessage {
+        content,
+        provider: "local-llm".into(),
+        model: "scripted".into(),
+        usage: Usage {
+            input: 100,
+            output: 10,
+            ..Usage::default()
+        },
+        stop_reason,
+        error: None,
+        provider_state: None,
+        timestamp: ad_core::now_ms(),
+    }
+}
+
+fn events(step: &Step, call: &str) -> Vec<StreamEvent> {
+    match step {
+        Step::Text(text) => vec![
+            StreamEvent::Start,
+            StreamEvent::TextDelta {
+                index: 0,
+                delta: text.to_string(),
+            },
+            StreamEvent::Done {
+                message: reply(vec![ContentBlock::text(*text)], StopReason::Stop),
+            },
+        ],
+        Step::Tool(name, arguments) => vec![
+            StreamEvent::Start,
+            StreamEvent::ToolCallStart {
+                index: 0,
+                id: call.into(),
+                name: name.to_string(),
+            },
+            StreamEvent::ToolCallEnd { index: 0 },
+            StreamEvent::Done {
+                message: reply(
+                    vec![ContentBlock::ToolCall {
+                        id: call.into(),
+                        name: name.to_string(),
+                        arguments: arguments.clone(),
+                    }],
+                    StopReason::ToolUse,
+                ),
+            },
+        ],
+        Step::Error(error) => {
+            let mut message = reply(Vec::new(), StopReason::Error);
+            message.error = Some(error.to_string());
+            vec![StreamEvent::Start, StreamEvent::Error { message }]
+        }
+        Step::Hang => unreachable!(),
+    }
+}
+
+#[async_trait]
+impl Provider for Script {
+    fn id(&self) -> &str {
+        "local-llm"
+    }
+
+    async fn stream(
+        &self,
+        _model: &ModelRef,
+        context: &Context,
+        _options: &StreamOptions,
+        cancel: CancellationToken,
+    ) -> anyhow::Result<BoxStream<'static, StreamEvent>> {
+        let agent = agent_of(&context.system_prompt, &context.messages);
+        let call = {
+            let mut requests = self.requests.lock().unwrap();
+            requests.push(Request {
+                agent: agent.clone(),
+                system: context.system_prompt.clone(),
+                tools: context.tools.iter().map(|tool| tool.name.clone()).collect(),
+                messages: context.messages.clone(),
+            });
+            format!("call-{}", requests.len())
+        };
+        let step = self
+            .lanes
+            .lock()
+            .unwrap()
+            .get_mut(&agent)
+            .and_then(VecDeque::pop_front)
+            .unwrap_or(Step::Text("（台本の終わり）"));
+        if let Step::Hang = step {
+            let end = futures::stream::once(async move {
+                cancel.cancelled().await;
+                let mut message = reply(Vec::new(), StopReason::Aborted);
+                message.error = Some("aborted".into());
+                StreamEvent::Error { message }
+            });
+            return Ok(futures::stream::iter([StreamEvent::Start])
+                .chain(end)
+                .boxed());
+        }
+        Ok(futures::stream::iter(events(&step, &call)).boxed())
+    }
+}
+
+struct ScriptSetup(Arc<Script>);
+
+impl Setup for ScriptSetup {
+    fn catalog(&self) -> Value {
+        json!({ "providers": { "local-llm": "ローカル LLM" }, "effortsByModel": {},
+            "fallbackEfforts": [], "models": [{ "value": MODEL, "provider": "local-llm",
+            "id": "scripted", "name": "台本モデル", "description": null }] })
+    }
+
+    fn select(&self, model: &str, effort: &str) -> anyhow::Result<Selection> {
+        anyhow::ensure!(model == MODEL, "このモデルは利用できません: {model}");
+        Ok(Selection {
+            provider: self.0.clone(),
+            model: ModelRef {
+                provider: "local-llm".into(),
+                id: "scripted".into(),
+                reasoning: Some(effort.to_string()),
+                context_window: 100_000,
+                max_output: 0,
+                supports_images: false,
+            },
+            price: None,
+        })
+    }
+}
+
+/// What a test needs besides the scripted model.
+#[derive(Default)]
+struct Extras {
+    claude: Option<PathBuf>,
+    codex: Option<Fake>,
+}
+
+async fn start_with(folder: &Folder, script: &Arc<Script>, extras: &Extras) -> (Running, Window) {
+    let backend = match &extras.codex {
+        Some(fake) => fake.backend(),
+        None => common::offline(),
+    };
+    let setup: Arc<dyn Setup> = Arc::new(ScriptSetup(script.clone()));
+    let desktop = Arc::new(common::FakeDesktop::default());
+    let mut config = common::config(folder, "s", TOKEN, backend, Some(setup), desktop);
+    if let Some(program) = &extras.claude {
+        let log = folder.0.join("starts.jsonl").to_string_lossy().into_owned();
+        config.claude = claude_options(folder, Some(program.clone()), &[("FAKE_CLAUDE_LOG", &log)]);
+    }
+    let running = common::start_config(config).await;
+    // The old app's pauses are too long for a test.
+    running.app.teams.set_timing(Timing {
+        gather: Duration::from_millis(200),
+        resume_delay: Duration::from_millis(100),
+        approval_wait: Duration::from_secs(60),
+    });
+    let window = Window::open(&running).await;
+    (running, window)
+}
+
+async fn start(folder: &Folder, script: &Arc<Script>) -> (Running, Window) {
+    start_with(folder, script, &Extras::default()).await
+}
+
+fn workspace(folder: &Folder) -> PathBuf {
+    let path = folder.0.join("work");
+    std::fs::create_dir_all(&path).unwrap();
+    path
+}
+
+/// A team whose leader and `local` children are the scripted model.
+fn choices(patch: Value) -> Value {
+    let mut choices = json!({
+        "leaderProvider": "local",
+        "dshLeader": { "provider": "local", "model": "scripted", "effort": "medium" },
+        "local": { "enabled": true,
+            "low": { "enabled": true, "model": "scripted", "effort": "medium" },
+            "mid": { "enabled": false } },
+        // The windows' drafts still name it.
+        "toolMode": "ptc",
+    });
+    if let Value::Object(patch) = patch {
+        choices.as_object_mut().unwrap().extend(patch);
+    }
+    choices
+}
+
+struct Team {
+    id: String,
+    leader: String,
+}
+
+async fn create_team(window: &mut Window, params: Value) -> Team {
+    let created = window.ok("team.create", params).await;
+    let team = &created["team"];
+    assert_eq!(team["config"]["toolMode"], "native", "{team}");
+    let leader = team["leaderId"].as_str().unwrap().to_string();
+    for key in ["thread", "codex"] {
+        if created[key].is_object() {
+            assert_eq!(created[key]["id"], leader.as_str());
+        }
+    }
+    Team {
+        id: team["id"].as_str().unwrap().to_string(),
+        leader,
+    }
+}
+
+async fn tell_leader(window: &mut Window, team: &Team, text: &str) {
+    let params = json!({ "threadId": team.leader, "messageId": uuid::Uuid::new_v4().to_string(),
+        "text": text, "images": [] });
+    window.ok("thread.send", params).await;
+}
+
+async fn eventually<T>(what: &str, mut found: impl FnMut() -> Option<T>) -> T {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Some(value) = found() {
+            return value;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "timed out: {what}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+fn summary(running: &Running, team: &Team) -> Value {
+    running.app.teams.summary(&team.id).unwrap()
+}
+
+fn child_of(summary: &Value, name: &str) -> Value {
+    summary["children"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|child| child["name"] == name)
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+/// Until the team has nothing more on its way and its leader waits.
+async fn settled(running: &Running, team: &Team) -> Value {
+    eventually("the team settling", || {
+        let now = summary(running, team);
+        let quiet = now["delivery"] == "idle"
+            && !running.app.tasks.running(&team.leader)
+            && now["children"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|child| child["state"] != "running" && child["state"] != "resuming");
+        quiet.then_some(now)
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_leader_hears_its_childs_report_and_answers_its_approval() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let script = Script::new();
+    let file = work.join("out.txt");
+    script.push(
+        LEAD,
+        [
+            spawn("alpha", "local", "low"),
+            Step::Text("alpha を待ちます"),
+            Step::Text("alpha の報告を受けました"),
+            team_tool(
+                "send",
+                json!({ "child": "alpha", "message": "ファイルを書いてください" }),
+            ),
+            Step::Text("また待ちます"),
+            team_tool("approve", json!({ "child": "alpha", "allow": true })),
+            Step::Text("許可しました"),
+            team_tool("close", json!({ "child": "alpha" })),
+            Step::Text("完了です"),
+        ],
+    );
+    script.push(
+        "alpha",
+        [
+            Step::Text("3 個でした"),
+            Step::Tool(
+                "write",
+                json!({ "file_path": file.to_string_lossy(), "content": "x",
+                    "sandbox_permissions": "workspace-write", "justification": "ファイルを作るため" }),
+            ),
+            Step::Text("書きました"),
+        ],
+    );
+    let (running, mut window) = start(&folder, &script).await;
+    let team = create_team(
+        &mut window,
+        json!({ "workspace": work, "choices": choices(json!({})) }),
+    )
+    .await;
+    assert_eq!(
+        window
+            .ok("thread.get", json!({ "threadId": team.leader }))
+            .await["thread"]["team"],
+        json!({ "id": team.id, "role": "leader" })
+    );
+    tell_leader(&mut window, &team, "数えて").await;
+
+    let heard = script.lead_heard("3 個でした").await;
+    assert!(
+        heard.last().starts_with("[Agent Desk チーム]"),
+        "{}",
+        heard.last()
+    );
+    assert!(heard.last().contains("子「alpha」"));
+    assert!(heard.last().contains("業務: alpha の仕事"));
+    let first = &script.requests(LEAD)[0];
+    assert!(
+        first.tools.contains(&format!("{TOOL}spawn")),
+        "{:?}",
+        first.tools
+    );
+    let child = &script.requests("alpha")[0];
+    assert!(
+        child
+            .system
+            .contains("# Agent Desk team: you are a child agent")
+    );
+    assert!(child.has("# Task: alpha の仕事"));
+    assert!(
+        !child
+            .tools
+            .iter()
+            .any(|tool| tool.starts_with(TOOL) || tool.starts_with("subagent")),
+        "{:?}",
+        child.tools
+    );
+    let now = settled(&running, &team).await;
+    let alpha = child_of(&now, "alpha");
+    assert_eq!(alpha["state"], "idle", "{now}");
+    assert_eq!(alpha["reports"], 1);
+    let task = alpha["taskId"].as_str().unwrap().to_string();
+    let thread = window.ok("thread.get", json!({ "threadId": task })).await;
+    assert_eq!(thread["thread"]["permissionMode"], "danger-full-access");
+    assert_eq!(thread["thread"]["title"], "alpha: alpha の仕事");
+
+    // With less access the child has to ask, and its leader answers.
+    window
+        .ok(
+            "thread.update",
+            json!({ "threadId": task, "permissionMode": "read-only" }),
+        )
+        .await;
+    window.events.clear();
+    tell_leader(&mut window, &team, "ファイルも作って").await;
+    let asked = script.lead_heard("承認待ちで止まっています").await;
+    assert!(asked.last().contains("操作: write: "), "{}", asked.last());
+    script.lead_heard("書きました").await;
+    let now = settled(&running, &team).await;
+    assert!(file.exists(), "the approved write ran");
+    assert_eq!(now["approvals"], json!([]));
+    assert_eq!(now["queue"], json!([]));
+    eventually("alpha being closed", || {
+        (child_of(&summary(&running, &team), "alpha")["closed"] == true).then_some(())
+    })
+    .await;
+    settled(&running, &team).await;
+    assert!(
+        !window
+            .events
+            .iter()
+            .any(|frame| frame["kind"] == "approval-needed"),
+        "a child's approval is the leader's, not the user's"
+    );
+    let reopened = Window::open(&running).await;
+    assert_eq!(reopened.hello["teams"][0]["id"], team.id.as_str());
+    running.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_child_resumes_once_and_the_user_can_stop_and_remove() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let script = Script::new();
+    script.push(
+        LEAD,
+        [
+            spawn("alpha", "local", "low"),
+            Step::Text("alpha を待ちます"),
+            Step::Text("alpha を受けました"),
+            spawn("beta", "local", "low"),
+            Step::Text("beta を待ちます"),
+            Step::Text("beta は失敗しました"),
+            spawn("gamma", "local", "low"),
+            Step::Text("gamma を待ちます"),
+        ],
+    );
+    // Errors the agent itself does not try again, but a team's one resume does.
+    script.push(
+        "alpha",
+        [Step::Error("bad gateway"), Step::Text("再開してできました")],
+    );
+    script.push(
+        "beta",
+        [Step::Error("bad gateway"), Step::Error("bad gateway")],
+    );
+    script.push("gamma", [Step::Hang]);
+    let (running, mut window) = start(&folder, &script).await;
+    let team = create_team(
+        &mut window,
+        json!({ "workspace": work, "choices": choices(json!({})) }),
+    )
+    .await;
+
+    tell_leader(&mut window, &team, "一つ目").await;
+    let heard = script.lead_heard("再開してできました").await;
+    assert!(
+        !heard.last().contains("エラーで止まりました"),
+        "{}",
+        heard.last()
+    );
+    let resumed = script.requests("alpha");
+    assert!(
+        resumed[1].last().contains("自動で再開しました"),
+        "{}",
+        resumed[1].last()
+    );
+    settled(&running, &team).await;
+
+    tell_leader(&mut window, &team, "二つ目").await;
+    let failed = script.lead_heard("エラーで止まりました").await;
+    assert!(
+        failed.last().contains("自動で 1 回再開しましたが"),
+        "{}",
+        failed.last()
+    );
+    assert_eq!(script.requests("beta").len(), 2, "only one resume");
+    let now = settled(&running, &team).await;
+    assert_eq!(child_of(&now, "beta")["state"], "error", "{now}");
+
+    tell_leader(&mut window, &team, "三つ目").await;
+    eventually("gamma working", || {
+        (!script.requests("gamma").is_empty()).then_some(())
+    })
+    .await;
+    eventually("the leader's turn ending", || {
+        (!running.app.tasks.running(&team.leader)).then_some(())
+    })
+    .await;
+    let stopped = window
+        .ok("team.stopAll", json!({ "teamId": team.id }))
+        .await;
+    assert_eq!(stopped["stopped"], 1);
+    script.lead_heard("ユーザーが全停止で止めました").await;
+    let now = settled(&running, &team).await;
+    let gamma = child_of(&now, "gamma");
+    assert_eq!(gamma["closed"], false);
+
+    let removed = window
+        .ok(
+            "team.removeChild",
+            json!({ "teamId": team.id, "childId": gamma["id"] }),
+        )
+        .await;
+    assert_eq!(removed, json!({ "removed": true }));
+    script
+        .lead_heard("ユーザーが子「gamma」を削除しました")
+        .await;
+    let task = gamma["taskId"].as_str().unwrap();
+    assert!(!running.app.tasks.exists(task));
+    let now = settled(&running, &team).await;
+    assert_eq!(now["children"].as_array().unwrap().len(), 2);
+
+    // The leader goes with its whole team.
+    let children: Vec<String> = now["children"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|child| child["taskId"].as_str().unwrap().to_string())
+        .collect();
+    window.events.clear();
+    window
+        .ok("thread.remove", json!({ "threadId": team.leader }))
+        .await;
+    window
+        .wait_for("the team going", |frame| {
+            frame["event"] == "teamRemoved" && frame["teamId"] == team.id.as_str()
+        })
+        .await;
+    for task in children {
+        assert!(!running.app.tasks.exists(&task), "{task}");
+    }
+    assert!(running.app.teams.list().is_empty());
+    running.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restart_reports_the_work_it_cut_off() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let script = Script::new();
+    script.push(
+        LEAD,
+        [spawn("alpha", "local", "low"), Step::Text("待ちます")],
+    );
+    script.push("alpha", [Step::Hang]);
+    let (running, mut window) = start(&folder, &script).await;
+    let team = create_team(
+        &mut window,
+        json!({ "workspace": work, "choices": choices(json!({})) }),
+    )
+    .await;
+    tell_leader(&mut window, &team, "始めて").await;
+    eventually("alpha working", || {
+        (!script.requests("alpha").is_empty()).then_some(())
+    })
+    .await;
+    eventually("the leader's turn ending", || {
+        (!running.app.tasks.running(&team.leader)).then_some(())
+    })
+    .await;
+    drop(window);
+    running.stop().await.unwrap();
+
+    let script = Script::new();
+    script.push(LEAD, [Step::Text("再起動の報告を受けました")]);
+    let (running, _window) = start(&folder, &script).await;
+    let heard = script.lead_heard("Agent Desk が再起動したため").await;
+    assert!(heard.last().contains("子「alpha」"), "{}", heard.last());
+    let now = settled(&running, &team).await;
+    assert_eq!(child_of(&now, "alpha")["awaiting"], false);
+    running.stop().await.unwrap();
+}
+
+// ------------------------------------------------------------- Claude Code children
+
+#[cfg(windows)]
+fn fake_claude() -> PathBuf {
+    let test = std::env::current_exe().unwrap();
+    let fake = test
+        .parent()
+        .and_then(Path::parent)
+        .unwrap()
+        .join("examples")
+        .join("fake-claude-server.exe");
+    assert!(fake.is_file(), "{} is missing", fake.display());
+    fake
+}
+
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn claude_children_report_and_take_the_users_messages() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let script = Script::new();
+    script.push(LEAD, [spawn("c1", "claude", "low"), Step::Text("待ちます")]);
+    let extras = Extras {
+        claude: Some(fake_claude()),
+        ..Extras::default()
+    };
+    let (running, mut window) = start_with(&folder, &script, &extras).await;
+    let claude = json!({ "claude": { "enabled": true } });
+    let shown = window
+        .ok("team.claudeAuth", json!({ "workspace": work }))
+        .await;
+    let team = create_team(
+        &mut window,
+        json!({ "workspace": work, "choices": choices(claude),
+            "authConfirmation": { "challenge": shown["challenge"] } }),
+    )
+    .await;
+    tell_leader(&mut window, &team, "Claude に任せて").await;
+    let heard = script.lead_heard("echo: # Task from the team leader").await;
+    assert!(heard.last().contains("子「c1」"), "{}", heard.last());
+    let now = settled(&running, &team).await;
+    let child = child_of(&now, "c1");
+    assert_eq!(child["kind"], "agent", "{now}");
+    assert_eq!(child["state"], "idle");
+    let child_id = child["id"].as_str().unwrap().to_string();
+    let task = child["taskId"].as_str().unwrap().to_string();
+
+    let starts: Vec<Value> = std::fs::read_to_string(folder.0.join("starts.jsonl"))
+        .unwrap()
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect();
+    let args: Vec<String> = starts
+        .iter()
+        .filter_map(|start| serde_json::from_value::<Vec<String>>(start["args"].clone()).ok())
+        .find(|args| args.iter().any(|arg| arg == "-p"))
+        .unwrap();
+    let after = |flag: &str| {
+        let at = args.iter().position(|arg| arg == flag).unwrap();
+        args[at + 1].clone()
+    };
+    assert_eq!(after("--permission-mode"), "bypassPermissions");
+    assert_eq!(after("--model"), "haiku");
+    assert!(after("--disallowedTools").contains("Task,Agent"));
+    let prompt = std::fs::read_to_string(after("--append-system-prompt-file")).unwrap();
+    assert!(
+        prompt.contains("you are the child agent \"c1\""),
+        "{prompt}"
+    );
+
+    // The user writes to the child: a second message waits while it works, and the user
+    // can give it to the running turn.
+    let message = |text: &str| json!({ "teamId": team.id, "childId": child_id, "text": text });
+    window.ok("team.message", message("steer を待って")).await;
+    let queued = window.ok("team.message", message("追加の依頼")).await;
+    let followups = child_of(&queued["team"], "c1")["followups"].clone();
+    assert_eq!(followups[0]["text"], "追加の依頼", "{queued}");
+    let mut steered = false;
+    for _ in 0..200 {
+        let reply = window
+            .ok(
+                "team.steerFollowup",
+                json!({ "teamId": team.id, "childId": child_id, "followupId": followups[0]["id"] }),
+            )
+            .await;
+        if reply["steered"] == true {
+            steered = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(steered);
+    // A turn the user asked for is reported to the leader while the child is open.
+    let heard = script.lead_heard("got: 追加の依頼").await;
+    assert!(heard.last().contains("追加の報告"), "{}", heard.last());
+    settled(&running, &team).await;
+    let turns = window
+        .ok("team.childTurns", json!({ "taskId": task }))
+        .await;
+    assert!(turns["turns"].as_array().unwrap().len() >= 2, "{turns}");
+
+    window.ok("team.message", message("hang して")).await;
+    eventually("the child working", || {
+        (child_of(&summary(&running, &team), "c1")["state"] == "running").then_some(())
+    })
+    .await;
+    window
+        .ok(
+            "team.stopChild",
+            json!({ "teamId": team.id, "childId": child_id }),
+        )
+        .await;
+    script.lead_heard("作業が途中で止められました").await;
+    settled(&running, &team).await;
+
+    window
+        .ok("thread.remove", json!({ "threadId": team.leader }))
+        .await;
+    eventually("the team going", || {
+        running.app.teams.list().is_empty().then_some(())
+    })
+    .await;
+    running.stop().await.unwrap();
+}
+
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_claude_child_does_not_run_on_a_sign_in_nobody_confirmed() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let script = Script::new();
+    script.push(LEAD, [spawn("c1", "claude", "low"), Step::Text("待ちます")]);
+    let extras = Extras {
+        claude: Some(fake_claude()),
+        ..Extras::default()
+    };
+    let (running, mut window) = start_with(&folder, &script, &extras).await;
+    let claude = json!({ "claude": { "enabled": true } });
+    let team = create_team(
+        &mut window,
+        json!({ "workspace": work, "choices": choices(claude) }),
+    )
+    .await;
+    // What was shown for a team is no consent outside it.
+    let shown = window
+        .ok(
+            "team.claudeAuth",
+            json!({ "workspace": work, "teamId": team.id }),
+        )
+        .await;
+    let refused = window
+        .request(
+            "fallback.confirmClaude",
+            json!({ "workspace": work, "confirmation": { "challenge": shown["challenge"] } }),
+        )
+        .await;
+    assert_eq!(refused.unwrap_err(), ad_claude::auth::AUTH_REQUIRED);
+    tell_leader(&mut window, &team, "任せて").await;
+    let heard = script.lead_heard("認証方法の確認が必要です").await;
+    assert!(
+        heard.last().contains("エラーで止まりました"),
+        "{}",
+        heard.last()
+    );
+    settled(&running, &team).await;
+    running.stop().await.unwrap();
+}
+
+// ------------------------------------------------------------- Codex members
+
+const FAKE_CODEX: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../ad-codex/tests/fake/app-server.mjs"
+);
+
+struct Fake {
+    log: PathBuf,
+    control: PathBuf,
+}
+
+impl Fake {
+    fn new(folder: &Folder) -> Fake {
+        Fake {
+            log: folder.0.join("codex.log"),
+            control: folder.0.join("codex-control.json"),
+        }
+    }
+
+    fn backend(&self) -> ad_server::backend::BackendOptions {
+        let program = Program {
+            path: "node".into(),
+            args: [
+                FAKE_CODEX.to_string(),
+                "--log".into(),
+                self.log.to_string_lossy().into_owned(),
+                "--control".into(),
+                self.control.to_string_lossy().into_owned(),
+            ]
+            .to_vec(),
+        };
+        let mut backend = services_at("http://127.0.0.1:9", Opened::default());
+        backend.codex = Some(Arc::new(move || Ok(program.clone())));
+        backend
+    }
+}
+
+fn entries(log: &Path) -> Vec<Value> {
+    std::fs::read_to_string(log)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect()
+}
+
+/// The parameters of the app's requests of `method`.
+fn sent(log: &Path, method: &str) -> Vec<Value> {
+    entries(log)
+        .into_iter()
+        .filter(|entry| entry["in"]["method"] == method)
+        .map(|entry| entry["in"]["params"].clone())
+        .collect()
+}
+
+/// The texts of the turns Codex was asked to run.
+fn turn_texts(log: &Path) -> Vec<String> {
+    sent(log, "turn/start")
+        .iter()
+        .map(|params| {
+            params["input"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|item| item["text"].as_str())
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn codex_children_report_and_what_they_would_ask_is_declined() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let fake = Fake::new(&folder);
+    let log = fake.log.clone();
+    let script = Script::new();
+    script.push(LEAD, [spawn("x1", "codex", "low"), Step::Text("待ちます")]);
+    let extras = Extras {
+        codex: Some(fake),
+        ..Extras::default()
+    };
+    let (running, mut window) = start_with(&folder, &script, &extras).await;
+    let codex = json!({ "codex": { "enabled": true,
+        "low": { "enabled": true, "model": "gpt-6-luna", "effort": "low" },
+        "mid": { "enabled": false } } });
+    let team = create_team(
+        &mut window,
+        json!({ "workspace": work, "choices": choices(codex) }),
+    )
+    .await;
+    tell_leader(&mut window, &team, "Codex に任せて").await;
+    script.lead_heard("Hello from the fake.").await;
+    let now = settled(&running, &team).await;
+    let child = child_of(&now, "x1");
+    assert_eq!(child["kind"], "codex", "{now}");
+    let task = child["taskId"].as_str().unwrap().to_string();
+    let got = window.ok("codex.task.get", json!({ "taskId": task })).await;
+    assert_eq!(
+        got["task"]["team"],
+        json!({ "id": team.id, "childId": child["id"] })
+    );
+    assert_eq!(got["task"]["permissionMode"], "danger-full-access");
+    let refused = window
+        .request("codex.task.send", json!({ "taskId": task, "text": "直接" }))
+        .await;
+    assert_eq!(
+        refused.unwrap_err(),
+        "この担当はチームの画面から操作してください"
+    );
+    let started = &sent(&log, "thread/start")[0];
+    assert_eq!(
+        started["config"]["model_reasoning_effort"], "low",
+        "{started}"
+    );
+
+    let message = json!({ "teamId": team.id, "childId": child["id"], "text": "approve して" });
+    window.ok("team.message", message).await;
+    let heard = script
+        .lead_heard("承認が必要なため実行されなかった操作")
+        .await;
+    assert!(heard.last().contains("git push"), "{}", heard.last());
+    assert!(heard.last().contains("decline"), "{}", heard.last());
+    settled(&running, &team).await;
+    running.stop().await.unwrap();
+}
+
+/// A client of the MCP server Codex was given, as Codex would be.
+async fn leader_tools(log: &Path) -> McpServer {
+    let params = eventually("the leader's tools", || {
+        sent(log, "thread/start")
+            .into_iter()
+            .chain(sent(log, "thread/resume"))
+            .rev()
+            .find(|params| params["config"]["mcp_servers"]["agent-team"].is_object())
+    })
+    .await;
+    let server = &params["config"]["mcp_servers"]["agent-team"];
+    assert_eq!(server["tool_timeout_sec"], 300, "{server}");
+    let headers = server["http_headers"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(name, value)| (name.clone(), value.as_str().unwrap().to_string()))
+        .collect();
+    let transport = McpTransport::Http {
+        url: server["url"].as_str().unwrap().to_string(),
+        headers,
+    };
+    let mut config = McpServerConfig::new("agent-team", transport);
+    config.startup_timeout = Duration::from_secs(30);
+    config.reconnect.enabled = false;
+    McpServer::start(config, &CancellationToken::new())
+        .await
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_leader_runs_its_team_over_mcp() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let fake = Fake::new(&folder);
+    let log = fake.log.clone();
+    let script = Script::new();
+    script.push("alpha", [Step::Text("数えました")]);
+    let extras = Extras {
+        codex: Some(fake),
+        ..Extras::default()
+    };
+    let (running, mut window) = start_with(&folder, &script, &extras).await;
+    let choices = choices(json!({
+        "leaderProvider": "codex",
+        "dshLeader": { "provider": "codex", "model": "gpt-6-luna", "effort": "low" },
+    }));
+    let team = create_team(
+        &mut window,
+        json!({ "workspace": work, "choices": choices }),
+    )
+    .await;
+    assert_eq!(summary(&running, &team)["leaderKind"], "codex");
+    let hello = Window::open(&running).await.hello;
+    let listed = hello["codexTasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|task| task["id"] == team.leader.as_str())
+        .unwrap()
+        .clone();
+    assert_eq!(listed["team"], json!({ "id": team.id, "role": "leader" }));
+    window
+        .ok(
+            "codex.task.send",
+            json!({ "taskId": team.leader, "text": "始めて" }),
+        )
+        .await;
+    let tools = leader_tools(&log).await;
+    let instructions = sent(&log, "thread/start")[0].to_string();
+    assert!(
+        instructions.contains("you are the leader"),
+        "{instructions}"
+    );
+    let call = |name: &'static str, arguments: Value| {
+        let tools = &tools;
+        async move {
+            tools
+                .call_tool(name, arguments, &CancellationToken::new())
+                .await
+                .unwrap()
+        }
+    };
+    let spawned = call(
+        "spawn",
+        json!({ "name": "alpha", "title": "数える", "task": "数を数えて" }),
+    )
+    .await;
+    assert!(
+        spawned.to_string().contains("子「alpha」を起動しました"),
+        "{spawned}"
+    );
+    eventually("the report reaching the Codex leader", || {
+        turn_texts(&log)
+            .iter()
+            .any(|text| text.contains("[Agent Desk チーム]") && text.contains("数えました"))
+            .then_some(())
+    })
+    .await;
+    let status = call("status", json!({})).await;
+    assert!(status.to_string().contains("alpha"), "{status}");
+    tools.shutdown().await;
+
+    let refused = window
+        .request(
+            "codex.task.update",
+            json!({ "taskId": team.leader, "model": "gpt-6.1-sol" }),
+        )
+        .await;
+    assert_eq!(
+        refused.unwrap_err(),
+        "チームの実行設定はチーム設定から変更してください"
+    );
+    let task = child_of(&summary(&running, &team), "alpha")["taskId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    window
+        .ok("codex.task.remove", json!({ "taskId": team.leader }))
+        .await;
+    assert!(running.app.teams.list().is_empty());
+    assert!(!running.app.tasks.exists(&task));
+    running.stop().await.unwrap();
+}

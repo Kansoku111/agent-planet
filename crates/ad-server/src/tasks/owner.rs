@@ -54,7 +54,9 @@ pub struct TurnEnded {
 #[derive(Clone, Debug)]
 pub enum Heard {
     /// The user sent a message or an instruction to the task.
-    UserWrote { thread_id: String },
+    UserWrote {
+        thread_id: String,
+    },
     Finished(Box<TurnEnded>),
     /// A call waits for the user's approval.
     ApprovalOpened {
@@ -68,7 +70,9 @@ pub enum Heard {
         thread_id: String,
         open: Vec<String>,
     },
-    Removed { thread_id: String },
+    Removed {
+        thread_id: String,
+    },
 }
 
 pub trait Owner: Send + Sync + 'static {
@@ -142,7 +146,11 @@ impl Tasks {
     }
 
     /// Makes a task without a message; returns its ID.
-    pub async fn create_owned(self: &Arc<Self>, new: OwnedTask, title: &str) -> anyhow::Result<String> {
+    pub async fn create_owned(
+        self: &Arc<Self>,
+        new: OwnedTask,
+        title: &str,
+    ) -> anyhow::Result<String> {
         let _creating = self.creating.lock().await;
         if self.closing.is_cancelled() {
             anyhow::bail!(super::CLOSING);
@@ -190,7 +198,8 @@ impl Tasks {
     ) -> anyhow::Result<Value> {
         let payload = Payload { text, images };
         let message_id = uuid::Uuid::new_v4().to_string();
-        self.send_with(id, payload, message_id, super::Origin::App).await
+        self.send_with(id, payload, message_id, super::Origin::App)
+            .await
     }
 
     /// An instruction the app adds to a running turn; false when there is none to add it to.

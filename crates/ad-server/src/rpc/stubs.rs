@@ -5,7 +5,7 @@
 //! A stub must not break the screen and must not claim something happened that did not.
 
 use anyhow::bail;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::Router;
 
@@ -23,23 +23,6 @@ pub enum Stub {
 use Stub::{Empty, Nothing, Unavailable};
 
 pub const STUBS: &[(&str, Stub)] = &[
-    // Teams.
-    // For whoever implements them: the UI still sends toolMode "ptc" in drafts. PTC is not
-    // part of this app, so accept it, run as "native" and report "native", as ordinary tasks
-    // do (docs/spec/protocol.md).
-    ("team.create", Nothing),
-    ("team.update", Nothing),
-    ("team.changeLeader", Nothing),
-    ("team.childTurns", Empty(|| json!({ "turns": [] }))),
-    ("team.approve", Nothing),
-    ("team.dismissAsk", Nothing),
-    ("team.deliver", Nothing),
-    ("team.message", Nothing),
-    ("team.steerFollowup", Nothing),
-    ("team.dropFollowup", Nothing),
-    ("team.removeChild", Nothing),
-    ("team.stopChild", Nothing),
-    ("team.stopAll", Nothing),
     // Task presets.
     ("preset.inspect", Unavailable),
     ("preset.create", Unavailable),

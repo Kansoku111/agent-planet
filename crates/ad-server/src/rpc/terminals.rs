@@ -4,10 +4,9 @@
 //! Handlers do their work before the first await where they can, so that keys typed into a
 //! terminal keep the order the window sent them in.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use ad_claude::auth::{AUTH_REQUIRED, Confirmation};
 use ad_claude::launch::clamp_size;
 use ad_claude::manager::{
     Answer, Manager, NewTask, Reply as DialogReply, RunState, Summary, Viewer,
@@ -125,46 +124,21 @@ async fn consented(
     Ok(())
 }
 
-/// The folder an auth question is about.
-fn folder(params: &Value) -> anyhow::Result<PathBuf> {
-    let folder = PathBuf::from(text(params, "workspace"));
-    if !folder.is_absolute() || !folder.is_dir() {
-        bail!("作業フォルダが見つかりません");
-    }
-    Ok(folder)
-}
-
-async fn inspect_auth(ctx: Ctx, params: Value) -> Reply {
-    // Teams are not ported yet: there is no team to name.
-    if !text(&params, "teamId").is_empty() {
-        bail!("チームが見つかりません");
-    }
-    let folder = folder(&params)?;
-    let auth = &ctx.app.claude_auth;
-    if !auth.claude_found() {
-        bail!(
-            "Claude Code（claude コマンド）が見つかりません。インストールしてから再確認してください。"
-        );
-    }
-    Ok(serde_json::to_value(auth.inspect(&folder).await)?)
-}
-
+/// The user's consent outside a team (the shared fallback list).
 async fn confirm_auth(ctx: Ctx, params: Value) -> Reply {
-    let folder = folder(&params)?;
-    let auth = &ctx.app.claude_auth;
-    if let Some(confirmation) = params.get("confirmation").filter(|value| !value.is_null()) {
-        let confirmation: Confirmation =
-            serde_json::from_value(confirmation.clone()).map_err(|_| anyhow!(AUTH_REQUIRED))?;
-        auth.confirm(&folder, &confirmation).await?;
+    let folder = super::teams::folder(text(&params, "workspace"))?;
+    if let Some(confirmation) = super::teams::confirmation(&params["confirmation"])? {
+        // What was shown for a team is good only for that team.
+        let teams = &ctx.app.teams;
+        teams.confirm_claude(&folder, &confirmation, None).await?;
     }
-    if let Some(problem) = auth.problem(&folder).await {
+    if let Some(problem) = ctx.app.claude_auth.problem(&folder).await {
         bail!(problem);
     }
     Ok(json!({ "confirmed": true }))
 }
 
 pub fn register(router: &mut Router) {
-    router.add("team.claudeAuth", inspect_auth);
     router.add("fallback.confirmClaude", confirm_auth);
     router.add("terminal.create", |ctx, params| async move {
         create(&ctx, &params)

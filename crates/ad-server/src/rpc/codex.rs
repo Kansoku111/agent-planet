@@ -110,9 +110,19 @@ fn task(app: &App, id: &str) -> anyhow::Result<(Meta, Value)> {
     runner.meta(id).zip(runner.get(id)).context(NOT_FOUND)
 }
 
-/// A member the leader of an old team directs, or an AB worker: the app only keeps them.
-fn belongs_to_others(meta: &Meta) -> bool {
-    meta.is_ab() || meta.is_team_child() || (meta.is_team() && meta.team_role() != Some("leader"))
+/// A member a team's leader directs, or an old app's AB worker or team member the app
+/// only keeps.
+fn belongs_to_others(app: &App, meta: &Meta) -> bool {
+    meta.is_ab()
+        || meta.is_team_child()
+        || (meta.is_team() && meta.team_role() != Some("leader"))
+        || app.teams.is_codex_child(&meta.id)
+}
+
+/// A task summary with the team that owns it.
+fn decorated(app: &App, mut task: Value) -> Value {
+    app.teams.decorate_codex(&mut task);
+    task
 }
 
 /// What the next GP task starts with: `task`'s model and level, or its permission mode, when
@@ -174,11 +184,11 @@ async fn create(app: Arc<App>, request: Create) -> Reply {
         Ok(())
     })?;
     app.publish_config(&before);
-    Ok(json!({ "task": task }))
+    Ok(json!({ "task": decorated(&app, task) }))
 }
 
 /// The images of a message, each one of the app's own attachments.
-fn check_images(dir: &Path, images: &Value) -> anyhow::Result<Vec<Image>> {
+pub(super) fn check_images(dir: &Path, images: &Value) -> anyhow::Result<Vec<Image>> {
     let images = match images {
         Value::Null => return Ok(Vec::new()),
         Value::Array(images) if images.len() <= MAX_IMAGES => images,
@@ -216,12 +226,13 @@ fn check_images(dir: &Path, images: &Value) -> anyhow::Result<Vec<Image>> {
 
 async fn update(app: Arc<App>, request: Update) -> Reply {
     let (meta, _) = task(&app, &request.task_id)?;
-    if belongs_to_others(&meta) {
+    if belongs_to_others(&app, &meta) {
         bail!("チームの担当設定はここでは変更できません");
     }
     let chose_model = request.model.is_some() || request.effort.is_some();
     let chose_mode = request.permission_mode.is_some();
-    if meta.is_team() && (chose_model || chose_mode) {
+    let leads = app.teams.codex_team(&meta.id).is_some();
+    if (meta.is_team() || leads) && (chose_model || chose_mode) {
         bail!("チームの実行設定はチーム設定から変更してください");
     }
     let patch = Patch {
@@ -242,7 +253,7 @@ async fn update(app: Arc<App>, request: Update) -> Reply {
         })?;
         app.publish_config(&before);
     }
-    Ok(json!({ "task": task }))
+    Ok(json!({ "task": decorated(&app, task) }))
 }
 
 fn register_tasks(router: &mut Router) {
@@ -262,7 +273,7 @@ fn register_tasks(router: &mut Router) {
         let (_, summary) = task(&ctx.app, &task_id)?;
         let runner = &ctx.app.gp.runner;
         Ok(json!({
-            "task": summary,
+            "task": decorated(&ctx.app, summary),
             "turns": runner.turns(&task_id)?,
             "permissions": runner.pending_permissions(&task_id),
         }))
@@ -270,10 +281,12 @@ fn register_tasks(router: &mut Router) {
     router.add("codex.task.send", |ctx: Ctx, params| async move {
         let message: Message = parse(params)?;
         let (meta, _) = task(&ctx.app, &message.task_id)?;
-        if belongs_to_others(&meta) {
+        if belongs_to_others(&ctx.app, &meta) {
             bail!(USE_TEAM_VIEW);
         }
         let images = check_images(&ctx.app.paths.attachments, &message.images)?;
+        // A leader needs its team's tools before the turn starts.
+        ctx.app.teams.prepare_codex(&message.task_id).await?;
         // The turn it starts gets the subagent tool as the settings say now. A team's task
         // gets none, as in the old app: a leader hands work to its children.
         if meta.team.is_none() && ctx.app.teams.codex_team(&message.task_id).is_none() {
@@ -281,15 +294,18 @@ fn register_tasks(router: &mut Router) {
         }
         let runner = &ctx.app.gp.runner;
         runner.send(&message.task_id, &message.text, images).await?;
+        ctx.app.teams.user_wrote(&message.task_id).await;
         Ok(json!({ "sent": true }))
     });
     router.add("codex.task.stop", |ctx: Ctx, params| async move {
         let TaskId { task_id } = parse(params)?;
         let (meta, _) = task(&ctx.app, &task_id)?;
-        if meta.is_ab() || meta.is_team_child() {
+        if meta.is_ab() || meta.is_team_child() || ctx.app.teams.is_codex_child(&task_id) {
             bail!("この担当はチームの画面から停止してください");
         }
-        Ok(json!({ "task": ctx.app.gp.runner.stop(&task_id).await? }))
+        let stopped = ctx.app.gp.runner.stop(&task_id).await?;
+        let stopped = stopped.map(|task| decorated(&ctx.app, task));
+        Ok(json!({ "task": stopped }))
     });
     router.add("codex.task.update", |ctx: Ctx, params| async move {
         update(ctx.app, parse(params)?).await
@@ -297,12 +313,16 @@ fn register_tasks(router: &mut Router) {
     router.add("codex.task.remove", |ctx: Ctx, params| async move {
         let TaskId { task_id } = parse(params)?;
         let (meta, _) = task(&ctx.app, &task_id)?;
-        // The old app removed a leader with its whole team. Teams are not part of this app,
-        // so only the leader's own task goes.
-        if belongs_to_others(&meta) {
+        if belongs_to_others(&ctx.app, &meta) {
             bail!(USE_TEAM_VIEW);
         }
-        ctx.app.gp.runner.remove(&task_id).await?;
+        // A leader goes with its whole team.
+        match ctx.app.teams.team_led_by(&task_id) {
+            Some(team_id) => {
+                ctx.app.teams.remove_team(&team_id).await?;
+            }
+            None => ctx.app.gp.runner.remove(&task_id).await?,
+        }
         Ok(json!({ "removed": true }))
     });
     router.add("codex.task.permissions", |ctx: Ctx, params| async move {

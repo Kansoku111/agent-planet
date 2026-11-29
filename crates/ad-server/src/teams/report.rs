@@ -21,7 +21,9 @@ fn report_text(
 ) -> String {
     let mut notes: Vec<String> = Vec::new();
     if preview_only && preview == Some(true) {
-        notes.push("（保持対象外のため短縮版のみです。read_report でも省略部分は復元できません。）".into());
+        notes.push(
+            "（保持対象外のため短縮版のみです。read_report でも省略部分は復元できません。）".into(),
+        );
     } else if preview_only && preview.is_none() {
         notes.push("（保持対象外のため、キューに残る本文のみです。read_report でも追加の本文は取得できません。）".into());
     }
@@ -88,8 +90,11 @@ fn parts(
                 true,
                 retained.is_none(),
             );
-            if retained.is_some_and(|entry| entry.text.chars().count() > item.text.chars().count()) {
-                text.push_str("\n（保存済みの続きは read_report で読めます。保存上限があります。）");
+            if retained.is_some_and(|entry| entry.text.chars().count() > item.text.chars().count())
+            {
+                text.push_str(
+                    "\n（保存済みの続きは read_report で読めます。保存上限があります。）",
+                );
             }
             text
         }
@@ -194,7 +199,10 @@ pub fn reports_message(
             next.push(step);
         }
     }
-    let mut blocks = vec![format!("{PREFIX} {} 件がまとめて届きました{rest}。", items.len())];
+    let mut blocks = vec![format!(
+        "{PREFIX} {} 件がまとめて届きました{rest}。",
+        items.len()
+    )];
     blocks.extend(all.iter().map(|(lines, _)| lines.join("\n")));
     blocks.push(next.join("\n"));
     blocks.retain(|block| !block.is_empty());
@@ -226,7 +234,9 @@ mod tests {
 
     #[test]
     fn a_report_says_who_it_is_from_and_points_to_the_rest() {
-        let message = reports_message(&team(), &[item("report", "全文…")], &|_| "モデル・低".into());
+        let message = reports_message(&team(), &[item("report", "全文…")], &|_| {
+            "モデル・低".into()
+        });
         assert_eq!(
             message,
             "[Agent Desk チーム] #abcdef01 子「子1」（モデル・低）から報告が届きました\n業務: 調査\n---\n全文…\n（保存済みの続きは read_report で読めます。保存上限があります。）\n---\n合格なら close、直してほしい点や追加の作業は send で同じ子に送ってください。"
@@ -243,7 +253,9 @@ mod tests {
         old.preview = None;
         old.resent = true;
         let message = reports_message(&team, &[item("report", "a"), old], &|_| "m".into());
-        assert!(message.starts_with("[Agent Desk チーム] 2 件がまとめて届きました（このあとに 1 件が待っています）。\n\n"));
+        assert!(message.starts_with(
+            "[Agent Desk チーム] 2 件がまとめて届きました（このあとに 1 件が待っています）。\n\n"
+        ));
         assert_eq!(message.matches("合格なら close").count(), 1);
         assert!(message.contains("保持対象外のため、キューに残る本文のみです"));
         assert!(message.contains("本文の省略状態は不明です"));

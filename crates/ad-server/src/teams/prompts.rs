@@ -308,9 +308,16 @@ pub fn describe_tool(name: &str, input: Option<&Value>) -> String {
     let Some(Value::Object(input)) = input else {
         return name.to_string();
     };
-    let main = ["command", "file_path", "path", "url", "pattern", "truncated"]
-        .iter()
-        .find_map(|key| input.get(*key).filter(|value| !value.is_null()));
+    let main = [
+        "command",
+        "file_path",
+        "path",
+        "url",
+        "pattern",
+        "truncated",
+    ]
+    .iter()
+    .find_map(|key| input.get(*key).filter(|value| !value.is_null()));
     let text = match main {
         Some(Value::String(text)) => text.clone(),
         _ => Value::Object(input.clone()).to_string(),

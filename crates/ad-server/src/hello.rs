@@ -34,10 +34,10 @@ pub fn full_state(app: &App) -> Value {
         "catalog": app.catalog(),
         "taskPresets": [],
         "threads": app.tasks.summaries(),
-        "codexTasks": gp::task_list(&app.gp),
+        "codexTasks": codex_tasks(app),
         "codexModels": app.gp.runner.cached_models(),
         "terminals": app.claude.list(),
-        "teams": [],
+        "teams": app.teams.list(),
         // The old app ran one dsh process per mode; here the agent runs in this process.
         "runtime": PERMISSION_MODES.iter().map(|mode| (mode.to_string(), "ready".into())).collect::<serde_json::Map<_, _>>(),
         "login": app.backend.login_state(),
@@ -52,6 +52,15 @@ pub fn full_state(app: &App) -> Value {
         "usage": app.ops.usage.state(),
         "remoteAccess": app.ops.remote.view(),
     })
+}
+
+/// The GP tasks, with the team that owns each.
+fn codex_tasks(app: &App) -> Vec<Value> {
+    let mut tasks = gp::task_list(&app.gp);
+    for task in &mut tasks {
+        app.teams.decorate_codex(task);
+    }
+    tasks
 }
 
 /// Node's `process.platform` names, which the UI compares with.
