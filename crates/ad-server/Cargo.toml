@@ -15,6 +15,8 @@ ad-builtin-mcp = { path = "../ad-builtin-mcp" }
 ad-config = { path = "../ad-config" }
 # Claude Code (CL) tasks: the user's claude CLI in a terminal.
 ad-claude = { path = "../ad-claude" }
+# GP: the bundled Codex app-server (src/gp.rs, src/rpc/codex.rs).
+ad-codex = { path = "../ad-codex" }
 # `error_info`: how long a ChatGPT failure asks to wait (src/tasks/run.rs).
 ad-provider-openai = { path = "../ad-provider-openai" }
 anyhow.workspace = true
@@ -42,6 +44,10 @@ sha2 = "0.10"
 # MIT OR Apache-2.0: decoding request paths.
 percent-encoding = "2"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[target.'cfg(windows)'.dependencies]
+# MIT OR Apache-2.0: keeping the std handles from child programs (src/browser.rs).
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console"] }
 
 [dev-dependencies]
 # The tests run a stand-in for claude (examples/fake-claude-server.rs), never the real one.

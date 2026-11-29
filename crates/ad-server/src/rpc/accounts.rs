@@ -14,8 +14,7 @@ use serde_json::{Value, json};
 
 use super::{Ctx, Router, parse};
 use crate::app::App;
-use crate::backend::{Attempt, Lists, codex_account};
-use crate::hello;
+use crate::backend::{Attempt, Lists};
 use crate::key_check::{Check, Status, anthropic_key_problem};
 
 const SIGN_IN_FAILED: &str =
@@ -72,7 +71,7 @@ async fn refresh_list(app: &App, provider: &'static str) {
 }
 
 fn accounts_reply(app: &App) -> Value {
-    json!({ "accounts": app.backend.accounts_json() })
+    json!({ "accounts": app.accounts_json() })
 }
 
 /// The check of a Claude key before it is saved.
@@ -132,7 +131,7 @@ async fn set_key(app: Arc<App>, request: SetKey) -> super::Reply {
         ApiKeyKind::CommandCode => refresh_list(&app, "command-code").await,
         _ => {}
     }
-    Ok(json!({ "check": check, "accounts": app.backend.accounts_json() }))
+    Ok(json!({ "check": check, "accounts": app.accounts_json() }))
 }
 
 /// Checks a saved key again, e.g. when the settings screen opens; null with no key or no way to
@@ -189,7 +188,7 @@ async fn set_workspace(app: Arc<App>, request: Workspace) -> super::Reply {
         }
     }
     save_workspace(&app, id)?;
-    Ok(json!({ "check": check, "accounts": app.backend.accounts_json() }))
+    Ok(json!({ "check": check, "accounts": app.accounts_json() }))
 }
 
 async fn connect_local(app: Arc<App>, request: LocalServer) -> super::Reply {
@@ -329,12 +328,5 @@ pub fn register(router: &mut Router) {
     });
     router.add("chatgpt.logout", |ctx: Ctx, _| async move {
         sign_out(ctx.app).await
-    });
-    router.add("chatgpt.usage", |ctx: Ctx, _| async move {
-        let accounts = ctx.app.backend.accounts_json();
-        Ok(json!({ "usage": hello::chatgpt_usage(&accounts) }))
-    });
-    router.add("codex.account", |_, _| async move {
-        Ok(json!({ "account": codex_account() }))
     });
 }

@@ -18,6 +18,7 @@ mod send;
 #[cfg(test)]
 mod tests;
 
+use std::any::Any;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
@@ -124,17 +125,33 @@ pub struct TaskSettings {
     pub subagents: Subagents,
 }
 
+/// The MCP servers one start of Claude Code gets.
+#[derive(Default)]
+pub struct TaskMcp {
+    /// Claude Code's `mcpServers`.
+    pub servers: Map<String, Value>,
+    /// What was granted for this start alone, such as the address of a server the
+    /// app serves itself. Dropped once that process ended (or never started), maybe
+    /// with the manager's lock held.
+    pub lease: Option<Lease>,
+}
+
+pub type Lease = Box<dyn Any + Send>;
+
 /// What the manager needs from the server. Its methods are called with the
 /// manager's lock held: they must not call back into it.
 pub trait Host: Send + Sync {
     /// Where the hooks report: `http://127.0.0.1:<port>/api/terminal-hook`.
     fn hook_url(&self) -> String;
     fn settings(&self) -> TaskSettings;
-    /// MCP servers (Claude Code's `mcpServers`) every task in `workspace`
-    /// gets, such as image generation and desktop control.
-    fn task_mcp(&self, _workspace: &Path) -> Option<Map<String, Value>> {
-        None
+    /// The MCP servers a task in `workspace` gets at this start, such as image
+    /// generation and desktop control.
+    fn task_mcp(&self, _workspace: &Path) -> TaskMcp {
+        TaskMcp::default()
     }
+    /// A turn of some task ended, whether it finished, was stopped or lost its
+    /// process. It may be said more than once of one turn.
+    fn turn_ended(&self) {}
     fn event(&self, event: Event);
 }
 
@@ -288,6 +305,8 @@ struct Live {
     exited: watch::Sender<bool>,
     /// Messages to type, one at a time.
     messages: Option<mpsc::UnboundedSender<send::Message>>,
+    /// See [`TaskMcp::lease`].
+    lease: Option<Lease>,
 }
 
 #[derive(Default)]

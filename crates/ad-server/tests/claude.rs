@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use ad_builtin_mcp::history::HistoryStore;
+use ad_server::backend::BackendOptions;
 use ad_server::server::{self, Running, ServerConfig};
 use common::{Folder, TOKEN, Window, claude_options, offline};
 use serde_json::{Value, json};
@@ -45,6 +46,10 @@ fn starts(folder: &Folder) -> Vec<Value> {
 
 /// A server whose CL tasks run the fake claude.
 async fn serve(folder: &Folder) -> Running {
+    serve_with(folder, offline()).await
+}
+
+async fn serve_with(folder: &Folder, backend: BackendOptions) -> Running {
     let log = start_log(folder).to_string_lossy().into_owned();
     let config = ServerConfig {
         paths: folder.paths(),
@@ -52,7 +57,7 @@ async fn serve(folder: &Folder) -> Running {
         dev: false,
         code_stamp: "stamp".into(),
         token: TOKEN.into(),
-        backend: offline(),
+        backend,
         setup: None,
         desktop: std::sync::Arc::new(common::FakeDesktop::default()),
         user: ad_server::config::UserFolders {
@@ -188,6 +193,50 @@ fn given_mcp(start: &Value) -> Option<Value> {
     let at = args.iter().position(|arg| arg == "--mcp-config")?;
     let file = std::fs::read(args[at + 1].as_str().unwrap()).unwrap();
     Some(serde_json::from_slice::<Value>(&file).unwrap()["mcpServers"].take())
+}
+
+fn server_names(servers: &Value) -> Vec<&str> {
+    let mut names: Vec<&str> = servers
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    names.sort_unstable();
+    names
+}
+
+/// ad-codex's scripted app-server in place of Codex: no model, network or sign-in files. It
+/// writes what it is sent to `codex.log`.
+fn scripted_codex(folder: &Folder) -> BackendOptions {
+    let script = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../ad-codex/tests/fake/app-server.mjs"
+    );
+    let file = |name: &str| folder.0.join(name).to_string_lossy().into_owned();
+    let program = ad_codex::Program {
+        path: "node".into(),
+        args: vec![
+            script.into(),
+            "--log".into(),
+            file("codex.log"),
+            "--control".into(),
+            file("codex-control.json"),
+        ],
+    };
+    let mut backend = offline();
+    backend.codex = Some(std::sync::Arc::new(move || Ok(program.clone())));
+    backend
+}
+
+/// How often the app has asked Codex for the account's allowance.
+fn allowance_reads(folder: &Folder) -> usize {
+    std::fs::read_to_string(folder.0.join("codex.log"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|entry| entry["in"]["method"] == "account/rateLimits/read")
+        .count()
 }
 
 /// A new task whose Claude Code has reported its session.
@@ -344,7 +393,8 @@ async fn a_claude_code_task_is_run_shown_and_answered_through_the_window() {
     );
 
     // Turned on now, the desktop tool is given to the next start. The fake runs no server.
-    assert_eq!(given_mcp(&starts(&folder)[0]), None);
+    let first = given_mcp(&starts(&folder)[0]).unwrap();
+    assert_eq!(server_names(&first), ["imagegen"], "on by default");
     let on = |settings: &mut ad_config::Settings| {
         settings.desktop_tool = true;
         Ok(())
@@ -370,7 +420,13 @@ async fn a_claude_code_task_is_run_shown_and_answered_through_the_window() {
     );
     let desktop = json!({ "type": "stdio", "command": server,
         "args": ["mcp", "desktop", "--home", folder.paths().home], "env": {} });
-    assert_eq!(given_mcp(&started[1]), Some(json!({ "desktop": desktop })));
+    let second = given_mcp(&started[1]).unwrap();
+    assert_eq!(server_names(&second), ["desktop", "imagegen"]);
+    assert_eq!(second["desktop"], desktop);
+    assert_ne!(
+        second["imagegen"], first["imagegen"],
+        "a new address per start"
+    );
     let wrong = json!({ "terminalId": id, "model": 5 });
     let refused = window.request("terminal.configure", wrong).await;
     assert_eq!(refused.unwrap_err(), "このモデルは指定できません");
@@ -457,6 +513,90 @@ async fn a_waiting_question_does_not_hold_up_quitting_and_the_task_resumes() {
     assert_eq!(saved["id"], id.as_str(), "{saved}");
     assert_eq!(saved["state"], "stopped", "{saved}");
     shows(&mut window, &id, "mode: resumed").await;
+    running.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_claude_code_task_draws_pictures_for_as_long_as_it_runs() {
+    let folder = Folder::new();
+    let work = folder.0.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let running = serve_with(&folder, scripted_codex(&folder)).await;
+    let mut window = Window::open(&running).await;
+    // Signed in to Codex: the allowance is read anew after turns.
+    running.app.gp.account.read().await.unwrap();
+    assert!(running.app.gp.account.current().signed_in);
+    let id = create(&mut window, &work).await;
+
+    let servers = given_mcp(&starts(&folder)[0]).unwrap();
+    let entry = &servers["imagegen"];
+    assert_eq!(entry["type"], "http");
+    // Longer than the five minutes a drawing may take.
+    let limit = u128::from(entry["timeout"].as_u64().unwrap());
+    assert!(
+        limit > ad_codex::images::TURN_TIMEOUT.as_millis(),
+        "{limit}"
+    );
+    let url = entry["url"].as_str().unwrap().to_string();
+    let base = format!("http://127.0.0.1:{}/mcp/", running.port);
+    let grant = url.strip_prefix(&base).unwrap().to_string();
+    let headers = serde_json::from_value(entry["headers"].clone()).unwrap();
+    let transport = ad_mcp::McpTransport::Http { url, headers };
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let client =
+        ad_mcp::McpServer::start(ad_mcp::McpServerConfig::new("imagegen", transport), &cancel)
+            .await
+            .unwrap();
+    let drawn = client
+        .call_tool(
+            "generate_image",
+            json!({ "prompt": "a blue bird" }),
+            &cancel,
+        )
+        .await
+        .unwrap();
+    assert_ne!(drawn["isError"], true, "{drawn}");
+    // Into the task's own folder.
+    assert!(work.join("generated-images/a-blue-bird.png").is_file());
+
+    // The end of a turn reads the allowance (after a moment, once per burst).
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let before = allowance_reads(&folder);
+    send(&mut window, &id, "こんにちは").await;
+    notice(&mut window, "turn-finished", &id).await;
+    for _ in 0..500 {
+        if allowance_reads(&folder) > before {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(allowance_reads(&folder) > before);
+
+    // The process ends: its address stops working and the file holding its token is gone.
+    let args = starts(&folder)[0]["args"].clone();
+    let args = args.as_array().unwrap();
+    let at = args.iter().position(|arg| arg == "--mcp-config").unwrap();
+    let file = PathBuf::from(args[at + 1].as_str().unwrap());
+    assert!(file.is_file());
+    window.events.clear();
+    window
+        .ok("terminal.stop", json!({ "terminalId": id }))
+        .await;
+    terminal_where(&mut window, "the stop", &id, |t| t["state"] == "exited").await;
+    assert!(
+        !running.app.builtin_mcp.http.revoke(&grant),
+        "still granted"
+    );
+    assert!(!file.exists());
+    client.shutdown().await;
+
+    // Switched off, the next start gets no server.
+    let off = json!({ "patch": { "imageTool": false } });
+    window.ok("settings.update", off).await;
+    let restart = json!({ "terminalId": id, "size": size() });
+    window.ok("terminal.restart", restart).await;
+    shows(&mut window, &id, "mode: resumed").await;
+    assert_eq!(given_mcp(&starts(&folder)[1]), None);
     running.stop().await.unwrap();
 }
 

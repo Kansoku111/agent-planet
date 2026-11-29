@@ -17,6 +17,10 @@ was modified.
 The overall design (a write-restricted token plus capability SIDs granted on
 the writable folders) is that of Codex's unelevated Windows sandbox.
 
+`crates/ad-codex/schema/` holds the JSON Schemas of the app-server protocol of
+Codex 0.169.0, written unchanged by the bundled executable
+(`codex app-server generate-json-schema --experimental`); only tests read them.
+
 Upstream `NOTICE` (the part about the Ratatui library applies to Codex's
 terminal UI, none of which is included here):
 

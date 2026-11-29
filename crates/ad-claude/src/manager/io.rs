@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 
 use super::{Manager, State, Viewer, not_found, now_ms};
 use crate::dialog::{asks_for_trust, join_screen_rows};
+use crate::hooks::Activity;
 use crate::launch;
 use crate::pty::PtySink;
 use crate::screen::Size;
@@ -118,10 +119,16 @@ impl Manager {
         live.alive = false;
         live.exit_code = Some(code);
         super::prompts::end(live, None);
+        let cut_off = live.activity != Activity::Idle;
+        live.lease = None;
         let replacing = live.replacing;
         let being_replaced = if replacing { ", being replaced" } else { "" };
         tracing::info!("terminal {id}: Claude Code exited (code {code}{being_replaced})");
+        self.delete_mcp_file(id);
         live.exited.send_replace(true);
+        if cut_off && !closing {
+            self.options().host.turn_ended();
+        }
         if !closing && state.record(id).is_some() {
             self.refresh_score(id);
         }

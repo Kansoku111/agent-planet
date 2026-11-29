@@ -8,7 +8,7 @@ use std::time::Instant;
 use anyhow::{anyhow, bail};
 use serde_json::{Value, json};
 
-use super::{Event, Live, Manager, State, Summary, io, not_found, now_ms};
+use super::{Event, Lease, Live, Manager, State, Summary, io, not_found, now_ms};
 use crate::hook_client::{HOOK_URL_ENV, ID_ENV, SECRET_ENV, SUBAGENT_EFFORT_ENV};
 use crate::hooks::{self, Activity, Background, HookOptions};
 use crate::launch::{self, CODE_MODE_ENV, SUBAGENT_MODEL_ENV, SUBAGENT_MODEL_FORCE_ENV};
@@ -94,20 +94,25 @@ impl Manager {
         Ok(self.summary_of(&state, record))
     }
 
-    /// Writes the MCP servers of one task, if it gets any.
-    fn task_mcp_file(&self, record: &Record) -> anyhow::Result<Option<PathBuf>> {
-        let servers = self
-            .options()
-            .host
-            .task_mcp(Path::new(&record.workspace))
-            .filter(|servers| !servers.is_empty());
-        let Some(servers) = servers else {
-            return Ok(None);
-        };
+    /// Writes the MCP servers of one start of a task, if it gets any.
+    fn task_mcp_file(&self, record: &Record) -> anyhow::Result<(Option<PathBuf>, Option<Lease>)> {
+        let given = self.options().host.task_mcp(Path::new(&record.workspace));
+        if given.servers.is_empty() {
+            return Ok((None, given.lease));
+        }
         let file = self.mcp_file_of(&record.id);
-        let content = serde_json::to_vec_pretty(&json!({ "mcpServers": servers }))?;
+        let content = serde_json::to_vec_pretty(&json!({ "mcpServers": given.servers }))?;
         write_atomic(&file, &content)?;
-        Ok(Some(file))
+        Ok((Some(file), given.lease))
+    }
+
+    /// The file can hold tokens, so it stays no longer than the process it was written for.
+    pub(super) fn delete_mcp_file(&self, id: &str) {
+        if let Err(error) = std::fs::remove_file(self.mcp_file_of(id))
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!("cannot delete the MCP settings of {id}: {error}");
+        }
     }
 
     fn mcp_file_of(&self, id: &str) -> PathBuf {
@@ -163,7 +168,7 @@ impl Manager {
         );
         let settings_file = options.data_dir.join(SETTINGS_FILE);
         write_atomic(&settings_file, &serde_json::to_vec_pretty(&hook_settings)?)?;
-        let task_mcp = self.task_mcp_file(&record)?;
+        let (task_mcp, lease) = self.task_mcp_file(&record)?;
 
         let text = |path: &Path| path.to_string_lossy().into_owned();
         let session = if resume { "--resume" } else { "--session-id" };
@@ -232,7 +237,10 @@ impl Manager {
                 },
                 Box::new(sink),
             )
-            .map_err(|error| anyhow!("Claude Code を起動できませんでした: {error}"))?;
+            .map_err(|error| {
+                self.delete_mcp_file(id);
+                anyhow!("Claude Code を起動できませんでした: {error}")
+            })?;
         let started_ms = now_ms();
         state.live.insert(
             id.to_string(),
@@ -270,6 +278,7 @@ impl Manager {
                 redraw: 0,
                 exited: tokio::sync::watch::Sender::new(false),
                 messages: None,
+                lease,
             },
         );
         if prompt.is_some() {
@@ -458,16 +467,15 @@ impl Manager {
                 tracing::info!("terminal {id}: ending Claude Code: the task is removed");
                 live.process.kill();
                 state.leaving.insert(live.generation, live.exited);
+                if live.activity != Activity::Idle {
+                    self.options().host.turn_ended();
+                }
             }
         }
         state.records.retain(|record| record.id != id);
         state.viewers.remove(id);
         self.inner.watchers.drop_task(id);
-        if let Err(error) = std::fs::remove_file(self.mcp_file_of(id))
-            && error.kind() != std::io::ErrorKind::NotFound
-        {
-            tracing::warn!("cannot delete the MCP settings of {id}: {error}");
-        }
+        self.delete_mcp_file(id);
         self.save(&state);
         self.options()
             .host

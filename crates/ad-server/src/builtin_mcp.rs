@@ -164,7 +164,8 @@ impl BuiltinMcp {
 
     /// The built-in servers of a Claude Code task, as entries of its `mcpServers`: only the
     /// desktop tool, as in the old app, which gave Claude Code neither the browser tool nor the
-    /// history search. (Image generation and the subagent bridge are not ported yet.)
+    /// history search. (Image generation is added by src/claude; the subagent bridge is not
+    /// ported yet.)
     pub fn for_claude(&self, workspace: &Path) -> Map<String, Value> {
         let Some(program) = self.program.get() else {
             return Map::new();

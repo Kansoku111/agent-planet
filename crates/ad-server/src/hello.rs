@@ -9,29 +9,29 @@ use serde_json::{Value, json};
 use crate::app::App;
 use crate::config::DEFAULT_PORT;
 use crate::desktop;
+use crate::gp;
 
 /// The UI's names (not ad-core's serde names: it calls full access "danger-full-access").
 pub const PERMISSION_MODES: [&str; 3] = ["read-only", "workspace-write", "danger-full-access"];
 
 pub fn full_state(app: &App) -> Value {
-    let accounts = app.backend.accounts_json();
-    let chatgpt_usage = chatgpt_usage(&accounts);
     json!({
         "app": app_info(app),
         "settings": app.backend.settings_json(),
-        "accounts": accounts,
-        "catalog": app.setup.catalog(),
+        "accounts": app.accounts_json(),
+        "catalog": app.catalog(),
         "taskPresets": [],
         "threads": app.tasks.summaries(),
-        "codexTasks": [],
-        "codexModels": [],
+        "codexTasks": gp::task_list(&app.gp),
+        "codexModels": app.gp.runner.cached_models(),
         "terminals": app.claude.list(),
         "teams": [],
         // The old app ran one dsh process per mode; here the agent runs in this process.
         "runtime": PERMISSION_MODES.iter().map(|mode| (mode.to_string(), "ready".into())).collect::<serde_json::Map<_, _>>(),
         "login": app.backend.login_state(),
-        "codexLogin": { "phase": "idle" },
-        "chatgptUsage": chatgpt_usage,
+        "codexLogin": app.gp.account.login_state().to_json(),
+        // The Codex account's allowance; null until read.
+        "chatgptUsage": app.gp.usage(),
         "claudeLimits": null,
         "openTargets": { "terminal": desktop::has_terminal() },
         "permissionModes": PERMISSION_MODES,
@@ -71,24 +71,18 @@ fn app_info(app: &App) -> Value {
     })
 }
 
-/// The ChatGPT usage limits are not read yet. Not null, which the UI shows as "checking"
-/// forever.
-pub fn chatgpt_usage(accounts: &Value) -> Value {
-    if accounts["chatgpt"]["signedIn"] == true {
-        json!({ "status": "error", "message": "ChatGPT の利用状況の表示はまだ移していません" })
-    } else {
-        json!({ "status": "signed-out" })
-    }
-}
-
 pub fn updates() -> Value {
     let release = json!({ "installed": "", "available": null, "error": null, "prompt": null });
+    // Updates are not looked for yet; this is the version bundled with the app.
+    let codex = json!({
+        "installed": ad_codex::CODEX_VERSION, "available": null, "error": null, "prompt": null,
+    });
     json!({
         "checking": false,
         "checkedAt": null,
         "source": false,
         "dsh": release,
-        "codex": release,
+        "codex": codex,
         "claude": { "installed": null, "available": null, "error": null, "updating": false },
         "app": null,
     })

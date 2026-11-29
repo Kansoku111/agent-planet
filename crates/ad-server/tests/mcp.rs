@@ -470,7 +470,8 @@ fn notices(turn: &Value) -> Vec<&str> {
 }
 
 /// A server whose tasks get the built-in servers, with only the history search switched on:
-/// the others need outside programs or the screen.
+/// the others need outside programs or the screen. The image tool (src/gp.rs) is off too, so
+/// that a task's `mcp__` tools are the servers' alone.
 async fn with_history(folder: &Folder, script: &Arc<Script>) -> (Running, Window) {
     let running = serve_with(folder, "s", TOKEN, Arc::new(ScriptSetup(script.clone()))).await;
     running.app.builtin_mcp.enable(SERVER.into());
@@ -482,6 +483,7 @@ async fn with_history(folder: &Folder, script: &Arc<Script>) -> (Running, Window
             settings.history_tool = true;
             settings.browser_tool = false;
             settings.desktop_tool = false;
+            settings.image_tool = false;
             Ok(())
         })
         .unwrap();

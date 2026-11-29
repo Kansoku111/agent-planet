@@ -16,6 +16,7 @@ use crate::builtin_mcp::BuiltinMcp;
 use crate::claude::ClaudeOptions;
 use crate::config::{AppPaths, UserFolders};
 use crate::desktop::Desktop;
+use crate::gp;
 use crate::hub::Hub;
 use crate::setup::Setup;
 use crate::tasks::Tasks;
@@ -73,6 +74,8 @@ impl Running {
     pub async fn wait(mut self) -> anyhow::Result<()> {
         let served = self.serve().await;
         tokio::join!(self.app.tasks.shutdown(), self.app.claude.shutdown());
+        // After the tasks: one may be drawing a picture.
+        self.app.gp.shutdown().await;
         served
     }
 
@@ -134,7 +137,11 @@ pub fn start(config: ServerConfig, listener: TcpListener) -> anyhow::Result<Runn
     std::fs::create_dir_all(&config.paths.my_pc).context("cannot create the data folder")?;
     std::fs::create_dir_all(&config.paths.attachments).context("cannot create the data folder")?;
     let hub = Arc::new(Hub::default());
+    let codex = config.backend.codex.clone();
+    let open_url = config.backend.open_url.clone();
     let backend = Backend::open(&config.paths, config.backend)?;
+    let slot = gp::AppSlot::default();
+    let gp = gp::open(&config.paths, &backend, codex, open_url, slot.clone())?;
     let setup = config
         .setup
         .unwrap_or_else(|| backend.clone() as Arc<dyn Setup>);
@@ -144,6 +151,11 @@ pub fn start(config: ServerConfig, listener: TcpListener) -> anyhow::Result<Runn
         hub.clone(),
         setup.clone(),
     )?;
+    tasks.extend(Arc::new(gp::Ordinary {
+        gp: gp.clone(),
+        backend: backend.clone(),
+        previews: config.paths.attachments.clone(),
+    }));
     let shutdown = CancellationToken::new();
     let builtin_mcp = BuiltinMcp::new(
         backend.clone(),
@@ -157,9 +169,13 @@ pub fn start(config: ServerConfig, listener: TcpListener) -> anyhow::Result<Runn
         config.claude,
         &config.paths,
         port,
-        hub.clone(),
-        backend.clone(),
-        builtin_mcp.clone(),
+        claude::Shared {
+            hub: hub.clone(),
+            backend: backend.clone(),
+            builtin_mcp: builtin_mcp.clone(),
+            gp: gp.clone(),
+            app: slot.clone(),
+        },
     )?;
     let app = Arc::new(App {
         ui_build: code_stamp::ui_build(&config.web_dist),
@@ -172,11 +188,15 @@ pub fn start(config: ServerConfig, listener: TcpListener) -> anyhow::Result<Runn
         tasks,
         claude,
         claude_auth,
+        gp,
         builtin_mcp,
         desktop: config.desktop,
         shutdown,
         publishing: Default::default(),
     });
+    // Filled before anything of GP runs, so that no report is lost.
+    let _ = slot.set(Arc::downgrade(&app));
+    app.gp.start();
     let site = Arc::new(Site {
         app: app.clone(),
         rpc: rpc::router(),

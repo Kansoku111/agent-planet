@@ -17,6 +17,8 @@ use anyhow::Context as _;
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // Before any program is started: none of them may hold the pipes this one was given.
+    browser::keep_std_handles_private();
     // Claude Code's hooks run this executable with one of these names.
     if let [command] = args.as_slice()
         && ad_claude::hook_client::run(command)

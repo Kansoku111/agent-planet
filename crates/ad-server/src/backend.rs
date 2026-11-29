@@ -39,6 +39,8 @@ pub struct BackendOptions {
     pub providers: ProviderEndpoints,
     /// Where API keys are checked.
     pub key_checks: KeyEndpoints,
+    /// The Codex executable of GP. None: the bundled one (src/gp.rs).
+    pub codex: Option<ad_codex::ProgramSource>,
     pub open_url: OpenUrl,
 }
 
@@ -48,14 +50,10 @@ impl Default for BackendOptions {
             lists: None,
             providers: ProviderEndpoints::default(),
             key_checks: KeyEndpoints::default(),
+            codex: None,
             open_url: Arc::new(crate::browser::open_external),
         }
     }
-}
-
-/// The Codex sign-in belongs to the GP runtime, which is not ported yet.
-pub fn codex_account() -> Value {
-    json!({ "signedIn": false, "email": null, "plan": null })
 }
 
 /// The ChatGPT sign-in as the windows see it (`LoginState` in web/src/types.ts).
@@ -146,11 +144,9 @@ impl Backend {
         })
     }
 
-    /// The hello frame's `accounts`.
+    /// The accounts this keeps. [`crate::app::App::accounts_json`] adds the Codex sign-in.
     pub fn accounts_json(&self) -> Value {
-        let mut accounts = accounts_view(&self.credentials, &self.settings.get(), &self.catalog);
-        accounts["codex"] = codex_account();
-        accounts
+        accounts_view(&self.credentials, &self.settings.get(), &self.catalog)
     }
 
     /// With a damaged credential file, only the models that need no key are listed; `accounts`

@@ -3,7 +3,7 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -124,7 +124,20 @@ impl PtySpawner for Arc<Pty> {
 struct TestHost {
     settings: Mutex<TaskSettings>,
     mcp: Mutex<Option<Map<String, Value>>>,
+    /// Leases given, those not dropped yet, and the turns said to have ended.
+    leases: AtomicUsize,
+    leased: Arc<AtomicUsize>,
+    turns_ended: AtomicUsize,
     events: Mutex<Vec<Event>>,
+}
+
+/// Counts itself out when the manager drops it.
+struct Counted(Arc<AtomicUsize>);
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 impl Host for TestHost {
@@ -134,8 +147,19 @@ impl Host for TestHost {
     fn settings(&self) -> TaskSettings {
         self.settings.lock().unwrap().clone()
     }
-    fn task_mcp(&self, _workspace: &Path) -> Option<Map<String, Value>> {
-        self.mcp.lock().unwrap().clone()
+    fn task_mcp(&self, _workspace: &Path) -> TaskMcp {
+        let Some(servers) = self.mcp.lock().unwrap().clone() else {
+            return TaskMcp::default();
+        };
+        self.leases.fetch_add(1, Ordering::SeqCst);
+        self.leased.fetch_add(1, Ordering::SeqCst);
+        TaskMcp {
+            servers,
+            lease: Some(Box::new(Counted(self.leased.clone()))),
+        }
+    }
+    fn turn_ended(&self) {
+        self.turns_ended.fetch_add(1, Ordering::SeqCst);
     }
     fn event(&self, event: Event) {
         self.events.lock().unwrap().push(event);
@@ -1158,6 +1182,7 @@ async fn the_watchdog_ends_a_working_task_claude_left_without_a_hook() {
     let file = t.with_transcript(&id, &secret);
     append(&file, &interrupted());
     eventually("the watchdog", || t.activity(&id) == Activity::Idle).await;
+    assert_eq!(t.host.turns_ended.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
@@ -1437,4 +1462,78 @@ async fn skills_of_the_task_folder_are_listed() {
     let skills = t.manager.skills(&id).unwrap();
     assert_eq!(skills[0].name, "review");
     assert_eq!(skills[0].description, "見直す");
+}
+
+#[tokio::test]
+async fn what_a_start_was_granted_lasts_as_long_as_its_process() {
+    let t = setup();
+    *t.host.mcp.lock().unwrap() = Some(json!({ "x": {} }).as_object().unwrap().clone());
+    let leased = || t.host.leased.load(Ordering::SeqCst);
+    let (id, process, _) = t.task();
+    let file = PathBuf::from(process.arg_after("--mcp-config").unwrap());
+    assert_eq!(leased(), 1);
+    process.exit(0);
+    assert_eq!(leased(), 0);
+    assert!(!file.exists(), "it can hold tokens");
+
+    t.manager.restart(&id, None, None, None).unwrap();
+    assert_eq!(leased(), 1);
+    assert!(file.is_file());
+    let configured = {
+        let (manager, id) = (t.manager.clone(), id.clone());
+        let process = t.process(1);
+        tokio::spawn(async move {
+            while !process.killed.load(Ordering::SeqCst) {
+                pause(5).await;
+            }
+            process.exit(0);
+        });
+        manager
+            .configure(&id, None, Some(Some("haiku".into())), None)
+            .await
+    };
+    configured.unwrap();
+    // The new process has its own; the old one's is gone.
+    assert_eq!((leased(), t.host.leases.load(Ordering::SeqCst)), (1, 3));
+    assert!(file.is_file());
+
+    t.manager.remove(&id);
+    assert_eq!(leased(), 0);
+    assert!(!file.exists());
+
+    // A start that fails keeps nothing.
+    t.pty.fails.store(true, Ordering::SeqCst);
+    assert!(t.manager.create(t.new_task()).is_err());
+    assert_eq!(leased(), 0);
+    assert_eq!(
+        std::fs::read_dir(file.parent().unwrap()).unwrap().count(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn every_way_a_turn_ends_is_reported() {
+    let t = setup();
+    let ended = || t.host.turns_ended.load(Ordering::SeqCst);
+    let (id, process, secret) = t.task();
+    let prompt = json!({ "hook_event_name": "UserPromptSubmit" });
+    t.hook(&id, &secret, prompt.clone());
+    assert_eq!(ended(), 0);
+    t.hook(&id, &secret, json!({ "hook_event_name": "Stop" }));
+    assert_eq!(ended(), 1);
+    t.hook(&id, &secret, prompt.clone());
+    t.hook(&id, &secret, json!({ "hook_event_name": "StopFailure" }));
+    assert_eq!(ended(), 2);
+    // The process ends in the middle of one.
+    t.hook(&id, &secret, prompt.clone());
+    process.exit(1);
+    assert_eq!(ended(), 3);
+    // Ending while idle ends no turn.
+    t.manager.restart(&id, None, None, None).unwrap();
+    t.process(1).exit(0);
+    assert_eq!(ended(), 3);
+    // A working task is deleted.
+    t.manager.restart(&id, None, None, Some("続き")).unwrap();
+    t.manager.remove(&id);
+    assert_eq!(ended(), 4);
 }

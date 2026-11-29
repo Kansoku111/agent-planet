@@ -159,6 +159,7 @@ impl Manager {
         }
         if effect.finished {
             self.refresh_score(id);
+            self.options().host.turn_ended();
             if before != Activity::Idle {
                 self.options().host.event(Event::TurnFinished {
                     id: id.to_string(),
@@ -258,6 +259,7 @@ impl Manager {
         );
         self.changed(state, id);
         self.refresh_score(id);
+        self.options().host.turn_ended();
         true
     }
 

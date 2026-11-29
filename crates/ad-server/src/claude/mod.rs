@@ -1,29 +1,31 @@
-//! Claude Code tasks (CL): ad-claude's manager wired to the data folder's settings, prices and
-//! built-in MCP servers, and to the windows. The requests are in `rpc/terminals.rs`; the paths Claude Code's hooks
-//! report to are in [`hooks`].
+//! Claude Code tasks (CL): ad-claude's manager wired to the data folder's settings, prices,
+//! built-in MCP servers and image generation, and to the windows. The requests are in
+//! `rpc/terminals.rs`; the paths Claude Code's hooks report to are in [`hooks`].
 
 pub mod hooks;
 mod settings;
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
+use ad_builtin_mcp::ServerSpec;
 use ad_claude::auth::Auth;
 use ad_claude::launch::{self, Env};
 use ad_claude::manager::{
-    Environment, Event, FindClaude, Host, Manager, Options, TaskSettings, Timing,
+    Environment, Event, FindClaude, Host, Lease, Manager, Options, TaskMcp, TaskSettings, Timing,
 };
 use ad_claude::pty::NativePty;
 use ad_claude::usage::{Pricer, Rates};
 use ad_config::pricing::Pricing;
 use ad_config::{Accounts, Snapshot};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use crate::backend::Backend;
 use crate::builtin_mcp::BuiltinMcp;
 use crate::config::AppPaths;
+use crate::gp;
 use crate::hub::Hub;
 
 /// The `claude` to run instead of the one on the PATH: for trying the app with a stand-in.
@@ -57,15 +59,48 @@ impl ClaudeOptions {
     }
 }
 
+/// What the manager reports, passed on by a task of its own.
+enum Report {
+    Window(&'static str, Value),
+    TurnEnded,
+}
+
 /// What the manager needs from the server.
 struct ServerHost {
     hook_url: String,
     backend: Arc<Backend>,
     builtin_mcp: Arc<BuiltinMcp>,
+    /// Filled before a window can ask for a task to start.
+    app: gp::AppSlot,
     /// The manager reports with its lock held, and the hub's lock is held while a new window's
     /// first frame reads the tasks: broadcasting from here could deadlock. A task of its own
-    /// broadcasts, in the order reported.
-    events: mpsc::UnboundedSender<(&'static str, Value)>,
+    /// broadcasts, in the order reported. (It also gives GP the async runtime it needs, which
+    /// the terminal's reader thread does not have.)
+    reports: mpsc::UnboundedSender<Report>,
+}
+
+/// The image server one start of Claude Code was given.
+struct ImageGrant {
+    builtin_mcp: Arc<BuiltinMcp>,
+    id: String,
+}
+
+impl Drop for ImageGrant {
+    fn drop(&mut self) {
+        self.builtin_mcp.http.revoke(&self.id);
+    }
+}
+
+/// `spec` as an entry of Claude Code's `mcpServers`, with its own limit on a call in
+/// milliseconds. Without one Claude Code gives up on an HTTP server's call after five idle
+/// minutes, as long as a drawing may take. `MCP_TOOL_TIMEOUT` in its environment would not:
+/// it would only replace the day-long default of every server, the user's own too.
+fn claude_entry(spec: &ServerSpec) -> Value {
+    let mut entry = spec.claude_entry();
+    if let Some(limit) = spec.tool_timeout {
+        entry["timeout"] = u64::try_from(limit.as_millis()).unwrap_or(u64::MAX).into();
+    }
+    entry
 }
 
 impl Host for ServerHost {
@@ -77,8 +112,31 @@ impl Host for ServerHost {
         settings::for_tasks(&self.backend.settings.get())
     }
 
-    fn task_mcp(&self, workspace: &Path) -> Option<Map<String, Value>> {
-        Some(self.builtin_mcp.for_claude(workspace))
+    /// The desktop tool and image generation, as in the old app (which also gave the subagent
+    /// bridge: not ported).
+    fn task_mcp(&self, workspace: &Path) -> TaskMcp {
+        let mut servers = self.builtin_mcp.for_claude(workspace);
+        let mut lease: Option<Lease> = None;
+        if let Some(app) = self.app.get().and_then(Weak::upgrade) {
+            match gp::grant_image_server(&app, workspace.to_path_buf()) {
+                Ok(Some((grant, spec))) => {
+                    servers.insert(spec.name.clone(), claude_entry(&spec));
+                    lease = Some(Box::new(ImageGrant {
+                        builtin_mcp: self.builtin_mcp.clone(),
+                        id: grant.id,
+                    }));
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::warn!("Claude Code starts without image generation: {error:#}");
+                }
+            }
+        }
+        TaskMcp { servers, lease }
+    }
+
+    fn turn_ended(&self) {
+        let _ = self.reports.send(Report::TurnEnded);
     }
 
     fn event(&self, event: Event) {
@@ -99,7 +157,7 @@ impl Host for ServerHost {
                 ("notify", notice)
             }
         };
-        let _ = self.events.send(message);
+        let _ = self.reports.send(Report::Window(message.0, message.1));
     }
 }
 
@@ -151,21 +209,40 @@ pub fn auth(options: &ClaudeOptions, paths: &AppPaths) -> Arc<Auth> {
     ))
 }
 
+/// What CL tasks share with the rest of the app.
+pub struct Shared {
+    pub hub: Arc<Hub>,
+    pub backend: Arc<Backend>,
+    pub builtin_mcp: Arc<BuiltinMcp>,
+    /// For image generation, whose pictures use the Codex account's allowance.
+    pub gp: Arc<ad_codex::Gp>,
+    /// The App, which is built after this.
+    pub app: gp::AppSlot,
+}
+
 /// Loads the saved tasks. `port` is the server's own, which the hooks report to. Must be called
 /// inside a Tokio runtime.
 pub fn start(
     options: ClaudeOptions,
     paths: &AppPaths,
     port: u16,
-    hub: Arc<Hub>,
-    backend: Arc<Backend>,
-    builtin_mcp: Arc<BuiltinMcp>,
+    shared: Shared,
 ) -> anyhow::Result<Manager> {
-    let (events, mut queued) = mpsc::unbounded_channel::<(&'static str, Value)>();
+    let Shared {
+        hub,
+        backend,
+        builtin_mcp,
+        gp,
+        app,
+    } = shared;
+    let (reports, mut queued) = mpsc::unbounded_channel();
     // Ends with the manager, which holds the sending side.
     tokio::spawn(async move {
-        while let Some((event, fields)) = queued.recv().await {
-            hub.broadcast(event, fields);
+        while let Some(report) = queued.recv().await {
+            match report {
+                Report::Window(event, fields) => hub.broadcast(event, fields),
+                Report::TurnEnded => gp.ordinary_turn_ended(),
+            }
         }
     });
     let env = (options.environment)();
@@ -188,7 +265,8 @@ pub fn start(
             ),
             backend: backend.clone(),
             builtin_mcp,
-            events,
+            app,
+            reports,
         }),
         pricer: Arc::new(CatalogPrices {
             backend,
