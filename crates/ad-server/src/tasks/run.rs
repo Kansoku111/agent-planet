@@ -164,10 +164,17 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
         .collect();
 
     // The MCP tool list is taken anew every turn.
-    let servers = tasks.setup.mcp_servers().unwrap_or_else(|error| {
+    let mut servers = tasks.setup.mcp_servers().unwrap_or_else(|error| {
         live.notice("warning", &format!("MCP サーバーを使えません: {error:#}"));
         Vec::new()
     });
+    let builtin = match tasks.builtin_mcp.get() {
+        Some(host) => host.add_to(&workspace, &mut servers).await,
+        None => Default::default(),
+    };
+    for notice in &builtin.notices {
+        live.notice("warning", notice);
+    }
     let mcp = tasks.mcp.tools(&workspace, servers, &live.cancel).await;
     if live.cancel.is_cancelled() {
         return Ok(Ending::cancelled());
@@ -187,7 +194,7 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
         }
     };
     let mut system = prompt::system_prompt(&workspace, mode, shell_name, &tools);
-    tools.extend(mcp.tools);
+    tools.extend(builtin.wrap(mcp.tools));
     if let Some(text) = &mcp.instructions {
         system = format!("{system}\n\n{text}");
     }

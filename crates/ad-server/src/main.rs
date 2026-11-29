@@ -1,6 +1,7 @@
 //! The launcher (the old server/index.js): one instance per data folder, the app window, and
 //! shutting down.
 
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,6 +17,9 @@ use anyhow::Context as _;
 async fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let env = |name: &str| std::env::var(name).ok();
+    if args.first().is_some_and(|arg| arg == "mcp") {
+        serve_mcp(&args[1..], &env).await;
+    }
     let exe = std::env::current_exe().context("cannot find this executable")?;
     match config::parse(&args, &env)? {
         Command::Help => println!("{}", config::HELP),
@@ -35,6 +39,30 @@ async fn main() -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+/// `mcp <name>`: a built-in MCP server on stdio. Only MCP messages go to stdout; logs go to
+/// stderr.
+async fn serve_mcp(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> ! {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()),
+        )
+        .with_target(false)
+        .with_writer(std::io::stderr)
+        .init();
+    let served = async {
+        if let Some(pair) = args.windows(2).find(|pair| pair[0] == "--home") {
+            config::assert_not_old_data(Path::new(&pair[1]), env)?;
+        }
+        ad_builtin_mcp::command::run(args).await
+    };
+    let code = served.await.unwrap_or_else(|error| {
+        eprintln!("{error:#}");
+        2
+    });
+    // Tokio cannot interrupt its read of stdin: returning would wait for the client to close it.
+    std::process::exit(code)
 }
 
 async fn serve(options: Options, stamp: String) -> anyhow::Result<()> {
@@ -81,6 +109,10 @@ async fn serve(options: Options, stamp: String) -> anyhow::Result<()> {
         },
         listener,
     )?;
+    running
+        .app
+        .builtin_mcp
+        .enable(std::env::current_exe().context("cannot find this executable")?);
     write_json(
         &paths.server_info,
         &ServerInfo {
