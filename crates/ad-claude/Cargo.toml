@@ -1,0 +1,49 @@
+[package]
+name = "ad-claude"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+# Apache-2.0: the screen of Claude Code's terminal (see src/screen.rs).
+alacritty_terminal = "0.26"
+# MIT OR Apache-2.0: reading the terminal screen and Claude Code's files.
+regex = "1"
+# MIT OR Apache-2.0: IDs of the questions on screen, and consent records.
+sha2 = "0.10"
+# MIT OR Apache-2.0: the secrets of the hooks.
+getrandom = "0.3"
+# MIT OR Apache-2.0: the frontmatter of skills and agent definitions.
+yaml-rust2 = { version = "0.10", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+# MIT OR Apache-2.0: the pseudo console that runs the claude CLI.
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Console",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+] }
+
+[features]
+# A stand-in for the claude CLI (src/fake). Tests never run the real one: it
+# would use the user's account.
+fake = []
+
+[[example]]
+name = "fake-claude"
+required-features = ["fake"]
+
+[dev-dependencies]
+# The crate's own tests run the fake claude.
+ad-claude = { path = ".", features = ["fake"] }
+tempfile = "3"

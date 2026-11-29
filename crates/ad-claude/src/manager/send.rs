@@ -1,0 +1,231 @@
+//! Typing a message (or a file's path) into Claude Code from outside the
+//! terminal screen.
+
+use std::sync::Weak;
+use std::time::{Duration, Instant};
+
+use anyhow::{anyhow, bail};
+use tokio::sync::{mpsc, oneshot};
+
+use super::{Inner, Live, Manager, now_ms};
+use crate::hooks::Activity;
+
+const NOT_RUNNING: &str = "Claude Code が動いていません";
+const TRUST_REQUIRED: &str = "ターミナルで作業フォルダーの信頼確認に回答してください。";
+const STATE_UNKNOWN: &str = "Claude Code への送信状態が不明です。再起動してから送信してください。";
+const STILL_UNKNOWN: &str = "前回の送信状態が不明です。再起動してから送信してください。";
+
+/// One message waiting to be typed.
+pub(super) struct Message {
+    text: String,
+    delivered: oneshot::Sender<anyhow::Result<()>>,
+}
+
+/// Bracketed paste's start and end, which a pasted message must not contain:
+/// one inside it would end the paste early and type the rest as keys.
+fn without_paste_marks(text: &str) -> String {
+    text.replace("\x1b[200~", "").replace("\x1b[201~", "")
+}
+
+/// The pause before Enter: Enter right after a paste can be taken as part of
+/// it, and Claude Code needs longer for a long paste or an image path.
+fn enter_pause(text: &str, base: Duration, longest: Duration) -> Duration {
+    let units = text.encode_utf16().count() as u64;
+    base + Duration::from_millis(units / 10).min(longest)
+}
+
+impl Manager {
+    /// Runs `work` on the process of that start while it can still take input.
+    fn with_current<T>(
+        &self,
+        id: &str,
+        generation: u64,
+        work: impl FnOnce(&mut Live) -> anyhow::Result<T>,
+    ) -> anyhow::Result<T> {
+        let mut state = self.state();
+        let closing = state.closing;
+        let live = state
+            .live_mut(id, generation)
+            .filter(|live| live.alive && !live.stop_requested && !live.replacing && !closing)
+            .ok_or_else(|| anyhow!(NOT_RUNNING))?;
+        if live.trust_required {
+            bail!(TRUST_REQUIRED);
+        }
+        work(live)
+    }
+
+    /// Waits until Claude Code has its input box up: what is pasted while it
+    /// still starts is dropped, so a message sent right after a task opened was
+    /// lost. Returns which start is ready.
+    async fn when_ready(&self, id: &str) -> anyhow::Result<u64> {
+        let mut generation = None;
+        loop {
+            {
+                let state = self.state();
+                let live = state.live.get(id).ok_or_else(|| anyhow!(NOT_RUNNING))?;
+                if live.trust_required {
+                    bail!(TRUST_REQUIRED);
+                }
+                if !live.alive || *generation.get_or_insert(live.generation) != live.generation {
+                    bail!(NOT_RUNNING);
+                }
+                let now = Instant::now();
+                let ready = match live.session {
+                    Some(session) => now.duration_since(session) >= self.timing().ready_delay,
+                    None => now.duration_since(live.started) >= self.timing().ready_fallback,
+                };
+                if ready {
+                    return Ok(live.generation);
+                }
+            }
+            tokio::time::sleep(self.timing().ready_poll).await;
+        }
+    }
+
+    /// Pastes a message (keeping its line breaks) and presses Enter. Returns
+    /// once Enter is pressed. Messages to one task are typed one at a time, in
+    /// the order sent.
+    pub async fn send_message(&self, id: &str, text: String) -> anyhow::Result<()> {
+        let generation = self.when_ready(id).await?;
+        let (delivered, delivery) = oneshot::channel();
+        {
+            let mut state = self.state();
+            let live = state
+                .live_mut(id, generation)
+                .ok_or_else(|| anyhow!(NOT_RUNNING))?;
+            let queue = live.messages.get_or_insert_with(|| {
+                let (queue, waiting) = mpsc::unbounded_channel();
+                self.inner.runtime.spawn(type_messages(
+                    self.weak(),
+                    id.to_string(),
+                    generation,
+                    waiting,
+                ));
+                queue
+            });
+            let _ = queue.send(Message { text, delivered });
+        }
+        delivery.await.unwrap_or_else(|_| Err(anyhow!(NOT_RUNNING)))
+    }
+
+    /// Types one message, then presses Enter again while Claude Code stays
+    /// idle: now and then it does not take the first.
+    async fn type_message(&self, id: &str, generation: u64, message: Message) {
+        let Message { text, delivered } = message;
+        // Once the text may be in the input box, a failure leaves it there.
+        let mut attempted = false;
+        let timing = self.timing().clone();
+        let typed = async {
+            self.with_current(id, generation, |live| {
+                if live.send_blocked {
+                    bail!(STILL_UNKNOWN);
+                }
+                if !text.is_empty() {
+                    attempted = true;
+                    let keys = if live.screen.bracketed_paste() {
+                        format!("\x1b[200~{}\x1b[201~", without_paste_marks(&text))
+                    } else {
+                        text.clone()
+                    };
+                    live.input_ms = now_ms();
+                    live.process.write(keys.as_bytes())?;
+                }
+                Ok(())
+            })?;
+            tokio::time::sleep(enter_pause(&text, timing.send_enter, timing.send_enter_max)).await;
+            self.with_current(id, generation, |live| {
+                live.dialog_revision += 1;
+                Ok(live.process.write(b"\r")?)
+            })
+        }
+        .await;
+        if let Err(error) = typed {
+            let error = if attempted {
+                if let Some(live) = self.state().live_mut(id, generation) {
+                    live.send_blocked = true;
+                }
+                anyhow!(STATE_UNKNOWN)
+            } else {
+                error
+            };
+            let _ = delivered.send(Err(error));
+            return;
+        }
+        let _ = delivered.send(Ok(()));
+        // The queue waits for these too, so a late Enter never lands in the
+        // next message's input box. The first one counts as delivery.
+        for _ in 0..timing.send_retries {
+            let idle = |live: &mut Live| Ok(live.activity == Activity::Idle);
+            if !self.with_current(id, generation, idle).unwrap_or(false) {
+                return;
+            }
+            tokio::time::sleep(timing.send_retry).await;
+            let pressed = self.with_current(id, generation, |live| {
+                let idle = live.activity == Activity::Idle;
+                if idle {
+                    live.process.write(b"\r")?;
+                }
+                Ok(idle)
+            });
+            if !pressed.unwrap_or(false) {
+                return;
+            }
+        }
+    }
+
+    /// Types a file's path into Claude Code (an image from the window).
+    pub async fn insert_path(&self, id: &str, file: &str) -> anyhow::Result<()> {
+        let generation = self.when_ready(id).await?;
+        let path = if file.chars().any(char::is_whitespace) {
+            format!("\"{file}\"")
+        } else {
+            file.to_string()
+        };
+        self.with_current(id, generation, |live| {
+            let keys = if live.screen.bracketed_paste() {
+                format!("\x1b[200~{path} \x1b[201~")
+            } else {
+                format!("{path} ")
+            };
+            live.dialog_revision += 1;
+            Ok(live.process.write(keys.as_bytes())?)
+        })
+    }
+}
+
+/// Types the messages of one start of a task in order. Ends when that start is
+/// gone.
+async fn type_messages(
+    manager: Weak<Inner>,
+    id: String,
+    generation: u64,
+    mut waiting: mpsc::UnboundedReceiver<Message>,
+) {
+    while let Some(message) = waiting.recv().await {
+        let Some(manager) = Manager::upgrade(&manager) else {
+            return;
+        };
+        manager.type_message(&id, generation, message).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_text_waits_longer_before_enter() {
+        let base = Duration::from_millis(150);
+        let longest = Duration::from_millis(1500);
+        assert_eq!(enter_pause("", base, longest), base);
+        assert_eq!(
+            enter_pause(&"a".repeat(1000), base, longest),
+            Duration::from_millis(250)
+        );
+        assert_eq!(
+            enter_pause(&"a".repeat(100_000), base, longest),
+            Duration::from_millis(1650)
+        );
+        assert_eq!(without_paste_marks("a\x1b[201~b\x1b[200~c"), "abc");
+    }
+}

@@ -48,34 +48,10 @@ pub const STUBS: &[(&str, Stub)] = &[
         "modelUpdate.check",
         Empty(|| json!({ "modelUpdate": hello::model_update(), "busy": false })),
     ),
-    // CL (Claude Code) and its terminal.
-    ("terminal.create", Nothing),
-    (
-        "terminal.attach",
-        Empty(|| json!({ "snapshot": "", "size": { "cols": 80, "rows": 24 } })),
-    ),
-    ("terminal.detach", Nothing),
-    ("terminal.input", Nothing),
-    ("terminal.interrupt", Nothing),
-    ("terminal.conversation", Nothing),
-    ("terminal.dialog", Empty(|| json!({ "dialog": null }))),
-    ("terminal.choose", Nothing),
-    ("terminal.respond", Nothing),
-    ("terminal.answer", Unavailable),
-    ("terminal.skills", Empty(no_skills)),
-    ("terminal.send", Unavailable),
-    ("terminal.resize", Nothing),
-    ("terminal.insertFile", Nothing),
-    ("terminal.restart", Nothing),
-    ("terminal.configure", Nothing),
-    ("terminal.stop", Nothing),
-    ("terminal.update", Nothing),
-    ("terminal.remove", Nothing),
     // Teams.
     // For whoever implements them: the UI still sends toolMode "ptc" in drafts. PTC is not
     // part of this app, so accept it, run as "native" and report "native", as ordinary tasks
     // do (docs/spec/protocol.md).
-    ("team.claudeAuth", Nothing),
     ("team.create", Nothing),
     ("team.update", Nothing),
     ("team.changeLeader", Nothing),
@@ -89,7 +65,6 @@ pub const STUBS: &[(&str, Stub)] = &[
     ("team.removeChild", Nothing),
     ("team.stopChild", Nothing),
     ("team.stopAll", Nothing),
-    ("fallback.confirmClaude", Nothing),
     // Task presets.
     ("preset.inspect", Unavailable),
     ("preset.create", Unavailable),
@@ -108,10 +83,6 @@ pub const STUBS: &[(&str, Stub)] = &[
     ),
     ("remote.allowFirewall", Nothing),
 ];
-
-fn no_skills() -> Value {
-    json!({ "skills": [] })
-}
 
 pub fn register(router: &mut Router) {
     for &(method, stub) in STUBS {

@@ -15,7 +15,7 @@ use ad_config::settings::BrowserBackend as ChosenBrowser;
 use ad_core::{CancellationToken, Tool, ToolContext, ToolOutput, ToolSpec};
 use ad_mcp::{McpServerConfig, McpTransport, normalize_server_name};
 use async_trait::async_trait;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::backend::Backend;
 
@@ -160,6 +160,33 @@ impl BuiltinMcp {
         let grant = self.http.grant(server)?;
         let spec = grant.spec(name, &self.base);
         Ok((grant, spec))
+    }
+
+    /// The built-in servers of a Claude Code task, as entries of its `mcpServers`: only the
+    /// desktop tool, as in the old app, which gave Claude Code neither the browser tool nor the
+    /// history search. (Image generation is added by src/claude; the subagent bridge is not
+    /// ported yet.)
+    pub fn for_claude(&self, workspace: &Path) -> Map<String, Value> {
+        let Some(program) = self.program.get() else {
+            return Map::new();
+        };
+        let desktop = ToolSwitches {
+            desktop: switches(&self.backend.settings.get()).desktop,
+            ..ToolSwitches::default()
+        };
+        // Without the browser this writes and starts nothing: the manager may hold its lock.
+        let built = builtin_servers(&BuiltinRequest {
+            program,
+            home: &self.home,
+            workspace,
+            switches: desktop,
+            chrome_start: ChromeStart::ByServer,
+        });
+        built
+            .servers
+            .iter()
+            .map(|spec| (spec.name.clone(), spec.claude_entry()))
+            .collect()
     }
 
     /// Adds the built-in servers of a task in `workspace` to `servers`, the user's own. A name

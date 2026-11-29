@@ -24,7 +24,7 @@ pub fn full_state(app: &App) -> Value {
         "threads": app.tasks.summaries(),
         "codexTasks": gp::task_list(&app.gp),
         "codexModels": app.gp.runner.cached_models(),
-        "terminals": [],
+        "terminals": app.claude.list(),
         "teams": [],
         // The old app ran one dsh process per mode; here the agent runs in this process.
         "runtime": PERMISSION_MODES.iter().map(|mode| (mode.to_string(), "ready".into())).collect::<serde_json::Map<_, _>>(),
@@ -65,7 +65,7 @@ fn app_info(app: &App) -> Value {
         // Browser control is not ported. With no install command the UI shows no install hint,
         // and the Browser Use choice stays disabled.
         "browserUse": { "status": "unsupported", "installCommand": "" },
-        "codeModeConsented": false,
+        "codeModeConsented": app.claude.code_mode_consented(),
         // Damaged files moved aside at startup (new in this app).
         "notices": app.notices(),
     })

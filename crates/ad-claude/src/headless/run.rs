@@ -1,0 +1,584 @@
+//! One run of `claude -p`: what its events do to the turn, when its input closes and how the
+//! turn ends. It does no I/O and takes the time as an argument, so the waits can be tested.
+//!
+//! Messages go in on stdin as stream-json lines, and stdin stays open while the turn runs, so
+//! one can be added to it: Claude Code reads it at the next step of the work or, with no step
+//! left, as a turn of its own right after. `--replay-user-messages` gives a message back by
+//! its uuid when Claude Code takes it, which is how the turn knows it arrived.
+
+use std::collections::HashSet;
+use std::time::{Duration, Instant};
+
+use serde::Serialize;
+use serde_json::{Map, Value, json};
+use uuid::Uuid;
+
+use super::events::{self, ResultUsage, clip};
+use crate::transcript::{Item, ToolStatus, Turn, TurnError, TurnStatus, spends_elsewhere};
+use crate::usage::{Pricer, SavedScore, Score, TurnUsage, response_usage};
+
+/// Saved with a turn the app's own end cut off.
+pub(super) const CUT_OFF: &str = "Agent Desk が終了したため、作業が途中で止まりました。";
+
+/// How long a run waits before it closes Claude Code's input.
+#[derive(Debug, Clone, Copy)]
+pub struct Waits {
+    /// After the answer, for a message handed over that Claude Code has not taken yet.
+    pub steer_grace: Duration,
+    /// After the answer, for commands still running in the background (Bash
+    /// `run_in_background`, Monitor): Claude Code goes on by itself when they end, as long as
+    /// its input stays open.
+    pub background: Duration,
+    /// Once nothing runs in the background after the answer, for that turn of its own.
+    pub wake_grace: Duration,
+}
+
+impl Default for Waits {
+    fn default() -> Waits {
+        Waits {
+            steer_grace: Duration::from_secs(15),
+            background: Duration::from_secs(2 * 60 * 60),
+            wake_grace: Duration::from_secs(30),
+        }
+    }
+}
+
+/// One line for stdin. A message with a uuid is given back when Claude Code takes it.
+pub(super) fn user_line(content: &Value, uuid: Option<&str>) -> String {
+    let mut line = json!({ "type": "user", "message": { "role": "user", "content": content },
+        "parent_tool_use_id": null, "session_id": "" });
+    if let Some(uuid) = uuid {
+        line["uuid"] = uuid.into();
+    }
+    format!("{line}\n")
+}
+
+/// What an event asks of the caller.
+#[derive(Debug, Default)]
+pub(super) struct Effects {
+    pub turn_changed: bool,
+    /// Claude Code started: its session exists from now on.
+    pub started: bool,
+    pub model_in_use: Option<String>,
+    pub close_input: bool,
+    pub rate_limits: Option<Value>,
+}
+
+/// How a run came to its end.
+pub(super) enum Ended {
+    /// The check before the start refused it.
+    Refused(String),
+    /// The app is closing.
+    Closing,
+    Stopped,
+    NotStarted(String),
+    Exited {
+        code: Option<i32>,
+        stderr: String,
+    },
+}
+
+/// How a turn ended: what is told to whoever waits for it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Report {
+    pub status: TurnStatus,
+    /// The reply: what the result says, else the last text of the turn.
+    pub text: String,
+    pub error: Option<String>,
+    /// The tool calls Claude Code denied, as nobody was there to allow them.
+    pub denials: Vec<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage: Option<ResultUsage>,
+}
+
+struct Steer {
+    uuid: String,
+    text: String,
+    taken: bool,
+}
+
+/// The usage of one reply, refined as the stream reports it.
+struct Response {
+    id: String,
+    model: Option<Value>,
+    raw: Map<String, Value>,
+    /// The output count of the stream; assistant messages can still carry an earlier one.
+    output: Option<u64>,
+    usage: TurnUsage,
+    saved: SavedScore,
+}
+
+pub(super) struct Run {
+    pub turn: Turn,
+    pub stopping: bool,
+    waits: Waits,
+    /// In the order added.
+    steers: Vec<Steer>,
+    result: Option<Value>,
+    denials: Vec<Value>,
+    /// There is a result, and Claude Code has not started a turn of its own since.
+    answered: bool,
+    /// Commands running in the background: task ID and description.
+    background: Vec<(String, String)>,
+    cut_off_background: Vec<String>,
+    responses: Vec<Response>,
+    streaming: Option<String>,
+    /// Calls whose own replies are not in this stream.
+    elsewhere: HashSet<String>,
+    input_open: bool,
+    steer_until: Option<Instant>,
+    background_until: Option<Instant>,
+    wake_until: Option<Instant>,
+}
+
+impl Run {
+    pub fn new(turn: Turn, waits: Waits) -> Run {
+        Run {
+            turn,
+            stopping: false,
+            waits,
+            steers: Vec::new(),
+            result: None,
+            denials: Vec::new(),
+            answered: false,
+            background: Vec::new(),
+            cut_off_background: Vec::new(),
+            responses: Vec::new(),
+            streaming: None,
+            elsewhere: HashSet::new(),
+            input_open: true,
+            steer_until: None,
+            background_until: None,
+            wake_until: None,
+        }
+    }
+
+    /// The line that adds a message to this turn; None when it can no longer take one.
+    pub fn steer(&mut self, text: &str) -> Option<String> {
+        if !self.input_open || self.stopping || text.trim().is_empty() {
+            return None;
+        }
+        let uuid = Uuid::new_v4().to_string();
+        let line = user_line(&text.into(), Some(&uuid));
+        self.steers.push(Steer {
+            uuid,
+            text: text.to_string(),
+            taken: false,
+        });
+        Some(line)
+    }
+
+    /// When [`Run::on_time`] has something to do.
+    pub fn deadline(&self) -> Option<Instant> {
+        [self.steer_until, self.background_until, self.wake_until]
+            .into_iter()
+            .flatten()
+            .min()
+    }
+
+    /// True when the input is to be closed now.
+    pub fn on_time(&mut self, now: Instant) -> bool {
+        let due = |until: Option<Instant>| until.is_some_and(|until| until <= now);
+        if due(self.background_until) {
+            self.cut_off_background = self
+                .background
+                .iter()
+                .map(|(_, what)| what.clone())
+                .collect();
+            return self.close();
+        }
+        if due(self.wake_until) {
+            self.wake_until = None;
+            return self.answered(now);
+        }
+        if due(self.steer_until) {
+            return self.close();
+        }
+        false
+    }
+
+    fn clear_waits(&mut self) {
+        self.steer_until = None;
+        self.background_until = None;
+        self.wake_until = None;
+    }
+
+    /// True the first time.
+    fn close(&mut self) -> bool {
+        self.clear_waits();
+        std::mem::replace(&mut self.input_open, false)
+    }
+
+    /// The turn answered: the input closes, unless something is still to come.
+    fn answered(&mut self, now: Instant) -> bool {
+        self.steer_until = None;
+        self.answered = true;
+        if !self.input_open {
+            return false;
+        }
+        if !self.background.is_empty() {
+            self.background_until = Some(now + self.waits.background);
+            return false;
+        }
+        if self.steers.iter().all(|steer| steer.taken) {
+            return self.close();
+        }
+        self.steer_until = Some(now + self.waits.steer_grace);
+        false
+    }
+
+    /// `background_tasks_changed` lists everything that runs in the background.
+    fn on_background(&mut self, tasks: &Value, now: Instant) {
+        self.background = tasks
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|task| task.is_object())
+            .map(|task| {
+                let text = |name: &str| task[name].as_str();
+                let what = text("description").or_else(|| text("task_type"));
+                (
+                    text("task_id").unwrap_or("").to_string(),
+                    what.unwrap_or("").to_string(),
+                )
+            })
+            .collect();
+        if !self.background.is_empty() || !self.answered || !self.input_open {
+            return;
+        }
+        // The last one ended after the answer: Claude Code goes on by itself; if it does
+        // not, the turn is over.
+        self.background_until = None;
+        self.wake_until = Some(now + self.waits.wake_grace);
+    }
+
+    fn record_usage(
+        &mut self,
+        id: &str,
+        message: &Value,
+        output: Option<u64>,
+        pricer: &dyn Pricer,
+    ) {
+        let Some(raw) = message["usage"].as_object() else {
+            return;
+        };
+        if id.is_empty() {
+            return;
+        }
+        let at = self.responses.iter().position(|response| response.id == id);
+        let previous = at.map(|at| &self.responses[at]);
+        let model = message
+            .get("model")
+            .cloned()
+            .or_else(|| previous.and_then(|previous| previous.model.clone()));
+        let output = output.or_else(|| previous.and_then(|previous| previous.output));
+        let mut merged = previous.map_or_else(Map::new, |previous| previous.raw.clone());
+        merged.extend(raw.clone());
+        if let Some(output) = output {
+            merged.insert("output_tokens".into(), output.into());
+        }
+        let scored = response_usage(
+            &json!({ "model": model, "usage": merged }),
+            pricer,
+            previous.map(|previous| &previous.saved),
+        );
+        let Some((usage, saved)) = scored else {
+            return;
+        };
+        let response = Response {
+            id: id.to_string(),
+            model,
+            raw: merged,
+            output,
+            usage,
+            saved,
+        };
+        match at {
+            Some(at) => self.responses[at] = response,
+            None => self.responses.push(response),
+        }
+        let mut total = TurnUsage::default();
+        for response in &self.responses {
+            total.add(&response.usage);
+        }
+        self.turn.usage = Some(total);
+    }
+
+    /// Usage in the stream is cumulative; `message_start` says which reply it refines. The
+    /// transcript comes only from whole assistant messages, never from these parts.
+    fn on_stream(&mut self, part: &Value, pricer: &dyn Pricer) {
+        match part["type"].as_str() {
+            Some("message_start") => {
+                let message = &part["message"];
+                self.streaming = message["id"]
+                    .as_str()
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_string);
+                if let Some(id) = self.streaming.clone() {
+                    self.record_usage(&id, message, None, pricer);
+                }
+            }
+            Some("message_delta") => {
+                let known = self
+                    .streaming
+                    .clone()
+                    .filter(|id| self.responses.iter().any(|response| &response.id == id));
+                if let (Some(id), Some(output)) = (known, part["usage"]["output_tokens"].as_u64()) {
+                    let message = json!({ "usage": { "output_tokens": output } });
+                    self.record_usage(&id, &message, Some(output), pricer);
+                }
+            }
+            Some("message_stop") => self.streaming = None,
+            _ => {}
+        }
+    }
+
+    fn on_result(&mut self, event: &Value, now: Instant) -> bool {
+        self.streaming = None;
+        self.result = Some(event.clone());
+        // Without usage on the replies, the result's own totals are all there is.
+        if self.responses.is_empty()
+            && let Some(usage) = events::result_usage(event)
+        {
+            let models = event["modelUsage"].as_object().into_iter().flatten();
+            self.turn.usage = Some(TurnUsage {
+                requests: event["num_turns"].as_i64().unwrap_or(1),
+                input: usage.input,
+                output: usage.output,
+                cache_read: usage.cache_read,
+                cache_write: usage.cache_write,
+                reasoning: 0,
+                cost: None,
+                models: models
+                    .map(|(model, _)| format!("anthropic/{model}"))
+                    .collect(),
+                score: Score::from_usd(usage.cost_usd),
+            });
+        }
+        if let Some(denied) = event["permission_denials"].as_array() {
+            self.denials.extend(denied.iter().cloned());
+        }
+        self.answered(now)
+    }
+
+    /// One line of Claude Code's output.
+    pub fn on_event(
+        &mut self,
+        event: &Value,
+        pricer: &dyn Pricer,
+        now_ms: i64,
+        now: Instant,
+    ) -> Effects {
+        let mut effects = Effects::default();
+        // A subagent's own stream and replies are not this turn's model.
+        let nested = event["parent_tool_use_id"].is_string();
+        match (event["type"].as_str(), event["subtype"].as_str()) {
+            (Some("stream_event"), _) => {
+                if !nested {
+                    self.on_stream(&event["event"], pricer);
+                }
+                return effects;
+            }
+            (Some("system"), Some("init")) => {
+                effects.started = true;
+                effects.model_in_use = event["model"].as_str().map(str::to_string);
+                // A turn of its own (a background command ended, or it took a message):
+                // its answer is awaited again.
+                self.answered = false;
+                self.clear_waits();
+                return effects;
+            }
+            (Some("system"), Some("background_tasks_changed")) => {
+                self.on_background(&event["tasks"], now);
+                return effects;
+            }
+            (Some("result"), _) => {
+                effects.close_input = self.on_result(event, now);
+                return effects;
+            }
+            (Some("rate_limit_event"), _) => {
+                effects.rate_limits = events::rate_limits(&event["rate_limit_info"], now_ms);
+                return effects;
+            }
+            _ => {}
+        }
+        if event["type"] == "assistant" && !nested {
+            let message = &event["message"];
+            for block in message["content"].as_array().into_iter().flatten() {
+                if block["type"] == "tool_use"
+                    && block["name"].as_str().is_some_and(spends_elsewhere)
+                    && let Some(id) = block["id"].as_str()
+                {
+                    self.elsewhere.insert(id.to_string());
+                }
+            }
+            let id = message["id"].as_str().or_else(|| event["uuid"].as_str());
+            if let Some(id) = id {
+                self.record_usage(id, message, None, pricer);
+            }
+        }
+        // A message added to the turn, given back as Claude Code takes it.
+        if event["type"] == "user"
+            && event["isReplay"] == true
+            && let Some(steer) = self
+                .steers
+                .iter_mut()
+                .find(|steer| event["uuid"] == steer.uuid.as_str())
+        {
+            if !steer.taken {
+                steer.taken = true;
+                self.turn.items.push(Item::Steer {
+                    id: steer.uuid.clone(),
+                    text: steer.text.clone(),
+                    images: Vec::new(),
+                    at: now_ms,
+                });
+                effects.turn_changed = true;
+            }
+            return effects;
+        }
+        effects.turn_changed = events::apply_event(&mut self.turn, event, now_ms);
+        effects
+    }
+
+    /// Ends the turn. `before` is the session's score up to the turn.
+    pub fn finish(mut self, ended: Ended, before: Score, now_ms: i64) -> (Turn, Report) {
+        // A message Claude Code never took is said so in the turn, not dropped quietly.
+        for steer in self.steers.iter().filter(|steer| !steer.taken) {
+            self.turn.items.push(Item::Notice {
+                id: steer.uuid.clone(),
+                level: "warning",
+                text: format!(
+                    "作業中に送ったメッセージは Claude Code に届きませんでした: {}",
+                    clip(&steer.text, 200)
+                ),
+            });
+        }
+        if !self.responses.is_empty()
+            && !self.elsewhere.is_empty()
+            && let Some(usage) = &mut self.turn.usage
+        {
+            usage.score.unpriced += i64::try_from(self.elsewhere.len()).unwrap_or(i64::MAX);
+        }
+        let mut report = self.report(ended);
+        for item in &mut self.turn.items {
+            if let Item::Tool { status, .. } = item
+                && *status == ToolStatus::InProgress
+            {
+                *status = if report.status == TurnStatus::Done {
+                    ToolStatus::Completed
+                } else {
+                    ToolStatus::Failed
+                };
+            }
+        }
+        let mut turn = self.turn;
+        turn.status = report.status;
+        turn.ended_at = Some(now_ms);
+        turn.stop_reason = match (report.status, &self.result) {
+            (TurnStatus::Done, Some(result)) => result["stop_reason"].as_str().map(str::to_string),
+            _ => None,
+        };
+        turn.error = report.error.clone().map(|message| TurnError { message });
+        // Unknown usage is never free.
+        let used = turn
+            .usage
+            .as_ref()
+            .map_or(Score::UNKNOWN, |usage| usage.score);
+        turn.total_score = Some(before.plus(used));
+        if report.text.is_empty() {
+            let last = turn.items.iter().rev().find_map(|item| match item {
+                Item::Agent { text, .. } => Some(text.clone()),
+                _ => None,
+            });
+            report.text = last.unwrap_or_default();
+        }
+        (turn, report)
+    }
+
+    fn report(&mut self, ended: Ended) -> Report {
+        let failed = |message: String| Report {
+            status: TurnStatus::Error,
+            text: String::new(),
+            error: Some(message),
+            denials: Vec::new(),
+            usage: None,
+        };
+        let (code, stderr, not_started) = match ended {
+            Ended::Refused(refusal) => return failed(refusal),
+            // Nobody hears of it before the next start.
+            Ended::Closing => return failed(CUT_OFF.to_string()),
+            Ended::Stopped => {
+                return Report {
+                    status: TurnStatus::Cancelled,
+                    error: None,
+                    ..failed(String::new())
+                };
+            }
+            Ended::NotStarted(error) => (None, String::new(), Some(error)),
+            Ended::Exited { code, stderr } => (code, stderr, None),
+        };
+        // An answer from before a later turn that then crashed is not how the run ended.
+        let result = self
+            .result
+            .as_ref()
+            .filter(|_| self.answered || code == Some(0));
+        let usage = result.and_then(events::result_usage);
+        let denials = std::mem::take(&mut self.denials);
+        if let Some(result) = result.filter(|result| result["is_error"] != true) {
+            let mut text = result["result"].as_str().unwrap_or("").to_string();
+            if !self.cut_off_background.is_empty() {
+                let minutes = (self.waits.background.as_secs() + 30) / 60;
+                let left: Vec<&str> = self
+                    .cut_off_background
+                    .iter()
+                    .map(|what| {
+                        if what.is_empty() {
+                            "名前なし"
+                        } else {
+                            what
+                        }
+                    })
+                    .collect();
+                text.push_str(&format!(
+                    "\n\n（バックグラウンドの作業が {minutes} 分たっても終わらなかったため、待つのをやめました。止まった作業: {}）",
+                    left.join("、")
+                ));
+            }
+            return Report {
+                status: TurnStatus::Done,
+                text,
+                error: None,
+                denials,
+                usage,
+            };
+        }
+        let message = match (result, not_started) {
+            (Some(result), _) => ["result", "subtype"]
+                .iter()
+                .find_map(|name| result[*name].as_str().filter(|text| !text.is_empty()))
+                .unwrap_or("Claude Code がエラーで止まりました")
+                .to_string(),
+            (None, Some(error)) => format!("Claude Code を起動できませんでした: {error}"),
+            (None, None) => {
+                let code = code.map_or("?".to_string(), |code| code.to_string());
+                let mut message = format!("Claude Code が終了しました（終了コード {code}）");
+                if !stderr.trim().is_empty() {
+                    message.push('\n');
+                    message.push_str(stderr.trim());
+                }
+                message
+            }
+        };
+        // What was denied stays in the report of a failed turn too: it is decided on either way.
+        Report {
+            denials,
+            usage,
+            ..failed(message)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

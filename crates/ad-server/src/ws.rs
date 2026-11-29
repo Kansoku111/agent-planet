@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use crate::hello;
 use crate::http::{authorized, host_ok};
 use crate::hub::Client;
-use crate::rpc::Ctx;
+use crate::rpc::{AfterReply, Ctx};
 use crate::server::Site;
 
 const MAX_MESSAGE: usize = 16 * 1024 * 1024;
@@ -93,6 +93,7 @@ async fn connection(site: Arc<Site>, socket: WebSocket) {
         }
     }
     site.app.hub.disconnect(client.id);
+    site.app.claude.drop_viewer(client.id);
 }
 
 /// JavaScript's safe integers: the UI numbers its requests with them.
@@ -116,9 +117,11 @@ async fn receive(site: &Arc<Site>, client: &Client, raw: &[u8]) {
         client.send(&json!({ "id": id, "ok": false, "error": "アプリを終了しています" }));
         return;
     }
+    let after_reply = AfterReply::default();
     let ctx = Ctx {
         app: site.app.clone(),
         client: client.clone(),
+        after_reply: after_reply.clone(),
     };
     let (site, client) = (site.clone(), client.clone());
     let mut reply = Box::pin(async move {
@@ -134,6 +137,7 @@ async fn receive(site: &Arc<Site>, client: &Client, raw: &[u8]) {
             }
         };
         client.send(&frame);
+        after_reply.run();
     });
     if futures::poll!(&mut reply).is_pending() {
         tokio::spawn(reply);
