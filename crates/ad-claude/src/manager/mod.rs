@@ -9,6 +9,7 @@
 //! Events and frames for windows are only queued by [`Host`] and
 //! [`Viewer`], so they are sent under the lock and keep their order.
 
+mod fallback;
 mod io;
 mod lifecycle;
 mod prompts;
@@ -40,7 +41,8 @@ use crate::transcript::{Snapshot, Transcripts};
 use crate::usage::{Pricer, Score};
 use crate::watch::{CHECK_EVERY, Watchers};
 
-pub use lifecycle::NewTask;
+pub use fallback::LimitedTurn;
+pub use lifecycle::{NewTask, SwitchTarget};
 pub use prompts::{Answer, Dialog, QuestionTicket, Reply};
 
 /// The waits of the old app. Tests shorten them.
@@ -123,6 +125,8 @@ pub struct TaskSettings {
     /// accepted it in Claude Code).
     pub code_mode: bool,
     pub subagents: Subagents,
+    /// The user's routes for a used up usage limit (`[{model, effort}]`).
+    pub usage_fallback_routes: Value,
 }
 
 /// The MCP servers one start of Claude Code gets.
@@ -144,9 +148,9 @@ pub trait Host: Send + Sync {
     /// Where the hooks report: `http://127.0.0.1:<port>/api/terminal-hook`.
     fn hook_url(&self) -> String;
     fn settings(&self) -> TaskSettings;
-    /// The MCP servers a task in `workspace` gets at this start, such as image
-    /// generation and desktop control.
-    fn task_mcp(&self, _workspace: &Path) -> TaskMcp {
+    /// The MCP servers the task `_task` in `workspace` gets at this start, such as
+    /// image generation and desktop control.
+    fn task_mcp(&self, _task: &str, _workspace: &Path) -> TaskMcp {
         TaskMcp::default()
     }
     /// A turn of some task ended, whether it finished, was stopped or lost its
@@ -165,6 +169,12 @@ pub enum Event {
     ApprovalNeeded {
         id: String,
         title: String,
+    },
+    /// A usage limit stopped a task's turn; [`Manager::end_switch`] must end what
+    /// this begins, whether or not the work moves.
+    UsageLimit {
+        id: String,
+        turn: Box<LimitedTurn>,
     },
     TurnFinished {
         id: String,
@@ -234,7 +244,30 @@ pub struct Summary {
     pub effort_in_use: Option<String>,
     /// A team's leader or child; `None` for a task of its own.
     pub team: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage_fallback_from: Option<Value>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub usage_fallback_interrupted: bool,
+    /// Hidden while the switch is made: it is shown once it happened.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fallback_to: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage_fallback_error: Option<String>,
     pub score: Option<Score>,
+}
+
+/// A task of its own, as a side chat beside it needs it.
+#[derive(Debug, Clone)]
+pub struct SideSource {
+    pub title: String,
+    pub workspace: String,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    /// Claude Code's session, which a side chat continues a copy of.
+    pub session_id: String,
+    /// Claude Code resumes such a session only in Code Mode, which `claude -p` refuses.
+    pub code_mode: bool,
+    pub working: bool,
 }
 
 /// The environment tasks start from.
@@ -303,6 +336,8 @@ struct Live {
     /// Redraws asked for; only the last one runs.
     redraw: u64,
     exited: watch::Sender<bool>,
+    /// See [`fallback::UsageTurn`].
+    usage_turn: Option<fallback::UsageTurn>,
     /// Messages to type, one at a time.
     messages: Option<mpsc::UnboundedSender<send::Message>>,
     /// See [`TaskMcp::lease`].
@@ -317,6 +352,10 @@ struct State {
     viewers: HashMap<String, HashMap<u64, Viewer>>,
     defaults: Defaults,
     generations: u64,
+    /// Numbers the turns watched for a usage limit, and their switches.
+    usage_turns: u64,
+    /// The switches being made, by source task.
+    switches: HashMap<String, fallback::Switch>,
     closing: bool,
     /// Processes of deleted tasks that have not ended yet, by their start. Quitting waits for
     /// them too: when the app leaves while a console just closed on a program still starting,
@@ -415,9 +454,23 @@ impl Manager {
                 .filter(|effort| crate::EFFORTS.contains(&effort.as_str())),
         };
         let saver = Saver::new(options.store_file.clone())?;
+        let mut records = saved.terminals;
+        // A switch the app's end cut off is never carried on: it is shown as cut off.
+        let mut cut_off = false;
+        for record in &mut records {
+            if record.usage_fallback_pending || record.usage_fallback_preparing {
+                record.usage_fallback_pending = false;
+                record.usage_fallback_preparing = false;
+                record.usage_fallback_interrupted = true;
+                cut_off = true;
+            }
+        }
+        if cut_off {
+            saver.write(&defaults, records.iter());
+        }
         let inner = Arc::new(Inner {
             state: Mutex::new(State {
-                records: saved.terminals,
+                records,
                 defaults,
                 ..State::default()
             }),
@@ -524,13 +577,24 @@ impl Manager {
             model_in_use: live.and_then(|live| live.model.clone()),
             effort_in_use: live.and_then(|live| live.effort.clone()),
             team: record.extra.get("team").cloned().unwrap_or(Value::Null),
+            usage_fallback_from: record.usage_fallback_from.clone(),
+            usage_fallback_interrupted: record.usage_fallback_interrupted,
+            fallback_to: record
+                .fallback_to
+                .clone()
+                .filter(|_| !record.usage_fallback_preparing),
+            usage_fallback_error: record.usage_fallback_error.clone(),
             score: record.score,
         }
     }
 
-    /// Tells every window that the task changed.
+    /// Tells every window that the task changed. Nothing is said of a task in the middle
+    /// of a switch: its new one is hidden, and the source shows how it came out.
     fn changed(&self, state: &State, id: &str) {
-        if let Some(record) = state.record(id) {
+        if let Some(record) = state
+            .record(id)
+            .filter(|record| !record.usage_fallback_pending && !record.usage_fallback_preparing)
+        {
             let summary = self.summary_of(state, record);
             self.options()
                 .host
@@ -544,12 +608,34 @@ impl Manager {
         Ok(self.summary_of(&state, record))
     }
 
+    /// None for a task a side chat cannot stand beside: a team's, or a switch's new task
+    /// that is still hidden.
+    pub fn side_source(&self, id: &str) -> Option<SideSource> {
+        let state = self.state();
+        let record = state.record(id)?;
+        let team = record.extra.get("team").is_some_and(|team| !team.is_null());
+        if team || record.usage_fallback_pending {
+            return None;
+        }
+        let summary = self.summary_of(&state, record);
+        Some(SideSource {
+            title: summary.title,
+            workspace: record.workspace.clone(),
+            model: record.model.clone(),
+            effort: record.effort.clone(),
+            session_id: record.session_id.clone(),
+            code_mode: record.code_mode,
+            working: summary.activity == Activity::Running,
+        })
+    }
+
     /// The tasks, the latest first.
     pub fn list(&self) -> Vec<Summary> {
         let state = self.state();
         let mut list: Vec<Summary> = state
             .records
             .iter()
+            .filter(|record| !record.usage_fallback_pending)
             .map(|record| self.summary_of(&state, record))
             .collect();
         list.sort_by_key(|summary| std::cmp::Reverse(summary.updated_at));
@@ -560,9 +646,11 @@ impl Manager {
     /// ended can leave background agents running; they end with the process.
     pub fn busy(&self) -> bool {
         let now = Instant::now();
-        self.state().live.values().any(|live| {
-            live.alive && (live.activity == Activity::Running || live.background.len(now) > 0)
-        })
+        let state = self.state();
+        !state.switches.is_empty()
+            || state.live.values().any(|live| {
+                live.alive && (live.activity == Activity::Running || live.background.len(now) > 0)
+            })
     }
 
     /// What the user should hear about the saved list.
@@ -699,6 +787,9 @@ impl Manager {
         let (mut waiting, ids) = {
             let mut state = self.state();
             state.closing = true;
+            for switch in state.switches.values_mut() {
+                switch.cancelled = true;
+            }
             let mut waiting: Vec<_> = state
                 .leaving
                 .values()
@@ -732,13 +823,20 @@ impl Manager {
         for id in ids {
             let _ = self.conversation(&id, None, 0, None).await;
         }
-        let saver = self.clone();
-        let _ = tokio::task::spawn_blocking(move || saver.inner.saver.flush()).await;
+        self.flush().await;
     }
 
     /// Waits until what was changed so far is saved.
     pub async fn flush(&self) {
+        // A failure is logged by the saving thread.
+        let _ = self.flush_checked().await;
+    }
+
+    /// As [`Manager::flush`], saying when the list could not be written.
+    pub async fn flush_checked(&self) -> anyhow::Result<()> {
         let manager = self.clone();
-        let _ = tokio::task::spawn_blocking(move || manager.inner.saver.flush()).await;
+        tokio::task::spawn_blocking(move || manager.inner.saver.flush())
+            .await?
+            .map_err(|failure| anyhow::anyhow!(failure))
     }
 }

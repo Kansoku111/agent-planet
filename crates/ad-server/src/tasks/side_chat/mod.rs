@@ -1,5 +1,6 @@
-//! Side chats: a read-only conversation beside an ordinary task, to ask about it while it
-//! works, without adding to its conversation (the old side-chat.js).
+//! Side chats: a read-only conversation beside a task, to ask about it while it works,
+//! without adding to its conversation (the old side-chat.js). Each runs on the task's own
+//! kind of runtime, model and reasoning level.
 //!
 //! The side chat of an ordinary task is a hidden task of its own (`Thread::side_chat_of`): it
 //! runs on the task's model and reasoning level, read-only, and is neither listed nor
@@ -10,28 +11,99 @@
 //! It gets no MCP servers (as in the old app), no goal, and no tool that writes outside the
 //! task's folder, such as image generation. A request for a wider mode is refused.
 //!
-//! Side chats of GP and CL tasks are not here yet: those copy their conversation, which is
-//! their runtimes' business.
+//! Those of GP and CL tasks copy their conversation, which is their runtimes' business
+//! ([`SideEngines`], crate::side_copies). What each has seen of its task is kept here for all
+//! three.
 
 mod log;
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::{Context as _, bail};
+use futures::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use self::log::Cursor;
+use self::log::{Cursor, Given};
 use super::model::{Payload, SideChatOf, Thread, Turn, now_ms};
-use super::{LiveTask, Origin, Tasks, blocking, lock, model};
+use super::{LiveTask, Origin, Tasks, blocking, handoff, lock, model};
 
 const MAX_QUESTION: usize = 20_000;
-/// The kind of an ordinary task, the only one with side chats so far.
-const THREAD: &str = "thread";
-const KINDS: [&str; 3] = [THREAD, "codex", "terminal"];
+/// The kinds of task, as the windows and `side-chats.json` name them: ordinary, GP and CL.
+pub(super) const THREAD: &str = "thread";
+pub const CODEX: &str = "codex";
+pub const TERMINAL: &str = "terminal";
+const KINDS: [&str; 3] = [THREAD, CODEX, TERMINAL];
 pub(super) const REFUSED: &str =
     "サイドチャットは読み取り専用のため、権限が必要な操作は拒否しました。";
+const ORDINARY_ONLY: &str = "サイドチャットは通常のタスクでだけ使えます";
+const UNAVAILABLE: &str = "この種類のタスクのサイドチャットは使えません";
+
+/// The side chats of GP and CL tasks: `kind` is the task's, [`CODEX`] or [`TERMINAL`].
+pub trait SideEngines: Send + Sync {
+    /// The title of the task, if a side chat may stand beside it: one of its own, not part of
+    /// something else.
+    fn source(&self, kind: &str, id: &str) -> Option<String>;
+    /// The task's turns, and whether it is working.
+    fn conversation<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+    ) -> BoxFuture<'a, anyhow::Result<(Vec<Value>, bool)>>;
+    /// Makes a side chat of the task, whose conversation was `turns` just before.
+    fn create<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        turns: &'a [Value],
+    ) -> BoxFuture<'a, anyhow::Result<SideCopy>>;
+    /// The side chat's own conversation; None when `target` is not one.
+    fn target(&self, kind: &str, target: &str) -> Option<SideTarget>;
+    fn turns(&self, kind: &str, target: &str) -> anyhow::Result<Vec<Value>>;
+    /// Asks `text`, with `context` before it. Returns once it was taken.
+    fn ask<'a>(
+        &'a self,
+        kind: &'a str,
+        target: &'a str,
+        text: &'a str,
+        context: &'a str,
+    ) -> BoxFuture<'a, anyhow::Result<()>>;
+    fn stop<'a>(&'a self, kind: &'a str, target: &'a str) -> BoxFuture<'a, anyhow::Result<()>>;
+    fn remove<'a>(&'a self, kind: &'a str, target: &'a str) -> BoxFuture<'a, anyhow::Result<()>>;
+    /// Every conversation kept for a side chat, as (kind, target).
+    fn kept(&self) -> Vec<(&'static str, String)>;
+    /// Whether every saved record of this kind could be read: nothing is deleted otherwise.
+    fn complete(&self, kind: &str) -> bool;
+}
+
+/// A side chat's new conversation.
+#[derive(Debug)]
+pub struct SideCopy {
+    pub target: String,
+    /// It starts from a copy of the task's conversation. Without one the first question
+    /// carries an excerpt.
+    pub copy: bool,
+    pub seen: SideSeen,
+}
+
+/// What a new side chat has seen of its task.
+#[derive(Debug)]
+pub enum SideSeen {
+    /// These turns entirely: its copy ends with them, or the excerpt stands for them.
+    Turns(Vec<String>),
+    /// The whole conversation as it is, the running turn included.
+    Everything,
+}
+
+/// A side chat's own conversation, as its summary shows it.
+#[derive(Debug)]
+pub struct SideTarget {
+    pub running: bool,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
 
 /// One side chat as `side-chats.json` keeps it.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -49,6 +121,10 @@ pub struct Entry {
     /// Whether a question has reached the model.
     #[serde(default)]
     pub asked: bool,
+    /// The copy was made while the task worked, its unfinished turn included: the first
+    /// question says so.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub copied_while_running: bool,
     #[serde(default)]
     pub created_at: u64,
     #[serde(flatten)]
@@ -67,10 +143,29 @@ pub(super) struct SideChats {
     entries: Mutex<BTreeMap<String, Entry>>,
     /// Orders the writes of `side-chats.json`.
     writing: Mutex<()>,
+    engines: OnceLock<Arc<dyn SideEngines>>,
+    /// `side-chats.json` could not be read: what it named is unknown, so no copy is deleted.
+    unread: AtomicBool,
 }
 
 fn key_of(kind: &str, id: &str) -> String {
     format!("{kind}:{id}")
+}
+
+/// `SideChatSummary.engine`.
+fn engine_of(kind: &str) -> &'static str {
+    match kind {
+        CODEX => "codex",
+        TERMINAL => "claude",
+        _ => "dsh",
+    }
+}
+
+fn json_turns(turns: &[Turn]) -> anyhow::Result<Vec<Value>> {
+    Ok(turns
+        .iter()
+        .map(serde_json::to_value)
+        .collect::<Result<_, _>>()?)
 }
 
 fn check_kind(kind: &str) -> anyhow::Result<()> {
@@ -101,6 +196,18 @@ impl SideChats {
     fn get(&self, key: &str) -> Option<Entry> {
         lock(&self.entries).get(key).cloned()
     }
+
+    /// The side chat whose own conversation `target` is.
+    fn of_target(&self, kind: &str, target: &str) -> Option<Entry> {
+        lock(&self.entries)
+            .values()
+            .find(|entry| entry.kind == kind && entry.target_id == target)
+            .cloned()
+    }
+
+    fn engines(&self) -> anyhow::Result<&Arc<dyn SideEngines>> {
+        self.engines.get().context(UNAVAILABLE)
+    }
 }
 
 impl Tasks {
@@ -111,10 +218,12 @@ impl Tasks {
             Ok(loaded) => loaded,
             Err(error) => {
                 tracing::warn!("cannot read the side chats: {error:#}");
+                self.side.unread.store(true, Ordering::Relaxed);
                 return;
             }
         };
         *lock(&self.side.entries) = file.chats;
+        self.side.unread.store(damaged, Ordering::Relaxed);
         if damaged || self.recovery.is_some() {
             return;
         }
@@ -164,6 +273,66 @@ impl Tasks {
         }
     }
 
+    /// Gives the side chats of GP and CL tasks their runtimes, and removes what an earlier
+    /// run of the app left of them. Called before any window can ask, so that only what was
+    /// left is removed.
+    pub fn side_chat_engines(self: &Arc<Self>, engines: Arc<dyn SideEngines>) {
+        if self.side.engines.set(engines.clone()).is_err() {
+            return;
+        }
+        let (dropped, left) = self.leftover_copies(engines.as_ref());
+        if !dropped && left.is_empty() {
+            return;
+        }
+        let tasks = self.clone();
+        tokio::spawn(async move {
+            for (kind, target) in left {
+                if let Err(error) = engines.remove(&kind, &target).await {
+                    tracing::warn!("cannot remove an old side chat: {error:#}");
+                }
+            }
+            if let Err(error) = tasks.save_side_chats().await {
+                tracing::warn!("cannot save the side chats: {error:#}");
+            }
+        });
+    }
+
+    /// Forgets the side chats of GP and CL tasks whose task or conversation is gone (the
+    /// first value: any was), and names the conversations to delete: a deleted task's, and
+    /// those no side chat names.
+    fn leftover_copies(&self, engines: &dyn SideEngines) -> (bool, Vec<(String, String)>) {
+        if self.side.unread.load(Ordering::Relaxed) {
+            return (false, Vec::new());
+        }
+        let mut entries = lock(&self.side.entries);
+        let before = entries.len();
+        let mut left = Vec::new();
+        entries.retain(|_, entry| {
+            if entry.kind == THREAD || !engines.complete(&entry.kind) {
+                return true;
+            }
+            if engines.target(&entry.kind, &entry.target_id).is_none() {
+                return false;
+            }
+            let beside = engines.source(&entry.kind, &entry.id).is_some();
+            if !beside {
+                left.push((entry.kind.clone(), entry.target_id.clone()));
+            }
+            beside
+        });
+        let dropped = entries.len() != before;
+        for (kind, target) in engines.kept() {
+            let named = entries
+                .values()
+                .any(|entry| entry.kind == kind && entry.target_id == target);
+            let listed = left.iter().any(|(k, t)| k == kind && *t == target);
+            if !named && !listed && engines.complete(kind) {
+                left.push((kind.to_string(), target));
+            }
+        }
+        (dropped, left)
+    }
+
     fn write_side_chats(&self) -> anyhow::Result<()> {
         let _order = lock(&self.side.writing);
         let chats = lock(&self.side.entries).clone();
@@ -177,37 +346,101 @@ impl Tasks {
             .context("サイドチャットを保存できませんでした")
     }
 
-    /// The task a side chat stands beside.
-    fn side_source(&self, kind: &str, id: &str) -> anyhow::Result<Thread> {
+    /// The title of the task a side chat stands beside.
+    fn side_source(&self, kind: &str, id: &str) -> anyhow::Result<String> {
         check_kind(kind)?;
-        if kind != THREAD {
-            bail!("この種類のタスクのサイドチャットは、まだ使えません");
+        let title = match kind {
+            THREAD => self
+                .thread(id)
+                .filter(|thread| {
+                    ordinary(thread)
+                        && !handoff::is_hidden(thread)
+                        && !lock(&self.removing).contains(id)
+                })
+                .map(|thread| thread.title),
+            _ => self.side.engines()?.source(kind, id),
+        };
+        title.context(ORDINARY_ONLY)
+    }
+
+    /// That task's turns, and whether it is working.
+    async fn source_conversation(
+        &self,
+        kind: &str,
+        id: &str,
+    ) -> anyhow::Result<(Vec<Value>, bool)> {
+        if kind == THREAD {
+            let turns = json_turns(&self.turns_of(id).await?)?;
+            return Ok((turns, self.live_task(id).is_some()));
         }
-        self.thread(id)
-            .filter(|thread| ordinary(thread) && !lock(&self.removing).contains(id))
-            .context("サイドチャットは通常のタスクでだけ使えます")
+        self.side.engines()?.conversation(kind, id).await
+    }
+
+    /// The side chat's own conversation; None when it is gone.
+    fn target_state(&self, entry: &Entry) -> Option<SideTarget> {
+        if entry.kind != THREAD {
+            let engines = self.side.engines.get()?;
+            return engines.target(&entry.kind, &entry.target_id);
+        }
+        let thread = self.thread(&entry.target_id)?;
+        Some(SideTarget {
+            running: self.live_task(&entry.target_id).is_some(),
+            model: thread.model,
+            effort: Some(thread.effort),
+        })
+    }
+
+    /// The side chat beside a task, while its conversation is there.
+    fn side_entry(&self, key: &str) -> Option<(Entry, SideTarget)> {
+        let entry = self.side.get(key)?;
+        let target = self.target_state(&entry)?;
+        Some((entry, target))
     }
 
     /// `SideChatSummary` in web/src/types.ts.
     fn side_summary(&self, entry: &Entry) -> Value {
-        let target = self.thread(&entry.target_id);
+        let target = self.target_state(entry);
         json!({
-            "kind": entry.kind, "id": entry.id, "engine": "dsh",
-            "running": self.live_task(&entry.target_id).is_some(),
-            "model": target.as_ref().and_then(|thread| thread.model.clone()),
-            "effort": target.map(|thread| thread.effort),
+            "kind": entry.kind, "id": entry.id, "engine": engine_of(&entry.kind),
+            "running": target.as_ref().is_some_and(|target| target.running),
+            "model": target.as_ref().and_then(|target| target.model.clone()),
+            "effort": target.and_then(|target| target.effort),
         })
+    }
+
+    /// Tells every window the side chat as it is. Called under `publishing`.
+    fn broadcast_chat(&self, entry: &Entry) {
+        let chat = self.side_summary(entry);
+        self.hub.broadcast(
+            "sideChat",
+            json!({ "kind": entry.kind, "id": entry.id, "chat": chat }),
+        );
+    }
+
+    /// The conversation `target` of a GP or CL task's side chat changed.
+    pub fn side_copy_changed(&self, kind: &str, target: &str) {
+        if let Some(entry) = self.side.of_target(kind, target) {
+            let _order = lock(&self.publishing);
+            self.broadcast_chat(&entry);
+        }
+    }
+
+    /// A turn of it did.
+    pub fn side_copy_turn(&self, kind: &str, target: &str, turn: &Value) {
+        if let Some(entry) = self.side.of_target(kind, target) {
+            let _order = lock(&self.publishing);
+            self.hub.broadcast(
+                "sideChatTurn",
+                json!({ "kind": entry.kind, "id": entry.id, "turn": turn }),
+            );
+        }
     }
 
     /// The windows hear of a hidden task as its side chat. Called under `publishing`.
     pub(super) fn broadcast_side_chat(&self, of: &SideChatOf, target: &str) {
         let entry = self.side.get(&key_of(&of.kind, &of.id));
         if let Some(entry) = entry.filter(|entry| entry.target_id == target) {
-            let chat = self.side_summary(&entry);
-            self.hub.broadcast(
-                "sideChat",
-                json!({ "kind": of.kind, "id": of.id, "chat": chat }),
-            );
+            self.broadcast_chat(&entry);
         }
     }
 
@@ -231,18 +464,21 @@ impl Tasks {
         })
     }
 
+    /// The turns of a side chat's own conversation.
+    async fn side_turns(&self, entry: &Entry) -> anyhow::Result<Vec<Value>> {
+        if entry.kind == THREAD {
+            return json_turns(&self.turns_of(&entry.target_id).await?);
+        }
+        self.side.engines()?.turns(&entry.kind, &entry.target_id)
+    }
+
     /// `sideChat.get`.
     pub async fn side_chat(&self, kind: &str, id: &str) -> anyhow::Result<Value> {
-        check_kind(kind)?;
-        // Other kinds of task show an empty panel until their side chats exist.
-        if kind != THREAD {
-            return Ok(json!({ "chat": null, "turns": [] }));
-        }
         self.side_source(kind, id)?;
-        let Some(entry) = self.side.get(&key_of(kind, id)) else {
+        let Some((entry, _)) = self.side_entry(&key_of(kind, id)) else {
             return Ok(json!({ "chat": null, "turns": [] }));
         };
-        let turns = self.turns_of(&entry.target_id).await?;
+        let turns = self.side_turns(&entry).await?;
         Ok(json!({ "chat": self.side_summary(&entry), "turns": turns }))
     }
 
@@ -264,40 +500,31 @@ impl Tasks {
         // One request at a time per side chat.
         let operation = self.operation(&format!("side:{key}"));
         let _operation = operation.lock().await;
-        let source = self.side_source(kind, id)?;
-        let existing = self
-            .side
-            .get(&key)
-            .filter(|entry| self.thread(&entry.target_id).is_some());
-        if let Some(entry) = &existing
-            && self.live_task(&entry.target_id).is_some()
-        {
+        let title = self.side_source(kind, id)?;
+        let existing = self.side_entry(&key);
+        if existing.as_ref().is_some_and(|(_, target)| target.running) {
             bail!("サイドチャットが回答中です");
         }
-        let turns = self.turns_of(id).await?;
-        let running = self.live_task(id).is_some();
+        let (turns, running) = self.source_conversation(kind, id).await?;
         let created = existing.is_none();
         let mut entry = match existing {
-            Some(entry) => entry,
-            None => self.create_side_chat(&key, &source, &turns).await?,
+            Some((entry, _)) => entry,
+            None => self.create_side_chat(&key, kind, id, &turns).await?,
         };
-        let excerpt = (!entry.asked).then(|| log::excerpt(&turns));
+        let excerpt = match entry.asked || entry.copy {
+            true => String::new(),
+            false => log::excerpt(&turns),
+        };
+        let given = match (entry.asked, entry.copy) {
+            (true, _) => Given::Earlier,
+            (false, true) => Given::Copy {
+                while_working: entry.copied_while_running,
+            },
+            (false, false) => Given::Excerpt(&excerpt),
+        };
         let (activity, cursor) = log::activity(&turns, &entry.cursor);
-        let context = log::context(&source.title, running, &activity, excerpt.as_deref());
-        let question = Payload {
-            text: text.trim().to_string(),
-            images: Vec::new(),
-        };
-        let message_id = uuid::Uuid::new_v4().to_string();
-        let sent = self
-            .send_with(
-                &entry.target_id,
-                question,
-                message_id,
-                Origin::SideChat { context },
-            )
-            .await;
-        if let Err(error) = sent {
+        let context = log::context(&title, running, &activity, given);
+        if let Err(error) = self.ask_side(&entry, text.trim(), context).await {
             if created && let Err(error) = self.drop_side_chat(&key).await {
                 tracing::warn!("cannot remove the side chat: {error:#}");
             }
@@ -305,28 +532,89 @@ impl Tasks {
         }
         entry.cursor = cursor;
         entry.asked = true;
+        entry.copied_while_running = false;
         lock(&self.side.entries).insert(key, entry.clone());
         self.save_side_chats().await?;
         let chat = self.side_summary(&entry);
         {
             let _order = lock(&self.publishing);
-            self.broadcast_side_chat(
-                &SideChatOf {
-                    kind: kind.into(),
-                    id: id.into(),
-                },
-                &entry.target_id,
-            );
+            self.broadcast_chat(&entry);
         }
         Ok(json!({ "chat": chat }))
     }
 
-    /// The hidden task of a new side chat, and its entry.
+    async fn ask_side(
+        self: &Arc<Self>,
+        entry: &Entry,
+        text: &str,
+        context: String,
+    ) -> anyhow::Result<()> {
+        if entry.kind != THREAD {
+            let engines = self.side.engines()?;
+            return engines
+                .ask(&entry.kind, &entry.target_id, text, &context)
+                .await;
+        }
+        let question = Payload {
+            text: text.to_string(),
+            images: Vec::new(),
+        };
+        let message_id = uuid::Uuid::new_v4().to_string();
+        let origin = Origin::SideChat { context };
+        self.send_with(&entry.target_id, question, message_id, origin)
+            .await?;
+        Ok(())
+    }
+
+    /// The conversation of a new side chat, and its entry.
     async fn create_side_chat(
         self: &Arc<Self>,
         key: &str,
+        kind: &str,
+        id: &str,
+        turns: &[Value],
+    ) -> anyhow::Result<Entry> {
+        if kind == THREAD {
+            let source = self.thread(id).context(ORDINARY_ONLY)?;
+            return self.create_hidden_task(key, &source, turns).await;
+        }
+        let engines = self.side.engines()?;
+        let made = engines.create(kind, id, turns).await?;
+        let (cursor, copied_while_running) = match &made.seen {
+            SideSeen::Turns(seen) => (Cursor::seeing(seen.iter().map(String::as_str)), false),
+            SideSeen::Everything => (
+                Cursor::everything(turns),
+                turns.last().is_some_and(log::is_running),
+            ),
+        };
+        let entry = Entry {
+            kind: kind.into(),
+            id: id.into(),
+            target_id: made.target,
+            cursor,
+            copy: made.copy,
+            asked: false,
+            copied_while_running,
+            created_at: now_ms(),
+            extra: Map::new(),
+        };
+        lock(&self.side.entries).insert(key.to_string(), entry.clone());
+        if let Err(error) = self.save_side_chats().await {
+            lock(&self.side.entries).remove(key);
+            if let Err(error) = engines.remove(kind, &entry.target_id).await {
+                tracing::warn!("cannot remove the side chat: {error:#}");
+            }
+            return Err(error.context("サイドチャットを作れませんでした"));
+        }
+        Ok(entry)
+    }
+
+    /// The hidden task that is the new side chat of an ordinary task, and its entry.
+    async fn create_hidden_task(
+        self: &Arc<Self>,
+        key: &str,
         source: &Thread,
-        turns: &[Turn],
+        turns: &[Value],
     ) -> anyhow::Result<Entry> {
         let now = now_ms();
         let target = uuid::Uuid::new_v4().to_string();
@@ -354,14 +642,16 @@ impl Tasks {
             extra: Map::new(),
         };
         lock(&self.index).threads.push(thread);
+        // The excerpt stands in for the finished turns: they are not told again.
+        let finished = log::finished_ids(turns);
         let entry = Entry {
             kind: of.kind,
             id: of.id,
             target_id: target.clone(),
-            // The excerpt stands in for the finished turns: they are not told again.
-            cursor: Cursor::after_finished(turns),
+            cursor: Cursor::seeing(finished.iter().map(String::as_str)),
             copy: false,
             asked: false,
+            copied_while_running: false,
             created_at: now,
             extra: Map::new(),
         };
@@ -383,38 +673,36 @@ impl Tasks {
     }
 
     /// `sideChat.stop`.
-    pub fn side_chat_stop(&self, kind: &str, id: &str) -> anyhow::Result<Value> {
-        check_kind(kind)?;
-        if kind != THREAD {
-            return Ok(json!({ "chat": null }));
-        }
+    pub async fn side_chat_stop(&self, kind: &str, id: &str) -> anyhow::Result<Value> {
         self.side_source(kind, id)?;
-        let chat = self.side.get(&key_of(kind, id)).map(|entry| {
-            self.cancel(&entry.target_id);
-            self.side_summary(&entry)
-        });
-        Ok(json!({ "chat": chat }))
+        let Some((entry, _)) = self.side_entry(&key_of(kind, id)) else {
+            return Ok(json!({ "chat": null }));
+        };
+        match kind {
+            THREAD => {
+                self.cancel(&entry.target_id);
+            }
+            _ => self.side.engines()?.stop(kind, &entry.target_id).await?,
+        }
+        Ok(json!({ "chat": self.side_summary(&entry) }))
     }
 
     /// `sideChat.reset`: ends the side chat; the next question starts a new one.
     pub async fn side_chat_reset(self: &Arc<Self>, kind: &str, id: &str) -> anyhow::Result<Value> {
-        check_kind(kind)?;
-        if kind == THREAD {
-            self.side_source(kind, id)?;
-            let key = key_of(kind, id);
-            let operation = self.operation(&format!("side:{key}"));
-            let _operation = operation.lock().await;
-            self.drop_side_chat(&key).await?;
-            let _order = lock(&self.publishing);
-            self.hub
-                .broadcast("sideChat", json!({ "kind": kind, "id": id, "chat": null }));
-        }
+        self.side_source(kind, id)?;
+        let key = key_of(kind, id);
+        let operation = self.operation(&format!("side:{key}"));
+        let _operation = operation.lock().await;
+        self.drop_side_chat(&key).await?;
+        let _order = lock(&self.publishing);
+        self.hub
+            .broadcast("sideChat", json!({ "kind": kind, "id": id, "chat": null }));
         Ok(json!({ "reset": true }))
     }
 
     /// A task was deleted: its side chat goes with it.
-    pub(super) async fn side_chat_source_removed(self: &Arc<Self>, id: &str) {
-        let key = key_of(THREAD, id);
+    pub async fn side_chat_source_removed(self: &Arc<Self>, kind: &str, id: &str) {
+        let key = key_of(kind, id);
         let name = format!("side:{key}");
         let operation = self.operation(&name);
         {
@@ -426,17 +714,25 @@ impl Tasks {
         lock(&self.operations).remove(&name);
     }
 
-    /// Removes a side chat and its hidden task. The caller holds the side chat's lock.
+    /// Removes a side chat and its conversation. The caller holds the side chat's lock.
     async fn drop_side_chat(self: &Arc<Self>, key: &str) -> anyhow::Result<()> {
         let Some(entry) = self.side.get(key) else {
             return Ok(());
         };
         let target = &entry.target_id;
-        if self
-            .thread(target)
-            .is_some_and(|thread| belongs(&thread, &entry))
-        {
-            self.remove_hidden(target).await?;
+        // Only a side chat's own conversation is deleted, whatever the file says.
+        if entry.kind == THREAD {
+            if self
+                .thread(target)
+                .is_some_and(|thread| belongs(&thread, &entry))
+            {
+                self.remove_hidden(target).await?;
+            }
+        } else {
+            let engines = self.side.engines()?;
+            if engines.target(&entry.kind, target).is_some() {
+                engines.remove(&entry.kind, target).await?;
+            }
         }
         lock(&self.side.entries).remove(key);
         self.save_side_chats().await

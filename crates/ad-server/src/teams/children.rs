@@ -542,6 +542,7 @@ impl Teams {
                             &self.harness(Side::Child),
                         ),
                         mcp_servers: servers,
+                        ..CodexTask::default()
                     })
                     .await?;
                 let id = summary["id"]

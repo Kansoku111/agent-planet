@@ -76,6 +76,37 @@ impl Run {
         send(json!({ "type": "system", "subtype": "background_tasks_changed", "tasks": tasks }));
     }
 
+    /// A reply that arrives over a little more than a second. `then_tool` ends it with a
+    /// call, whose arguments are not text.
+    fn stream(&mut self, then_tool: bool) {
+        let part = |event: Value| {
+            send(json!({ "type": "stream_event", "parent_tool_use_id": null, "event": event }));
+        };
+        let delta = |text: String| {
+            part(json!({ "type": "content_block_delta", "index": 0,
+                "delta": { "type": "text_delta", "text": text } }));
+        };
+        part(
+            json!({ "type": "message_start", "message": { "id": "msg_stream", "model": self.model,
+            "usage": { "input_tokens": 100, "output_tokens": 1 } } }),
+        );
+        delta("a".into());
+        for _ in 0..2 {
+            thread::sleep(Duration::from_millis(600));
+            delta("x".repeat(200));
+        }
+        // Long enough for a rate to be shown while the reply is still coming.
+        thread::sleep(Duration::from_millis(700));
+        if then_tool {
+            part(json!({ "type": "content_block_start", "index": 1,
+                "content_block": { "type": "tool_use", "id": "toolu_2", "name": "Bash" } }));
+            thread::sleep(Duration::from_millis(100));
+        }
+        part(json!({ "type": "message_stop" }));
+        self.say("streamed");
+        self.result("streamed", json!({}));
+    }
+
     /// A reply with what a real stream carries besides it.
     fn echo(&mut self, text: &str) {
         send(
@@ -154,6 +185,8 @@ pub(super) fn run(flags: Flags) -> i32 {
                 eprintln!("fake crash");
                 return 3;
             }
+            "stream" => run.stream(false),
+            "stream-tool" => run.stream(true),
             "hang" => {
                 thread::sleep(FOREVER);
             }

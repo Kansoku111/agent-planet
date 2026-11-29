@@ -17,8 +17,9 @@ use serde_json::{Value, json};
 
 use crate::app::App;
 use crate::backend::{Backend, OpenUrl};
+use crate::bridge;
 use crate::config::AppPaths;
-use crate::tasks::Extensions;
+use crate::tasks::{CODEX, Extensions};
 
 /// Names a replacement for the bundled Codex executable, by its full path.
 pub const CODEX_ENV: &str = "AGENT_DESK_PI_CODEX";
@@ -81,9 +82,13 @@ pub fn open(
         // The old app gave GP the instructions meant for dsh.
         instructions: Arc::new(move || instructions.settings.get().custom_instructions(false)),
         price: price(backend.clone()),
-        // The team tools of a Codex leader: the user chose them by starting a team.
-        trusted_mcp: vec![ad_builtin_mcp::team::SERVER_NAME.to_string()],
-        mcp_guidance: Vec::new(),
+        // The app's own servers run without asking: the subagent bridge, and the team
+        // tools of a Codex leader, which the user chose by starting a team.
+        trusted_mcp: vec![
+            bridge::SERVER.into(),
+            ad_builtin_mcp::team::SERVER_NAME.to_string(),
+        ],
+        mcp_guidance: vec![(bridge::SERVER.into(), bridge::CODEX_GUIDANCE.into())],
         sink: Arc::new(move |event| {
             if let Some(app) = app.get().and_then(Weak::upgrade) {
                 forward(&app, event);
@@ -119,25 +124,45 @@ fn forward_task(app: &App, event: TaskEvent) {
     let meta = |id: &str| app.gp.runner.meta(id);
     // Only queued: the team handles it after ad-codex is done with it.
     app.teams.codex_event(&event);
+    // The one who waits for a bridged subagent hears how its task goes.
+    match &event {
+        TaskEvent::Turn { task_id, .. } | TaskEvent::Finished { task_id, .. }
+            if meta(task_id).is_some_and(|meta| meta.is_subagent()) =>
+        {
+            app.bridge.codex_event(&event);
+        }
+        TaskEvent::Removed(id) => app.bridge.forget(id),
+        _ => {}
+    }
     match event {
         // A bridged subagent's session and a side chat are their owner's: the task list never
         // shows them.
         TaskEvent::Task(mut task) => {
             let id = task["id"].as_str().unwrap_or_default();
-            if !meta(id).is_some_and(|meta| meta.is_subagent() || meta.is_side_chat()) {
-                app.teams.decorate_codex(&mut task);
-                app.hub.broadcast("codexTask", json!({ "task": task }));
+            match meta(id) {
+                Some(meta) if meta.is_side_chat() => app.tasks.side_copy_changed(CODEX, id),
+                Some(meta) if meta.is_subagent() => {}
+                _ => {
+                    app.teams.decorate_codex(&mut task);
+                    app.hub.broadcast("codexTask", json!({ "task": task }));
+                }
             }
         }
         TaskEvent::Turn { task_id, turn } => {
-            if !meta(&task_id).is_some_and(|meta| meta.is_side_chat()) {
+            if meta(&task_id).is_some_and(|meta| meta.is_side_chat()) {
+                app.tasks.side_copy_turn(CODEX, &task_id, &turn);
+            } else {
                 let fields = json!({ "taskId": task_id, "turn": turn });
                 app.hub.broadcast("codexTurn", fields);
             }
         }
-        TaskEvent::Removed(id) => app
-            .hub
-            .broadcast("codexTaskRemoved", json!({ "taskId": id })),
+        TaskEvent::Removed(id) => {
+            app.hub
+                .broadcast("codexTaskRemoved", json!({ "taskId": id }));
+            // A deleted task's side chat goes with it.
+            let tasks = app.tasks.clone();
+            tokio::spawn(async move { tasks.side_chat_source_removed(CODEX, &id).await });
+        }
         TaskEvent::Models(models) => {
             let _order = app
                 .publishing

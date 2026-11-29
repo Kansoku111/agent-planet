@@ -602,6 +602,79 @@ async fn a_claude_code_task_draws_pictures_for_as_long_as_it_runs() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_claude_code_task_sends_its_subagents_to_codex_when_the_settings_say_so() {
+    let folder = Folder::new();
+    let work = folder.0.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let running = serve_with(&folder, scripted_codex(&folder)).await;
+    let mut window = Window::open(&running).await;
+    running.app.gp.account.read().await.unwrap();
+    let patch = json!({ "patch": { "subagentRoutes": { "cl":
+        { "target": "gp", "model": "codex:gpt-6-luna", "effort": "low" } } } });
+    window.ok("settings.update", patch).await;
+    let id = create(&mut window, &work).await;
+
+    let start = &starts(&folder)[0];
+    let args: Vec<&str> = start["args"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    // Claude Code's own subagents would run on another model than the chosen one.
+    let off = args
+        .iter()
+        .position(|arg| *arg == "--disallowedTools")
+        .unwrap();
+    assert_eq!(args[off + 1], "Agent,Task");
+    let entry = given_mcp(start).unwrap()["agent-desk-subagent"].clone();
+    assert_eq!(entry["timeout"], 21_600_000);
+    let url = entry["url"].as_str().unwrap().to_string();
+    let grant = url.rsplit('/').next().unwrap().to_string();
+    let headers = serde_json::from_value(entry["headers"].clone()).unwrap();
+    let transport = ad_mcp::McpTransport::Http { url, headers };
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let config = ad_mcp::McpServerConfig::new("agent-desk-subagent", transport);
+    let client = ad_mcp::McpServer::start(config, &cancel).await.unwrap();
+    let reply = client
+        .call_tool("subagent", json!({ "prompt": "hello" }), &cancel)
+        .await
+        .unwrap();
+    assert_ne!(reply["isError"], true, "{reply}");
+    assert_eq!(
+        reply["content"][0]["text"],
+        "Ran on: Codex gpt-6-luna (reasoning low)\n\nHello from the fake."
+    );
+    let list = window.ok("subagents.list", json!({ "threadId": id })).await;
+    assert_eq!(list["subagents"][0]["status"], "done", "{list}");
+    assert_eq!(list["subagents"][0]["modelName"], "Codex gpt-6-luna");
+
+    // The address ends with the process, the panel with the task.
+    client.shutdown().await;
+    window
+        .ok("terminal.stop", json!({ "terminalId": id }))
+        .await;
+    terminal_where(&mut window, "the stop", &id, |t| t["state"] == "exited").await;
+    assert!(
+        !running.app.builtin_mcp.http.revoke(&grant),
+        "still granted"
+    );
+    window.events.clear();
+    window
+        .ok("terminal.remove", json!({ "terminalId": id }))
+        .await;
+    for _ in 0..500 {
+        let list = window.ok("subagents.list", json!({ "threadId": id })).await;
+        if list["subagents"] == json!([]) {
+            running.stop().await.unwrap();
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("the removed task's subagents stayed");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_way_claude_code_is_paid_is_shown_and_confirmed() {
     let folder = Folder::new();
     let work = folder.0.join("work");

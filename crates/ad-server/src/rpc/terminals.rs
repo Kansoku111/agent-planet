@@ -8,12 +8,15 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use ad_claude::launch::clamp_size;
-use ad_claude::manager::{Answer, Manager, NewTask, Reply as DialogReply, Summary, Viewer};
+use ad_claude::manager::{
+    Answer, Manager, NewTask, Reply as DialogReply, RunState, Summary, Viewer,
+};
 use anyhow::{anyhow, bail};
 use serde_json::{Value, json};
 
 use super::{AfterReply, Ctx, Reply, Router};
 use crate::attachments;
+use crate::claude::fallback;
 use crate::hub::Client;
 
 const BAD_TEXT: &str = "回答は制御文字を含まない8000文字以内のテキストにしてください";
@@ -104,6 +107,23 @@ fn respond(ctx: &Ctx, params: &Value) -> Reply {
     Ok(json!({ "sent": true }))
 }
 
+/// A task a usage limit's switch made runs Claude Code without the user having started it,
+/// so each start of it needs their consent to how Claude Code is paid (the old
+/// fallbackPreflight). `starts`: whether this request would start it in that state.
+async fn consented(
+    ctx: &Ctx,
+    id: &str,
+    starts: impl FnOnce(RunState) -> bool,
+) -> anyhow::Result<()> {
+    let Ok(task) = claude(ctx).summary(id) else {
+        return Ok(());
+    };
+    if task.usage_fallback_from.is_some() && starts(task.state) {
+        fallback::check_consent(&ctx.app, &task.workspace).await?;
+    }
+    Ok(())
+}
+
 /// The user's consent outside a team (the shared fallback list).
 async fn confirm_auth(ctx: Ctx, params: Value) -> Reply {
     let folder = super::teams::folder(text(&params, "workspace"))?;
@@ -124,6 +144,8 @@ pub fn register(router: &mut Router) {
         create(&ctx, &params)
     });
     router.add("terminal.attach", |ctx, params| async move {
+        // Only a task not started since the app started is started by showing it.
+        consented(&ctx, id(&params), |state| state == RunState::Stopped).await?;
         let viewer = viewer_after_reply(&ctx.client, &ctx.after_reply);
         claude(&ctx).attach(id(&params), viewer, clamp_size(params.get("size")))
     });
@@ -208,11 +230,13 @@ pub fn register(router: &mut Router) {
             .get("size")
             .filter(|size| !size.is_null())
             .map(|size| clamp_size(Some(size)));
+        consented(&ctx, id(&params), |_| true).await?;
         task(claude(&ctx).restart(id(&params), Some(ctx.client.id), size, None)?)
     });
     router.add("terminal.configure", |ctx, params| async move {
         let model = choice(&params, "model", "このモデルは指定できません")?;
         let effort = choice(&params, "effort", "この推論レベルは指定できません")?;
+        consented(&ctx, id(&params), |_| true).await?;
         task(
             claude(&ctx)
                 .configure(id(&params), Some(ctx.client.id), model, effort)
@@ -231,7 +255,7 @@ pub fn register(router: &mut Router) {
         )?)
     });
     router.add("terminal.remove", |ctx, params| async move {
-        Ok(claude(&ctx).remove(id(&params)))
+        claude(&ctx).remove(id(&params))
     });
 }
 

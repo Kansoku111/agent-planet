@@ -44,6 +44,7 @@ impl Fed {
             items: Vec::new(),
             usage: None,
             total_score: None,
+            output_speed: None,
             rev: 0,
         };
         let waits = Waits {

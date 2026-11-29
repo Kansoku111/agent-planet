@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use crate::backend::Backend;
+use crate::bridge::Bridge;
 use crate::builtin_mcp::BuiltinMcp;
 use crate::config::AppPaths;
 use crate::desktop::Desktop;
@@ -17,6 +18,7 @@ use crate::hub::Hub;
 use crate::importing::ImportJob;
 use crate::ops::Ops;
 use crate::setup::Setup;
+use crate::side_copies::SideCopies;
 use crate::skills::translate::Translator;
 use crate::tasks::Tasks;
 use crate::teams::Teams;
@@ -44,6 +46,10 @@ pub struct App {
     pub claude_auth: Arc<Auth>,
     /// GP (Codex) tasks, the Codex sign-in and image generation.
     pub gp: Arc<Gp>,
+    /// Subagents that run as another kind of task.
+    pub bridge: Arc<Bridge>,
+    /// What the side chats of GP and CL tasks run on.
+    pub side_copies: Arc<SideCopies>,
     /// The built-in MCP servers, and those the app serves itself.
     pub builtin_mcp: Arc<BuiltinMcp>,
     /// Bringing the old app's data over, when the user asks.
@@ -75,6 +81,8 @@ impl App {
             || self.teams.busy()
             || self.claude.busy()
             || self.gp.busy()
+            || self.bridge.busy()
+            || self.side_copies.busy()
             || self.import.running()
     }
 

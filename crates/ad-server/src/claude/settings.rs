@@ -3,44 +3,37 @@
 use ad_claude::manager::{Subagents, TaskSettings};
 use ad_config::Settings;
 
-/// The prefix of Claude models in a subagent route.
-const CLAUDE_PREFIX: &str = "claude:";
+use crate::bridge::route::{self, Kind, Plan};
 
 pub fn for_tasks(settings: &Settings) -> TaskSettings {
     TaskSettings {
         instructions: settings.custom_instructions(true),
         code_mode: settings.claude_code_mode,
         subagents: subagents(settings),
+        usage_fallback_routes: serde_json::json!(
+            settings.usage_fallback_routes.clone().unwrap_or_default()
+        ),
     }
 }
 
-/// The old app's rules for a Claude Code task's subagents (`routePlan('cl', …)`).
+/// What the route gives a Claude Code task's own subagents.
 fn subagents(settings: &Settings) -> Subagents {
-    // Off: Claude Code's own subagents are left as they are.
-    if !settings.subagents_enabled {
-        return Subagents::default();
-    }
-    let route = &settings.subagent_routes.cl;
-    let Some(model) = route.model.as_deref().filter(|model| !model.is_empty()) else {
-        return Subagents::default();
-    };
-    if route.target == "cl" {
-        return Subagents {
+    match route::plan(Kind::Claude, settings) {
+        // Off in the settings: Claude Code's own subagents are left as they are (the old
+        // app's rule).
+        Plan::Off if !settings.subagents_enabled => Subagents::default(),
+        Plan::Native(None) => Subagents::default(),
+        Plan::Native(Some((model, effort))) => Subagents {
             native_off: false,
-            model: Some(
-                model
-                    .strip_prefix(CLAUDE_PREFIX)
-                    .unwrap_or(model)
-                    .to_string(),
-            ),
-            effort: route.effort.clone().filter(|effort| !effort.is_empty()),
-        };
-    }
-    // A model of another kind of task was chosen. The tool that starts one is not ported yet,
-    // and Claude's own subagents would use another model and bill than chosen: none run.
-    Subagents {
-        native_off: true,
-        ..Subagents::default()
+            model: Some(model),
+            effort,
+        },
+        // Another kind runs them, through the tool the task gets (bridge/mod.rs), or the
+        // chosen one cannot run any more: Claude Code's own would use another model and bill.
+        Plan::Off | Plan::Bridge(_) => Subagents {
+            native_off: true,
+            ..Subagents::default()
+        },
     }
 }
 

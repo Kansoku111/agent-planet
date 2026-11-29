@@ -14,6 +14,7 @@ use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use super::events::{self, ResultUsage, clip};
+use crate::speed::{Speed, SpeedMeter};
 use crate::transcript::{Item, ToolStatus, Turn, TurnError, TurnStatus, spends_elsewhere};
 use crate::usage::{Pricer, SavedScore, Score, TurnUsage, response_usage};
 
@@ -127,6 +128,7 @@ pub(super) struct Run {
     /// Calls whose own replies are not in this stream.
     elsewhere: HashSet<String>,
     input_open: bool,
+    speed: SpeedMeter,
     steer_until: Option<Instant>,
     background_until: Option<Instant>,
     wake_until: Option<Instant>,
@@ -148,6 +150,7 @@ impl Run {
             streaming: None,
             elsewhere: HashSet::new(),
             input_open: true,
+            speed: SpeedMeter::default(),
             steer_until: None,
             background_until: None,
             wake_until: None,
@@ -169,16 +172,28 @@ impl Run {
         Some(line)
     }
 
+    /// The user or the app ends the turn: what has arrived is what its speed is of.
+    pub fn stop(&mut self) {
+        self.stopping = true;
+        self.speed.pause(false);
+    }
+
     /// When [`Run::on_time`] has something to do.
     pub fn deadline(&self) -> Option<Instant> {
-        [self.steer_until, self.background_until, self.wake_until]
-            .into_iter()
-            .flatten()
-            .min()
+        [
+            self.steer_until,
+            self.background_until,
+            self.wake_until,
+            self.speed.tick_at(),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     /// True when the input is to be closed now.
     pub fn on_time(&mut self, now: Instant) -> bool {
+        self.speed.tick(now);
         let due = |until: Option<Instant>| until.is_some_and(|until| until <= now);
         if due(self.background_until) {
             self.cut_off_background = self
@@ -305,6 +320,38 @@ impl Run {
         self.turn.usage = Some(total);
     }
 
+    /// Notes the speed to show on the turn. Some(it) when it changed.
+    pub fn speed_changed(&mut self) -> Option<Option<Speed>> {
+        let shown = self.speed.shown();
+        (shown != self.turn.output_speed.as_ref()).then(|| {
+            self.turn.output_speed = shown.cloned();
+            self.turn.output_speed.clone()
+        })
+    }
+
+    /// The text and thinking of the reply give its speed. Tool arguments are not shown, so a
+    /// reply that calls a tool leaves none.
+    fn measure(&mut self, part: &Value, now: Instant) {
+        if self.stopping {
+            return;
+        }
+        match (part["type"].as_str(), part["delta"]["type"].as_str()) {
+            (Some("message_start"), _) => self.speed.start(),
+            (Some("content_block_delta"), Some(kind @ ("text_delta" | "thinking_delta"))) => {
+                let field = kind.trim_end_matches("_delta");
+                if let Some(text) = part["delta"][field].as_str() {
+                    self.speed.push(now, text);
+                }
+            }
+            (Some("content_block_delta"), Some("input_json_delta")) => self.speed.pause(true),
+            (Some("content_block_start"), _) if part["content_block"]["type"] == "tool_use" => {
+                self.speed.pause(true);
+            }
+            (Some("message_stop"), _) => self.speed.pause(false),
+            _ => {}
+        }
+    }
+
     /// Usage in the stream is cumulative; `message_start` says which reply it refines. The
     /// transcript comes only from whole assistant messages, never from these parts.
     fn on_stream(&mut self, part: &Value, pricer: &dyn Pricer) {
@@ -377,6 +424,7 @@ impl Run {
             (Some("stream_event"), _) => {
                 if !nested {
                     self.on_stream(&event["event"], pricer);
+                    self.measure(&event["event"], now);
                 }
                 return effects;
             }
@@ -394,6 +442,7 @@ impl Run {
                 return effects;
             }
             (Some("result"), _) => {
+                self.speed.pause(false);
                 effects.close_input = self.on_result(event, now);
                 return effects;
             }
@@ -473,7 +522,9 @@ impl Run {
                 };
             }
         }
+        let speed = self.speed.finish();
         let mut turn = self.turn;
+        turn.output_speed = speed;
         turn.status = report.status;
         turn.ended_at = Some(now_ms);
         turn.stop_reason = match (report.status, &self.result) {

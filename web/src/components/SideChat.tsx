@@ -4,6 +4,8 @@ import { act, isTouch, loadSideChat, setSideChatPanel, useStore } from '../store
 import type { SideChatKind } from '../types'
 import { getDraft, useDraft, useImeField } from '../drafts'
 import { TurnView } from './TurnView'
+import { ClaudeAuthConsent } from './ClaudeAuthConsent'
+import type { AuthConsentState } from '../team-auth-consent'
 import { useConversationScroll } from './useConversationScroll'
 
 /** Opens or closes the side chat beside an ordinary task. */
@@ -33,17 +35,32 @@ export const SideChatPanel = memo(function SideChatPanel({ kind, id, workspace }
   const [text, setText] = useDraft(draftKey)
   const ime = useImeField()
   const [busy, setBusy] = useState(false)
+  // A CL side chat runs Claude Code without its terminal: the user agrees to how that is paid first.
+  const claude = kind === 'terminal'
+  const [auth, setAuth] = useState<AuthConsentState>({ ready: false })
+  const [authRevision, setAuthRevision] = useState(0)
+  const ready = !claude || auth.ready
   useEffect(() => { void loadSideChat(kind, id) }, [kind, id])
   const turns = entry?.turns ?? []
   const { scroller, stick, showJump, onScroll } = useConversationScroll(draftKey, Boolean(entry), turns)
   const running = Boolean(entry?.chat?.running) || turns.at(-1)?.status === 'running'
   const send = async () => {
     const sent = getDraft(draftKey)
-    if (busy || running || !sent.trim()) return
+    if (busy || running || !ready || !sent.trim()) return
     setBusy(true)
+    if (claude && auth.confirmation) {
+      const confirmed = await act('fallback.confirmClaude', { workspace, confirmation: auth.confirmation })
+      // A confirmation answers one inspection: look again either way.
+      setAuthRevision((value) => value + 1)
+      if (!confirmed) { setBusy(false); return }
+    }
     const result = await act('sideChat.send', { kind, taskId: id, text: sent.trim() })
     setBusy(false)
-    if (!result) return
+    if (!result) {
+      // The sign-in may have changed since it was checked.
+      if (claude && !auth.confirmation) setAuthRevision((value) => value + 1)
+      return
+    }
     if (getDraft(draftKey) === sent) setText('')
     stick.current = true
     // The first question creates the side chat; its turns arrive as events from then on.
@@ -66,6 +83,11 @@ export const SideChatPanel = memo(function SideChatPanel({ kind, id, workspace }
             <X size={15} />
           </button>
         </div>
+        {claude && (
+          <div className="side-chat-consent">
+            <ClaudeAuthConsent key={authRevision} workspace={workspace} sideChat onChange={setAuth} />
+          </div>
+        )}
         <div className="side-chat-turns" ref={scroller} onScroll={onScroll}>
           <div>
             {turns.map((turn) => (
@@ -91,7 +113,7 @@ export const SideChatPanel = memo(function SideChatPanel({ kind, id, workspace }
             <div className="composer-right">
               {running
                 ? <button type="button" className="send-button stop" aria-label="停止" title="停止" onClick={() => void act('sideChat.stop', { kind, taskId: id })}><Square size={13} fill="currentColor" /></button>
-                : <button type="button" className="send-button" aria-label="送信" title="送信" disabled={busy || !text.trim()}
+                : <button type="button" className="send-button" aria-label="送信" title="送信" disabled={busy || !ready || !text.trim()}
                   onPointerDown={(event) => { event.preventDefault(); ime.confirm() }} onClick={() => void send()}><ArrowUp size={17} /></button>}
             </div>
           </div>

@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use super::*;
 use crate::pty::{PtyCommand, PtyProcess, PtySink};
 use crate::usage::NoPrices;
+use crate::usage_limit::{FALLBACK_MARK, prompt_hash};
 
 /// What the manager did with one process, and what the "program" says.
 struct Process {
@@ -147,7 +148,7 @@ impl Host for TestHost {
     fn settings(&self) -> TaskSettings {
         self.settings.lock().unwrap().clone()
     }
-    fn task_mcp(&self, _workspace: &Path) -> TaskMcp {
+    fn task_mcp(&self, _task: &str, _workspace: &Path) -> TaskMcp {
         let Some(servers) = self.mcp.lock().unwrap().clone() else {
             return TaskMcp::default();
         };
@@ -895,12 +896,12 @@ async fn removing_a_task_ends_its_process_and_forgets_it() {
     let mcp = PathBuf::from(process.arg_after("--mcp-config").unwrap());
     assert!(mcp.is_file());
     t.events();
-    assert_eq!(t.manager.remove(&id), json!({ "removed": true }));
+    assert_eq!(t.manager.remove(&id).unwrap(), json!({ "removed": true }));
     assert!(process.killed.load(Ordering::SeqCst));
     assert!(!mcp.exists());
     assert!(t.manager.list().is_empty());
     assert!(matches!(t.events().as_slice(), [Event::Removed { id: gone }] if *gone == id));
-    assert_eq!(t.manager.remove(&id), json!({ "removed": false }));
+    assert_eq!(t.manager.remove(&id).unwrap(), json!({ "removed": false }));
     assert!(error(t.manager.stop(&id)).contains("見つかりません"));
 }
 
@@ -909,7 +910,7 @@ async fn quitting_waits_for_the_processes_of_deleted_tasks_too() {
     let t = setup();
     let (id, process, _) = t.task();
     process.stubborn.store(true, Ordering::SeqCst);
-    t.manager.remove(&id);
+    t.manager.remove(&id).unwrap();
     let manager = t.manager.clone();
     let quitting = tokio::spawn(async move { manager.shutdown().await });
     pause(60).await;
@@ -1497,7 +1498,7 @@ async fn what_a_start_was_granted_lasts_as_long_as_its_process() {
     assert_eq!((leased(), t.host.leases.load(Ordering::SeqCst)), (1, 3));
     assert!(file.is_file());
 
-    t.manager.remove(&id);
+    t.manager.remove(&id).unwrap();
     assert_eq!(leased(), 0);
     assert!(!file.exists());
 
@@ -1534,6 +1535,161 @@ async fn every_way_a_turn_ends_is_reported() {
     assert_eq!(ended(), 3);
     // A working task is deleted.
     t.manager.restart(&id, None, None, Some("続き")).unwrap();
-    t.manager.remove(&id);
+    t.manager.remove(&id).unwrap();
     assert_eq!(ended(), 4);
+}
+
+/// A turn a used up usage limit stopped, as Claude Code's hooks report it.
+fn limit(t: &Setup, id: &str, secret: &str, prompt: &str) {
+    t.hook(
+        id,
+        secret,
+        json!({ "hook_event_name": "UserPromptSubmit", "permission_mode": "default",
+            "usage_fallback_hash": prompt_hash(prompt),
+            "usage_fallback_auto": prompt.contains(FALLBACK_MARK) }),
+    );
+    t.hook(id, secret, limit_failure());
+}
+
+fn limit_failure() -> Value {
+    json!({ "hook_event_name": "StopFailure", "error": "rate_limit",
+        "error_details": "You've hit your limit · resets 3pm" })
+}
+
+fn limited(events: Vec<Event>) -> Option<LimitedTurn> {
+    events.into_iter().find_map(|event| match event {
+        Event::UsageLimit { turn, .. } => Some(*turn),
+        _ => None,
+    })
+}
+
+#[tokio::test]
+async fn a_used_up_limit_is_reported_once_and_what_the_user_does_calls_the_switch_off() {
+    let t = setup();
+    let routes = json!([{ "model": "claude:sonnet" }]);
+    *t.host.settings.lock().unwrap() = TaskSettings {
+        usage_fallback_routes: routes.clone(),
+        ..TaskSettings::default()
+    };
+    let (id, process, secret) = t.task();
+    t.hook(&id, &secret, json!({ "hook_event_name": "SessionStart" }));
+    t.events();
+    limit(&t, &id, &secret, "fix it");
+    let turn = limited(t.events()).unwrap();
+    assert_eq!(turn.routes, routes);
+    assert_eq!(turn.prompt_hash, Some(prompt_hash("fix it")));
+    assert_eq!(turn.permission_mode.as_deref(), Some("default"));
+    // The same failure reported again begins nothing.
+    t.hook(&id, &secret, limit_failure());
+    assert!(limited(t.events()).is_none());
+    t.manager.check_switch(&id, turn.ticket).unwrap();
+    // The terminal answering a query is not the user.
+    assert!(t.manager.input(&id, 7, "\x1b[1;1R", true));
+    t.manager.check_switch(&id, turn.ticket).unwrap();
+    assert!(t.manager.input(&id, 7, "x", false));
+    assert!(error(t.manager.check_switch(&id, turn.ticket)).contains("切り替えを中止"));
+    // A switch the user called off says nothing.
+    t.manager.end_switch(&id, turn.ticket, Some("失敗"));
+    assert_eq!(t.manager.summary(&id).unwrap().usage_fallback_error, None);
+    // A prompt the app wrote for a switch never leads to another one.
+    limit(
+        &t,
+        &id,
+        &secret,
+        &format!("history\n\n{FALLBACK_MARK} go on"),
+    );
+    assert!(limited(t.events()).is_none());
+
+    // A failure before the source is retired is shown until the next prompt.
+    limit(&t, &id, &secret, "again");
+    let turn = limited(t.events()).unwrap();
+    t.manager
+        .end_switch(&id, turn.ticket, Some("切り替えられません"));
+    let summary = t.manager.summary(&id).unwrap();
+    assert_eq!(
+        summary.usage_fallback_error.as_deref(),
+        Some("切り替えられません")
+    );
+    assert_eq!(summary.fallback_to, None);
+    limit(&t, &id, &secret, "once more");
+    assert_eq!(t.manager.summary(&id).unwrap().usage_fallback_error, None);
+    let turn = limited(t.events()).unwrap();
+
+    // Retiring ends the process; the source is never started again.
+    let target = json!({ "kind": "thread", "id": "next" });
+    t.manager
+        .retire_for_switch(&id, turn.ticket, target.clone())
+        .await
+        .unwrap();
+    assert!(process.killed.load(Ordering::SeqCst));
+    assert_eq!(t.manager.summary(&id).unwrap().fallback_to, None);
+    t.manager
+        .end_switch(&id, turn.ticket, Some("起動できません"));
+    let summary = t.manager.summary(&id).unwrap();
+    assert_eq!(summary.fallback_to, Some(target));
+    assert_eq!(
+        summary.usage_fallback_error.as_deref(),
+        Some("起動できません")
+    );
+    assert!(error(t.manager.restart(&id, None, None, None)).contains("切り替え済み"));
+    assert!(error(t.manager.send_message(&id, "x".into()).await).contains("切り替え済み"));
+    assert!(!t.manager.input(&id, 7, "x", false));
+}
+
+#[tokio::test]
+async fn a_switchs_new_task_stays_hidden_until_it_is_shown() {
+    let t = setup();
+    let task = NewTask {
+        switch: Some(SwitchTarget {
+            title: "直す（切り替え後）".into(),
+            from: json!({ "kind": "thread", "id": "a", "turnId": "b" }),
+        }),
+        ..t.new_task()
+    };
+    let id = t.manager.create(task).unwrap().id;
+    let process = t.process(0);
+    let secret = process.secret();
+    assert!(t.manager.list().is_empty());
+    assert_eq!(t.manager.summary(&id).unwrap().title, "直す（切り替え後）");
+    let preparing = "切り替え先を準備中";
+    let (viewer, _) = viewer(1);
+    assert!(error(t.manager.attach(&id, viewer, size(80, 24))).contains(preparing));
+    assert!(error(t.manager.remove(&id)).contains(preparing));
+    assert!(error(t.manager.stop(&id)).contains(preparing));
+    assert!(!t.manager.input(&id, 1, "x", false));
+    t.hook(&id, &secret, json!({ "hook_event_name": "SessionStart" }));
+    t.manager
+        .send_for_switch(&id, "history".into(), || Ok(()))
+        .await
+        .unwrap();
+    let typed = || process.written().concat();
+    assert!(typed().contains("history"));
+    // A guard that fails types nothing.
+    let refused = t
+        .manager
+        .send_for_switch(&id, "more".into(), || anyhow::bail!("元が変わりました"))
+        .await;
+    assert!(error(refused).contains("元が変わりました"));
+    assert!(!typed().contains("more"));
+    t.hook(
+        &id,
+        &secret,
+        json!({ "hook_event_name": "UserPromptSubmit" }),
+    );
+    t.hook(&id, &secret, json!({ "hook_event_name": "Stop" }));
+    assert!(
+        t.events()
+            .iter()
+            .all(|event| !matches!(event, Event::Terminal(_) | Event::TurnFinished { .. }))
+    );
+
+    // Hidden at the app's end: shown afterwards as cut off.
+    t.manager.flush().await;
+    let reloaded = Manager::load(options(t.dir.path(), &t.pty, &t.host, &t.env, quick())).unwrap();
+    let listed = reloaded.list();
+    assert_eq!(listed.len(), 1);
+    assert!(listed[0].usage_fallback_interrupted);
+
+    t.manager.reveal(&id).await.unwrap();
+    assert_eq!(t.manager.list().len(), 1);
 }

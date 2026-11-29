@@ -728,13 +728,11 @@ async fn turned_off_subagents_are_not_offered_and_cannot_start() {
     script.push(LEAD, [Step::Text("はい")]);
     send(&mut window, &thread, "もう一度").await;
     let turn = window.turn_ended(&thread).await;
+    assert_eq!(turn["status"], "done", "{turn}");
     let last = script.requests(LEAD).pop().unwrap();
     assert!(!last.tools.iter().any(|tool| tool.starts_with("subagent")));
-    assert!(
-        turn["items"].as_array().unwrap().iter().any(|item| {
-            item["type"] == "notice" && item["text"].as_str().unwrap().contains("まだ使えない")
-        }),
-        "{turn}"
-    );
+    // The bridge's one tool instead (bridge.rs tries it).
+    let bridged = "mcp__agent-desk-subagent__subagent".to_string();
+    assert!(last.tools.contains(&bridged), "{:?}", last.tools);
     running.stop().await.unwrap();
 }

@@ -1212,8 +1212,14 @@ impl Teams {
                 .await;
             }
             RunnerEvent::Removed { id } => self.on_task_removed(&id).await,
-            // The Claude account's windows are shown from what Claude Code tasks report.
-            RunnerEvent::RateLimits(_) => {}
+            RunnerEvent::RateLimits(limits) => {
+                if let Ok(app) = self.app() {
+                    app.ops.usage.claude_limits_reading(&limits);
+                }
+            }
+            // Only ordinary tasks tell their speed while they run, as in the old app; a
+            // child's turn carries the rate it ends with.
+            RunnerEvent::Speed { .. } => {}
         }
     }
 }

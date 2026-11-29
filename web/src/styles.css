@@ -4164,6 +4164,20 @@ select:focus {
   bottom: 118px;
 }
 
+/* A CL side chat's consent to how Claude Code is paid: never more than the panel's half. */
+.side-chat-consent {
+  flex: none;
+  max-height: 50%;
+  margin: 8px 10px 0;
+  overflow-y: auto;
+  font-size: 12.5px;
+}
+
+.side-chat-consent .claude-auth-consent {
+  margin: 0;
+  padding: 8px 12px;
+}
+
 .side-chat-composer {
   flex: none;
   margin: 0 10px 10px;

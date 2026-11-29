@@ -37,6 +37,9 @@ app-server は 2 つ。作業用（GP タスク。`work-state/` は残す）と�
   通常タスク向けのツール。
 - `ad-server/src/rpc/codex.rs`: `codex.*` と `chatgpt.usage`（Codex アカウントの利用上限。
   通常タスクの ChatGPT サインインとは別）。
+- `ad-server/src/side_copies.rs`: GP タスクのサイドチャット。`Runner::fork` で写し、
+  `run_to_start` で質問する。`gp.rs` は、サイドチャット用のタスクの更新を `sideChat` /
+  `sideChatTurn` の通知にし、元のタスクを削除したらサイドチャットも削除する。
 - テストは `ad-server/tests/gp.rs`（同じ偽の app-server を使う）。
 - 実行ファイルは同梱のもの。差し替えるときは環境変数 `AGENT_DESK_PI_CODEX`、またはデータ
   フォルダの `settings.json` の `codexPath`（画面からは変えられない）に絶対パスを書く。
@@ -49,8 +52,30 @@ app-server は 2 つ。作業用（GP タスク。`work-state/` は残す）と�
   呼ぶ。
 - Codex に MCP サーバーを渡すときは、`gp::codex_mcp_entry` で `ServerSpec` を `mcp_servers` の
   1 項目にする。GP タスクの記録には `http_headers`（grant のトークン）を保存しないので、HTTP の
-  サーバーはアプリを起動し直したら設定し直す。いまの GP タスクには Agent Desk の MCP サーバーを
-  渡していない（旧版が渡したのはサブエージェントの橋渡しとチームだけで、どちらもまだない）。
+  サーバーはアプリを起動し直したら設定し直す。
+- GP タスクに渡す Agent Desk の MCP サーバーは、サブエージェントの橋渡し
+  （`agent-desk-subagent`、`ad-server` の `bridge/`）だけ。Codex 自身のサブエージェント
+  （`multi_agent`）はいつもオフなので、旧版と同じく同じ種類（Codex）の子も橋渡しで動かす。
+  `codex.task.send` のたびに、いまの設定に合わせて付け外しする。付けたサーバーは承認なしで
+  使え（`trusted_mcp`）、開発者向けの指示（`mcp_guidance`）でそのツールを使うよう伝える。
+  鍵はアプリを起動している間、タスクごとに 1 つ。MCP の設定が変わった会話は、次のターンで
+  `thread/unsubscribe` してから `thread/resume` し直す（読み込み済みの会話は resume の設定を
+  無視するため）。
+- 橋渡しの Codex の子は `NewTask { unattended: true, subagent, .. }` で作る。`unattended` は
+  承認を求めない（`approvalPolicy: never`）。画面には出さず、終わったら削除する。アプリが
+  途中で終わって残った子は、次の起動で削除する。
+
+## サイドチャット用の会話の複写
+
+`Runner::fork` は、GP タスクの会話を `thread/fork` で写した読み取り専用のタスクを作る
+（承認は求めず、MCP サーバーは付けない）。
+
+- 作業中のタスクは、終わった最後のターンまでを写す（Codex は途中のターンを写せない）。
+  最初のターンがまだ終わっていなければ、何も写さず、新しい会話で始める。
+- 会話を始めたアカウントと違うか照合できなければ、写さない。
+- 写した直後の会話は `thread/fork` の少ない設定で読み込まれていて、resume の設定は無視される。
+  そのため、最初のターンで `thread/unsubscribe` してから resume し、ほかの会話と同じ設定
+  （`multi_agent` を切るなど）にする。旧版はこれをしていなかった。
 
 ## 旧版との違い
 
@@ -67,8 +92,7 @@ app-server は 2 つ。作業用（GP タスク。`work-state/` は残す）と�
 - 古いチームのリーダーを削除すると、そのタスクだけを消す（チームがないため）。ほかの担当は
   旧版と同じく断る。
 - 壊れて退避した記録は、起動時のお知らせに出す。
-- 移していない: 出力速度の表示、サイドチャット用の会話の複写、サブエージェントの橋渡し、
-  チーム（旧版から残ったタスクの印は保存したまま扱う）。
+- 移していない: 出力速度の表示、チーム（旧版から残ったタスクの印は保存したまま扱う）。
 
 ## Codex の版を上げる
 

@@ -4,6 +4,7 @@
 pub mod app;
 pub mod attachments;
 pub mod backend;
+pub mod bridge;
 pub mod browser;
 pub mod builtin_mcp;
 pub mod claude;
@@ -22,6 +23,7 @@ pub mod ops;
 pub mod rpc;
 pub mod server;
 pub mod setup;
+pub mod side_copies;
 pub mod skills;
 pub mod tasks;
 pub mod teams;

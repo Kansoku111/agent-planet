@@ -32,6 +32,7 @@ use uuid::Uuid;
 
 use crate::launch::{self, Env};
 use crate::manager::{Environment, FindClaude};
+use crate::speed::Speed;
 use crate::transcript::{Prompt as TurnPrompt, Turn, TurnStatus};
 use crate::usage::{Pricer, Score};
 
@@ -73,6 +74,22 @@ pub fn worker_args(writable: bool, instructions: &str) -> Vec<String> {
     }
     args.extend(["--append-system-prompt", instructions]);
     args.into_iter().map(str::to_string).collect()
+}
+
+/// Claude Code's flags for a side chat: only the tools that read files and the web, and no
+/// MCP server (the old side-chat.js). Not `--permission-mode plan`, which ran a session
+/// pinned to Haiku on Sonnet.
+pub fn side_chat_args() -> Vec<String> {
+    [
+        "--tools",
+        "Read,Glob,Grep,WebSearch,WebFetch",
+        "--strict-mcp-config",
+        "--no-chrome",
+        "--permission-mode",
+        "bypassPermissions",
+    ]
+    .map(str::to_string)
+    .to_vec()
 }
 
 /// What the check before a turn is told.
@@ -149,6 +166,13 @@ pub enum RunnerEvent {
         id: String,
         turn: Value,
     },
+    /// How fast the running turn's reply arrives (`turnSpeed`); None while a tool runs. The
+    /// rate a turn ends with comes with its `Turn`.
+    Speed {
+        id: String,
+        turn_id: String,
+        speed: Option<Speed>,
+    },
     /// A turn ended. `score` is the session's up to it.
     Finished {
         id: String,
@@ -224,6 +248,11 @@ impl Runner {
         let state = self.0.lock();
         let session = state.sessions.get(id)?;
         Some(session.summary(state.live.contains_key(id)))
+    }
+
+    /// Every saved session.
+    pub fn ids(&self) -> Vec<String> {
+        self.0.lock().sessions.keys().cloned().collect()
     }
 
     /// The kept turns, the running one last.
@@ -356,6 +385,7 @@ impl Runner {
             items: Vec::new(),
             usage: None,
             total_score: None,
+            output_speed: None,
             rev: 0,
         };
         let before = session.score_so_far();
@@ -423,7 +453,10 @@ impl Runner {
         let Some(live) = state.live.get_mut(id) else {
             return false;
         };
-        live.run.stopping = true;
+        live.run.stop();
+        if let Some(speed) = live.run.speed_changed() {
+            self.0.send_speed(id, &live.run, speed);
+        }
         let _ = live.commands.send(Command::Stop);
         true
     }
@@ -446,7 +479,7 @@ impl Runner {
             let mut state = self.0.lock();
             state.closing = true;
             for live in state.live.values_mut() {
-                live.run.stopping = true;
+                live.run.stop();
                 let _ = live.commands.send(Command::Stop);
             }
         }
@@ -508,7 +541,14 @@ impl Inner {
         if let Some(limits) = effects.rate_limits {
             self.send(RunnerEvent::RateLimits(limits));
         }
+        let speed = live.run.speed_changed();
         let turn = effects.turn_changed.then(|| turn_json(&live.run.turn));
+        // A changed turn carries its speed.
+        if turn.is_none()
+            && let Some(speed) = speed
+        {
+            self.send_speed(id, &live.run, speed);
+        }
         if let Some(session) = state.sessions.get_mut(id) {
             if effects.turn_changed {
                 session.updated_at = now;
@@ -543,10 +583,22 @@ impl Inner {
     fn on_time(&self, id: &str) -> bool {
         let mut state = self.lock();
         let now = Instant::now().into_std();
-        state
-            .live
-            .get_mut(id)
-            .is_some_and(|live| live.run.on_time(now))
+        let Some(live) = state.live.get_mut(id) else {
+            return false;
+        };
+        let close = live.run.on_time(now);
+        if let Some(speed) = live.run.speed_changed() {
+            self.send_speed(id, &live.run, speed);
+        }
+        close
+    }
+
+    fn send_speed(&self, id: &str, run: &Run, speed: Option<Speed>) {
+        self.send(RunnerEvent::Speed {
+            id: id.to_string(),
+            turn_id: run.turn.id.clone(),
+            speed,
+        });
     }
 
     fn stopping(&self, id: &str) -> bool {

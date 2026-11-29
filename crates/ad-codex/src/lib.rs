@@ -26,7 +26,7 @@ pub use images::Images;
 pub use input::{Image, Skill};
 pub use install::{CODEX_VERSION, Program};
 pub use models::Model;
-pub use runner::{NewTask, Patch, Runner};
+pub use runner::{Forked, NewTask, Patch, Runner};
 pub use server::ProgramSource;
 pub use usage::Price;
 

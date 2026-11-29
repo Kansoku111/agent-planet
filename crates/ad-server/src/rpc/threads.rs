@@ -222,6 +222,7 @@ pub fn register(router: &mut Router) {
             ctx.app.publish_config(&before);
         }
         ctx.app.tasks.remove(&thread_id).await?;
+        ctx.app.bridge.forget(&thread_id);
         Ok(Value::Null)
     });
     router.add("permission.respond", |ctx: Ctx, params| async move {

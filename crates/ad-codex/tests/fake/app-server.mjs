@@ -263,6 +263,20 @@ const handlers = {
     }
     return { thread: { id: control().resumedThread ?? params.threadId }, reasoningEffort: loaded.get(params.threadId) }
   },
+  'thread/turns/list': () => ({
+    data: control().listedTurns ?? [
+      { id: 'turn-running', items: [], status: 'inProgress' },
+      { id: 'turn-finished', items: [], status: 'completed' },
+      { id: 'turn-older', items: [], status: 'failed' },
+    ],
+  }),
+  // The copy is loaded with the fork's config alone.
+  'thread/fork': (params) => {
+    const id = `thread-${process.pid}-fork-${++threadCount}`
+    threads.set(id, { params, responses: 0 })
+    loaded.set(id, params.config?.model_reasoning_effort ?? 'medium')
+    return { thread: { id } }
+  },
   'thread/unsubscribe': (params) => {
     loaded.delete(params.threadId)
     return { status: 'unsubscribed' }

@@ -287,6 +287,11 @@ fn register_tasks(router: &mut Router) {
         let images = check_images(&ctx.app.paths.attachments, &message.images)?;
         // A leader needs its team's tools before the turn starts.
         ctx.app.teams.prepare_codex(&message.task_id).await?;
+        // The turn it starts gets the subagent tool as the settings say now. A team's task
+        // gets none, as in the old app: a leader hands work to its children.
+        if meta.team.is_none() && ctx.app.teams.codex_team(&message.task_id).is_none() {
+            ctx.app.bridge.mount_codex(&message.task_id).await?;
+        }
         let runner = &ctx.app.gp.runner;
         runner.send(&message.task_id, &message.text, images).await?;
         ctx.app.teams.user_wrote(&message.task_id).await;

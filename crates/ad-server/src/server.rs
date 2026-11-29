@@ -12,6 +12,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::app::App;
 use crate::backend::{Backend, BackendOptions, LIST_MAX_AGE, Lists};
+use crate::bridge::{self, Bridge};
 use crate::builtin_mcp::BuiltinMcp;
 use crate::claude::ClaudeOptions;
 use crate::config::{AppPaths, UserFolders};
@@ -20,6 +21,7 @@ use crate::gp;
 use crate::hub::Hub;
 use crate::ops::{Ops, OpsOptions};
 use crate::setup::Setup;
+use crate::side_copies::{self, SideCopies};
 use crate::skills::translate::Translator;
 use crate::tasks::Tasks;
 use crate::teams::Teams;
@@ -85,9 +87,12 @@ impl Running {
         tokio::join!(
             self.app.tasks.shutdown(),
             self.app.claude.shutdown(),
+            self.app.side_copies.shutdown(),
             self.app.teams.shutdown()
         );
-        // After the tasks: one may be drawing a picture.
+        // After the tasks, which may be waiting for a subagent.
+        self.app.bridge.shutdown().await;
+        // After them all: one may be drawing a picture.
         self.app.gp.shutdown().await;
         self.app.ops.shutdown();
         served
@@ -189,6 +194,27 @@ pub fn start(config: ServerConfig, listener: TcpListener) -> anyhow::Result<Runn
     tasks.count_usage(ops.usage.clone());
     ops.start(shutdown.child_token());
     let claude_auth = claude::auth(&config.claude, &config.paths);
+    // Before the CL tasks, whose starts may ask it for the subagent tool.
+    let bridge = Bridge::start(bridge::Options {
+        home: config.paths.home.clone(),
+        backend: backend.clone(),
+        hub: hub.clone(),
+        gp: gp.clone(),
+        tasks: Arc::downgrade(&tasks),
+        claude: config.claude.clone(),
+        claude_auth: claude_auth.clone(),
+        usage: ops.usage.clone(),
+        builtin_mcp: builtin_mcp.clone(),
+    })?;
+    tasks.bridge_subagents(Arc::new(bridge::Ordinary(Arc::downgrade(&bridge))));
+    let side_copies = SideCopies::start(side_copies::Options {
+        home: config.paths.home.clone(),
+        backend: backend.clone(),
+        claude: config.claude.clone(),
+        claude_auth: claude_auth.clone(),
+        usage: ops.usage.clone(),
+        app: slot.clone(),
+    })?;
     let translator = Translator::new(&config.paths.home, config.claude.clone());
     let teams = Teams::load(
         &config.paths,
@@ -224,6 +250,8 @@ pub fn start(config: ServerConfig, listener: TcpListener) -> anyhow::Result<Runn
         claude,
         claude_auth,
         gp,
+        bridge,
+        side_copies: side_copies.clone(),
         builtin_mcp,
         import: Default::default(),
         translator,
@@ -233,6 +261,9 @@ pub fn start(config: ServerConfig, listener: TcpListener) -> anyhow::Result<Runn
     });
     // Filled before anything of GP runs, so that no report is lost.
     let _ = slot.set(Arc::downgrade(&app));
+    app.tasks
+        .claude_targets(Arc::new(claude::fallback::Targets(slot.clone())));
+    app.tasks.side_chat_engines(side_copies);
     app.gp.start();
     // After Codex: a team may report to a Codex leader as it picks up.
     app.teams.start();

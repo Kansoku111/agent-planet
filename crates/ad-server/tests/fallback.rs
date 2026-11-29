@@ -384,10 +384,11 @@ async fn some_failures_and_routes_never_switch() {
             "/goal 全部直して",
             "ゴールの状態を確認できないため自動では切り替えません",
         ),
+        // Claude Code would not be held to the folder this task is.
         (
             vec![route("claude:haiku", "low")],
             "直して",
-            "Claude Codeへの切り替えを利用できません",
+            "Claude Codeへは元のサンドボックス権限を引き継げないため、自動切り替えできません",
         ),
         (
             vec![route(r#"["opencode-go","gone"]"#, "low")],
@@ -524,4 +525,257 @@ async fn a_switch_the_app_did_not_finish_stays_off() {
     assert_eq!(renamed["thread"]["title"], "終わった分");
     assert_eq!(renamed["thread"]["fallbackTo"]["id"], "t1");
     running.stop().await.unwrap();
+}
+
+/// Switches between ordinary and Claude Code tasks, with the fake claude in the Windows
+/// terminal. The real claude is never run.
+#[cfg(windows)]
+mod claude_code {
+    use super::*;
+    use ad_server::server::{self, ServerConfig};
+    use common::{claude_options, offline};
+
+    /// Cargo builds the example beside the tests' folder.
+    fn fake_claude() -> PathBuf {
+        let test = std::env::current_exe().unwrap();
+        let fake = test
+            .parent()
+            .and_then(Path::parent)
+            .unwrap()
+            .join("examples")
+            .join("fake-claude-server.exe");
+        assert!(
+            fake.is_file(),
+            "{} is missing: run `cargo test -p ad-server` (it builds the examples)",
+            fake.display()
+        );
+        fake
+    }
+
+    async fn start(folder: &Folder, setup: &Arc<ScriptSetup>) -> (Running, Window) {
+        let config = ServerConfig {
+            paths: folder.paths(),
+            web_dist: folder.0.join("ui"),
+            dev: false,
+            code_stamp: "stamp".into(),
+            token: TOKEN.into(),
+            backend: offline(),
+            setup: Some(setup.clone()),
+            desktop: Arc::new(common::FakeDesktop::default()),
+            ops: ad_server::ops::OpsOptions::offline(),
+            user: ad_server::config::UserFolders {
+                home: Some(folder.0.join("user")),
+                agents: Some(folder.0.join("user").join(".agents")),
+            },
+            claude: claude_options(folder, Some(fake_claude()), &[]),
+        };
+        let running = server::start(config, server::bind(0, 1).await.unwrap()).unwrap();
+        let window = Window::open(&running).await;
+        (running, window)
+    }
+
+    async fn agree_to_claude(window: &mut Window, work: &Path) {
+        let shown = window
+            .ok("team.claudeAuth", json!({ "workspace": work }))
+            .await;
+        let confirm = json!({ "workspace": work,
+            "confirmation": { "challenge": shown["challenge"] } });
+        window.ok("fallback.confirmClaude", confirm).await;
+    }
+
+    async fn terminal_where(
+        window: &mut Window,
+        what: &str,
+        found: impl Fn(&Value) -> bool,
+    ) -> Value {
+        let frame = window
+            .wait_for(what, |frame| {
+                frame["event"] == "terminal" && found(&frame["terminal"])
+            })
+            .await;
+        frame["terminal"].clone()
+    }
+
+    /// The conversation of a CL task once it has a reply.
+    async fn conversation(window: &mut Window, id: &str) -> Value {
+        for _ in 0..500 {
+            let reply = window
+                .ok("terminal.conversation", json!({ "terminalId": id }))
+                .await;
+            if reply["turns"][0]["status"] == "done" {
+                return reply;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("the switch's Claude Code never replied");
+    }
+
+    #[tokio::test]
+    async fn a_usage_limit_moves_a_task_with_full_access_to_claude_code() {
+        let folder = Folder::new();
+        let work = workspace(&folder);
+        let script = Arc::new(Script::default());
+        let setup = setup(&script, vec![route("claude:haiku", "low")]);
+        let (running, mut window) = start(&folder, &setup).await;
+        let params = |text: &str| {
+            json!({ "workspace": work.to_string_lossy(), "model": FIRST, "effort": "medium",
+                "permissionMode": "danger-full-access", "text": text, "images": [],
+                "createId": uuid::Uuid::new_v4().to_string() })
+        };
+
+        // Without the consent to how Claude Code is paid, nothing is made.
+        script.play([Step::Fail(LIMIT)]);
+        let created = window.ok("thread.create", params("直して")).await;
+        let task = created["thread"]["id"].as_str().unwrap().to_string();
+        let source = switched(&mut window, &task, "failed").await;
+        assert_eq!(
+            notices(&source).last().unwrap(),
+            &format!(
+                "フォールバックできませんでした: {}",
+                ad_claude::auth::AUTH_REQUIRED
+            )
+        );
+        assert!(
+            !window
+                .events
+                .iter()
+                .any(|frame| frame["event"] == "terminal")
+        );
+
+        agree_to_claude(&mut window, &work).await;
+        script.play([Step::Fail(LIMIT)]);
+        let message = json!({ "threadId": task, "text": "もう一度", "images": [],
+            "messageId": uuid::Uuid::new_v4().to_string() });
+        window.events.clear();
+        window.ok("thread.send", message).await;
+        let source = switched(&mut window, &task, "started").await;
+        assert_eq!(
+            notices(&source),
+            ["利用上限のため claude:haiku に切り替えて続けます。"]
+        );
+        let terminal = terminal_where(&mut window, "the new CL task", |terminal| {
+            terminal["usageFallbackFrom"]["id"] == task.as_str()
+        })
+        .await;
+        assert_eq!(terminal["usageFallbackFrom"]["kind"], "thread");
+        assert_eq!(terminal["usageFallbackFrom"]["turnId"], source["id"]);
+        assert_eq!(terminal["title"], "直して（切り替え後）");
+        let id = terminal["id"].as_str().unwrap().to_string();
+        let said = conversation(&mut window, &id).await["turns"][0]["user"]["text"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(said.starts_with("[Context from Agent Desk]"), "{said}");
+        assert!(
+            said.contains("User: もう一度\nAssistant: (error)"),
+            "{said}"
+        );
+        assert!(
+            said.contains("[Agent Desk 利用上限フォールバック] モデルが切り替わりました。"),
+            "{said}"
+        );
+
+        let got = task_of(&mut window, &task).await;
+        assert_eq!(
+            got["thread"]["fallbackTo"],
+            json!({ "kind": "terminal", "id": id })
+        );
+        assert!(got["thread"]["usageFallbackPreparing"].is_null(), "{got}");
+        let refused = window
+            .request(
+                "thread.send",
+                json!({ "threadId": task, "text": "続き", "images": [],
+                    "messageId": uuid::Uuid::new_v4().to_string() }),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            refused,
+            "このタスクは切り替え済みです。切り替え先で続けてください"
+        );
+        assert_eq!(script.requests().len(), 2);
+        running.stop().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_usage_limit_moves_a_claude_code_task_to_a_read_only_task() {
+        let folder = Folder::new();
+        let work = workspace(&folder);
+        let script = Arc::new(Script::default());
+        let setup = setup(&script, Vec::new());
+        let (running, mut window) = start(&folder, &setup).await;
+        let gone = r#"["opencode-go","gone"]"#;
+        let routes = |model: &str| json!([{ "model": model, "effort": "low" }]);
+        let patch = json!({ "patch": {
+            "usageFallbackRoutes": routes(gone), "usageFallbackRoutesBase": null } });
+        window.ok("settings.update", patch).await;
+        let created = window
+            .ok(
+                "terminal.create",
+                json!({ "workspace": work.to_string_lossy() }),
+            )
+            .await;
+        let id = created["terminal"]["id"].as_str().unwrap().to_string();
+
+        // A route that cannot run: the CL task goes on, and says why it was not switched.
+        window
+            .ok(
+                "terminal.send",
+                json!({ "terminalId": id, "text": "limit 一回目" }),
+            )
+            .await;
+        let failed = terminal_where(&mut window, "the refused switch", |terminal| {
+            terminal["usageFallbackError"].is_string()
+        })
+        .await;
+        assert_eq!(failed["usageFallbackError"], "モデルを選び直してください");
+        assert!(failed["fallbackTo"].is_null(), "{failed}");
+
+        let patch = json!({ "patch": {
+            "usageFallbackRoutes": routes(SECOND), "usageFallbackRoutesBase": routes(gone) } });
+        window.ok("settings.update", patch).await;
+        script.play([Step::Text("続きをやりました")]);
+        window.events.clear();
+        window
+            .ok(
+                "terminal.send",
+                json!({ "terminalId": id, "text": "limit 二回目" }),
+            )
+            .await;
+        let source = terminal_where(&mut window, "the switch", |terminal| {
+            terminal["id"] == id.as_str() && terminal["fallbackTo"].is_object()
+        })
+        .await;
+        assert_eq!(source["fallbackTo"]["kind"], "thread");
+        assert!(source["usageFallbackError"].is_null(), "{source}");
+        let target = source["fallbackTo"]["id"].as_str().unwrap().to_string();
+        let turn = window.turn_ended(&target).await;
+        assert_eq!(turn["status"], "done", "{turn}");
+        let got = task_of(&mut window, &target).await;
+        assert_eq!(got["thread"]["permissionMode"], "read-only");
+        assert_eq!(got["thread"]["model"], SECOND);
+        assert_eq!(
+            got["thread"]["usageFallbackFrom"],
+            json!({ "kind": "terminal", "id": id })
+        );
+        assert!(got["thread"]["usageFallbackPending"].is_null(), "{got}");
+        let first = &got["turns"][0];
+        assert_eq!(first["usageFallback"]["sourceTerminalId"], id.as_str());
+        assert!(first["usageFallbackRoutes"].is_null(), "{first}");
+        let said = first["user"]["text"].as_str().unwrap();
+        assert!(said.contains("User: limit 二回目"), "{said}");
+        assert!(said.contains("Claude Codeから切り替わりました。"), "{said}");
+        assert_eq!(script.requests().len(), 1);
+
+        // The source stays where its work went.
+        let refused = window
+            .request("terminal.restart", json!({ "terminalId": id }))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            refused,
+            "このタスクは切り替え済みです。切り替え先で続けてください"
+        );
+        running.stop().await.unwrap();
+    }
 }
