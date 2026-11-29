@@ -20,3 +20,10 @@
 - docs/spec/protocol.md §5.7: `sideChat.*` の対象は `taskId`。旧版の `{kind, id}` は `id` が要求番号に上書きされる（旧版の画面からは動かなかったとみられる）。
 - skills.translate の haiku は、確認済みの認証方式が必要（旧版と同じ）。新版で確認を保存できるのは、設定 → モデル → 利用上限時の切り替え（`claude:` の候補を選んだとき、`fallback.confirmClaude`）だけで、エラー文の「チームの設定」は未移植。翻訳の確認ダイアログに認証の確認を足すかは未決定。
 - ad-sandbox の Unix 側（unix.rs に足した何もしない関数）は、Windows でしか開発していないので未コンパイル。
+
+## 段 7 の残り（運用。使い方と旧版との違いは docs/operations.md）
+- 旧版の使用量の履歴: ad-import は `usage-history.json` を対象外にしていて、説明の「使用量の画面は別に作成中です」も古い。受け口は `app.ops.usage.import_old(label, &Value)`。
+- Claude の利用上限: 受け口 `app.ops.usage.claude_limits_reading()` はどこからも呼ばれていない（headless の `RunnerEvent::RateLimits` を ad-server につなぐときに渡す）。
+- 使用量: 数えるのは通常タスクだけ。旧版は TM の dsh 担当の分も数えたので、チームの実行を通常タスクの記録を通さずに足す場合は `app.ops.usage.record()` を呼ぶ。
+- 配布 zip: Rust の依存クレートの帰属表示（上の NOTICES の項目。qrcode と if-addrs を足した）。更新の取得元は、公開先が決まったら既定値を決める。
+- 窓の AppUserModelID が旧版と同じ（プロファイルのフォルダ名が同じ）。分けるなら `AppPaths.browser_profile` の名前と scripts/install-shortcut.ps1 の値を一緒に変える。
