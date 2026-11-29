@@ -13,6 +13,7 @@ pub mod approval;
 mod command;
 mod errors;
 mod goal;
+mod import;
 mod mcp;
 pub mod model;
 mod prompt;

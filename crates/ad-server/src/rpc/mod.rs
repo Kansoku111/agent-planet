@@ -8,6 +8,7 @@
 mod accounts;
 mod codex;
 mod files;
+mod import;
 mod settings;
 mod skills;
 mod state;
@@ -89,6 +90,7 @@ pub fn router() -> Router {
     accounts::register(&mut router);
     codex::register(&mut router);
     files::register(&mut router);
+    import::register(&mut router);
     settings::register(&mut router);
     skills::register(&mut router);
     state::register(&mut router);

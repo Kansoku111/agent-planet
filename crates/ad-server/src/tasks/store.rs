@@ -252,6 +252,18 @@ impl Store {
         )
     }
 
+    /// Whether any file of the task or of the session is there. An ID that cannot name a
+    /// file counts as taken.
+    pub fn has_files(&self, id: &str, session: &str) -> bool {
+        [
+            self.transcript_path(id),
+            self.live_path(id),
+            self.session_path(session),
+        ]
+        .into_iter()
+        .any(|path| path.map_or(true, |path| std::fs::symlink_metadata(path).is_ok()))
+    }
+
     /// Deletes a task's files. The history file goes with it.
     pub fn delete(&self, id: &str, session: Option<&str>) -> anyhow::Result<()> {
         remove_if_present(&self.live_path(id)?)?;
