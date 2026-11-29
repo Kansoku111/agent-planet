@@ -12,6 +12,7 @@ use crate::config::AppPaths;
 use crate::desktop::Desktop;
 use crate::gp;
 use crate::hub::Hub;
+use crate::ops::Ops;
 use crate::setup::Setup;
 use crate::tasks::Tasks;
 
@@ -28,6 +29,8 @@ pub struct App {
     pub setup: Arc<dyn Setup>,
     /// Ordinary tasks.
     pub tasks: Arc<Tasks>,
+    /// Usage and costs.
+    pub ops: Arc<Ops>,
     /// GP (Codex) tasks, the Codex sign-in and image generation.
     pub gp: Arc<Gp>,
     /// The built-in MCP servers, and those the app serves itself.
@@ -99,7 +102,11 @@ impl App {
 
     /// Damaged files moved aside at startup, which the user should hear of.
     pub fn notices(&self) -> Vec<String> {
-        let recovered = [self.backend.recovery.as_deref(), self.tasks.recovery()];
+        let recovered = [
+            self.backend.recovery.as_deref(),
+            self.tasks.recovery(),
+            self.ops.usage.notice.as_deref(),
+        ];
         recovered
             .into_iter()
             .flatten()

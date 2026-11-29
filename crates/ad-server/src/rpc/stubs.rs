@@ -33,10 +33,7 @@ pub const STUBS: &[(&str, Stub)] = &[
     ("skills.translate", Unavailable),
     // The app.
     ("app.restart", Unavailable),
-    // Usage, updates and models.
-    ("usage.get", Empty(|| json!({ "usage": hello::usage() }))),
-    ("usage.setAdminKey", Unavailable),
-    ("usage.removeAdminKey", Nothing),
+    // Updates and models.
     (
         "updates.check",
         Empty(|| json!({ "updates": hello::updates() })),

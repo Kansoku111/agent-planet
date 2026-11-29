@@ -17,6 +17,7 @@ use crate::config::{AppPaths, UserFolders};
 use crate::desktop::Desktop;
 use crate::gp;
 use crate::hub::Hub;
+use crate::ops::{Ops, OpsOptions};
 use crate::setup::Setup;
 use crate::tasks::Tasks;
 use crate::{code_stamp, http, rpc};
@@ -52,6 +53,8 @@ pub struct ServerConfig {
     pub desktop: Arc<dyn Desktop>,
     /// The user's instruction files and skills outside the data folder.
     pub user: UserFolders,
+    /// Where usage and costs are read.
+    pub ops: OpsOptions,
 }
 
 pub struct Running {
@@ -73,6 +76,7 @@ impl Running {
         self.app.tasks.shutdown().await;
         // After the tasks: one may be drawing a picture.
         self.app.gp.shutdown().await;
+        self.app.ops.shutdown();
         served
     }
 
@@ -161,6 +165,9 @@ pub fn start(config: ServerConfig, listener: TcpListener) -> anyhow::Result<Runn
         shutdown.child_token(),
     );
     tasks.offer_builtin_mcp(builtin_mcp.clone());
+    let ops = Ops::open(&config.paths, config.ops, &backend, hub.clone())?;
+    tasks.count_usage(ops.usage.clone());
+    ops.start(shutdown.child_token());
     let app = Arc::new(App {
         ui_build: code_stamp::ui_build(&config.web_dist),
         paths: config.paths,
@@ -170,6 +177,7 @@ pub fn start(config: ServerConfig, listener: TcpListener) -> anyhow::Result<Runn
         backend,
         setup,
         tasks,
+        ops,
         gp,
         builtin_mcp,
         desktop: config.desktop,

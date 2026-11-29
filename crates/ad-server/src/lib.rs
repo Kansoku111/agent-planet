@@ -16,6 +16,7 @@ pub mod http;
 pub mod hub;
 pub mod instance;
 pub mod key_check;
+pub mod ops;
 pub mod rpc;
 pub mod server;
 pub mod setup;

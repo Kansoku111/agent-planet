@@ -32,12 +32,12 @@ pub fn full_state(app: &App) -> Value {
         "codexLogin": app.gp.account.login_state().to_json(),
         // The Codex account's allowance; null until read.
         "chatgptUsage": app.gp.usage(),
-        "claudeLimits": null,
+        "claudeLimits": app.ops.usage.claude_limits(),
         "openTargets": { "terminal": desktop::has_terminal() },
         "permissionModes": PERMISSION_MODES,
         "updates": updates(),
         "modelUpdate": model_update(),
-        "usage": usage(),
+        "usage": app.ops.usage.state(),
         "remoteAccess": remote_access(),
     })
 }
@@ -100,13 +100,6 @@ pub fn model_update() -> Value {
         "account": { "status": null, "checkedAt": null, "retired": [] },
         "commandCode": { "checkedAt": null, "error": false, "skipped": 0, "checking": false, "applied": false, "applyError": false },
         "opencodeGo": null,
-    })
-}
-
-pub fn usage() -> Value {
-    json!({
-        "local": null,
-        "claude": { "status": "none", "source": null, "fetchedAt": null, "message": null, "summary": null },
     })
 }
 

@@ -109,6 +109,7 @@ async fn serve(options: Options, stamp: String) -> anyhow::Result<()> {
             setup: None,
             desktop: Arc::new(SystemDesktop::new(paths.home.join("scripts"))),
             user: UserFolders::from_env(&|name| std::env::var(name).ok()),
+            ops: Default::default(),
         },
         listener,
     )?;

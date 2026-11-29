@@ -14,6 +14,7 @@ mod state;
 pub mod stubs;
 mod system;
 mod threads;
+mod usage;
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -94,6 +95,7 @@ pub fn router() -> Router {
     state::register(&mut router);
     system::register(&mut router);
     threads::register(&mut router);
+    usage::register(&mut router);
     stubs::register(&mut router);
     router
 }

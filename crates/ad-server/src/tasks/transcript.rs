@@ -2,6 +2,7 @@
 //! with ACP updates (server/transcript.js).
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use ad_core::{AssistantMessage, ContentBlock, ModelRef, StopReason, ToolOutput, Usage};
 use serde_json::{Map, Value, json};
@@ -9,6 +10,7 @@ use serde_json::{Map, Value, json};
 use super::model::{
     ContextUsage, Decision, Item, TextItem, ToolItem, ToolStatus, Turn, TurnStatus, now_ms,
 };
+use crate::ops::usage::{Response, Usage as UsageSums};
 use crate::setup::Price;
 
 /// Tool output beyond this is cut in the middle (the old app's limit).
@@ -87,6 +89,8 @@ pub struct Recorder {
     price: Option<(ModelRef, Price)>,
     /// Context used by the last successful request.
     pub context: Option<ContextUsage>,
+    /// Where every response is added to the app's totals (設定 → 使用量).
+    sums: Option<Arc<UsageSums>>,
 }
 
 fn item_by_id<'a>(turn: &'a mut Turn, id: &str) -> Option<&'a mut Item> {
@@ -113,6 +117,13 @@ fn text_item(id: String, text: String, thought: bool) -> Item {
 }
 
 impl Recorder {
+    pub fn counting(sums: Option<Arc<UsageSums>>) -> Recorder {
+        Recorder {
+            sums,
+            ..Recorder::default()
+        }
+    }
+
     pub fn set_price(&mut self, model: &ModelRef, price: Option<Price>) {
         self.price = price.map(|price| (model.clone(), price));
     }
@@ -164,7 +175,8 @@ impl Recorder {
             _ => true,
         });
         self.blocks.clear();
-        if message.stop_reason == StopReason::Aborted {
+        let interrupted = message.stop_reason == StopReason::Aborted;
+        if interrupted {
             self.totals.interrupted += 1;
         }
         self.count(
@@ -172,6 +184,7 @@ impl Recorder {
             &message.provider,
             &message.model,
             message.timestamp,
+            interrupted,
         );
         if !matches!(message.stop_reason, StopReason::Error | StopReason::Aborted) {
             let usage = &message.usage;
@@ -188,11 +201,11 @@ impl Recorder {
 
     /// Usage of a request that is not a response of this turn (a retried one, a summary).
     pub fn extra_usage(&mut self, turn: &mut Turn, usage: &Usage, provider: &str, model: &str) {
-        self.count(usage, provider, model, ad_core::now_ms());
+        self.count(usage, provider, model, ad_core::now_ms(), false);
         turn.usage = Some(self.usage_value());
     }
 
-    fn count(&mut self, usage: &Usage, provider: &str, model: &str, at: i64) {
+    fn count(&mut self, usage: &Usage, provider: &str, model: &str, at: i64, interrupted: bool) {
         let reported = usage.input + usage.output + usage.cache_read + usage.cache_write > 0;
         // A request without usage is unknown, not free.
         let priced = self
@@ -203,6 +216,16 @@ impl Recorder {
                 let usd = price.pricing.cost_usd(usage, Some(at))?;
                 Some((usd, price.metered))
             });
+        if let Some(sums) = &self.sums {
+            sums.record(&Response {
+                provider: provider.to_string(),
+                model: model.to_string(),
+                usage: usage.clone(),
+                at,
+                interrupted,
+                cost: priced.filter(|(_, metered)| *metered).map(|(usd, _)| usd),
+            });
+        }
         let total = &mut self.totals;
         match priced {
             Some((usd, metered)) => {
