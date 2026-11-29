@@ -23,3 +23,8 @@ async-trait = "0.1"
 tracing = "0.1"
 uuid = { version = "1", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
+
+# Full debug info made each worktree's target folder grow past 30 GB and once
+# filled the drive; line tables still give file:line in backtraces.
+[profile.dev]
+debug = "line-tables-only"
