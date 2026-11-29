@@ -81,6 +81,10 @@ pub struct NewTask {
     pub permission_mode: Option<String>,
     pub instructions: String,
     pub mcp_servers: Map<String, Value>,
+    /// Nobody watches the task: it never asks, and what its mode does not allow is refused.
+    pub unattended: bool,
+    /// Marks a bridged subagent's task, which task lists leave out (`Meta::subagent`).
+    pub subagent: Option<Value>,
 }
 
 /// What `update` changes; `None` leaves a field as it is.
@@ -148,6 +152,9 @@ struct Entry {
     /// Bumped by every change, to tell whether a write caught up.
     version: u64,
     save_scheduled: bool,
+    /// The MCP servers changed: the next turn unloads the conversation before resuming it,
+    /// which reads them again.
+    reload: bool,
 }
 
 impl Entry {
@@ -415,6 +422,7 @@ impl Runner {
                     dirty: false,
                     version: 0,
                     save_scheduled: false,
+                    reload: false,
                 },
             );
         }
@@ -751,7 +759,7 @@ impl Runner {
             permission_mode: mode,
             instructions: new.instructions,
             mcp_servers: new.mcp_servers,
-            permission_policy: "ask".into(),
+            permission_policy: if new.unattended { "deny" } else { "ask" }.into(),
             session_id: None,
             status: "idle".into(),
             created_at: created,
@@ -762,7 +770,7 @@ impl Runner {
             token_total: Value::Null,
             usage: None,
             team: None,
-            subagent: None,
+            subagent: new.subagent,
             side_chat: None,
             ab: None,
             extra: Map::new(),
@@ -778,6 +786,7 @@ impl Runner {
                     dirty: true,
                     version: 1,
                     save_scheduled: false,
+                    reload: false,
                 },
             );
         }
@@ -885,6 +894,7 @@ impl Runner {
                 meta.instructions = instructions.clone();
             }
             if let Some(servers) = &patch.mcp_servers {
+                entry.reload |= meta.mcp_servers != *servers;
                 meta.mcp_servers = servers.clone();
             }
             meta.updated_at = now();
@@ -1136,18 +1146,19 @@ impl Runner {
 
     async fn execute(&self, id: &str, run: u64) -> anyhow::Result<()> {
         self.save(id).await?;
-        let (meta, turn_key, text, images, context) = {
+        let (meta, turn_key, text, images, context, reload) = {
             let mut state = self.state();
             let Some(live) = state.live_run(id, run) else {
                 return Ok(());
             };
             let (key, context) = (live.turn_key.clone(), live.context.clone());
             let entry = state.entries.get_mut(id).context("no task")?;
+            let reload = std::mem::take(&mut entry.reload);
             let meta = entry.meta.clone();
             let user = entry.live_turn().context("no turn")?["user"].clone();
             let images: Vec<Image> = serde_json::from_value(user["images"].clone())?;
             let text = user["text"].as_str().unwrap_or("").to_string();
-            (meta, key, text, images, context)
+            (meta, key, text, images, context, reload)
         };
         // Held for the whole turn, so that the server stays up.
         let _lease = self.server.lease().await?;
@@ -1200,20 +1211,26 @@ impl Runner {
                 self.server.request("thread/start", params).await?
             }
         };
-        // A conversation still loaded keeps the level it was loaded with and ignores the
-        // resume's config, so a changed level would reach the model only as a weak update in
-        // the middle of the conversation. Unloading it first makes the resume apply it.
-        if let (Some(thread), Some(effort)) = (&meta.session_id, &effort)
-            && result["reasoningEffort"].as_str() != Some(effort)
-        {
-            self.server
-                .request("thread/unsubscribe", json!({ "threadId": thread }))
-                .await?;
-            result = self.server.request("thread/resume", resume(thread)).await?;
-            if result["reasoningEffort"].as_str() != Some(effort) {
-                bail!(
-                    "Codex の会話に選択した推論レベルを反映できませんでした。新しいタスクを作成してください。"
-                );
+        // A conversation still loaded keeps the config it was loaded with and ignores the
+        // resume's, so a changed level would reach the model only as a weak update in the
+        // middle of the conversation, and changed MCP servers not at all. Unloading it first
+        // makes the resume apply them.
+        if let Some(thread) = &meta.session_id {
+            let stale = |result: &Value| {
+                effort
+                    .as_ref()
+                    .is_some_and(|effort| result["reasoningEffort"].as_str() != Some(effort))
+            };
+            if reload || stale(&result) {
+                self.server
+                    .request("thread/unsubscribe", json!({ "threadId": thread }))
+                    .await?;
+                result = self.server.request("thread/resume", resume(thread)).await?;
+                if stale(&result) {
+                    bail!(
+                        "Codex の会話に選択した推論レベルを反映できませんでした。新しいタスクを作成してください。"
+                    );
+                }
             }
         }
         if matches!(self.phase(id, run), Phase::Ended) {

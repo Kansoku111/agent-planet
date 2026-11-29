@@ -636,3 +636,59 @@ async fn an_unused_server_stops_and_starts_again() {
     assert_eq!(setup.finished(&task).await, "done");
     assert_eq!(folder.starts().len(), 2);
 }
+
+#[tokio::test]
+async fn an_unattended_subagent_never_asks_and_new_mcp_servers_reload_its_conversation() {
+    let folder = Folder::new();
+    let mut setup = open(&folder);
+    let task = setup
+        .gp
+        .runner
+        .create(NewTask {
+            workspace: folder.workspace().to_string_lossy().into_owned(),
+            model: Some("gpt-6-luna".into()),
+            effort: Some("low".into()),
+            permission_mode: Some("workspace-write".into()),
+            unattended: true,
+            subagent: Some(json!({ "parent": "cl:one" })),
+            ..NewTask::default()
+        })
+        .await
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(setup.gp.runner.meta(&task).unwrap().is_subagent());
+
+    setup.send(&task, "approve this").await;
+    assert_eq!(setup.finished(&task).await, "done");
+    let started = folder.sent("thread/start").remove(0);
+    assert_eq!(started["approvalPolicy"], "never");
+    assert_eq!(
+        started["config"]["features.default_mode_request_user_input"],
+        false
+    );
+    // What it asked anyway was refused without waiting for anyone.
+    assert!(setup.answer(&task).contains("\"decision\":\"decline\""));
+    assert!(setup.gp.runner.pending_permissions(&task).is_empty());
+
+    // A loaded conversation keeps the MCP servers it was loaded with.
+    let servers = json!({ "agent-desk-subagent": { "url": "http://127.0.0.1:1/mcp/x" } });
+    let patch = Patch {
+        mcp_servers: servers.as_object().cloned(),
+        ..Patch::default()
+    };
+    setup.gp.runner.update(&task, patch.clone()).await.unwrap();
+    setup.send(&task, "hello again").await;
+    assert_eq!(setup.finished(&task).await, "done");
+    assert_eq!(folder.sent("thread/unsubscribe").len(), 1);
+    let resumed = folder.sent("thread/resume");
+    assert_eq!(resumed.len(), 2);
+    assert_eq!(resumed[1]["config"]["mcp_servers"], servers);
+    // The same servers again change nothing.
+    setup.gp.runner.update(&task, patch).await.unwrap();
+    setup.send(&task, "hello once more").await;
+    assert_eq!(setup.finished(&task).await, "done");
+    assert_eq!(folder.sent("thread/unsubscribe").len(), 1);
+    assert_conforms(&folder);
+}
