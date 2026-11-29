@@ -295,8 +295,8 @@ async fn requests_get_replies_after_hello() {
         json!({ "id": 2, "ok": true, "result": null })
     );
     assert_eq!(
-        call(&mut socket, 3, "subagents.list").await["result"],
-        json!({ "subagents": [] })
+        call(&mut socket, 3, "team.childTurns").await["result"],
+        json!({ "turns": [] })
     );
     let refused = call(&mut socket, 4, "usage.setAdminKey").await;
     assert_eq!(refused["ok"], false);
