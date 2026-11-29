@@ -26,6 +26,7 @@ pub const IDLE_AFTER: Duration = Duration::from_secs(5 * 60);
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a process gets to leave after its stdin closed.
 const EXIT_GRACE: Duration = Duration::from_millis(1500);
+const CLOSED: &str = "アプリを終了しています";
 
 /// The program to start, looked up at each start so that a changed setting applies.
 pub type ProgramSource = Arc<dyn Fn() -> anyhow::Result<Program> + Send + Sync>;
@@ -104,6 +105,8 @@ struct State {
     idle_epoch: u64,
     /// Cancelled once the stop in progress is over.
     stopping: Option<CancellationToken>,
+    /// The app is stopping: no further start.
+    closed: bool,
 }
 
 pub struct AppServer {
@@ -237,6 +240,9 @@ impl AppServer {
         loop {
             let stopping = {
                 let state = self.state();
+                if state.closed {
+                    bail!(CLOSED);
+                }
                 if state.connection.as_ref().is_some_and(|c| c.ready) {
                     return Ok(());
                 }
@@ -324,7 +330,7 @@ impl AppServer {
         let (writer, lines) = mpsc::unbounded_channel();
         let id = {
             let mut state = self.state();
-            if state.generation != generation {
+            if state.generation != generation || state.closed {
                 // Dropping the child kills it.
                 return Err(stopped());
             }
@@ -516,6 +522,13 @@ impl AppServer {
     /// Stops the process and waits for it.
     pub async fn stop(&self) {
         self.stop_if(None).await;
+    }
+
+    /// Stops for good, as the app does. A delayed read still pending then (the usage limits
+    /// after a turn) must not start the process again.
+    pub async fn close(&self) {
+        self.state().closed = true;
+        self.stop().await;
     }
 
     /// `idle_epoch`: only if the server is still unused since that idle timer started.

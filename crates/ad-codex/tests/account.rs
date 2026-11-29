@@ -351,6 +351,21 @@ async fn a_cancelled_image_interrupts_the_codex_turn() {
 }
 
 #[tokio::test]
+async fn nothing_starts_after_shutdown() {
+    let folder = Folder::new();
+    let setup = open(&folder);
+    setup.gp.account.read().await.unwrap();
+    setup.gp.shutdown().await;
+    let started = folder.starts().len();
+    // As a read of the usage limits that was still waiting would.
+    assert_eq!(setup.gp.refresh_usage().await["status"], "error");
+    let error = setup.gp.account.read().await.unwrap_err();
+    assert_eq!(error.to_string(), "アプリを終了しています");
+    assert!(setup.gp.runner.models(true).await.is_err());
+    assert_eq!(folder.starts().len(), started);
+}
+
+#[tokio::test]
 async fn the_account_server_refuses_every_request_to_the_client() {
     let folder = Folder::new();
     folder.control(json!({ "askOnRead": true }));

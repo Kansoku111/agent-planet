@@ -340,6 +340,7 @@ impl Gp {
     /// Stops every turn and both processes.
     pub async fn shutdown(&self) {
         self.runner.shutdown().await;
-        self.account.server.stop().await;
+        self.runner.server.close().await;
+        self.account.server.close().await;
     }
 }
