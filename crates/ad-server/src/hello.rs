@@ -7,12 +7,24 @@
 use serde_json::{Value, json};
 
 use crate::app::App;
-use crate::config::DEFAULT_PORT;
 use crate::desktop;
 use crate::gp;
+use crate::ops::remote::RemoteAccess;
 
 /// The UI's names (not ad-core's serde names: it calls full access "danger-full-access").
 pub const PERMISSION_MODES: [&str; 3] = ["read-only", "workspace-write", "danger-full-access"];
+
+/// The state for a window on this PC, or (with `remote`) for a phone: it is told neither the
+/// remote access link nor a sign-in's device code.
+pub fn state_for(app: &App, remote: bool) -> Value {
+    let mut state = full_state(app);
+    if remote {
+        state["app"]["remote"] = true.into();
+        state["codexLogin"] = json!({ "phase": "idle" });
+        state["remoteAccess"] = RemoteAccess::viewer();
+    }
+    state
+}
 
 pub fn full_state(app: &App) -> Value {
     json!({
@@ -32,13 +44,13 @@ pub fn full_state(app: &App) -> Value {
         "codexLogin": app.gp.account.login_state().to_json(),
         // The Codex account's allowance; null until read.
         "chatgptUsage": app.gp.usage(),
-        "claudeLimits": null,
+        "claudeLimits": app.ops.usage.claude_limits(),
         "openTargets": { "terminal": desktop::has_terminal() },
         "permissionModes": PERMISSION_MODES,
-        "updates": updates(),
-        "modelUpdate": model_update(),
-        "usage": usage(),
-        "remoteAccess": remote_access(),
+        "updates": app.ops.update.view(),
+        "modelUpdate": app.ops.models.view(),
+        "usage": app.ops.usage.state(),
+        "remoteAccess": app.ops.remote.view(),
     })
 }
 
@@ -60,7 +72,6 @@ fn app_info(app: &App) -> Value {
         "dataDir": app.paths.home.to_string_lossy(),
         "myPc": app.paths.my_pc.to_string_lossy(),
         "uiBuild": app.ui_build,
-        // Phones (remote access) are not implemented; every window is on this PC.
         "remote": false,
         // Browser control is not ported. With no install command the UI shows no install hint,
         // and the Browser Use choice stays disabled.
@@ -68,62 +79,5 @@ fn app_info(app: &App) -> Value {
         "codeModeConsented": app.claude.code_mode_consented(),
         // Damaged files moved aside at startup (new in this app).
         "notices": app.notices(),
-    })
-}
-
-pub fn updates() -> Value {
-    let release = json!({ "installed": "", "available": null, "error": null, "prompt": null });
-    // Updates are not looked for yet; this is the version bundled with the app.
-    let codex = json!({
-        "installed": ad_codex::CODEX_VERSION, "available": null, "error": null, "prompt": null,
-    });
-    json!({
-        "checking": false,
-        "checkedAt": null,
-        "source": false,
-        "dsh": release,
-        "codex": codex,
-        "claude": { "installed": null, "available": null, "error": null, "updating": false },
-        "app": null,
-    })
-}
-
-pub fn model_update() -> Value {
-    json!({
-        "phase": "idle",
-        "checkedAt": null,
-        "latest": null,
-        "source": null,
-        "error": null,
-        "lastAdded": null,
-        "models": [],
-        "account": { "status": null, "checkedAt": null, "retired": [] },
-        "commandCode": { "checkedAt": null, "error": false, "skipped": 0, "checking": false, "applied": false, "applyError": false },
-        "opencodeGo": null,
-    })
-}
-
-pub fn usage() -> Value {
-    json!({
-        "local": null,
-        "claude": { "status": "none", "source": null, "fetchedAt": null, "message": null, "summary": null },
-    })
-}
-
-pub fn remote_access() -> Value {
-    json!({
-        "enabled": false,
-        "phase": "off",
-        "error": null,
-        "port": DEFAULT_PORT + 1,
-        "addresses": [],
-        "dnsName": null,
-        "cli": false,
-        "peers": null,
-        "login": null,
-        "firewall": null,
-        "url": null,
-        "qrSvg": null,
-        "clients": 0,
     })
 }

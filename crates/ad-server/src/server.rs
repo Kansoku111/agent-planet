@@ -19,6 +19,7 @@ use crate::config::{AppPaths, UserFolders};
 use crate::desktop::Desktop;
 use crate::gp;
 use crate::hub::Hub;
+use crate::ops::{Ops, OpsOptions};
 use crate::setup::Setup;
 use crate::skills::translate::Translator;
 use crate::tasks::Tasks;
@@ -36,10 +37,12 @@ const DRAIN_FOR: Duration = Duration::from_secs(3);
 /// What one listener needs besides the app.
 pub struct Site {
     pub app: Arc<App>,
-    pub rpc: rpc::Router,
+    pub rpc: Arc<rpc::Router>,
     pub web_dist: PathBuf,
     pub dev: bool,
     pub port: u16,
+    /// A listener for phones (remote access), not the loopback one.
+    pub remote: bool,
 }
 
 pub struct ServerConfig {
@@ -55,6 +58,8 @@ pub struct ServerConfig {
     pub desktop: Arc<dyn Desktop>,
     /// The user's instruction files and skills outside the data folder.
     pub user: UserFolders,
+    /// Where usage and costs are read.
+    pub ops: OpsOptions,
     /// Where CL tasks find Claude Code; tests run a stand-in or none.
     pub claude: ClaudeOptions,
 }
@@ -80,6 +85,7 @@ impl Running {
         self.app.bridge.shutdown().await;
         // After them all: one may be drawing a picture.
         self.app.gp.shutdown().await;
+        self.app.ops.shutdown();
         served
     }
 
@@ -168,6 +174,16 @@ pub fn start(config: ServerConfig, listener: TcpListener) -> anyhow::Result<Runn
         shutdown.child_token(),
     );
     tasks.offer_builtin_mcp(builtin_mcp.clone());
+    let ops = Ops::open(
+        &config.paths,
+        &config.web_dist,
+        port,
+        config.ops,
+        &backend,
+        hub.clone(),
+    )?;
+    tasks.count_usage(ops.usage.clone());
+    ops.start(shutdown.child_token());
     let claude_auth = claude::auth(&config.claude, &config.paths);
     // Before the CL tasks, whose starts may ask it for the subagent tool.
     let bridge = Bridge::start(bridge::Options {
@@ -203,6 +219,7 @@ pub fn start(config: ServerConfig, listener: TcpListener) -> anyhow::Result<Runn
         backend,
         setup,
         tasks,
+        ops,
         claude,
         claude_auth,
         gp,
@@ -221,11 +238,13 @@ pub fn start(config: ServerConfig, listener: TcpListener) -> anyhow::Result<Runn
     app.gp.start();
     let site = Arc::new(Site {
         app: app.clone(),
-        rpc: rpc::router(),
+        rpc: Arc::new(rpc::router()),
         web_dist: config.web_dist,
         dev: config.dev,
         port,
+        remote: false,
     });
+    serve_phones(&site);
     let shutdown = app.shutdown.clone();
     let service = axum::serve(listener, http::routes(site))
         .with_graceful_shutdown(shutdown.cancelled_owned());
@@ -233,16 +252,44 @@ pub fn start(config: ServerConfig, listener: TcpListener) -> anyhow::Result<Runn
     Ok(Running { app, port, task })
 }
 
+/// Lets remote access serve its listeners for phones: the same app, other checks.
+fn serve_phones(local: &Site) {
+    let app = Arc::downgrade(&local.app);
+    let (rpc, web_dist) = (local.rpc.clone(), local.web_dist.clone());
+    let serve = move |listener: TcpListener, closing: CancellationToken| {
+        let Some(app) = app.upgrade() else {
+            return;
+        };
+        let port = listener.local_addr().map_or(0, |address| address.port());
+        let site = Arc::new(Site {
+            app,
+            rpc: rpc.clone(),
+            web_dist: web_dist.clone(),
+            dev: false,
+            port,
+            remote: true,
+        });
+        let service = axum::serve(listener, http::routes(site))
+            .with_graceful_shutdown(closing.cancelled_owned());
+        tokio::spawn(async move {
+            if let Err(error) = service.await {
+                tracing::warn!("a listener for phones stopped: {error}");
+            }
+        });
+    };
+    local
+        .app
+        .ops
+        .remote
+        .wire(Box::new(serve), local.app.shutdown.child_token());
+}
+
 /// Keeps the model lists of the connected services current while the app runs.
 pub async fn keep_lists_current(app: Arc<App>) {
     loop {
-        let before = app.config_view();
-        let changed = tokio::select! {
-            changed = app.backend.refresh_lists(Lists::OlderThan(LIST_MAX_AGE)) => changed,
+        tokio::select! {
+            _ = app.ops.models.check(&app, Lists::OlderThan(LIST_MAX_AGE)) => {}
             _ = app.shutdown.cancelled() => return,
-        };
-        if changed {
-            app.publish_config(&before);
         }
         tokio::select! {
             _ = tokio::time::sleep(LIST_CHECK_EVERY) => {}
@@ -252,7 +299,8 @@ pub async fn keep_lists_current(app: Arc<App>) {
 }
 
 /// The window owns the app's lifetime: once no window has been connected for `after` and no agent
-/// is working, the server stops. This also covers a window that never connected.
+/// is working, the server stops. This also covers a window that never connected. With remote
+/// access on, the app stays up: phones connect at any time.
 pub async fn exit_when_idle(app: Arc<App>, after: Duration) {
     let mut count = app.hub.watch_count();
     loop {
@@ -269,7 +317,7 @@ pub async fn exit_when_idle(app: Arc<App>, after: Duration) {
                 }
             }
             _ = tokio::time::sleep(after) => {
-                if !app.busy() {
+                if !app.busy() && !app.backend.settings.get().remote_access {
                     tracing::info!("all windows closed; shutting down");
                     app.shutdown.cancel();
                     return;

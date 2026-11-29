@@ -166,7 +166,19 @@ pub async fn start_on(
     setup: Option<Arc<dyn Setup>>,
     desktop: Arc<dyn Desktop>,
 ) -> Running {
-    let config = ServerConfig {
+    start_config(config(folder, stamp, token, backend, setup, desktop)).await
+}
+
+/// How the tests start a server; one that needs other services changes it first.
+pub fn config(
+    folder: &Folder,
+    stamp: &str,
+    token: &str,
+    backend: BackendOptions,
+    setup: Option<Arc<dyn Setup>>,
+    desktop: Arc<dyn Desktop>,
+) -> ServerConfig {
+    ServerConfig {
         claude: claude_options(folder, None, &[]),
         paths: folder.paths(),
         web_dist: folder.0.join("ui"),
@@ -180,7 +192,11 @@ pub async fn start_on(
             home: Some(folder.0.join("user")),
             agents: Some(folder.0.join("user").join(".agents")),
         },
-    };
+        ops: ad_server::ops::OpsOptions::offline(),
+    }
+}
+
+pub async fn start_config(config: ServerConfig) -> Running {
     server::start(config, server::bind(0, 1).await.unwrap()).unwrap()
 }
 

@@ -9,6 +9,8 @@ mod accounts;
 mod codex;
 mod files;
 mod import;
+mod models;
+mod remote;
 mod settings;
 mod side_chat;
 mod skills;
@@ -18,6 +20,8 @@ mod subagents;
 mod system;
 mod terminals;
 mod threads;
+mod updates;
+mod usage;
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -99,6 +103,10 @@ impl Router {
         }
     }
 
+    pub fn has(&self, method: &str) -> bool {
+        self.handlers.contains_key(method)
+    }
+
     pub fn methods(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.handlers.keys().copied()
     }
@@ -116,6 +124,9 @@ pub fn router() -> Router {
     codex::register(&mut router);
     files::register(&mut router);
     import::register(&mut router);
+    models::register(&mut router);
+    updates::register(&mut router);
+    remote::register(&mut router);
     settings::register(&mut router);
     skills::register(&mut router);
     state::register(&mut router);
@@ -124,6 +135,7 @@ pub fn router() -> Router {
     system::register(&mut router);
     terminals::register(&mut router);
     threads::register(&mut router);
+    usage::register(&mut router);
     stubs::register(&mut router);
     router
 }

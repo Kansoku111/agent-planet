@@ -184,10 +184,7 @@ async fn refresh_lists(app: &App, copied: &[ApiKeyKind]) {
         (ApiKeyKind::CommandCode, "command-code"),
     ] {
         if copied.contains(&kind) {
-            let before = app.config_view();
-            if app.backend.refresh_lists(Lists::Of(provider)).await {
-                app.publish_config(&before);
-            }
+            app.ops.models.check(app, Lists::Of(provider)).await;
         }
     }
 }

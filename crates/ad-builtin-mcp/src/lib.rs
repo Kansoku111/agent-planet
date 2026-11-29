@@ -18,6 +18,7 @@ mod server;
 mod spec;
 mod stdio;
 mod tasks;
+pub mod team;
 
 pub use crate::http::{HttpGrant, HttpHost, PATH_PREFIX};
 pub use server::{CallContext, ToolDef, ToolServer, ToolSet};

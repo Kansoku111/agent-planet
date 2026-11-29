@@ -1,0 +1,76 @@
+# 運用（起動・配布・更新・スマホ・使用量）
+
+実装は `crates/ad-server/src/ops/`。旧版との違いと理由もここに書く。
+
+## 起動
+
+- `agent-desk-pi.exe launch`（ソースでは `ad-server launch`）はサーバーを窓なしの別プロセスで起動し、応答できるようになったら終わる。起動できなければ終了コード 1。サーバーの出力はデータフォルダの `launcher.log`、前回の分は `launcher.prev.log`（落ちたときに読むのはこちら）。
+- 同じ版が動いていれば、その窓を開いて終わる。古い版が作業中なら、作業が終わるのを待って入れ替わる。
+- `AgentDeskPi.cmd`（失敗すると画面に理由が残る）と `scripts/launch.vbs`（ショートカット用。コンソールを出さない）は `launch` を呼ぶ。
+- `scripts/install-shortcut.ps1` はスタートメニューに「Agent Desk Pi」を作る（`-Desktop` でデスクトップにも。`-OutDir <フォルダ>` ならそこだけに作る）。アイコンはインストール先の `icons/` に置く。旧版の「Agent Desk」には触れない。
+  - 窓の AppUserModelID は旧版と同じ値。どちらも Edge のプロファイルのフォルダ名が `browser-profile` のためで、旧版と並べて使うとタスクバーで同じまとまりになることがある。
+- 次の処理はアプリ本体（`main.rs`）だけが始める。テストでは動かない: 更新の確認（起動の 15 秒後と 6 時間ごと）、Claude の請求額の読み直し（30 分より古いとき）、スマホ用の受け口（設定がオンのとき）。
+
+## 配布
+
+`node scripts/pack-release.mjs` で `release/AgentDeskPi-<版>-windows-x64.zip` を作る（版は `Cargo.toml` の `[workspace.package]`）。`--skip-build`、`--exe <ad-server.exe>`、`--out <フォルダ>`、`--tag v<版>` がある。
+
+中身は `AgentDeskPi/` の下の `agent-desk-pi.exe`、`web/dist/`、`scripts/launch.vbs`、`scripts/install-shortcut.ps1`、`AgentDeskPi.cmd`、`package.json`、`package-lock.json`、`README.md`、`THIRD_PARTY_NOTICES.md`、`release.json`（名前と版。配布版の目印）。
+
+npm のパッケージ（同梱の Codex と内蔵 MCP サーバー）は入れない。`launch` と更新が `npm ci --omit=dev` で入れる（`package-lock.json` が変わったときだけ。目印は `node_modules/.agent-desk-pi-lock`）。npm がなくてもアプリは起動するが、GP のタスクと一部の内蔵ツールは使えない。
+
+## 更新
+
+### 取得元（既定はなし）
+
+新版の公開リポジトリはまだないので、指定しない限りアプリ自身の更新は確認しない（画面にも行が出ない）。
+
+- 環境変数 `AGENT_DESK_PI_UPDATE_REPO=owner/name`（GitHub）
+- またはデータフォルダの `update-source.json`: `{"repository": "owner/name", "apiUrl": "https://…"}`（`apiUrl` は省略できる。https か、この PC の `http://127.0.0.1`）
+
+GitHub の releases API の形を読む。下書きとプレリリースは除く。配布版では、名前が `AgentDeskPi-<版>-windows-x64.zip` で `digest`（sha256）を持つファイルがあるリリースだけを対象にする。
+
+### 入れ替え
+
+自動で入れ替えられるのは配布 zip から入れたもの（exe の隣に `release.json` がある）だけ。ソースから動かしているときは新しい版を知らせるだけ。
+
+1. zip をダウンロードし、ハッシュと中身（`release.json` の名前と版、本体の有無）を確かめる。作業中のタスクがあれば中止する（ダウンロードの前後で確認）。
+2. サーバーは本体のコピー（`app-update/updater-<時刻>.exe`）を `apply-update <plan>` で起動して終了する。plan には窓の token が入るので、読んだらすぐ消す。
+3. 置き換える項目（zip の最上位。`node_modules` と `.git` は残す）の古いほうを、インストール先の `.update-previous/` へ**移動**してから新しいファイルを置く。旧版はコピーして削除していたが、まだ終わっていない子プロセスの exe は削除できないので、必ず元に戻せるように移動にした。
+4. 必要なら `npm ci`、続けて `launch`。起動できなければ元に戻して元の版を起動し、`app-update/result.json` を通して次の画面に理由を出す。経過は `app-update/update.log`。
+5. 次の起動は同じポートと token を引き継ぐ（`app-update/handoff.json`。30 分有効で 1 回だけ）ので、開いている窓はそのまま再接続して読み直す。
+
+`release.json` がないフォルダは置き換えない。データフォルダが置き換える項目の中にあるときも置き換えない。
+
+### その他
+
+- Claude Code の行は `claude --version` と npm の `@anthropic-ai/claude-code` の最新版を比べる（入っていなければ npm に問い合わせない）。「更新」は `claude update` を実行する。
+- 同梱の Codex は版を表示するだけ（アプリの更新で変わる）。dsh は新版にないので行を出さない。
+- `app.restart`: ソースから動かしているとき（`web/dist` の隣に Vite がある）は画面をビルドし直してから、同じ仕組みで再起動する。ビルドに失敗したら動き続ける。サーバー本体は `cargo build` し直さない。実行中のタスクは止まる。`--dev` では使えない。
+
+## スマホから使う（Tailscale）
+
+- 受け口はポート 47161（`--remote-port` か `AGENT_DESK_PI_REMOTE_PORT`）で、Tailscale のアドレス（100.64.0.0/10）だけで待ち受ける。`AGENT_DESK_PI_REMOTE_ADDRESSES` で代わりのアドレスを指定できるが、この PC の loopback か tailnet のものだけ。
+- token は `remote.json`。「新しいリンクを作る」で作り直すと、つないでいるスマホは切断される。
+- PC だけの操作（`ws.rs` の `PC_ONLY` と `import.*`）はスマホから拒否する。サインインのコードとリモートのリンクはスマホに送らない。
+- Windows のファイアウォールの規則名は `AgentDeskPi-Remote-Tailscale`（旧版の規則には触れない）。
+- 旧版はスマホ向けの通信を permessage-deflate で圧縮していたが、使っている WebSocket の実装（axum）が対応していないので圧縮しない。
+
+## 使用量
+
+- 数えるのは通常のタスク（サブエージェント、サイドチャット、圧縮の要約を含む）。GP と CL は数えない（旧版も dsh のログだけを数えていた）。ほかの実行方式で数えるときは `app.ops.usage.record()` を呼ぶ。
+- Claude の利用上限は、Claude Code の出力にある読み取り値を `app.ops.usage.claude_limits_reading()` に渡すと表示される（生の `rate_limit_info` でも、画面の形に直した値でもよい）。
+- Claude の請求額は Admin API キーを入れたときだけ読む。
+
+## データフォルダに書くもの
+
+| ファイル | 中身 |
+|---|---|
+| `usage-history.json` | 日ごと・モデルごとの使用量（version 2）。壊れていたら `.corrupt-<時刻>` に退避して知らせる。新しい版が書いたものは書き換えない |
+| `claude-cost.json` | Admin API から読んだ日ごとの請求額 |
+| `claude-limits.json` | Claude の利用上限の最後の読み取り値 |
+| `model-updates.json` | モデル一覧の確認の時刻と、最近増えたモデル |
+| `remote.json` | スマホ用の token |
+| `update-source.json` | 更新の取得元（利用者が置く） |
+| `app-update/` | 更新の作業（ダウンロード、plan、適用プログラム、引き継ぎ、結果、ログ） |
+| `launcher.log`, `launcher.prev.log` | `launch` で起動したサーバーの出力 |

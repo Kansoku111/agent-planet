@@ -16,6 +16,7 @@ use crate::desktop::Desktop;
 use crate::gp;
 use crate::hub::Hub;
 use crate::importing::ImportJob;
+use crate::ops::Ops;
 use crate::setup::Setup;
 use crate::skills::translate::Translator;
 use crate::tasks::Tasks;
@@ -33,6 +34,8 @@ pub struct App {
     pub setup: Arc<dyn Setup>,
     /// Ordinary tasks.
     pub tasks: Arc<Tasks>,
+    /// Usage and costs.
+    pub ops: Arc<Ops>,
     /// Claude Code tasks.
     pub claude: Manager,
     /// The user's consent to how Claude Code runs without a terminal are paid.
@@ -61,6 +64,7 @@ pub struct ConfigView {
     settings: Value,
     accounts: Value,
     catalog: Value,
+    model_update: Value,
 }
 
 impl App {
@@ -93,6 +97,7 @@ impl App {
             settings: self.backend.settings_json(),
             accounts: self.accounts_json(),
             catalog: self.catalog(),
+            model_update: self.ops.models.view(),
         }
     }
 
@@ -115,6 +120,11 @@ impl App {
             self.hub
                 .broadcast("catalog", json!({ "catalog": now.catalog }));
         }
+        // Which lists are followed depends on the keys and the sync setting.
+        if now.model_update != before.model_update {
+            self.hub
+                .broadcast("modelUpdate", json!({ "modelUpdate": now.model_update }));
+        }
     }
 
     /// Damaged files moved aside at startup, which the user should hear of.
@@ -122,6 +132,7 @@ impl App {
         let recovered = [
             self.backend.recovery.as_deref(),
             self.tasks.recovery(),
+            self.ops.usage.notice.as_deref(),
             self.claude.recovery(),
         ];
         recovered

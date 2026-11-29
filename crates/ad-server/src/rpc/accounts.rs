@@ -62,16 +62,18 @@ fn key_kind(provider: &str) -> anyhow::Result<ApiKeyKind> {
     })
 }
 
-/// Reads one service's model list again and tells the windows when it changed.
+/// Reads one service's model list again and tells the windows what changed.
 async fn refresh_list(app: &App, provider: &'static str) {
-    let before = app.config_view();
-    if app.backend.refresh_lists(Lists::Of(provider)).await {
-        app.publish_config(&before);
-    }
+    app.ops.models.check(app, Lists::Of(provider)).await;
 }
 
 fn accounts_reply(app: &App) -> Value {
     json!({ "accounts": app.accounts_json() })
+}
+
+/// The Claude key can read the bill when no Admin key is saved: read it again with the new one.
+fn read_claude_cost(app: Arc<App>) {
+    tokio::spawn(async move { app.ops.usage.refresh_cost(None).await });
 }
 
 /// The check of a Claude key before it is saved.
@@ -127,6 +129,7 @@ async fn set_key(app: Arc<App>, request: SetKey) -> super::Reply {
     app.backend.credentials.set_api_key(kind, key)?;
     app.publish_config(&before);
     match kind {
+        ApiKeyKind::Anthropic => read_claude_cost(app.clone()),
         ApiKeyKind::OpencodeGo => refresh_list(&app, "opencode-go").await,
         ApiKeyKind::CommandCode => refresh_list(&app, "command-code").await,
         _ => {}
@@ -302,6 +305,9 @@ pub fn register(router: &mut Router) {
         let before = ctx.app.config_view();
         ctx.app.backend.credentials.remove_api_key(kind)?;
         ctx.app.publish_config(&before);
+        if kind == ApiKeyKind::Anthropic {
+            read_claude_cost(ctx.app.clone());
+        }
         Ok(accounts_reply(&ctx.app))
     });
     router.add("commandCode.refresh", |ctx: Ctx, _| async move {

@@ -101,7 +101,7 @@ function Checks({ state }: { state: PcState }) {
           <div>
             <p>
               {state.firewall === 'denied'
-                ? 'Windows のファイアウォールに Node.js をブロックするルールがあり、スマホからの接続が届きません。'
+                ? 'Windows のファイアウォールに Agent Desk Pi をブロックするルールがあり、スマホからの接続が届きません。'
                 : 'Windows のファイアウォールが、スマホからの接続を止めています。'}
             </p>
             <button type="button" className="button" disabled={allowing} onClick={() => void allow()}>

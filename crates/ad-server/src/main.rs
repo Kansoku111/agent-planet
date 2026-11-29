@@ -1,6 +1,7 @@
 //! The launcher (the old server/index.js): one instance per data folder, the app window, and
 //! shutting down.
 
+use std::io::IsTerminal as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -10,6 +11,9 @@ use ad_server::claude::ClaudeOptions;
 use ad_server::config::{self, AppPaths, Command, Options, UserFolders};
 use ad_server::desktop::SystemDesktop;
 use ad_server::instance::{Claim, Launch, ServerInfo, write_json};
+use ad_server::ops::OpsOptions;
+use ad_server::ops::remote::RemoteOptions;
+use ad_server::ops::update::{self, UpdateOptions, apply};
 use ad_server::server::{self, IDLE_EXIT_AFTER, ServerConfig};
 use ad_server::{browser, code_stamp};
 use anyhow::Context as _;
@@ -29,6 +33,16 @@ async fn main() -> anyhow::Result<()> {
     if args.first().is_some_and(|arg| arg == "mcp") {
         serve_mcp(&args[1..], &env).await;
     }
+    // What AgentDeskPi.cmd and the shortcut run, and an update once it is in place.
+    if args.first().is_some_and(|arg| arg == "launch") {
+        std::process::exit(ad_server::ops::launch::run(&args[1..], &env).await);
+    }
+    // Run from a copy of the program, by the server that asked for an update or a restart.
+    if let [command, plan] = args.as_slice()
+        && command == "apply-update"
+    {
+        return apply::run(Path::new(plan)).await;
+    }
     let exe = std::env::current_exe().context("cannot find this executable")?;
     match config::parse(&args, &env)? {
         Command::Help => println!("{}", config::HELP),
@@ -40,11 +54,14 @@ async fn main() -> anyhow::Result<()> {
                         .unwrap_or_else(|_| "info".into()),
                 )
                 .with_target(false)
+                // Started by `launch`, it writes to launcher.log.
+                .with_ansi(std::io::stdout().is_terminal())
                 .init();
             config::assert_not_old_data(&options.home, &env)?;
             // Taken at startup: this is the code that runs, even if the files change later.
             let stamp = code_stamp::code_stamp(&exe, &options.web_dist);
-            serve(options, stamp, exe).await?;
+            let ops = ops_options(&options, &args, &exe, &env);
+            serve(options, ops, stamp, exe).await?;
         }
     }
     Ok(())
@@ -74,7 +91,53 @@ async fn serve_mcp(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> ! {
     std::process::exit(code)
 }
 
-async fn serve(options: Options, stamp: String, exe: PathBuf) -> anyhow::Result<()> {
+/// The user's services: Tailscale, their Claude Code, and this program for updates.
+fn ops_options(
+    options: &Options,
+    args: &[String],
+    exe: &Path,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> OpsOptions {
+    let mut remote = RemoteOptions::system(options.remote_port);
+    remote.addresses = options.remote_addresses.clone();
+    OpsOptions {
+        remote,
+        update: UpdateOptions {
+            program: Some(exe.to_path_buf()),
+            args: args.to_vec(),
+            repository: env(update::release::REPOSITORY_ENV),
+            claude: Some(ClaudeOptions::system(exe.to_path_buf())),
+            ..UpdateOptions::default()
+        },
+        ..OpsOptions::default()
+    }
+}
+
+/// What reaches out on its own. Started here, so that no test does it.
+fn start_background(running: &server::Running) {
+    let app = running.app.clone();
+    tokio::spawn(async move {
+        let closing = app.shutdown.child_token();
+        app.ops.update.keep_checking(closing).await;
+    });
+    let app = running.app.clone();
+    tokio::spawn(async move { app.ops.usage.read_cost_at_startup().await });
+    if running.app.backend.settings.get().remote_access {
+        let app = running.app.clone();
+        tokio::spawn(async move {
+            if let Err(error) = app.ops.remote.start().await {
+                tracing::warn!("cannot start remote access: {error:#}");
+            }
+        });
+    }
+}
+
+async fn serve(
+    options: Options,
+    ops: OpsOptions,
+    stamp: String,
+    exe: PathBuf,
+) -> anyhow::Result<()> {
     let paths = AppPaths::new(&options.home);
     let profile = paths.browser_profile.clone();
     let open = move |url: &str| browser::open_app_window(url, &profile);
@@ -89,6 +152,9 @@ async fn serve(options: Options, stamp: String, exe: PathBuf) -> anyhow::Result<
         Claim::Own { lock, takeover } => (lock, takeover),
         Claim::Defer => return Ok(()),
     };
+    // A restart or an update leaves its port and token; good once.
+    let handoff = apply::take_handoff(&paths.home);
+    let takeover = takeover.or(handoff);
 
     let listener = match &takeover {
         // The old instance's port may take a moment to free up.
@@ -116,6 +182,7 @@ async fn serve(options: Options, stamp: String, exe: PathBuf) -> anyhow::Result<
             setup: None,
             desktop: Arc::new(SystemDesktop::new(paths.home.join("scripts"))),
             user: UserFolders::from_env(&|name| std::env::var(name).ok()),
+            ops,
             claude: ClaudeOptions::system(exe),
         },
         listener,
@@ -151,6 +218,7 @@ async fn serve(options: Options, stamp: String, exe: PathBuf) -> anyhow::Result<
     }
 
     tokio::spawn(server::keep_lists_current(running.app.clone()));
+    start_background(&running);
     if !options.keep_alive {
         tokio::spawn(server::exit_when_idle(running.app.clone(), IDLE_EXIT_AFTER));
     }
