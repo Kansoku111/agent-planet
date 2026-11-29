@@ -8,9 +8,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use ad_claude::launch::Env;
 use ad_config::catalog::Endpoints;
 use ad_config::factory::ProviderEndpoints;
 use ad_server::backend::BackendOptions;
+use ad_server::claude::ClaudeOptions;
 use ad_server::config::AppPaths;
 use ad_server::desktop::{Desktop, OpenHow};
 use ad_server::key_check::KeyEndpoints;
@@ -128,6 +130,33 @@ pub async fn start_server(
     start_on(folder, stamp, token, backend, setup, desktop).await
 }
 
+/// Claude Code as the tests see it: `program` instead of claude (`None`: not installed), with
+/// its data in the test's folder. No test runs or reads the user's own.
+pub fn claude_options(
+    folder: &Folder,
+    program: Option<PathBuf>,
+    extra: &[(&str, &str)],
+) -> ClaudeOptions {
+    // Only what a program needs to run on Windows.
+    let mut vars: Vec<(String, String)> = ["SystemRoot", "PATH", "TEMP", "TMP"]
+        .into_iter()
+        .filter_map(|name| Some((name.to_string(), std::env::var(name).ok()?)))
+        .collect();
+    let home = folder.0.join("claude").to_string_lossy().into_owned();
+    vars.push(("CLAUDE_CONFIG_DIR".into(), home));
+    vars.extend(
+        extra
+            .iter()
+            .map(|(name, value)| (name.to_string(), value.to_string())),
+    );
+    let env = Env::from_pairs(vars);
+    ClaudeOptions {
+        environment: Arc::new(move || env.clone()),
+        find_claude: Arc::new(move |_| program.clone()),
+        hook_program: PathBuf::from(env!("CARGO_BIN_EXE_ad-server")),
+    }
+}
+
 /// As [`start_server`], with a desktop the test looks at.
 pub async fn start_on(
     folder: &Folder,
@@ -150,6 +179,7 @@ pub fn config(
     desktop: Arc<dyn Desktop>,
 ) -> ServerConfig {
     ServerConfig {
+        claude: claude_options(folder, None, &[]),
         paths: folder.paths(),
         web_dist: folder.0.join("ui"),
         dev: false,

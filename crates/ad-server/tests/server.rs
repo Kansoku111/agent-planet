@@ -291,7 +291,7 @@ async fn requests_get_replies_after_hello() {
     );
     // A stub that does nothing, an empty answer, and one that says it cannot.
     assert_eq!(
-        call(&mut socket, 2, "terminal.create").await,
+        call(&mut socket, 2, "preset.get").await,
         json!({ "id": 2, "ok": true, "result": null })
     );
     assert_eq!(

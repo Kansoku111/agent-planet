@@ -13,6 +13,7 @@ use tokio_util::sync::CancellationToken;
 use crate::app::App;
 use crate::backend::{Backend, BackendOptions, LIST_MAX_AGE, Lists};
 use crate::builtin_mcp::BuiltinMcp;
+use crate::claude::ClaudeOptions;
 use crate::config::{AppPaths, UserFolders};
 use crate::desktop::Desktop;
 use crate::gp;
@@ -20,7 +21,7 @@ use crate::hub::Hub;
 use crate::ops::{Ops, OpsOptions};
 use crate::setup::Setup;
 use crate::tasks::Tasks;
-use crate::{code_stamp, http, rpc};
+use crate::{claude, code_stamp, http, rpc};
 
 /// How long the app stays up after its last window closed (the old app's value).
 pub const IDLE_EXIT_AFTER: Duration = Duration::from_secs(30);
@@ -57,6 +58,8 @@ pub struct ServerConfig {
     pub user: UserFolders,
     /// Where usage and costs are read.
     pub ops: OpsOptions,
+    /// Where CL tasks find Claude Code; tests run a stand-in or none.
+    pub claude: ClaudeOptions,
 }
 
 pub struct Running {
@@ -75,7 +78,7 @@ impl Running {
     /// turns are closed and saved.
     pub async fn wait(mut self) -> anyhow::Result<()> {
         let served = self.serve().await;
-        self.app.tasks.shutdown().await;
+        tokio::join!(self.app.tasks.shutdown(), self.app.claude.shutdown());
         // After the tasks: one may be drawing a picture.
         self.app.gp.shutdown().await;
         self.app.ops.shutdown();
@@ -170,6 +173,19 @@ pub fn start(config: ServerConfig, listener: TcpListener) -> anyhow::Result<Runn
     let ops = Ops::open(&config.paths, config.ops, &backend, hub.clone())?;
     tasks.count_usage(ops.usage.clone());
     ops.start(shutdown.child_token());
+    let claude_auth = claude::auth(&config.claude, &config.paths);
+    let claude = claude::start(
+        config.claude,
+        &config.paths,
+        port,
+        claude::Shared {
+            hub: hub.clone(),
+            backend: backend.clone(),
+            builtin_mcp: builtin_mcp.clone(),
+            gp: gp.clone(),
+            app: slot.clone(),
+        },
+    )?;
     let app = Arc::new(App {
         ui_build: code_stamp::ui_build(&config.web_dist),
         paths: config.paths,
@@ -180,6 +196,8 @@ pub fn start(config: ServerConfig, listener: TcpListener) -> anyhow::Result<Runn
         setup,
         tasks,
         ops,
+        claude,
+        claude_auth,
         gp,
         builtin_mcp,
         import: Default::default(),

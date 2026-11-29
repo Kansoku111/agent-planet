@@ -1,11 +1,12 @@
 //! The launcher (the old server/index.js): one instance per data folder, the app window, and
 //! shutting down.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use ad_server::backend::BackendOptions;
+use ad_server::claude::ClaudeOptions;
 use ad_server::config::{self, AppPaths, Command, Options, UserFolders};
 use ad_server::desktop::SystemDesktop;
 use ad_server::instance::{Claim, Launch, ServerInfo, write_json};
@@ -18,6 +19,12 @@ async fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     // Before any program is started: none of them may hold the pipes this one was given.
     browser::keep_std_handles_private();
+    // Claude Code's hooks run this executable with one of these names.
+    if let [command] = args.as_slice()
+        && ad_claude::hook_client::run(command)
+    {
+        return Ok(());
+    }
     let env = |name: &str| std::env::var(name).ok();
     if args.first().is_some_and(|arg| arg == "mcp") {
         serve_mcp(&args[1..], &env).await;
@@ -37,7 +44,7 @@ async fn main() -> anyhow::Result<()> {
             config::assert_not_old_data(&options.home, &env)?;
             // Taken at startup: this is the code that runs, even if the files change later.
             let stamp = code_stamp::code_stamp(&exe, &options.web_dist);
-            serve(options, stamp).await?;
+            serve(options, stamp, exe).await?;
         }
     }
     Ok(())
@@ -67,7 +74,7 @@ async fn serve_mcp(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> ! {
     std::process::exit(code)
 }
 
-async fn serve(options: Options, stamp: String) -> anyhow::Result<()> {
+async fn serve(options: Options, stamp: String, exe: PathBuf) -> anyhow::Result<()> {
     let paths = AppPaths::new(&options.home);
     let profile = paths.browser_profile.clone();
     let open = move |url: &str| browser::open_app_window(url, &profile);
@@ -110,6 +117,7 @@ async fn serve(options: Options, stamp: String) -> anyhow::Result<()> {
             desktop: Arc::new(SystemDesktop::new(paths.home.join("scripts"))),
             user: UserFolders::from_env(&|name| std::env::var(name).ok()),
             ops: Default::default(),
+            claude: ClaudeOptions::system(exe),
         },
         listener,
     )?;

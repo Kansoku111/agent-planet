@@ -2,6 +2,8 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
+use ad_claude::auth::Auth;
+use ad_claude::manager::Manager;
 use ad_codex::Gp;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
@@ -32,6 +34,10 @@ pub struct App {
     pub tasks: Arc<Tasks>,
     /// Usage and costs.
     pub ops: Arc<Ops>,
+    /// Claude Code tasks.
+    pub claude: Manager,
+    /// The user's consent to how Claude Code runs without a terminal are paid.
+    pub claude_auth: Arc<Auth>,
     /// GP (Codex) tasks, the Codex sign-in and image generation.
     pub gp: Arc<Gp>,
     /// The built-in MCP servers, and those the app serves itself.
@@ -59,7 +65,7 @@ impl App {
     /// Whether an agent is working or an import runs: the app must not exit or be replaced
     /// then.
     pub fn busy(&self) -> bool {
-        self.tasks.busy() || self.gp.busy() || self.import.running()
+        self.tasks.busy() || self.claude.busy() || self.gp.busy() || self.import.running()
     }
 
     /// The hello frame's `accounts`.
@@ -117,6 +123,7 @@ impl App {
             self.backend.recovery.as_deref(),
             self.tasks.recovery(),
             self.ops.usage.notice.as_deref(),
+            self.claude.recovery(),
         ];
         recovered
             .into_iter()

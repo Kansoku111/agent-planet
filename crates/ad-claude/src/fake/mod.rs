@@ -1,0 +1,143 @@
+//! A stand-in for the `claude` CLI, for tests. The real one is never run in
+//! tests: it would use the user's account. This one plays the parts Agent Desk
+//! relies on: a terminal that runs the hooks passed with `--settings` and
+//! writes a conversation file, `-p` with stream-json, and `auth status`.
+//!
+//! What it does follows the first word of a message (see [`terminal`] and
+//! [`headless`]). It only writes under `CLAUDE_CONFIG_DIR`, never the real
+//! Claude Code folder.
+
+mod headless;
+mod terminal;
+
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::path::PathBuf;
+
+use serde_json::{Value, json};
+
+/// A JSON line per start: what the fake was started with.
+pub const LOG_ENV: &str = "FAKE_CLAUDE_LOG";
+/// What `auth status` prints, and its exit code.
+pub const AUTH_ENV: &str = "FAKE_CLAUDE_AUTH";
+pub const AUTH_EXIT_ENV: &str = "FAKE_CLAUDE_AUTH_EXIT";
+/// Set: the terminal first asks to trust the folder.
+pub const TRUST_ENV: &str = "FAKE_CLAUDE_TRUST";
+
+/// The whole program; returns its exit code.
+pub fn main() -> i32 {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    // The fake can be the hooks' program too, where there is no server.
+    if let [only] = args.as_slice()
+        && crate::hook_client::run(only)
+    {
+        return 0;
+    }
+    log_start(&args);
+    if args.first().map(String::as_str) == Some("auth") {
+        return auth_status();
+    }
+    let flags = Flags::parse(&args);
+    if flags.print {
+        headless::run(flags)
+    } else {
+        terminal::run(flags)
+    }
+}
+
+#[derive(Debug, Default)]
+struct Flags {
+    session: String,
+    resumed: bool,
+    fork_from: Option<String>,
+    print: bool,
+    model: Option<String>,
+    settings: Option<PathBuf>,
+    prompt: Option<String>,
+}
+
+impl Flags {
+    fn parse(args: &[String]) -> Flags {
+        let mut flags = Flags::default();
+        let mut rest = args.iter().peekable();
+        while let Some(arg) = rest.next() {
+            let mut value = || rest.next().cloned().unwrap_or_default();
+            match arg.as_str() {
+                "--session-id" => flags.session = value(),
+                "--resume" => {
+                    let resumed = value();
+                    flags.resumed = true;
+                    if flags.session.is_empty() {
+                        flags.session = resumed;
+                    }
+                }
+                "--fork-session" => {
+                    // `--resume old --fork-session --session-id new`
+                    flags.fork_from = Some(flags.session.clone());
+                    flags.session.clear();
+                }
+                "-p" | "--print" => flags.print = true,
+                "--model" => flags.model = Some(value()),
+                "--settings" => flags.settings = Some(PathBuf::from(value())),
+                "--effort"
+                | "--append-system-prompt"
+                | "--append-system-prompt-file"
+                | "--input-format"
+                | "--output-format"
+                | "--permission-prompts"
+                | "--permission-mode"
+                | "--tools" => {
+                    value();
+                }
+                "--mcp-config" | "--disallowedTools" => {
+                    value();
+                }
+                other if other.starts_with('-') => {}
+                other => flags.prompt = Some(other.to_string()),
+            }
+        }
+        flags
+    }
+}
+
+fn log_start(args: &[String]) {
+    let Some(file) = std::env::var_os(LOG_ENV) else {
+        return;
+    };
+    let env: serde_json::Map<String, Value> = std::env::vars()
+        .filter(|(name, _)| {
+            name.starts_with("CLAUDE") || name.starts_with("AGENT_DESK") || name == "TERM"
+        })
+        // The hooks' secret is not for logs, even in tests.
+        .filter(|(name, _)| name != crate::hook_client::SECRET_ENV)
+        .map(|(name, value)| (name, Value::String(value)))
+        .collect();
+    let line = json!({
+        "args": args,
+        "cwd": std::env::current_dir().ok(),
+        "env": env,
+    });
+    if let Ok(mut log) = OpenOptions::new().create(true).append(true).open(file) {
+        let _ = writeln!(log, "{line}");
+    }
+}
+
+fn auth_status() -> i32 {
+    let reply = std::env::var(AUTH_ENV).unwrap_or_else(|_| {
+        json!({ "loggedIn": true, "authMethod": "claude.ai", "apiProvider": "firstParty" })
+            .to_string()
+    });
+    println!("{reply}");
+    std::env::var(AUTH_EXIT_ENV)
+        .ok()
+        .and_then(|code| code.parse().ok())
+        .unwrap_or(0)
+}
+
+fn timestamp() -> String {
+    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+fn new_id() -> String {
+    uuid::Uuid::new_v4().to_string()
+}

@@ -2,7 +2,8 @@
 //! `rate_limit_event` of its own output (the old server/claude-limits.js). Nothing asks for them:
 //! they come with a turn that runs anyway, so they are as fresh as the last turn.
 //!
-//! This app runs no Claude Code yet: whoever does calls [`ClaudeLimits::reading`].
+//! The headless runner hands over the same reading already reduced
+//! (`RunnerEvent::RateLimits`); both forms are taken by [`ClaudeLimits::reading`].
 
 use std::path::{Path, PathBuf};
 
@@ -103,9 +104,14 @@ impl ClaudeLimits {
         self.current.as_ref()
     }
 
-    /// Takes the `rate_limit_info` of one event; the new reading when it carried usage.
+    /// Takes the `rate_limit_info` of one event, or a reading already in the UI's shape;
+    /// the new reading when it carried usage.
     pub fn reading(&mut self, info: &Value) -> Option<Reading> {
-        let next = merge(self.current.as_ref(), normalize(info, ad_core::now_ms())?);
+        let taken = match Reading::deserialize(info) {
+            Ok(reading) if reading.status == "ok" && !reading.windows.is_empty() => reading,
+            _ => normalize(info, ad_core::now_ms())?,
+        };
+        let next = merge(self.current.as_ref(), taken);
         self.current = Some(next.clone());
         let bytes = serde_json::to_vec(&next).unwrap_or_default();
         if let Err(error) = write_atomic(&self.file, &bytes) {
@@ -141,6 +147,15 @@ mod tests {
         assert_eq!(second.windows[0].used_percent, 50.0);
         assert_eq!(second.windows[1].used_percent, 25.0);
         assert_eq!(ClaudeLimits::open(&home).current(), Some(&second));
+        // As the headless runner reports it.
+        let third = limits
+            .reading(&json!({ "status": "ok", "fetchedAt": 5, "windows": [
+                { "label": "週間", "seconds": 604_800, "usedPercent": 75.0, "resetAt": null },
+            ] }))
+            .unwrap();
+        assert_eq!(third.windows[0].used_percent, 50.0);
+        assert_eq!(third.windows[1].used_percent, 75.0);
+        assert_eq!(third.fetched_at, 5);
         std::fs::remove_dir_all(home).unwrap();
     }
 }
