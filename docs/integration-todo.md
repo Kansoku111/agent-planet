@@ -22,7 +22,7 @@
 
 ## 段 7 の残り（運用。使い方と旧版との違いは docs/operations.md）
 - 旧版の使用量の履歴: ad-import は `usage-history.json` を対象外にしていて、説明の「使用量の画面は別に作成中です」も古い。受け口は `app.ops.usage.import_old(label, &Value)`。
-- Claude の利用上限: 橋渡しと CL のサイドチャットの画面なし実行は `app.ops.usage.claude_limits_reading()` に渡している。チーム（TM）の画面なし実行をつなぐときも、`RunnerEvent::RateLimits` を渡す。
+- Claude の利用上限: 画面なし実行（橋渡し、CL のサイドチャット、チームの Claude の子）の `RunnerEvent::RateLimits` は `app.ops.usage.claude_limits_reading()` に渡している。
 - 使用量: 数えるのは通常タスクと、橋渡しで動く通常タスクの子。旧版は TM の dsh 担当の分も数えたので、チームの実行を通常タスクの記録を通さずに足す場合は `app.ops.usage.record()` を呼ぶ。
 - 配布 zip: Rust の依存クレートの帰属表示（上の NOTICES の項目。qrcode と if-addrs を足した）。更新の取得元は、公開先が決まったら既定値を決める。
 - 窓の AppUserModelID が旧版と同じ（プロファイルのフォルダ名が同じ）。分けるなら `AppPaths.browser_profile` の名前と scripts/install-shortcut.ps1 の値を一緒に変える。

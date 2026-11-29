@@ -23,8 +23,8 @@
 | `speed.rs` | 画面なしの実行で、返答の文章が届く速さ（`Turn.outputSpeed`、`RunnerEvent::Speed`）。通常タスクの `ad-server` の `tasks/speed.rs` と同じ規則 |
 | `fake/` | テスト用の偽の `claude`（端末と画面なしの両方） |
 
-`headless` は、`ad-server` の次の 2 つが使う。どちらも、Claude Code が知らせた利用上限
-（`RunnerEvent::RateLimits`）を使用量の画面に渡す。
+`headless` は、`ad-server` の次の 2 つとチームの Claude の子（`teams/`）が使う。どれも、
+Claude Code が知らせた利用上限（`RunnerEvent::RateLimits`）を使用量の画面に渡す。
 
 - サブエージェントの橋渡し（`bridge/`）の Claude Code の子。記録はデータフォルダの
   `subagent-agents/` に置き、子が終わるたびに消す。
