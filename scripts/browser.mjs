@@ -57,12 +57,13 @@ async function waitForExit(name, child, problems) {
  * The caller's environment without anything that could point the server at the user's own
  * data: no AGENT_DESK settings, and `user` as the home folder, so no personal skill or
  * instruction file is read. APPDATA too: the import screen offers the old app's folder there.
+ * And no Claude Code: the server would run the `claude` on the PATH (team.claudeAuth).
  */
 export function isolatedEnv(user) {
   fs.mkdirSync(user, { recursive: true })
   const env = Object.fromEntries(Object.entries(process.env)
     .filter(([name]) => !name.toUpperCase().startsWith('AGENT_DESK') && name.toUpperCase() !== 'DSH_AGENTS_HOME'))
-  return { ...env, USERPROFILE: user, HOME: user, APPDATA: path.join(user, 'AppData', 'Roaming'), XDG_CONFIG_HOME: path.join(user, '.config') }
+  return { ...env, USERPROFILE: user, HOME: user, APPDATA: path.join(user, 'AppData', 'Roaming'), XDG_CONFIG_HOME: path.join(user, '.config'), AGENT_DESK_PI_CLAUDE: path.join(user, 'no-claude') }
 }
 
 /** Starts ad-server on a free port with `home` as its data folder. */

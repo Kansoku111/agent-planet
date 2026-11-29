@@ -1,10 +1,11 @@
 // Opens the built UI against a freshly built ad-server in a headless browser and fails on console
 // errors, failed requests, or a `hello` frame that does not match web/src/types.ts.
 //
-//   npm run build && cargo build -p ad-server && node scripts/ui-smoke.mjs
+//   npm run build && cargo build -p ad-server --bins --example fake-claude-server && node scripts/ui-smoke.mjs
 //
 // Options: --bin <ad-server executable>  --web-dist <built UI>  --out <folder for screenshots>
 // The server gets a temporary data folder and a free port; it and the browser are stopped at the end.
+// The CL task it opens runs the fake claude; the real one is never run.
 import { execFile } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -39,7 +40,11 @@ let browser = null
 try {
   const { binary, webDist } = builds()
   fs.mkdirSync(out, { recursive: true })
-  server = await startServer({ binary, webDist, home: path.join(scratch, 'home'), env: isolatedEnv(path.join(scratch, 'user')) })
+  const env = isolatedEnv(path.join(scratch, 'user'))
+  const fake = path.join(path.dirname(binary), 'examples', `fake-claude-server${path.extname(binary)}`)
+  if (!fs.existsSync(fake)) throw new Error(`build the fake claude first (see the top of this file): ${fake} is missing`)
+  env.AGENT_DESK_PI_CLAUDE = fake
+  server = await startServer({ binary, webDist, home: path.join(scratch, 'home'), env })
   browser = await openBrowser(scratch, problems)
   const { evaluate, settle, rpc, click } = browser
   const shot = (name) => browser.shot(out, name)
