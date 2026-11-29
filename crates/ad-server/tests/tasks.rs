@@ -739,10 +739,28 @@ async fn removing_a_task_deletes_its_files_and_keeps_the_creation_receipt() {
     let work = workspace(&folder);
     let script = Script::new([Step::Hang]);
     let (running, mut window) = start(&folder, &script).await;
+    // Only the PNG signature: no model would accept it, so the message is not sent.
+    let broken = window
+        .ok(
+            "attachment.add",
+            json!({ "name": "b.png", "mimeType": "image/png", "data": "iVBORw0KGgo=" }),
+        )
+        .await;
+    let mut params = create_params(&work, "workspace-write", "", &new_id());
+    params["images"] = json!([broken]);
+    let refused = window.request("thread.create", params).await.unwrap_err();
+    assert!(
+        refused.starts_with("添付の画像を読めません: b.png"),
+        "{refused}"
+    );
+    window
+        .wait_for("removed", |frame| frame["event"] == "removed")
+        .await;
+    let one_pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
     let picture = window
         .ok(
             "attachment.add",
-            json!({ "name": "a.png", "mimeType": "image/png", "data": "iVBORw0KGgo=" }),
+            json!({ "name": "a.png", "mimeType": "image/png", "data": one_pixel }),
         )
         .await;
     let document = window

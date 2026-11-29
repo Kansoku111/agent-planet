@@ -27,7 +27,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use ad_agent::{Agent, InstructionSettings, ProjectInstructions};
-use ad_core::{CancellationToken, ContentBlock, PermissionMode, UserMessage};
+use ad_core::{CancellationToken, ContentBlock, PermissionMode, ToolContext, UserMessage};
 use ad_sandbox::{SandboxOptions, SandboxRunner};
 use anyhow::{Context as _, anyhow, bail};
 use serde::Serialize;
@@ -447,16 +447,28 @@ impl Tasks {
         let (dir, payload) = (self.paths.attachments.clone(), payload.clone());
         let (home, user) = (self.paths.home.clone(), self.user.clone());
         let workspace = PathBuf::from(workspace);
-        blocking(move || {
-            let mut content = attachments::message_content(&dir, &payload.text, &payload.images)?;
+        let (mut content, pictures, invoked) = blocking(move || {
+            let (content, pictures) =
+                attachments::message_content(&dir, &payload.text, &payload.images)?;
             let names = skills::named_in(&payload.text);
-            if !names.is_empty() {
-                let found = skills::discover(&home, &user, &workspace);
-                content.extend(skills::invoked(&found, &names));
-            }
-            Ok(content)
+            let invoked = if names.is_empty() {
+                Vec::new()
+            } else {
+                skills::invoked(&skills::discover(&home, &user, &workspace), &names)
+            };
+            Ok((content, pictures, invoked))
         })
-        .await
+        .await?;
+        let reading = ToolContext {
+            cwd: self.paths.attachments.clone(),
+            mode: PermissionMode::ReadOnly,
+            runner: self.sandbox.clone(),
+        };
+        for picture in &pictures {
+            content.push(attachments::picture(picture, &reading).await?);
+        }
+        content.extend(invoked);
+        Ok(content)
     }
 
     /// `thread.create`: makes a task and sends its first message. With a creation key, a
