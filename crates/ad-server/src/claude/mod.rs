@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use ad_claude::auth::Auth;
 use ad_claude::launch::{self, Env};
 use ad_claude::manager::{
     Environment, Event, FindClaude, Host, Manager, Options, TaskSettings, Timing,
@@ -139,6 +140,15 @@ impl Pricer for CatalogPrices {
             Pricing::DeepSeek { .. } => None,
         }
     }
+}
+
+/// The consent to how runs without a terminal are paid (the old app's file name).
+pub fn auth(options: &ClaudeOptions, paths: &AppPaths) -> Arc<Auth> {
+    Arc::new(Auth::load(
+        paths.home.join("claude-auth-consent.json"),
+        options.environment.clone(),
+        options.find_claude.clone(),
+    ))
 }
 
 /// Loads the saved tasks. `port` is the server's own, which the hooks report to. Must be called

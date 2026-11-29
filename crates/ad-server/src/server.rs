@@ -152,6 +152,7 @@ pub fn start(config: ServerConfig, listener: TcpListener) -> anyhow::Result<Runn
         shutdown.child_token(),
     );
     tasks.offer_builtin_mcp(builtin_mcp.clone());
+    let claude_auth = claude::auth(&config.claude, &config.paths);
     let claude = claude::start(
         config.claude,
         &config.paths,
@@ -170,6 +171,7 @@ pub fn start(config: ServerConfig, listener: TcpListener) -> anyhow::Result<Runn
         setup,
         tasks,
         claude,
+        claude_auth,
         builtin_mcp,
         desktop: config.desktop,
         shutdown,

@@ -73,7 +73,6 @@ pub const STUBS: &[(&str, Stub)] = &[
     ("codex.task.respond", Nothing),
     ("codex.task.answer", Nothing),
     // Teams.
-    ("team.claudeAuth", Nothing),
     ("team.create", Nothing),
     ("team.update", Nothing),
     ("team.changeLeader", Nothing),
@@ -87,7 +86,6 @@ pub const STUBS: &[(&str, Stub)] = &[
     ("team.removeChild", Nothing),
     ("team.stopChild", Nothing),
     ("team.stopAll", Nothing),
-    ("fallback.confirmClaude", Nothing),
     // Task presets.
     ("preset.inspect", Unavailable),
     ("preset.create", Unavailable),

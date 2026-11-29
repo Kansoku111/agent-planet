@@ -460,6 +460,43 @@ async fn a_waiting_question_does_not_hold_up_quitting_and_the_task_resumes() {
     running.stop().await.unwrap();
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_way_claude_code_is_paid_is_shown_and_confirmed() {
+    let folder = Folder::new();
+    let work = folder.0.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let running = serve(&folder).await;
+    let mut window = Window::open(&running).await;
+    let ask = json!({ "workspace": work });
+    let shown = window.ok("team.claudeAuth", ask.clone()).await;
+    assert_eq!(
+        shown["descriptor"],
+        json!({ "version": 1, "mode": "subscription", "authMethod": "claude.ai",
+            "apiProvider": "firstParty" })
+    );
+    assert_eq!(shown["confirmed"], false);
+    let unconfirmed = window.request("fallback.confirmClaude", ask.clone()).await;
+    assert_eq!(unconfirmed.unwrap_err(), ad_claude::auth::AUTH_REQUIRED);
+    let confirm = json!({ "workspace": work,
+        "confirmation": { "challenge": shown["challenge"] } });
+    let confirmed = window.ok("fallback.confirmClaude", confirm).await;
+    assert_eq!(confirmed, json!({ "confirmed": true }));
+    let saved = folder.paths().home.join("claude-auth-consent.json");
+    let saved: Value = serde_json::from_slice(&std::fs::read(saved).unwrap()).unwrap();
+    assert_eq!(saved["accepted"][0]["descriptor"]["mode"], "subscription");
+    let again = window.ok("team.claudeAuth", ask).await;
+    assert_eq!(again["confirmed"], true);
+
+    let relative = window
+        .request("team.claudeAuth", json!({ "workspace": "work" }))
+        .await;
+    assert_eq!(relative.unwrap_err(), "作業フォルダが見つかりません");
+    let team = json!({ "workspace": work, "teamId": "x" });
+    let team = window.request("team.claudeAuth", team).await;
+    assert_eq!(team.unwrap_err(), "チームが見つかりません");
+    running.stop().await.unwrap();
+}
+
 #[tokio::test]
 async fn the_hook_paths_take_only_a_tasks_own_reports() {
     let folder = Folder::new();

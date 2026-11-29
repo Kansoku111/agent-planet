@@ -2,6 +2,7 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
+use ad_claude::auth::Auth;
 use ad_claude::manager::Manager;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
@@ -29,6 +30,8 @@ pub struct App {
     pub tasks: Arc<Tasks>,
     /// Claude Code tasks.
     pub claude: Manager,
+    /// The user's consent to how Claude Code runs without a terminal are paid.
+    pub claude_auth: Arc<Auth>,
     /// The built-in MCP servers, and those the app serves itself.
     pub builtin_mcp: Arc<BuiltinMcp>,
     /// The PC's dialogs and programs behind the file actions.
