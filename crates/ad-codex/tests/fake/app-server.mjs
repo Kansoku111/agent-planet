@@ -7,6 +7,7 @@
 // protocol schemas in ../../schema. The control file (JSON) sets the account and may be
 // rewritten while the process runs.
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import readline from 'node:readline'
 
@@ -30,6 +31,9 @@ log({ start: {
   codexVariables: Object.keys(process.env).filter((name) => /^(CODEX|OPENAI|CHATGPT)_/i.test(name)).sort(),
   codexHome: home,
 } })
+// Windows cannot remove a folder a process works in, and a test may end while this one is
+// still leaving: let go of the test's folder.
+process.chdir(os.tmpdir())
 
 function send(message) {
   log({ out: message })
