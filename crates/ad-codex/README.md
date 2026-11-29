@@ -37,6 +37,9 @@ app-server は 2 つ。作業用（GP タスク。`work-state/` は残す）と�
   通常タスク向けのツール。
 - `ad-server/src/rpc/codex.rs`: `codex.*` と `chatgpt.usage`（Codex アカウントの利用上限。
   通常タスクの ChatGPT サインインとは別）。
+- `ad-server/src/side_copies.rs`: GP タスクのサイドチャット。`Runner::fork` で写し、
+  `run_to_start` で質問する。`gp.rs` は、サイドチャット用のタスクの更新を `sideChat` /
+  `sideChatTurn` の通知にし、元のタスクを削除したらサイドチャットも削除する。
 - テストは `ad-server/tests/gp.rs`（同じ偽の app-server を使う）。
 - 実行ファイルは同梱のもの。差し替えるときは環境変数 `AGENT_DESK_PI_CODEX`、またはデータ
   フォルダの `settings.json` の `codexPath`（画面からは変えられない）に絶対パスを書く。

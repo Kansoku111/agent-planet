@@ -23,8 +23,16 @@
 | `speed.rs` | 画面なしの実行で、返答の文章が届く速さ（`Turn.outputSpeed`、`RunnerEvent::Speed`）。通常タスクの `ad-server` の `tasks/speed.rs` と同じ規則 |
 | `fake/` | テスト用の偽の `claude`（端末と画面なしの両方） |
 
-`headless` は、サブエージェントの橋渡し（`ad-server` の `bridge/`）が Claude Code の子に使う。
-記録はデータフォルダの `subagent-agents/` に置き、子が終わるたびに消す。
+`headless` は、`ad-server` の次の 2 つが使う。どちらも、Claude Code が知らせた利用上限
+（`RunnerEvent::RateLimits`）を使用量の画面に渡す。
+
+- サブエージェントの橋渡し（`bridge/`）の Claude Code の子。記録はデータフォルダの
+  `subagent-agents/` に置き、子が終わるたびに消す。
+- CL タスクのサイドチャット（`side_copies.rs`）。タスクの会話の写し（`--fork-session`）で
+  始め、読むだけのツールを渡す（`headless::side_chat_args`）。Code Mode のタスクと会話
+  ファイルがないタスクは、会話の抜粋で始める。記録は `side-chat-agents/` に置き、サイド
+  チャットと一緒に消す。支払い方法の同意が要る（旧版は確かめていなかった。`-p` は環境変数の
+  API キーを確認なしで使うため）。同意はサイドチャット欄でもできる。
 
 ## 守っていること
 

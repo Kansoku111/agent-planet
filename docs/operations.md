@@ -58,8 +58,8 @@ GitHub の releases API の形を読む。下書きとプレリリースは除�
 
 ## 使用量
 
-- 数えるのは通常のタスク（サブエージェント、サイドチャット、圧縮の要約を含む）。GP と CL は数えない（旧版も dsh のログだけを数えていた）。ほかの実行方式で数えるときは `app.ops.usage.record()` を呼ぶ。
-- Claude の利用上限は、Claude Code の出力にある読み取り値を `app.ops.usage.claude_limits_reading()` に渡すと表示される（生の `rate_limit_info` でも、画面の形に直した値でもよい）。
+- 数えるのは通常のタスク（サブエージェント、サイドチャット、圧縮の要約を含む）と、ほかの種類のタスクから橋渡しされた通常タスクの子。GP と CL は数えない（旧版も dsh のログだけを数えていた）。ほかの実行方式で数えるときは `app.ops.usage.record()` を呼ぶ。
+- Claude の利用上限は、Claude Code の出力にある読み取り値を `app.ops.usage.claude_limits_reading()` に渡すと表示される（生の `rate_limit_info` でも、画面の形に直した値でもよい）。いま渡しているのは、サブエージェントの橋渡しと CL タスクのサイドチャット。
 - Claude の請求額は Admin API キーを入れたときだけ読む。
 
 ## データフォルダに書くもの
