@@ -2,12 +2,14 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
+use ad_codex::Gp;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use crate::backend::Backend;
 use crate::config::AppPaths;
 use crate::desktop::Desktop;
+use crate::gp;
 use crate::hub::Hub;
 use crate::setup::Setup;
 use crate::tasks::Tasks;
@@ -25,6 +27,8 @@ pub struct App {
     pub setup: Arc<dyn Setup>,
     /// Ordinary tasks.
     pub tasks: Arc<Tasks>,
+    /// GP (Codex) tasks, the Codex sign-in and image generation.
+    pub gp: Arc<Gp>,
     /// The PC's dialogs and programs behind the file actions.
     pub desktop: Arc<dyn Desktop>,
     /// Cancelled once: connections close and the server stops.
@@ -44,14 +48,28 @@ pub struct ConfigView {
 impl App {
     /// Whether an agent is working: the app must not exit or be replaced then.
     pub fn busy(&self) -> bool {
-        self.tasks.busy()
+        self.tasks.busy() || self.gp.busy()
+    }
+
+    /// The hello frame's `accounts`.
+    pub fn accounts_json(&self) -> Value {
+        let mut accounts = self.backend.accounts_json();
+        accounts["codex"] = json!(self.gp.account.current());
+        accounts
+    }
+
+    /// The models the windows offer: those of ordinary tasks, then the Codex account's.
+    pub fn catalog(&self) -> Value {
+        let mut catalog = self.setup.catalog();
+        gp::add_models(&mut catalog, &self.gp.runner.cached_models());
+        catalog
     }
 
     pub fn config_view(&self) -> ConfigView {
         ConfigView {
             settings: self.backend.settings_json(),
-            accounts: self.backend.accounts_json(),
-            catalog: self.setup.catalog(),
+            accounts: self.accounts_json(),
+            catalog: self.catalog(),
         }
     }
 
@@ -83,6 +101,7 @@ impl App {
             .into_iter()
             .flatten()
             .map(str::to_string)
+            .chain(self.gp.runner.damaged())
             .collect()
     }
 }

@@ -12,6 +12,8 @@ ad-tools = { path = "../ad-tools" }
 ad-sandbox = { path = "../ad-sandbox" }
 ad-mcp = { path = "../ad-mcp" }
 ad-config = { path = "../ad-config" }
+# GP: the bundled Codex app-server (src/gp.rs, src/rpc/codex.rs).
+ad-codex = { path = "../ad-codex" }
 # `error_info`: how long a ChatGPT failure asks to wait (src/tasks/run.rs).
 ad-provider-openai = { path = "../ad-provider-openai" }
 anyhow.workspace = true

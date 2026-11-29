@@ -70,6 +70,10 @@ pub fn services_at(base: &str, opened: Opened) -> BackendOptions {
         lists: Some(Endpoints::loopback(base).unwrap()),
         providers: ProviderEndpoints::loopback(base).unwrap(),
         key_checks: KeyEndpoints::loopback(base).unwrap(),
+        // No test starts the real Codex; the GP tests put a scripted one here.
+        codex: Some(Arc::new(|| {
+            Err(std::io::Error::other("no Codex in this test").into())
+        })),
         open_url: Arc::new(move |url: &str| {
             opened.lock().unwrap().push(url.to_string());
             Ok(())

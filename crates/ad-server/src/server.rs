@@ -14,6 +14,7 @@ use crate::app::App;
 use crate::backend::{Backend, BackendOptions, LIST_MAX_AGE, Lists};
 use crate::config::AppPaths;
 use crate::desktop::Desktop;
+use crate::gp;
 use crate::hub::Hub;
 use crate::setup::Setup;
 use crate::tasks::Tasks;
@@ -67,6 +68,8 @@ impl Running {
     pub async fn wait(mut self) -> anyhow::Result<()> {
         let served = self.serve().await;
         self.app.tasks.shutdown().await;
+        // After the tasks: one may be drawing a picture.
+        self.app.gp.shutdown().await;
         served
     }
 
@@ -128,11 +131,20 @@ pub fn start(config: ServerConfig, listener: TcpListener) -> anyhow::Result<Runn
     std::fs::create_dir_all(&config.paths.my_pc).context("cannot create the data folder")?;
     std::fs::create_dir_all(&config.paths.attachments).context("cannot create the data folder")?;
     let hub = Arc::new(Hub::default());
+    let codex = config.backend.codex.clone();
+    let open_url = config.backend.open_url.clone();
     let backend = Backend::open(&config.paths, config.backend)?;
+    let slot = gp::AppSlot::default();
+    let gp = gp::open(&config.paths, &backend, codex, open_url, slot.clone())?;
     let setup = config
         .setup
         .unwrap_or_else(|| backend.clone() as Arc<dyn Setup>);
     let tasks = Tasks::load(config.paths.clone(), hub.clone(), setup.clone())?;
+    tasks.extend(Arc::new(gp::Ordinary {
+        gp: gp.clone(),
+        backend: backend.clone(),
+        previews: config.paths.attachments.clone(),
+    }));
     let app = Arc::new(App {
         ui_build: code_stamp::ui_build(&config.web_dist),
         paths: config.paths,
@@ -142,10 +154,14 @@ pub fn start(config: ServerConfig, listener: TcpListener) -> anyhow::Result<Runn
         backend,
         setup,
         tasks,
+        gp,
         desktop: config.desktop,
         shutdown: CancellationToken::new(),
         publishing: Default::default(),
     });
+    // Filled before anything of GP runs, so that no report is lost.
+    let _ = slot.set(Arc::downgrade(&app));
+    app.gp.start();
     let site = Arc::new(Site {
         app: app.clone(),
         rpc: rpc::router(),

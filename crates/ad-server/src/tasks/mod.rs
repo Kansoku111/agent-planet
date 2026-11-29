@@ -20,11 +20,11 @@ mod transcript;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use ad_agent::{Agent, InstructionSettings, ProjectInstructions};
-use ad_core::{CancellationToken, PermissionMode, UserMessage};
+use ad_core::{CancellationToken, PermissionMode, Tool, UserMessage};
 use ad_sandbox::{SandboxOptions, SandboxRunner};
 use anyhow::{Context as _, anyhow, bail};
 use serde::Serialize;
@@ -54,6 +54,14 @@ const MAX_TITLE_CHARS: usize = 48;
 const MAX_RENAME_CHARS: usize = 120;
 /// How long a stopping server waits for running turns to close.
 const SHUTDOWN_PATIENCE: Duration = Duration::from_secs(5);
+
+/// What the app adds to ordinary tasks besides their built-in tools and MCP servers.
+pub trait Extensions: Send + Sync + 'static {
+    /// The tools of a turn that starts now.
+    fn tools(&self) -> Vec<Arc<dyn Tool>>;
+    /// A turn ended.
+    fn turn_ended(&self);
+}
 
 /// The parameters of `thread.create`.
 pub struct NewTask {
@@ -172,6 +180,7 @@ pub struct Tasks {
     /// Each task's instruction files, so that a folder's instructions are added once.
     instructions: Mutex<HashMap<String, Arc<Mutex<ProjectInstructions>>>>,
     mcp: mcp::McpCache,
+    extensions: OnceLock<Arc<dyn Extensions>>,
     closing: CancellationToken,
     recovery: Option<String>,
 }
@@ -202,9 +211,15 @@ impl Tasks {
             publishing: Mutex::new(()),
             instructions: Mutex::default(),
             mcp: mcp::McpCache::default(),
+            extensions: OnceLock::new(),
             closing: CancellationToken::new(),
             recovery,
         }))
+    }
+
+    /// Once, before the first turn.
+    pub fn extend(&self, extensions: Arc<dyn Extensions>) {
+        let _ = self.extensions.set(extensions);
     }
 
     /// Whether a turn is running.
@@ -1005,6 +1020,9 @@ impl Tasks {
                 "title": title, "status": status,
             }),
         );
+        if let Some(extensions) = self.extensions.get() {
+            extensions.turn_ended();
+        }
         live.done.send_replace(true);
     }
 

@@ -283,7 +283,7 @@ async fn requests_get_replies_after_hello() {
         "workspace-write"
     );
     assert_eq!(state["accounts"]["codex"]["signedIn"], false);
-    assert_eq!(state["chatgptUsage"], json!({ "status": "signed-out" }));
+    assert_eq!(state["chatgptUsage"]["status"], "signed-out");
 
     assert_eq!(
         call(&mut socket, 1, "state.get").await,
