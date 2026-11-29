@@ -25,6 +25,8 @@ use crate::setup::{Price, Selection, Setup};
 pub const LIST_MAX_AGE: Duration = Duration::from_secs(6 * 60 * 60);
 /// `{"mcpServers": {...}}` in the data folder: MCP servers every task gets.
 const MCP_FILE: &str = "mcp.json";
+/// The reasoning level of a task that names none.
+const DEFAULT_EFFORT: &str = "medium";
 
 /// Opens a sign-in page. Its URL can carry an ID token hint, so it is never logged or sent to
 /// the windows.
@@ -291,7 +293,14 @@ impl Setup for Backend {
             }
             bail!("このモデルは利用できません: {model}。モデルの一覧から選び直してください。");
         };
-        let model = info.model_ref(Some(effort).filter(|effort| !effort.is_empty()), &settings);
+        // As in the old app, no wish means the usual level, except at Command Code, where
+        // it leaves the choice to the service.
+        let wanted = match effort {
+            "" if info.provider.starts_with("command-code") => None,
+            "" => Some(DEFAULT_EFFORT),
+            effort => Some(effort),
+        };
+        let model = info.model_ref(wanted, &settings);
         let provider = self.factory.build(&model, &settings)?;
         let price = info.pricing.clone().map(|pricing| Price {
             pricing,

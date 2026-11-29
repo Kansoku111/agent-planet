@@ -291,6 +291,112 @@ async fn settings_and_projects_are_saved_and_shared() {
     running.stop().await.unwrap();
 }
 
+/// One patch per control of the settings screen, as the UI sends it.
+#[tokio::test]
+async fn every_settings_tab_saves_what_it_sends() {
+    let folder = Folder::new();
+    let (running, mut window) = start(&folder).await;
+    let model = model_value("openai-codex", "gpt-6-luna");
+    let instruction = json!([{ "id": "a1", "title": "口調", "body": "短く答える", "enabled": true,
+        "targets": { "dsh": true, "claude": false } }]);
+    let route = json!({ "target": "dsh", "model": &model, "effort": "low" });
+    let patches = [
+        // 一般
+        json!({ "theme": "light" }),
+        json!({ "notifications": false }),
+        json!({ "browserTool": false }),
+        json!({ "browserBackend": "browser-use" }),
+        json!({ "browserHeadless": true }),
+        json!({ "desktopTool": true }),
+        json!({ "imageTool": false }),
+        json!({ "historyTool": true }),
+        json!({ "defaultPermissionMode": "read-only" }),
+        json!({ "claudeCodeMode": true }),
+        // アカウント
+        json!({ "commandCodeZdr": true }),
+        // モデル
+        json!({ "contextLimits": { "openai-codex": 272000 } }),
+        json!({ "subagentsEnabled": false }),
+        json!({ "subagentRoutes": { "cl": route } }),
+        json!({ "modelVisibility": { &model: false } }),
+        json!({ "taskPresets": { "delegate": { "model": &model, "effort": "low" } } }),
+        // エージェントチーム
+        json!({ "agentTeams": { "defaultModelMode": "free" } }),
+        json!({ "tmParentHarness": "親の指示" }),
+        json!({ "tmParentHarnessEnabled": false }),
+        json!({ "tmChildHarness": "子の指示" }),
+        json!({ "tmChildHarnessEnabled": false }),
+        // パーソナライズ
+        json!({ "customInstructionItems": instruction, "customInstructionItemsBase": [] }),
+        // Skills
+        json!({ "skillButtons": ["review"] }),
+        json!({ "favoriteSkills": { "plan": true } }),
+        // 使用量
+        json!({ "usageCurrency": "JPY", "usdJpyRate": 150.5 }),
+        json!({ "usageFallbackRoutes": [{ "model": &model, "effort": "low" }],
+            "usageFallbackRoutesBase": null }),
+        // 情報
+        json!({ "dshUpdateChannel": "next" }),
+        json!({ "modelAutoUpdate": false }),
+    ];
+    for patch in &patches {
+        window
+            .ok("settings.update", json!({ "patch": patch }))
+            .await;
+    }
+    let saved = window.ok("state.get", json!({})).await["settings"].clone();
+    for (key, expected) in [
+        ("theme", json!("light")),
+        ("notifications", json!(false)),
+        ("browserTool", json!(false)),
+        ("browserBackend", json!("browser-use")),
+        ("browserHeadless", json!(true)),
+        ("desktopTool", json!(true)),
+        ("imageTool", json!(false)),
+        ("historyTool", json!(true)),
+        ("defaultPermissionMode", json!("read-only")),
+        ("claudeCodeMode", json!(true)),
+        ("commandCodeZdr", json!(true)),
+        ("subagentsEnabled", json!(false)),
+        ("tmParentHarness", json!("親の指示")),
+        ("tmParentHarnessEnabled", json!(false)),
+        ("tmChildHarness", json!("子の指示")),
+        ("tmChildHarnessEnabled", json!(false)),
+        ("customInstructionItems", instruction.clone()),
+        ("skillButtons", json!(["review", "plan"])),
+        ("usageCurrency", json!("JPY")),
+        ("usdJpyRate", json!(150.5)),
+        (
+            "usageFallbackRoutes",
+            json!([{ "model": &model, "effort": "low" }]),
+        ),
+        ("dshUpdateChannel", json!("next")),
+        ("modelAutoUpdate", json!(false)),
+    ] {
+        assert_eq!(saved[key], expected, "{key}");
+    }
+    assert_eq!(saved["contextLimits"]["openai-codex"], 272000);
+    assert_eq!(saved["subagentRoutes"]["cl"], route);
+    assert_eq!(saved["modelVisibility"][&model], false);
+    assert_eq!(saved["taskPresets"]["delegate"]["effort"], "low");
+    assert_eq!(saved["agentTeams"]["defaultModelMode"], "free");
+
+    // A second window that still edits the old list does not undo the first one's change.
+    let stale = window
+        .request(
+            "settings.update",
+            json!({ "patch": { "customInstructionItems": [], "customInstructionItemsBase": [] } }),
+        )
+        .await
+        .unwrap_err();
+    assert!(stale.contains("別の画面"), "{stale}");
+    running.stop().await.unwrap();
+
+    let (running, window) = start(&folder).await;
+    assert_eq!(window.hello["settings"], saved);
+    running.stop().await.unwrap();
+}
+
 #[tokio::test]
 async fn damaged_files_are_set_aside_and_reported() {
     let folder = Folder::new();
