@@ -1,0 +1,563 @@
+//! Updates of this app and of what it runs (the old server/update-checks.js and
+//! app-update.js).
+//!
+//! The app updates itself only from a source someone configured ([`release::Source`]), and only
+//! an install made from a release can be replaced ([`apply`]). The bundled Codex comes with the
+//! app's releases, and dsh is no part of this version, so neither has an update of its own.
+//! Claude Code is the user's own program and updates itself with `claude update`.
+
+pub mod apply;
+mod claude;
+mod packages;
+mod process;
+pub mod release;
+mod restart;
+pub mod version;
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use anyhow::{Context as _, anyhow, bail};
+use serde::Serialize;
+use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
+
+pub use claude::NPM_REGISTRY;
+pub(crate) use packages::{InstallError, install as install_packages, needed as packages_needed};
+pub(crate) use process::kill_tree;
+use release::{Release, Source};
+
+use crate::app::App;
+use crate::claude::ClaudeOptions;
+use crate::hub::Hub;
+
+const FIRST_CHECK: Duration = Duration::from_secs(15);
+const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+const BUSY: &str = "作業中のタスクがあります。終わってから更新してください";
+const NOTHING_TO_INSTALL: &str = "入れられる新しい版がありません";
+
+/// What updates work with. By default nothing: no program to start again, no source and no
+/// Claude Code (tests, and until the app says otherwise in src/main.rs).
+pub struct UpdateOptions {
+    /// The running program: it applies updates from a copy of itself, and is started again.
+    pub program: Option<PathBuf>,
+    /// The options this server was started with; a restart starts it the same way.
+    pub args: Vec<String>,
+    /// [`release::REPOSITORY_ENV`]; without it the data folder's `update-source.json` counts.
+    pub repository: Option<String>,
+    pub claude: Option<ClaudeOptions>,
+    pub npm_registry: String,
+}
+
+impl Default for UpdateOptions {
+    fn default() -> Self {
+        UpdateOptions {
+            program: None,
+            args: Vec::new(),
+            repository: None,
+            claude: None,
+            npm_registry: NPM_REGISTRY.to_string(),
+        }
+    }
+}
+
+/// `ReleaseItem` in web/src/types.ts.
+#[derive(Clone, Debug, Default, Serialize)]
+struct ReleaseItem {
+    installed: String,
+    available: Option<String>,
+    error: Option<String>,
+    prompt: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+struct ClaudeItem {
+    installed: Option<String>,
+    available: Option<String>,
+    error: Option<String>,
+    updating: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Phase {
+    #[default]
+    Idle,
+    Downloading,
+    Installing,
+}
+
+/// `AppRelease` in web/src/types.ts.
+#[derive(Clone, Debug, Default, Serialize)]
+struct AppItem {
+    installed: String,
+    available: Option<String>,
+    url: Option<String>,
+    /// How this install can take a release: "zip", or null when it cannot.
+    method: Option<&'static str>,
+    phase: Phase,
+    error: Option<String>,
+}
+
+/// `Updates` in web/src/types.ts.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct View {
+    checking: bool,
+    checked_at: Option<i64>,
+    /// Running from a source checkout.
+    source: bool,
+    dsh: ReleaseItem,
+    codex: ReleaseItem,
+    claude: ClaudeItem,
+    app: Option<AppItem>,
+}
+
+struct State {
+    view: View,
+    /// The newest release found, for the install button.
+    found: Option<(Source, Release)>,
+    /// A failed update stays on screen until the next try.
+    failed: Option<String>,
+}
+
+struct Install {
+    root: PathBuf,
+    version: String,
+}
+
+impl Install {
+    /// The install the program runs from, when it was made from a release.
+    fn of(program: &Path) -> Option<Install> {
+        let root = program.parent()?;
+        let info = release::release_info(root)?;
+        Some(Install {
+            root: root.to_path_buf(),
+            version: info.version,
+        })
+    }
+}
+
+pub struct Updates {
+    home: PathBuf,
+    web_dist: PathBuf,
+    /// The port a restarted server takes over.
+    port: u16,
+    options: UpdateOptions,
+    install: Option<Install>,
+    hub: Arc<Hub>,
+    state: Mutex<State>,
+    checking: tokio::sync::Mutex<()>,
+    /// Checks that finished: a check asked for while one runs is answered by that one.
+    checked: AtomicU64,
+    restarting: AtomicBool,
+}
+
+fn first_line(error: &str) -> String {
+    let line = error
+        .lines()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or_default();
+    line.trim().chars().take(300).collect()
+}
+
+/// The error with its causes, on one line.
+fn said(error: &anyhow::Error) -> String {
+    first_line(&format!("{error:#}"))
+}
+
+impl Updates {
+    pub fn open(
+        home: &Path,
+        web_dist: &Path,
+        port: u16,
+        options: UpdateOptions,
+        hub: Arc<Hub>,
+    ) -> Arc<Updates> {
+        let install = options.program.as_deref().and_then(Install::of);
+        let failed = apply::take_failure(home).map(|failure| {
+            format!(
+                "{} に更新できなかったので、元の版に戻しました: {}",
+                failure.to,
+                first_line(&failure.error)
+            )
+        });
+        let view = View {
+            checking: false,
+            checked_at: None,
+            source: restart::checkout(web_dist).is_some(),
+            dsh: ReleaseItem::default(),
+            codex: ReleaseItem {
+                installed: ad_codex::CODEX_VERSION.to_string(),
+                ..ReleaseItem::default()
+            },
+            claude: ClaudeItem::default(),
+            app: None,
+        };
+        let updates = Updates {
+            home: home.to_path_buf(),
+            web_dist: web_dist.to_path_buf(),
+            port,
+            options,
+            install,
+            hub,
+            state: Mutex::new(State {
+                view,
+                found: None,
+                failed,
+            }),
+            checking: Default::default(),
+            checked: AtomicU64::new(0),
+            restarting: AtomicBool::new(false),
+        };
+        let source = updates.source();
+        updates.apply_app(
+            &mut updates.state(),
+            source.map(|source| source.map(|_| None)),
+        );
+        Arc::new(updates)
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The `updates` part of `AppState`. Takes no lock of the hub's.
+    pub fn view(&self) -> Value {
+        serde_json::to_value(&self.state().view).unwrap_or_default()
+    }
+
+    fn edit(&self, change: impl FnOnce(&mut State)) {
+        change(&mut self.state());
+        self.publish();
+    }
+
+    fn publish(&self) {
+        self.hub
+            .broadcast("updates", json!({ "updates": self.view() }));
+    }
+
+    fn installed(&self) -> &str {
+        self.install
+            .as_ref()
+            .map_or(env!("CARGO_PKG_VERSION"), |install| &install.version)
+    }
+
+    fn source(&self) -> anyhow::Result<Option<Source>> {
+        Source::read(&self.home, self.options.repository.as_deref())
+    }
+
+    /// The app's own row: `found` is the source's newest release, when one was looked for.
+    /// There is no row while no source is configured.
+    fn apply_app(
+        &self,
+        state: &mut State,
+        found: anyhow::Result<Option<Option<(Source, Release)>>>,
+    ) {
+        if matches!(found, Ok(None)) && state.failed.is_none() {
+            state.found = None;
+            state.view.app = None;
+            return;
+        }
+        let method = (cfg!(windows) && self.install.is_some()).then_some("zip");
+        let installed = self.installed().to_string();
+        let mut item = state.view.app.take().unwrap_or_default();
+        item.installed = installed.clone();
+        item.method = method;
+        let error = match found {
+            Ok(found) => {
+                let found = found.flatten();
+                let newer = found.as_ref().and_then(|(_, release)| {
+                    version::newer(&installed, &release.version)?;
+                    Some((release.version.clone(), release.url.clone()))
+                });
+                (item.available, item.url) = match newer {
+                    Some((version, url)) => (Some(version), url),
+                    None => (None, None),
+                };
+                if found.is_some() {
+                    state.found = found;
+                }
+                None
+            }
+            Err(error) => {
+                (item.available, item.url) = (None, None);
+                Some(format!("確認に失敗しました: {}", said(&error)))
+            }
+        };
+        if item.phase == Phase::Idle {
+            item.error = state.failed.clone().or(error);
+        }
+        state.view.app = Some(item);
+    }
+
+    async fn check_app(&self, client: &reqwest::Client) {
+        let found = match self.source() {
+            Ok(Some(source)) => release::latest(client, &source, self.install.is_some())
+                .await
+                .map(|release| Some(release.map(|release| (source, release)))),
+            Ok(None) => Ok(None),
+            Err(error) => Err(error),
+        };
+        let mut state = self.state();
+        // A release that is gone must not stay installable.
+        if matches!(found, Ok(Some(None))) {
+            state.found = None;
+        }
+        self.apply_app(&mut state, found);
+    }
+
+    async fn check_claude(&self, client: &reqwest::Client) {
+        let Some(options) = &self.options.claude else {
+            return;
+        };
+        let (installed, available, error) = match claude::installed(options).await {
+            Err(error) => (
+                None,
+                None,
+                Some(format!("バージョンを読めません: {}", said(&error))),
+            ),
+            // Not installed: nothing is asked of npm.
+            Ok(None) => (None, None, None),
+            Ok(Some(installed)) => match claude::latest(client, &self.options.npm_registry).await {
+                Ok(latest) => {
+                    let newer = version::newer(&installed, &latest).map(str::to_string);
+                    (Some(installed), newer, None)
+                }
+                Err(error) => (
+                    Some(installed),
+                    None,
+                    Some(format!("確認に失敗しました: {}", said(&error))),
+                ),
+            },
+        };
+        let item = &mut self.state().view.claude;
+        item.installed = installed;
+        item.available = available;
+        item.error = error;
+    }
+
+    /// `updates.check`: one item's failure leaves the others.
+    pub async fn check(&self) -> Value {
+        let seen = self.checked.load(Ordering::SeqCst);
+        let _one = self.checking.lock().await;
+        if self.checked.load(Ordering::SeqCst) != seen {
+            return self.view();
+        }
+        self.edit(|state| state.view.checking = true);
+        match release::client() {
+            Ok(client) => {
+                tokio::join!(self.check_app(&client), self.check_claude(&client));
+            }
+            Err(error) => tracing::warn!("{error:#}"),
+        }
+        self.checked.fetch_add(1, Ordering::SeqCst);
+        self.edit(|state| {
+            state.view.checking = false;
+            state.view.checked_at = Some(ad_core::now_ms());
+        });
+        self.view()
+    }
+
+    /// Checks shortly after the start and then every few hours. Started by the app only.
+    pub async fn keep_checking(&self, closing: CancellationToken) {
+        let mut wait = FIRST_CHECK;
+        loop {
+            tokio::select! {
+                _ = closing.cancelled() => return,
+                _ = tokio::time::sleep(wait) => {}
+            }
+            self.check().await;
+            wait = CHECK_INTERVAL;
+        }
+    }
+
+    /// `updates.updateClaude`: runs `claude update`, then reads the version again.
+    pub async fn update_claude(&self) -> Value {
+        {
+            let mut state = self.state();
+            if state.view.claude.updating {
+                drop(state);
+                return self.view();
+            }
+            state.view.claude.updating = true;
+            state.view.claude.error = None;
+        }
+        self.publish();
+        let updated = async {
+            let missing = || anyhow!("Claude Code が見つかりません");
+            let options = self.options.claude.as_ref().ok_or_else(missing)?;
+            if !claude::update(options).await? {
+                return Err(missing());
+            }
+            claude::installed(options).await
+        }
+        .await;
+        self.edit(|state| {
+            let item = &mut state.view.claude;
+            item.updating = false;
+            match updated {
+                Ok(installed) => {
+                    item.installed = installed;
+                    if let (Some(installed), Some(available)) = (&item.installed, &item.available)
+                        && version::newer(installed, available).is_none()
+                    {
+                        item.available = None;
+                    }
+                }
+                Err(error) => item.error = Some(format!("更新に失敗しました: {}", said(&error))),
+            }
+        });
+        self.view()
+    }
+
+    fn handoff(&self, app: &App) -> apply::Handoff {
+        apply::Handoff {
+            port: self.port,
+            token: app.token.clone(),
+            windows: app.hub.count(),
+            at: 0,
+        }
+    }
+
+    /// `updates.installApp`: downloads the release and hands over to the applier, which
+    /// replaces the install once this server has ended. A failure before that stays on the row.
+    pub async fn install_app(&self, app: &Arc<App>) -> anyhow::Result<Value> {
+        let (source, release) = {
+            let mut state = self.state();
+            let state = &mut *state;
+            let Some(item) = &mut state.view.app else {
+                bail!(NOTHING_TO_INSTALL);
+            };
+            if item.phase != Phase::Idle {
+                return Ok(serde_json::to_value(&state.view)?);
+            }
+            let found = state
+                .found
+                .clone()
+                .filter(|(_, release)| item.available.as_ref() == Some(&release.version))
+                .filter(|_| item.method.is_some())
+                .context(NOTHING_TO_INSTALL)?;
+            state.failed = None;
+            item.error = None;
+            item.phase = Phase::Downloading;
+            found
+        };
+        self.publish();
+        if let Err(error) = self.update_to(app, &source, &release).await {
+            tracing::warn!("app update: {error:#}");
+            self.edit(|state| {
+                let message = format!("更新できませんでした: {}", said(&error));
+                state.failed = Some(message.clone());
+                if let Some(item) = &mut state.view.app {
+                    item.phase = Phase::Idle;
+                    item.error = Some(message);
+                }
+            });
+        }
+        Ok(self.view())
+    }
+
+    async fn update_to(
+        &self,
+        app: &Arc<App>,
+        source: &Source,
+        release: &Release,
+    ) -> anyhow::Result<()> {
+        let (Some(install), Some(program)) = (&self.install, &self.options.program) else {
+            bail!(NOTHING_TO_INSTALL);
+        };
+        if app.busy() {
+            bail!(BUSY);
+        }
+        let download = apply::Files::new(&self.home).download();
+        let payload = release::prepare(&release::client()?, source, release, &download).await?;
+        // A task may have started while the release downloaded.
+        if app.busy() {
+            bail!(BUSY);
+        }
+        let plan = apply::Plan {
+            home: self.home.clone(),
+            program: install.root.join(release::PROGRAM_NAME),
+            args: self.options.args.clone(),
+            pid: std::process::id(),
+            from: install.version.clone(),
+            to: release.version.clone(),
+            handoff: self.handoff(app),
+            replace: Some(apply::Replace {
+                root: install.root.clone(),
+                payload,
+            }),
+        };
+        self.edit(|state| {
+            if let Some(item) = &mut state.view.app {
+                item.phase = Phase::Installing;
+            }
+        });
+        start_applier(plan, program.clone()).await?;
+        tracing::info!("updating to {}; the updater takes over", release.version);
+        shut_down_soon(app);
+        Ok(())
+    }
+
+    /// `app.restart`: rebuilds a source checkout's UI, then starts again on the same port and
+    /// token. Running tasks stop.
+    pub async fn restart(&self, app: &Arc<App>) -> anyhow::Result<()> {
+        if self.options.args.iter().any(|arg| arg == "--dev") {
+            bail!("開発サーバー（--dev）では使えません");
+        }
+        let program = self
+            .options
+            .program
+            .clone()
+            .context("この起動方法では再起動できません")?;
+        if self.restarting.swap(true, Ordering::SeqCst) {
+            bail!("再起動の準備中です");
+        }
+        let started = async {
+            if let Some(root) = restart::checkout(&self.web_dist) {
+                restart::build_ui(&root).await?;
+            }
+            let installed = self.installed().to_string();
+            let plan = apply::Plan {
+                home: self.home.clone(),
+                program: program.clone(),
+                args: self.options.args.clone(),
+                pid: std::process::id(),
+                from: installed.clone(),
+                to: installed,
+                handoff: self.handoff(app),
+                replace: None,
+            };
+            start_applier(plan, program).await
+        }
+        .await;
+        match started {
+            Ok(()) => {
+                shut_down_soon(app);
+                Ok(())
+            }
+            Err(error) => {
+                self.restarting.store(false, Ordering::SeqCst);
+                Err(error)
+            }
+        }
+    }
+}
+
+async fn start_applier(plan: apply::Plan, program: PathBuf) -> anyhow::Result<()> {
+    tokio::task::spawn_blocking(move || apply::start(&plan, &program))
+        .await
+        .context("更新用のプログラムを起動できません")?
+}
+
+/// After a moment for the reply, and for the windows to hear what is under way.
+fn shut_down_soon(app: &Arc<App>) {
+    let shutdown = app.shutdown.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        shutdown.cancel();
+    });
+}

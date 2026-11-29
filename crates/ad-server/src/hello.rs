@@ -47,7 +47,7 @@ pub fn full_state(app: &App) -> Value {
         "claudeLimits": app.ops.usage.claude_limits(),
         "openTargets": { "terminal": desktop::has_terminal() },
         "permissionModes": PERMISSION_MODES,
-        "updates": updates(),
+        "updates": app.ops.update.view(),
         "modelUpdate": app.ops.models.view(),
         "usage": app.ops.usage.state(),
         "remoteAccess": app.ops.remote.view(),
@@ -79,22 +79,5 @@ fn app_info(app: &App) -> Value {
         "codeModeConsented": app.claude.code_mode_consented(),
         // Damaged files moved aside at startup (new in this app).
         "notices": app.notices(),
-    })
-}
-
-pub fn updates() -> Value {
-    let release = json!({ "installed": "", "available": null, "error": null, "prompt": null });
-    // Updates are not looked for yet; this is the version bundled with the app.
-    let codex = json!({
-        "installed": ad_codex::CODEX_VERSION, "available": null, "error": null, "prompt": null,
-    });
-    json!({
-        "checking": false,
-        "checkedAt": null,
-        "source": false,
-        "dsh": release,
-        "codex": codex,
-        "claude": { "installed": null, "available": null, "error": null, "updating": false },
-        "app": null,
     })
 }

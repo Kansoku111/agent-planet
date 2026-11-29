@@ -170,7 +170,14 @@ pub fn start(config: ServerConfig, listener: TcpListener) -> anyhow::Result<Runn
         shutdown.child_token(),
     );
     tasks.offer_builtin_mcp(builtin_mcp.clone());
-    let ops = Ops::open(&config.paths, config.ops, &backend, hub.clone())?;
+    let ops = Ops::open(
+        &config.paths,
+        &config.web_dist,
+        port,
+        config.ops,
+        &backend,
+        hub.clone(),
+    )?;
     tasks.count_usage(ops.usage.clone());
     ops.start(shutdown.child_token());
     let claude_auth = claude::auth(&config.claude, &config.paths);

@@ -38,7 +38,7 @@ base64 = "0.22"
 # MIT OR Apache-2.0: API key checks; the same version and TLS setup as ad-config.
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "http2", "system-proxy"] }
 # MIT OR Apache-2.0: the QR code of the phone link (src/ops/remote).
-qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+qrcode = { version = "0.14", default-features = false }
 # MIT OR BSD-3-Clause: this PC's network addresses, to find Tailscale's (src/ops/remote).
 if-addrs = "0.14"
 # MIT: HTTP and the WebSocket behind the window.
@@ -52,8 +52,9 @@ percent-encoding = "2"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [target.'cfg(windows)'.dependencies]
-# MIT OR Apache-2.0: keeping the std handles from child programs (src/browser.rs).
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console"] }
+# MIT OR Apache-2.0: keeping the std handles from child programs (src/browser.rs), and
+# waiting for the server an update replaces (src/ops/update/process.rs).
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_Threading"] }
 
 [dev-dependencies]
 # The tests run a stand-in for claude (examples/fake-claude-server.rs), never the real one.

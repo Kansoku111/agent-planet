@@ -1,8 +1,11 @@
 //! Command line and environment options, and the data folder's layout.
 
+use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, bail};
+
+use crate::ops::remote;
 
 /// The old app uses 47130 (47131 for phones) and its lab copy 47140, so both can run beside this one.
 pub const DEFAULT_PORT: u16 = 47160;
@@ -10,6 +13,8 @@ pub const DEFAULT_PORT: u16 = 47160;
 pub const HOME_ENV: &str = "AGENT_DESK_PI_HOME";
 pub const PORT_ENV: &str = "AGENT_DESK_PI_PORT";
 pub const WEB_DIST_ENV: &str = "AGENT_DESK_PI_WEB_DIST";
+pub const REMOTE_PORT_ENV: &str = "AGENT_DESK_PI_REMOTE_PORT";
+pub const REMOTE_ADDRESSES_ENV: &str = "AGENT_DESK_PI_REMOTE_ADDRESSES";
 
 #[derive(Clone, Debug)]
 pub struct Options {
@@ -22,6 +27,10 @@ pub struct Options {
     pub open_window: bool,
     /// Stay up after the last window closed.
     pub keep_alive: bool,
+    /// Where phones reach the app, when remote access is on.
+    pub remote_port: u16,
+    /// Listen for phones on these instead of the addresses Tailscale reports.
+    pub remote_addresses: Option<Vec<Ipv4Addr>>,
 }
 
 #[derive(Debug)]
@@ -35,21 +44,32 @@ pub enum Command {
 }
 
 pub const HELP: &str =
-    "ad-server [--port <n>] [--no-open] [--keep-alive] [--dev] [--web-dist <dir>] [--code-stamp]
+    "ad-server [launch] [--port <n>] [--remote-port <n>] [--no-open] [--keep-alive] [--dev]
+          [--web-dist <dir>] [--code-stamp]
+  launch                  start in the background, and return once it serves
   AGENT_DESK_PI_HOME      data folder (default: AgentDeskPi in the user's app data)
   AGENT_DESK_PI_PORT      preferred port (default: 47160)
-  AGENT_DESK_PI_WEB_DIST  built UI (default: web/dist of the source tree)
+  AGENT_DESK_PI_WEB_DIST  built UI (default: web/dist beside the program, or of the source tree)
   AGENT_DESK_PI_CLAUDE    the claude to run (default: the one on the PATH)
-  AGENT_DESK_PI_CODEX     full path of a Codex to run instead of the bundled one";
+  AGENT_DESK_PI_CODEX     full path of a Codex to run instead of the bundled one
+  AGENT_DESK_PI_REMOTE_PORT       port for phones (default: 47161)
+  AGENT_DESK_PI_REMOTE_ADDRESSES  addresses for phones instead of Tailscale's, comma
+                                  separated; only this PC's loopback or Tailscale addresses
+  AGENT_DESK_PI_UPDATE_REPO       owner/name of the GitHub repository to take updates from
+                                  (default: none, or the data folder's update-source.json)";
 
 pub fn parse(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> anyhow::Result<Command> {
     let mut port = None;
+    let mut remote_port = None;
     let mut web_dist = None;
     let (mut dev, mut no_open, mut keep_alive, mut stamp) = (false, false, false, false);
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--port" => port = Some(args.next().context("--port needs a number")?.clone()),
+            "--remote-port" => {
+                remote_port = Some(args.next().context("--remote-port needs a number")?.clone())
+            }
             "--web-dist" => {
                 web_dist = Some(PathBuf::from(
                     args.next().context("--web-dist needs a folder")?,
@@ -72,12 +92,20 @@ pub fn parse(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> anyhow::R
     if stamp {
         return Ok(Command::CodeStamp { web_dist });
     }
-    let port = match port.or_else(|| set(PORT_ENV)) {
+    let number = |text: Option<String>, default: u16| match text {
         Some(text) => text
             .parse()
-            .with_context(|| format!("not a port number: {text}"))?,
-        None => DEFAULT_PORT,
+            .with_context(|| format!("not a port number: {text}")),
+        None => Ok(default),
     };
+    let port = number(port.or_else(|| set(PORT_ENV)), DEFAULT_PORT)?;
+    let remote_port = number(
+        remote_port.or_else(|| set(REMOTE_PORT_ENV)),
+        remote::DEFAULT_PORT,
+    )?;
+    let remote_addresses = set(REMOTE_ADDRESSES_ENV)
+        .map(|list| addresses(&list))
+        .transpose()?;
     let home = match set(HOME_ENV) {
         Some(home) => PathBuf::from(home),
         None => default_home(env)?,
@@ -90,7 +118,25 @@ pub fn parse(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> anyhow::R
         dev,
         open_window,
         keep_alive: keep_alive || dev || !open_window,
+        remote_port,
+        remote_addresses,
     }))
+}
+
+/// Never an address others than this PC and the tailnet could reach.
+fn addresses(list: &str) -> anyhow::Result<Vec<Ipv4Addr>> {
+    list.split(',')
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(|text| {
+            text.parse::<Ipv4Addr>()
+                .ok()
+                .filter(|address| remote::allowed_override(*address))
+                .with_context(|| {
+                    format!("{REMOTE_ADDRESSES_ENV}: not a loopback or Tailscale address: {text}")
+                })
+        })
+        .collect()
 }
 
 fn absolute(path: &Path) -> anyhow::Result<PathBuf> {
@@ -293,6 +339,27 @@ mod tests {
         );
         assert_eq!(options.port, 0);
         assert!(run(&["--port", "x"], BASE).is_err());
+        assert_eq!(options.remote_port, 47161);
+        assert_eq!(options.remote_addresses, None);
+        let phones = |list: &str| {
+            run(
+                &["--remote-port", "47999"],
+                &[(HOME_ENV, &home_text), (REMOTE_ADDRESSES_ENV, list)],
+            )
+        };
+        let Command::Serve(options) = phones("127.0.0.2, 100.64.0.1").unwrap() else {
+            panic!()
+        };
+        assert_eq!(options.remote_port, 47999);
+        assert_eq!(
+            options.remote_addresses,
+            Some(vec![
+                "127.0.0.2".parse().unwrap(),
+                "100.64.0.1".parse().unwrap()
+            ])
+        );
+        assert!(phones("192.168.1.2").is_err());
+        assert!(phones("0.0.0.0").is_err());
         assert!(run(&["--nope"], BASE).is_err());
     }
 

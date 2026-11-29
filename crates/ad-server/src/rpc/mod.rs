@@ -20,6 +20,7 @@ mod subagents;
 mod system;
 mod terminals;
 mod threads;
+mod updates;
 mod usage;
 
 use std::collections::HashMap;
@@ -124,6 +125,7 @@ pub fn router() -> Router {
     files::register(&mut router);
     import::register(&mut router);
     models::register(&mut router);
+    updates::register(&mut router);
     remote::register(&mut router);
     settings::register(&mut router);
     skills::register(&mut router);
