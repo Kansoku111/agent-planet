@@ -29,8 +29,9 @@ pub struct PtyCommand {
     pub rows: u16,
 }
 
-/// Receives what the program writes. Called from the PTY's own thread, in
-/// order; `exited` is the last call and comes after all output.
+/// Receives what the program writes. Called from the PTY's own threads, one call
+/// at a time and in order; `exited` is the last call and comes after the output
+/// the program wrote.
 pub trait PtySink: Send + 'static {
     fn data(&mut self, bytes: &[u8]);
     fn exited(&mut self, code: i32);

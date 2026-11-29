@@ -6,6 +6,7 @@
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -15,7 +16,7 @@ use ad_claude::launch::Env;
 use ad_claude::manager::{
     Answer, Event, Host, Manager, NewTask, Options, RunState, TaskSettings, Timing, Viewer,
 };
-use ad_claude::pty::NativePty;
+use ad_claude::pty::{NativePty, PtyCommand, PtySink, PtySpawner};
 use ad_claude::screen::Size;
 use ad_claude::usage::NoPrices;
 use serde_json::{Value, json};
@@ -404,4 +405,57 @@ async fn claude_runs_in_the_windows_terminal_and_reports_through_its_hooks() {
     })
     .await;
     manager.shutdown().await;
+}
+
+struct Ended(std::sync::mpsc::Sender<()>);
+
+impl PtySink for Ended {
+    fn data(&mut self, _bytes: &[u8]) {}
+    fn exited(&mut self, _code: i32) {
+        let _ = self.0.send(());
+    }
+}
+
+/// A program that stays a while.
+const STAYS: [&str; 3] = ["-n", "20", "127.0.0.1"];
+
+#[test]
+fn the_end_is_reported_though_another_program_got_the_consoles_pipes() {
+    let windows = std::env::var("SystemRoot").unwrap();
+    let ping = PathBuf::from(windows).join(r"System32\PING.EXE");
+    for _ in 0..3 {
+        // Started with pipes while the console is made, as the app starts Codex or a
+        // shell command: Windows hands some of them the console's end of the output.
+        let program = ping.clone();
+        let starting = std::thread::spawn(move || {
+            let start = |_| {
+                std::process::Command::new(&program)
+                    .args(STAYS)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .unwrap()
+            };
+            (0..6).map(start).collect::<Vec<_>>()
+        });
+        let command = PtyCommand {
+            program: ping.clone(),
+            args: STAYS.map(String::from).to_vec(),
+            cwd: std::env::temp_dir(),
+            env: std::env::vars_os().collect(),
+            cols: 80,
+            rows: 24,
+        };
+        let (sender, ended) = std::sync::mpsc::channel();
+        let terminal = NativePty.spawn(command, Box::new(Ended(sender))).unwrap();
+        let mut others = starting.join().unwrap();
+        terminal.kill();
+        let reported = ended.recv_timeout(Duration::from_secs(8));
+        for other in &mut others {
+            let _ = other.kill();
+            let _ = other.wait();
+        }
+        reported.expect("the end of the program");
+    }
 }

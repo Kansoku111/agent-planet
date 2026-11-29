@@ -1,8 +1,13 @@
 //! The Windows pseudo console (ConPTY).
 //!
 //! Three threads per program: one reads the output, one writes the input, and
-//! one waits for the program to end and then closes the console so the reader
-//! reaches the end of the output.
+//! one waits for the program to end, closes the console and reports the end.
+//!
+//! The end is not left to the end of the output, which may never come: while it
+//! creates a console, Windows makes the console's ends of the pipes inheritable,
+//! so a program that another part of the app starts with pipes of its own at
+//! that moment (Codex, an MCP server, a shell command) gets them too, and keeps
+//! the output open for as long as it runs.
 
 use std::ffi::c_void;
 use std::fs::File;
@@ -34,6 +39,8 @@ use super::{PtyCommand, PtyProcess, PtySink, command_line, environment_block};
 /// closed, and the longest this waits for that.
 const DRAIN_QUIET: Duration = Duration::from_millis(100);
 const DRAIN_MAX: Duration = Duration::from_secs(2);
+/// How long the end of the output is waited for once the console is closed.
+const END_WAIT: Duration = Duration::from_secs(1);
 /// How long a killed program may take to leave before it is ended by force.
 const KILL_GRACE_MS: u32 = 3_000;
 
@@ -122,7 +129,9 @@ impl PtyProcess for ConPty {
         thread::spawn(move || {
             // Closing the console tells every program in it to close. A
             // program started apart from the console (a browser, say) stays.
-            shared.close_console();
+            // On a thread of its own: older Windows can hold the call for long.
+            let closing = shared.clone();
+            thread::spawn(move || closing.close_console());
             if !shared.wait(KILL_GRACE_MS) {
                 // SAFETY: the process handle lives as long as `shared`.
                 unsafe { TerminateProcess(shared.handle(), 1) };
@@ -275,9 +284,12 @@ fn create_process(command: &PtyCommand, console: HPCON) -> io::Result<(OwnedHand
     Ok((process, info.dwProcessId))
 }
 
+/// Where the output and the end go, until the end was passed on.
+type Out = Arc<Mutex<Option<Box<dyn PtySink>>>>;
+
 pub(super) fn spawn(
     command: PtyCommand,
-    mut sink: Box<dyn PtySink>,
+    sink: Box<dyn PtySink>,
 ) -> io::Result<Arc<dyn PtyProcess>> {
     let (input_read, input_write) = pipe()?;
     let (output_read, output_write) = pipe()?;
@@ -325,12 +337,16 @@ pub(super) fn spawn(
         last_output: AtomicU64::new(0),
         born: Instant::now(),
     });
-    let (exit_sender, exit_receiver) = mpsc::channel::<i32>();
+    let out: Out = Arc::new(Mutex::new(Some(sink)));
+    // Disconnected once the output has ended.
+    let (reading_done, output_ended) = mpsc::channel::<()>();
 
     let reading = shared.clone();
+    let to = out.clone();
     thread::Builder::new()
         .name(format!("pty-read-{pid}"))
         .spawn(move || {
+            let _done = reading_done;
             let mut output = File::from(output_read);
             let mut buffer = vec![0u8; 64 * 1024];
             loop {
@@ -339,13 +355,14 @@ pub(super) fn spawn(
                     Ok(count) => {
                         let now = reading.born.elapsed().as_millis() as u64;
                         reading.last_output.store(now, Ordering::SeqCst);
-                        sink.data(&buffer[..count]);
+                        // After the end was reported, what still comes is dropped. It is
+                        // still read, so that nothing waits for it.
+                        if let Some(sink) = to.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+                            sink.data(&buffer[..count]);
+                        }
                     }
                 }
             }
-            // The waiter sends the code once the program has ended.
-            let code = exit_receiver.recv().unwrap_or(1);
-            sink.exited(code);
         })?;
 
     let waiting = shared.clone();
@@ -369,8 +386,14 @@ pub(super) fn spawn(
                 }
                 thread::sleep(Duration::from_millis(20));
             }
-            let _ = exit_sender.send(code as i32);
-            waiting.close_console();
+            let closing = waiting.clone();
+            thread::spawn(move || closing.close_console());
+            // See the top of this file: it may not end.
+            let _ = output_ended.recv_timeout(END_WAIT);
+            let sink = out.lock().unwrap_or_else(|e| e.into_inner()).take();
+            if let Some(mut sink) = sink {
+                sink.exited(code as i32);
+            }
         })?;
 
     let (input, queued) = mpsc::channel::<Vec<u8>>();
