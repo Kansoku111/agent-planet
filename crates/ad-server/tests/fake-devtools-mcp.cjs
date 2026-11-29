@@ -18,6 +18,7 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
     const started = {
       args: process.argv.slice(2),
       statistics: process.env.CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS,
+      updates: process.env.CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS,
     }
     return send({ id, result: { content: [{ type: 'text', text: JSON.stringify(started) }] } })
   }
