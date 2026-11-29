@@ -9,6 +9,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
+use ad_provider_chat::local::normalize_base_url;
 use serde_json::{Map, Value};
 use yaml_rust2::{Yaml, YamlLoader};
 
@@ -47,6 +48,9 @@ pub struct CredentialImport {
     pub kept: Vec<ApiKeyKind>,
     /// Keys that were not usable.
     pub rejected: Vec<ApiKeyKind>,
+    /// The old app had a key for a local server, but its settings do not say
+    /// which server: not copied, because a local key goes to one server only.
+    pub local_llm_server_unknown: bool,
     /// The old app was signed in to ChatGPT. It is not copied: the sign-in's
     /// refresh token is replaced on every refresh, so two apps sharing it would
     /// sign each other out. The user signs in here again.
@@ -81,6 +85,12 @@ impl CredentialImport {
                 "使えない形のキーは取り込みませんでした: {}",
                 names(&self.rejected)
             ));
+        }
+        if self.local_llm_server_unknown {
+            lines.push(
+                "ローカル LLM のキーは、旧版の設定から接続先がわからないため取り込みませんでした。接続し直すときに入力してください。"
+                    .to_owned(),
+            );
         }
         if self.chatgpt_needs_sign_in {
             lines.push(
@@ -119,6 +129,7 @@ pub fn import_credentials(
         .iter()
         .any(|record| !matches!(root["records"][*record], Yaml::BadValue | Yaml::Null));
     let mut candidates = Vec::new();
+    let mut local_key = None;
     for (reference, kind) in OLD_REFERENCES {
         let Some(key) = root["refs"][reference]
             .as_str()
@@ -129,6 +140,8 @@ pub fn import_credentials(
         };
         if key_problem(kind, key).is_some() {
             report.rejected.push(kind);
+        } else if kind == ApiKeyKind::LocalLlm {
+            local_key = Some(key.to_owned());
         } else {
             candidates.push((kind, key.to_owned()));
         }
@@ -139,7 +152,25 @@ pub fn import_credentials(
         .map(|(kind, _)| *kind)
         .filter(|kind| !report.imported.contains(kind))
         .collect();
+    if let Some(key) = local_key {
+        if credentials.has_api_key(ApiKeyKind::LocalLlm)? {
+            report.kept.push(ApiKeyKind::LocalLlm);
+        } else if let Some(server) = old_local_server(old_home) {
+            if credentials.add_missing_local_llm_key(&server, &key)? {
+                report.imported.push(ApiKeyKind::LocalLlm);
+            }
+        } else {
+            report.local_llm_server_unknown = true;
+        }
+    }
     Ok(report)
+}
+
+/// The server the old app's local key was for, from its settings.
+fn old_local_server(old_home: &Path) -> Option<String> {
+    let bytes = fsio::read_optional(&old_home.join("settings.json")).ok()??;
+    let saved: Value = serde_json::from_slice(fsio::without_bom(&bytes)).ok()?;
+    normalize_base_url(saved["localLlm"]["baseURL"].as_str()?).ok()
 }
 
 /// The old settings, read for an import.

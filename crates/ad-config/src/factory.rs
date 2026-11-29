@@ -213,6 +213,18 @@ impl ProviderFactory {
         })
     }
 
+    /// The local server's key, if it was saved for the server at `base_url`.
+    fn local_key(&self, base_url: String) -> ApiKey {
+        let credentials = self.credentials.clone();
+        ApiKey::resolver(move || match credentials.local_llm_key(&base_url) {
+            Ok(key) => key,
+            Err(error) => {
+                tracing::warn!("{error}");
+                None
+            }
+        })
+    }
+
     /// The provider for `model`. Pass the same `ModelRef` (or one from the same
     /// provider and model) to [`Provider::stream`].
     ///
@@ -263,7 +275,7 @@ impl ProviderFactory {
                 self.require_key(ApiKeyKind::DeepSeek)?;
                 let mut config = presets::deepseek();
                 config.base_url = self.endpoints.deepseek.clone();
-                self.chat(config, ApiKeyKind::DeepSeek)?
+                self.chat(config, self.chat_key(ApiKeyKind::DeepSeek))?
             }
             "opencode-go" => {
                 self.require_key(ApiKeyKind::OpencodeGo)?;
@@ -294,7 +306,7 @@ impl ProviderFactory {
                                     ..CompatOverride::default()
                                 });
                         }
-                        self.chat(config, ApiKeyKind::OpencodeGo)?
+                        self.chat(config, self.chat_key(ApiKeyKind::OpencodeGo))?
                     }
                     Api::Messages => {
                         let mut config = AnthropicConfig::new("");
@@ -342,7 +354,7 @@ impl ProviderFactory {
                 } else {
                     let mut config = presets::command_code(settings.command_code_zdr);
                     config.base_url = self.endpoints.command_code_chat.clone();
-                    self.chat(config, ApiKeyKind::CommandCode)?
+                    self.chat(config, self.chat_key(ApiKeyKind::CommandCode))?
                 }
             }
             "local-llm" => {
@@ -357,20 +369,16 @@ impl ProviderFactory {
                     return Err(unknown());
                 }
                 let config = presets::local_llm(base_url);
-                self.chat(config, ApiKeyKind::LocalLlm)?
+                self.chat(config, self.local_key(base_url.to_owned()))?
             }
             other => return Err(BuildError::UnknownProvider(other.to_owned())),
         })
     }
 
-    fn chat(
-        &self,
-        mut config: ChatConfig,
-        kind: ApiKeyKind,
-    ) -> Result<Arc<dyn Provider>, BuildError> {
+    fn chat(&self, mut config: ChatConfig, key: ApiKey) -> Result<Arc<dyn Provider>, BuildError> {
         config.retry.max_retries = PROVIDER_RETRIES;
         config.retry.require_retry_after = true;
-        Ok(Arc::new(ChatProvider::new(config, self.chat_key(kind))?))
+        Ok(Arc::new(ChatProvider::new(config, key)?))
     }
 
     fn openai_api(

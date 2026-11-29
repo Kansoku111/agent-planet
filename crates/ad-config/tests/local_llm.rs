@@ -42,10 +42,7 @@ async fn connecting_saves_the_listed_models_and_removing_forgets_them() {
     );
     assert_eq!(saved.models, connected.models);
     assert_eq!(
-        credentials
-            .api_key(ApiKeyKind::LocalLlm)
-            .unwrap()
-            .as_deref(),
+        credentials.local_llm_key(&address).unwrap().as_deref(),
         Some(KEY)
     );
     let text = std::fs::read_to_string(settings.path()).unwrap();
@@ -70,6 +67,54 @@ async fn connecting_saves_the_listed_models_and_removing_forgets_them() {
     assert_eq!(removed.current.local_llm.base_url, None);
     assert!(removed.current.local_llm.models.is_empty());
     assert!(!credentials.has_api_key(ApiKeyKind::LocalLlm).unwrap());
+}
+
+#[tokio::test]
+async fn a_saved_key_never_goes_to_another_server() {
+    let list = || Reply::json(json!({"data": [{"id": "plain"}]}));
+    let first = FakeServer::start(move |_| list()).await;
+    // Same host, another port: another program, so another server.
+    let second = FakeServer::start(move |_| list()).await;
+    let locked = FakeServer::start(|_| Reply::status(401)).await;
+    let folder = tempfile::tempdir().unwrap();
+    let (settings, _) = SettingsStore::open(folder.path(), Settings::default()).unwrap();
+    let credentials = CredentialFile::new(folder.path());
+    let url = |server: &FakeServer| format!("{}/v1", server.url);
+    local_llm::connect(&settings, &credentials, &url(&first), Some(KEY))
+        .await
+        .unwrap();
+
+    // A failed attempt keeps the working setup, key included.
+    let error = local_llm::connect(&settings, &credentials, &url(&locked), None)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("別の接続先"), "{error}");
+    assert!(!error.contains(KEY));
+    assert_eq!(locked.requests()[0].header("authorization"), None);
+    assert_eq!(settings.get().local_llm.base_url, Some(url(&first)));
+    assert!(credentials.local_llm_key(&url(&first)).unwrap().is_some());
+
+    let moved = local_llm::connect(&settings, &credentials, &url(&second), None)
+        .await
+        .unwrap();
+    assert!(moved.forgot_key);
+    assert_eq!(second.take()[0].header("authorization"), None);
+    assert!(!credentials.has_api_key(ApiKeyKind::LocalLlm).unwrap());
+
+    let typed = local_llm::connect(&settings, &credentials, &url(&second), Some("second-key"))
+        .await
+        .unwrap();
+    assert!(!typed.forgot_key);
+    second.take();
+    let again = local_llm::connect(&settings, &credentials, &url(&second), None)
+        .await
+        .unwrap();
+    assert!(!again.forgot_key);
+    assert_eq!(
+        second.take()[0].header("authorization"),
+        Some("Bearer second-key")
+    );
 }
 
 #[tokio::test]

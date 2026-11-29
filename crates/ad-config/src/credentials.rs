@@ -12,6 +12,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use ad_provider_chat::local::normalize_base_url;
 use ad_provider_openai::auth::{
     ApiKeySource, ChatGptCredential, ClientRegistration, CredentialStore, StoreLock,
 };
@@ -127,6 +128,24 @@ pub fn key_problem(kind: ApiKeyKind, key: &str) -> Option<&'static str> {
     None
 }
 
+/// The key as it would be saved (surrounding spaces removed).
+fn checked_key(kind: ApiKeyKind, key: &str) -> Result<&str, CredentialError> {
+    let key = key.trim();
+    if key.is_empty() {
+        return Err(CredentialError::Empty);
+    }
+    match key_problem(kind, key) {
+        Some(problem) => Err(CredentialError::InvalidKey(problem)),
+        None => Ok(key),
+    }
+}
+
+/// Which server a base URL names: its scheme, host and port.
+fn server_origin(base_url: &str) -> Option<String> {
+    let url = reqwest::Url::parse(&normalize_base_url(base_url).ok()?).ok()?;
+    Some(url.origin().ascii_serialization())
+}
+
 /// What the UI shows of a saved key.
 pub fn mask_secret(secret: &str) -> String {
     let chars: Vec<char> = secret.chars().collect();
@@ -160,6 +179,11 @@ pub enum CredentialError {
     Empty,
     #[error("{0}")]
     InvalidKey(&'static str),
+    /// The local server's key is saved for one server, so it needs its URL.
+    #[error(
+        "ローカル LLM のキーは接続先の URL と一緒に保存します（設定 → アカウント → ローカル LLM）"
+    )]
+    NeedsServer,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -169,6 +193,10 @@ struct Data {
     version: u64,
     #[serde(default)]
     api_keys: BTreeMap<String, String>,
+    /// The server (scheme, host and port) the local key was typed for: the only
+    /// one it is sent to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    local_llm_key_origin: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     chatgpt: Option<ChatGptCredential>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -276,7 +304,12 @@ impl CredentialFile {
         fsio::write_json_atomic(&self.path, &data, Access::OwnerOnly).map_err(|e| self.io(e))
     }
 
+    /// `None` for [`ApiKeyKind::LocalLlm`] even when one is saved: that key
+    /// is only given out for its server ([`Self::local_llm_key`]).
     pub fn api_key(&self, kind: ApiKeyKind) -> Result<Option<String>, CredentialError> {
+        if kind == ApiKeyKind::LocalLlm {
+            return Ok(None);
+        }
         Ok(self
             .read()?
             .api_keys
@@ -285,7 +318,37 @@ impl CredentialFile {
     }
 
     pub fn has_api_key(&self, kind: ApiKeyKind) -> Result<bool, CredentialError> {
-        Ok(self.api_key(kind)?.is_some())
+        let data = self.read()?;
+        Ok(data
+            .api_keys
+            .get(kind.field())
+            .is_some_and(|key| !key.is_empty()))
+    }
+
+    /// The local server's key, only if it was saved for the server at
+    /// `base_url` (the same scheme, host and port; the path may differ).
+    pub fn local_llm_key(&self, base_url: &str) -> Result<Option<String>, CredentialError> {
+        let mut data = self.read()?;
+        let same = data
+            .local_llm_key_origin
+            .as_ref()
+            .is_some_and(|saved| server_origin(base_url).as_ref() == Some(saved));
+        Ok(data
+            .api_keys
+            .remove(ApiKeyKind::LocalLlm.field())
+            .filter(|key| same && !key.is_empty()))
+    }
+
+    /// Saves the local server's key for the server at `base_url`.
+    pub fn set_local_llm_key(&self, base_url: &str, key: &str) -> Result<(), CredentialError> {
+        let key = checked_key(ApiKeyKind::LocalLlm, key)?;
+        let origin = server_origin(base_url).ok_or(CredentialError::NeedsServer)?;
+        self.change(|data| {
+            let field = ApiKeyKind::LocalLlm.field().to_owned();
+            data.api_keys.insert(field, key.to_owned());
+            data.local_llm_key_origin = Some(origin);
+            true
+        })
     }
 
     /// The masked form of every saved key.
@@ -303,15 +366,13 @@ impl CredentialFile {
             .collect())
     }
 
-    /// Saves a key the user typed (surrounding spaces removed).
+    /// Saves a key the user typed (surrounding spaces removed). The local
+    /// server's key is saved with [`Self::set_local_llm_key`] instead.
     pub fn set_api_key(&self, kind: ApiKeyKind, key: &str) -> Result<(), CredentialError> {
-        let key = key.trim();
-        if key.is_empty() {
-            return Err(CredentialError::Empty);
+        if kind == ApiKeyKind::LocalLlm {
+            return Err(CredentialError::NeedsServer);
         }
-        if let Some(problem) = key_problem(kind, key) {
-            return Err(CredentialError::InvalidKey(problem));
-        }
+        let key = checked_key(kind, key)?;
         self.change(|data| {
             data.api_keys
                 .insert(kind.field().to_owned(), key.to_owned());
@@ -319,8 +380,30 @@ impl CredentialFile {
         })
     }
 
+    /// [`Self::set_local_llm_key`] unless a key is already there (for an
+    /// import); true when it was saved.
+    pub(crate) fn add_missing_local_llm_key(
+        &self,
+        base_url: &str,
+        key: &str,
+    ) -> Result<bool, CredentialError> {
+        let origin = server_origin(base_url).ok_or(CredentialError::NeedsServer)?;
+        let mut added = false;
+        self.change(|data| {
+            let field = ApiKeyKind::LocalLlm.field();
+            if !data.api_keys.contains_key(field) {
+                data.api_keys.insert(field.to_owned(), key.to_owned());
+                data.local_llm_key_origin = Some(origin);
+                added = true;
+            }
+            added
+        })?;
+        Ok(added)
+    }
+
     /// Saves keys that are not there yet and returns which were saved (for an
-    /// import, which must not overwrite what the user set here).
+    /// import, which must not overwrite what the user set here). Not for the
+    /// local server's key.
     pub(crate) fn add_missing_api_keys(
         &self,
         keys: &[(ApiKeyKind, String)],
@@ -339,7 +422,11 @@ impl CredentialFile {
     }
 
     pub fn remove_api_key(&self, kind: ApiKeyKind) -> Result<(), CredentialError> {
-        self.change(|data| data.api_keys.remove(kind.field()).is_some())
+        self.change(|data| {
+            let forgot_server =
+                kind == ApiKeyKind::LocalLlm && data.local_llm_key_origin.take().is_some();
+            data.api_keys.remove(kind.field()).is_some() || forgot_server
+        })
     }
 
     pub fn chatgpt(&self) -> Result<Option<ChatGptCredential>, CredentialError> {

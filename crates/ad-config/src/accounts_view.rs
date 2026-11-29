@@ -5,7 +5,7 @@
 use serde_json::{Value, json};
 
 use crate::catalog::Catalog;
-use crate::credentials::{ApiKeyKind, ChatGptAccount, CredentialFile};
+use crate::credentials::{ApiKeyKind, ChatGptAccount, CredentialFile, mask_secret};
 use crate::settings::Settings;
 
 /// When the credential file cannot be read, everything shows as not set up and
@@ -38,6 +38,11 @@ pub fn accounts_view(
     };
     let command_code = catalog.command_code_status();
     let local = &settings.local_llm;
+    // A key saved for another server is not used, so it does not show.
+    let local_key = local
+        .base_url
+        .as_deref()
+        .and_then(|url| credentials.local_llm_key(url).ok().flatten());
     json!({
         "chatgpt": chatgpt,
         "openai": key(ApiKeyKind::OpenAi),
@@ -52,8 +57,8 @@ pub fn accounts_view(
         })),
         "localLlm": {
             "configured": local.base_url.is_some() && !local.models.is_empty(),
-            "keyed": keys.contains_key(&ApiKeyKind::LocalLlm),
-            "masked": keys.get(&ApiKeyKind::LocalLlm),
+            "keyed": local_key.is_some(),
+            "masked": local_key.as_deref().map(mask_secret),
         },
         "error": error,
     })

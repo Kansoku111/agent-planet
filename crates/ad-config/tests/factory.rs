@@ -84,6 +84,14 @@ const KEYS: [(ApiKeyKind, &str); 6] = [
     (ApiKeyKind::LocalLlm, "fake-local-key"),
 ];
 
+fn save_key(credentials: &CredentialFile, local_url: &str, kind: ApiKeyKind, key: &str) {
+    if kind == ApiKeyKind::LocalLlm {
+        credentials.set_local_llm_key(local_url, key).unwrap();
+    } else {
+        credentials.set_api_key(kind, key).unwrap();
+    }
+}
+
 async fn setup_with(
     handler: impl Fn(&Request) -> Reply + Send + Sync + 'static,
     keys: &[(ApiKeyKind, &str)],
@@ -100,8 +108,9 @@ async fn setup_with(
     )
     .unwrap();
     let credentials = Arc::new(CredentialFile::new(home.path()));
+    let local_url = format!("{}/local/v1", server.url);
     for (kind, key) in keys {
-        credentials.set_api_key(*kind, key).unwrap();
+        save_key(&credentials, &local_url, *kind, key);
     }
     let catalog = Arc::new(Catalog::new(home.path()));
     let factory = ProviderFactory::with_endpoints(
@@ -113,7 +122,7 @@ async fn setup_with(
     let settings = Settings {
         anthropic_workspace_id: Some("wrkspc_fake1".into()),
         local_llm: LocalLlmSettings {
-            base_url: Some(format!("{}/local/v1", server.url)),
+            base_url: Some(local_url),
             models: vec![LocalModel {
                 id: "qwen3:8b".into(),
                 context_window: Some(16_000),
@@ -353,6 +362,26 @@ async fn command_code_and_local_routes() {
 }
 
 #[tokio::test]
+async fn the_local_key_does_not_follow_a_changed_server_address() {
+    let mut setup = setup().await;
+    let elsewhere = FakeServer::start(answer).await;
+    // The address can change without the connect screen (a settings update, an
+    // import, an edit by hand).
+    setup.settings.local_llm.base_url = Some(format!("{}/local/v1", elsewhere.url));
+    let model = setup.model("local-llm", "qwen3:8b", None);
+    let (message, _) = setup.run(&model, &hello()).await;
+    assert_eq!(message.stop_reason, StopReason::Stop, "{:?}", message.error);
+    let requests = elsewhere.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].header("authorization"), None);
+    let view = ad_config::accounts_view(&setup.credentials, &setup.settings, &setup.catalog);
+    assert_eq!(
+        view["localLlm"],
+        json!({"configured": true, "keyed": false, "masked": null})
+    );
+}
+
+#[tokio::test]
 async fn the_chatgpt_route_uses_the_saved_sign_in() {
     let setup = setup().await;
     setup
@@ -455,8 +484,9 @@ async fn nothing_is_substituted_when_a_route_cannot_run() {
             other => panic!("{provider}: {other}"),
         }
     }
+    let local_url = setup.settings.local_llm.base_url.clone().unwrap();
     for (kind, key) in KEYS {
-        setup.credentials.set_api_key(kind, key).unwrap();
+        save_key(&setup.credentials, &local_url, kind, key);
     }
     for (provider, id) in [
         ("opencode-go", "no-such-model"),

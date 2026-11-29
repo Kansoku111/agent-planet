@@ -24,7 +24,8 @@ fn keys_are_saved_masked_and_removed() {
     assert!(!file.path().exists(), "reading creates nothing");
     file.set_api_key(ApiKeyKind::Anthropic, &format!("  {FAKE_KEY}  "))
         .unwrap();
-    file.set_api_key(ApiKeyKind::LocalLlm, "short").unwrap();
+    file.set_local_llm_key("http://127.0.0.1:1/v1", "short")
+        .unwrap();
     assert_eq!(
         file.api_key(ApiKeyKind::Anthropic).unwrap().as_deref(),
         Some(FAKE_KEY)
@@ -41,6 +42,90 @@ fn keys_are_saved_masked_and_removed() {
     file.remove_api_key(ApiKeyKind::Anthropic).unwrap();
     assert_eq!(file.api_key(ApiKeyKind::Anthropic).unwrap(), None);
     assert!(file.has_api_key(ApiKeyKind::LocalLlm).unwrap());
+}
+
+#[tokio::test]
+async fn the_local_key_is_given_out_for_its_own_server_only() {
+    let home = tempfile::tempdir().unwrap();
+    let file = Arc::new(CredentialFile::new(home.path()));
+    assert!(matches!(
+        file.set_api_key(ApiKeyKind::LocalLlm, "fake-local"),
+        Err(CredentialError::NeedsServer)
+    ));
+    assert!(matches!(
+        file.set_local_llm_key("not a url", "fake-local"),
+        Err(CredentialError::NeedsServer)
+    ));
+    file.set_local_llm_key("http://llm.example:8080/v1", " fake-local ")
+        .unwrap();
+    for same in [
+        "http://llm.example:8080/v1",
+        "http://LLM.example:8080/another/path/",
+    ] {
+        let key = file.local_llm_key(same).unwrap();
+        assert_eq!(key.as_deref(), Some("fake-local"), "{same}");
+    }
+    for other in [
+        "http://llm.example:8081/v1",
+        "http://llm.example/v1",
+        "https://llm.example:8080/v1",
+        "http://other.example:8080/v1",
+        "http://llm.example.evil.example:8080/v1",
+        "not a url",
+    ] {
+        assert_eq!(file.local_llm_key(other).unwrap(), None, "{other}");
+    }
+    // The ways to read a key without naming a server give nothing.
+    assert!(file.has_api_key(ApiKeyKind::LocalLlm).unwrap());
+    assert_eq!(file.api_key(ApiKeyKind::LocalLlm).unwrap(), None);
+    let source = file.api_key_source(ApiKeyKind::LocalLlm);
+    assert_eq!(source.api_key().await.unwrap(), None);
+
+    file.remove_api_key(ApiKeyKind::LocalLlm).unwrap();
+    assert!(!file.has_api_key(ApiKeyKind::LocalLlm).unwrap());
+    let text = std::fs::read_to_string(file.path()).unwrap();
+    assert!(!text.contains("llm.example"), "{text}");
+}
+
+#[test]
+fn an_imported_local_key_stays_with_the_old_server() {
+    let old = old_home("refs:\n  LOCAL_LLM_API_KEY: fake-old-local\n");
+    let home = tempfile::tempdir().unwrap();
+    let file = CredentialFile::new(home.path());
+
+    // Without the old settings the server is unknown, so nothing is copied.
+    let report = legacy::import_credentials(old.path(), &file).unwrap();
+    assert!(report.local_llm_server_unknown && report.imported.is_empty());
+    assert!(!file.has_api_key(ApiKeyKind::LocalLlm).unwrap());
+    assert!(report.summary().join(" ").contains("接続先がわからない"));
+
+    let settings = json!({"localLlm": {"baseURL": "http://192.0.2.7:1234/v1", "models": []}});
+    std::fs::write(old.path().join("settings.json"), settings.to_string()).unwrap();
+    let before = contents(old.path());
+    let report = legacy::import_credentials(old.path(), &file).unwrap();
+    assert_eq!(report.imported, [ApiKeyKind::LocalLlm]);
+    assert!(!report.local_llm_server_unknown);
+    assert_eq!(
+        file.local_llm_key("http://192.0.2.7:1234/v1")
+            .unwrap()
+            .as_deref(),
+        Some("fake-old-local")
+    );
+    assert_eq!(
+        file.local_llm_key("http://192.0.2.8:1234/v1").unwrap(),
+        None
+    );
+
+    // A key already here is left as it is.
+    file.set_local_llm_key("http://127.0.0.1:1/v1", "fake-new-local")
+        .unwrap();
+    let report = legacy::import_credentials(old.path(), &file).unwrap();
+    assert_eq!(report.kept, [ApiKeyKind::LocalLlm]);
+    assert_eq!(
+        file.local_llm_key("http://192.0.2.7:1234/v1").unwrap(),
+        None
+    );
+    assert_eq!(contents(old.path()), before, "the old folder is only read");
 }
 
 #[test]
@@ -184,7 +269,13 @@ fn parallel_writers_do_not_lose_each_other() {
                 } else {
                     "fake-value"
                 };
-                CredentialFile::new(home).set_api_key(kind, value).unwrap();
+                let file = CredentialFile::new(home);
+                if kind == ApiKeyKind::LocalLlm {
+                    file.set_local_llm_key("http://127.0.0.1:1/v1", value)
+                        .unwrap();
+                } else {
+                    file.set_api_key(kind, value).unwrap();
+                }
             });
         }
     });
