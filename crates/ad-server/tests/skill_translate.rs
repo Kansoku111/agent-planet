@@ -75,6 +75,7 @@ async fn start(folder: &Folder) -> (Running, Window) {
             agents: Some(folder.0.join("user").join(".agents")),
         },
         claude: claude_options(folder, Some(fake_claude()), &[("FAKE_CLAUDE_LOG", &log)]),
+        ops: ad_server::ops::OpsOptions::offline(),
     };
     let running = server::start(config, server::bind(0, 1).await.unwrap()).unwrap();
     let window = Window::open(&running).await;

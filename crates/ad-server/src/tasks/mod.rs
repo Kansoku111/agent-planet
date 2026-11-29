@@ -45,6 +45,7 @@ use crate::attachments;
 use crate::builtin_mcp::BuiltinMcp;
 use crate::config::{AppPaths, UserFolders};
 use crate::hub::Hub;
+use crate::ops::usage::Usage;
 use crate::setup::Setup;
 use crate::skills::{self, Skill, SkillTool};
 use approval::{Answer, Ask};
@@ -223,6 +224,7 @@ pub struct Tasks {
     mcp: mcp::McpCache,
     extensions: OnceLock<Arc<dyn Extensions>>,
     builtin_mcp: OnceLock<Arc<BuiltinMcp>>,
+    usage: OnceLock<Arc<Usage>>,
     bridge: OnceLock<Arc<dyn subagents::SubagentBridge>>,
     side: side_chat::SideChats,
     closing: CancellationToken,
@@ -260,6 +262,7 @@ impl Tasks {
             mcp: mcp::McpCache::default(),
             extensions: OnceLock::new(),
             builtin_mcp: OnceLock::new(),
+            usage: OnceLock::new(),
             bridge: OnceLock::new(),
             side: Default::default(),
             closing: CancellationToken::new(),
@@ -277,6 +280,11 @@ impl Tasks {
     /// Lets turns use the built-in MCP servers.
     pub fn offer_builtin_mcp(&self, builtin: Arc<BuiltinMcp>) {
         let _ = self.builtin_mcp.set(builtin);
+    }
+
+    /// Adds what turns use to the app's totals.
+    pub fn count_usage(&self, usage: Arc<Usage>) {
+        let _ = self.usage.set(usage);
     }
 
     /// Lets tasks send their subagents to another kind of task. Once, before the first turn.
@@ -863,7 +871,7 @@ impl Tasks {
             cancel: CancellationToken::new(),
             state: Mutex::new(LiveState {
                 transcript,
-                recorder: Recorder::default(),
+                recorder: Recorder::counting(self.usage.get().cloned()),
                 approvals: HashMap::new(),
                 // A command runs no conversation that a steer could join.
                 agent: match command {

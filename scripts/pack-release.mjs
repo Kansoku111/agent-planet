@@ -1,0 +1,77 @@
+// Packs release/AgentDeskPi-<version>-windows-x64.zip: what an install holds, as the app's
+// own update takes it (crates/ad-server/src/ops/update). The release build and the UI are made
+// first. The npm packages (the bundled Codex and two MCP servers) are not included: `launch`
+// and the update install them from package-lock.json.
+//   node scripts/pack-release.mjs [--skip-build] [--exe <ad-server.exe>] [--out <folder>]
+//                                 [--tag v<version>]
+// CARGO_TARGET_DIR is honored. With --exe nothing is built by cargo.
+import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const fail = (message) => {
+  console.error(`pack-release: ${message}`)
+  process.exit(1)
+}
+
+const args = process.argv.slice(2)
+const options = { skipBuild: false, exe: null, out: path.join(root, 'release'), tag: null }
+for (let i = 0; i < args.length; i += 1) {
+  const value = () => args[(i += 1)] ?? fail(`${args[i - 1]} needs a value`)
+  if (args[i] === '--skip-build') options.skipBuild = true
+  else if (args[i] === '--exe') options.exe = path.resolve(value())
+  else if (args[i] === '--out') options.out = path.resolve(value())
+  else if (args[i] === '--tag') options.tag = value()
+  else fail(`unknown option: ${args[i]}`)
+}
+
+if (process.platform !== 'win32') fail('only the Windows package is made')
+
+// The version the program reports: the workspace's. The update compares it with the release's.
+const cargo = fs.readFileSync(path.join(root, 'Cargo.toml'), 'utf8')
+const version = /^\[workspace\.package\][^[]*?^version\s*=\s*"([^"]+)"/ms.exec(cargo)?.[1]
+if (!version) fail('Cargo.toml has no [workspace.package] version')
+if (options.tag && options.tag !== `v${version}`) fail(`tag ${options.tag} does not match version ${version}`)
+
+if (!options.skipBuild) {
+  const run = (file, argv, extra = {}) => execFileSync(file, argv, { cwd: root, stdio: 'inherit', ...extra })
+  run(process.execPath, [path.join('node_modules', 'vite', 'bin', 'vite.js'), 'build', '--config', 'web/vite.config.ts'])
+  if (!options.exe) run('cargo', ['build', '--release', '-p', 'ad-server'])
+}
+const target = path.resolve(root, process.env.CARGO_TARGET_DIR || 'target')
+const exe = options.exe ?? path.join(target, 'release', 'ad-server.exe')
+if (!fs.existsSync(exe)) fail(`the program is missing: ${exe}`)
+const dist = path.join(root, 'web', 'dist')
+if (!fs.existsSync(path.join(dist, 'index.html'))) fail('web/dist is missing; build the UI first')
+
+const stage = path.join(options.out, 'stage')
+const app = path.join(stage, 'AgentDeskPi')
+fs.rmSync(stage, { recursive: true, force: true })
+fs.mkdirSync(path.join(app, 'scripts'), { recursive: true })
+const copy = (from, to) => fs.cpSync(from, path.join(app, to), { recursive: true, preserveTimestamps: true })
+copy(exe, 'agent-desk-pi.exe')
+copy(dist, path.join('web', 'dist'))
+for (const file of [
+  'AgentDeskPi.cmd', 'README.md', 'THIRD_PARTY_NOTICES.md', 'package.json', 'package-lock.json',
+  path.join('scripts', 'launch.vbs'), path.join('scripts', 'install-shortcut.ps1'),
+]) {
+  copy(path.join(root, file), file)
+}
+fs.writeFileSync(
+  path.join(app, 'release.json'),
+  `${JSON.stringify({ name: 'agent-desk-pi', version, builtAt: new Date().toISOString() }, null, 2)}\n`,
+)
+
+const zip = path.join(options.out, `AgentDeskPi-${version}-windows-x64.zip`)
+fs.rmSync(zip, { force: true })
+// bsdtar (Windows 10 and later) writes a zip when the name ends in .zip.
+const tar = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe')
+execFileSync(tar, ['-a', '-c', '-f', zip, '-C', stage, 'AgentDeskPi'], { stdio: 'inherit' })
+fs.rmSync(stage, { recursive: true, force: true })
+
+const hash = createHash('sha256').update(fs.readFileSync(zip)).digest('hex')
+console.log(`${zip} (${(fs.statSync(zip).size / 1024 / 1024).toFixed(1)} MB)`)
+console.log(`sha256: ${hash}`)

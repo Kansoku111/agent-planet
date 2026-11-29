@@ -65,6 +65,7 @@ async fn serve_with(folder: &Folder, backend: BackendOptions) -> Running {
             agents: Some(folder.0.join("user").join(".agents")),
         },
         claude: claude_options(folder, Some(fake_claude()), &[("FAKE_CLAUDE_LOG", &log)]),
+        ops: ad_server::ops::OpsOptions::offline(),
     };
     server::start(config, server::bind(0, 1).await.unwrap()).unwrap()
 }

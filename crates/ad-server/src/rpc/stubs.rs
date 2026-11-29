@@ -8,7 +8,6 @@ use anyhow::bail;
 use serde_json::{Value, json};
 
 use super::Router;
-use crate::hello;
 
 #[derive(Clone, Copy, Debug)]
 pub enum Stub {
@@ -24,29 +23,6 @@ pub enum Stub {
 use Stub::{Empty, Nothing, Unavailable};
 
 pub const STUBS: &[(&str, Stub)] = &[
-    // Skills (listing and deleting are in rpc/skills.rs).
-    // The app.
-    ("app.restart", Unavailable),
-    // Usage, updates and models.
-    ("usage.get", Empty(|| json!({ "usage": hello::usage() }))),
-    ("usage.setAdminKey", Unavailable),
-    ("usage.removeAdminKey", Nothing),
-    (
-        "updates.check",
-        Empty(|| json!({ "updates": hello::updates() })),
-    ),
-    (
-        "updates.updateClaude",
-        Empty(|| json!({ "updates": hello::updates() })),
-    ),
-    (
-        "updates.installApp",
-        Empty(|| json!({ "updates": hello::updates() })),
-    ),
-    (
-        "modelUpdate.check",
-        Empty(|| json!({ "modelUpdate": hello::model_update(), "busy": false })),
-    ),
     // Teams.
     // For whoever implements them: the UI still sends toolMode "ptc" in drafts. PTC is not
     // part of this app, so accept it, run as "native" and report "native", as ordinary tasks
@@ -73,14 +49,6 @@ pub const STUBS: &[(&str, Stub)] = &[
     ("preset.resume", Nothing),
     ("preset.message", Unavailable),
     ("preset.deliver", Nothing),
-    // Phones (remote access).
-    ("remote.set", Nothing),
-    ("remote.rotate", Nothing),
-    (
-        "remote.recheck",
-        Empty(|| json!({ "remoteAccess": hello::remote_access() })),
-    ),
-    ("remote.allowFirewall", Nothing),
 ];
 
 pub fn register(router: &mut Router) {

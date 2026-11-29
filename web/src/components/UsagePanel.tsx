@@ -3,6 +3,7 @@ import { CheckCircle2, ExternalLink, KeyRound, Loader2, RefreshCw } from 'lucide
 import { act, openExternal, request, toast, useStore } from '../store'
 import type { ClaudeCostState, LocalUsage, UsageState, UsageTotals } from '../types'
 import { formatTokens, formatTokensExact, formatUsd } from '../util'
+import { ChatGptLimits } from './ChatGptUsage'
 
 const ADMIN_KEYS_URL = 'https://platform.claude.com/settings/admin-keys'
 const COST_URL = 'https://platform.claude.com/cost'
@@ -204,7 +205,7 @@ function ClaudeCostCard({ claude, loading, onRefresh }: { claude: ClaudeCostStat
   )
 }
 
-/** Usage across every task, from dsh's logs, priced with the catalog rates. */
+/** Usage of ordinary tasks, recorded by the app as responses arrive, priced with the catalog rates. */
 function LocalUsageCard({ local }: { local: LocalUsage }) {
   const [scope, setScope] = useState<'month' | 'all'>('month')
   const rows = local.models.filter((entry) => entry[scope].requests > 0)
@@ -213,7 +214,7 @@ function LocalUsageCard({ local }: { local: LocalUsage }) {
       <div className="account-head">
         <div>
           <h3>Agent Desk での使用量（概算）</h3>
-          <p className="muted">dsh のログから見積もった API 料金</p>
+          <p className="muted">通常のタスクの使用量から見積もった API 料金（GP・CL のタスクは含みません）</p>
         </div>
       </div>
 
@@ -280,6 +281,10 @@ export function UsagePanel() {
   return (
     <div className="settings-section">
       <ClaudeCostCard claude={usage.claude} loading={loading} onRefresh={() => void refresh(0)} />
+      <section className="account-card">
+        <div className="account-head"><h3>ChatGPT サブスクリプション</h3></div>
+        <ChatGptLimits />
+      </section>
       {usage.local ? <LocalUsageCard local={usage.local} /> : <p className="fine-print"><Loader2 size={12} className="spin" /> 集計しています…</p>}
     </div>
   )

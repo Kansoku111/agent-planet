@@ -269,7 +269,7 @@ mod tests {
     #[test]
     fn output_for_an_attaching_window_follows_the_reply() {
         let hub = Hub::default();
-        let (client, mut queue) = hub.connect(|| json!({ "event": "hello" }));
+        let (client, mut queue) = hub.connect(false, || json!({ "event": "hello" }));
         queue.try_recv().unwrap();
         let after_reply = AfterReply::default();
         let viewer = viewer_after_reply(&client, &after_reply);
