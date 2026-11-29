@@ -16,6 +16,8 @@ use anyhow::Context as _;
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // Before any program is started: none of them may hold the pipes this one was given.
+    browser::keep_std_handles_private();
     let env = |name: &str| std::env::var(name).ok();
     if args.first().is_some_and(|arg| arg == "mcp") {
         serve_mcp(&args[1..], &env).await;
