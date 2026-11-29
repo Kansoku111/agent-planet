@@ -19,6 +19,7 @@ use crate::desktop::Desktop;
 use crate::gp;
 use crate::hub::Hub;
 use crate::setup::Setup;
+use crate::skills::translate::Translator;
 use crate::tasks::Tasks;
 use crate::{claude, code_stamp, http, rpc};
 
@@ -165,6 +166,7 @@ pub fn start(config: ServerConfig, listener: TcpListener) -> anyhow::Result<Runn
     );
     tasks.offer_builtin_mcp(builtin_mcp.clone());
     let claude_auth = claude::auth(&config.claude, &config.paths);
+    let translator = Translator::new(&config.paths.home, config.claude.clone());
     let claude = claude::start(
         config.claude,
         &config.paths,
@@ -191,6 +193,7 @@ pub fn start(config: ServerConfig, listener: TcpListener) -> anyhow::Result<Runn
         gp,
         builtin_mcp,
         import: Default::default(),
+        translator,
         desktop: config.desktop,
         shutdown,
         publishing: Default::default(),

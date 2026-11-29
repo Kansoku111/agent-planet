@@ -25,7 +25,6 @@ use Stub::{Empty, Nothing, Unavailable};
 
 pub const STUBS: &[(&str, Stub)] = &[
     // Skills (listing and deleting are in rpc/skills.rs).
-    ("skills.translate", Unavailable),
     // The app.
     ("app.restart", Unavailable),
     // Usage, updates and models.

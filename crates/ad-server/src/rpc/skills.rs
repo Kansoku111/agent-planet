@@ -7,6 +7,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{Ctx, Reply, Router, parse};
+use crate::skills::translate::Engine;
 use crate::skills::{self, Skill};
 
 #[derive(Deserialize)]
@@ -17,6 +18,8 @@ struct Place {
     /// For `skills.delete`: the row the user confirmed.
     file: Option<String>,
     target: Option<String>,
+    /// For `skills.translate`: the model the user picked.
+    engine: Option<String>,
 }
 
 pub fn register(router: &mut Router) {
@@ -26,7 +29,13 @@ pub fn register(router: &mut Router) {
     });
     router.add("skills.overview", |ctx, params| async move {
         let found = discover(&ctx, &parse::<Place>(params)?).await?;
-        Ok(json!({ "skills": skills::overview(&found) }))
+        let mut rows = skills::overview(&found);
+        ctx.app.translator.annotate(&mut rows);
+        Ok(json!({ "skills": rows }))
+    });
+    // Billed model calls, made only for this request (skills/translate.rs).
+    router.add("skills.translate", |ctx, params| async move {
+        translate(ctx, parse::<Place>(params)?).await
     });
     router.add("skills.delete", |ctx, params| async move {
         delete(ctx, parse::<Place>(params)?).await
@@ -44,6 +53,25 @@ async fn discover(ctx: &Ctx, place: &Place) -> anyhow::Result<Vec<Skill>> {
         .filter(|path| path.is_absolute())
         .context("ワークスペースがありません")?;
     ctx.app.tasks.skills(&workspace).await
+}
+
+/// The descriptions of the skills the overview lists, so that no other text can be sent.
+async fn translate(ctx: Ctx, place: Place) -> Reply {
+    let engine = Engine::parse(place.engine.as_deref())?;
+    let descriptions = discover(&ctx, &place)
+        .await?
+        .into_iter()
+        .map(|skill| skill.description)
+        .collect();
+    let app = &ctx.app;
+    let run = app
+        .translator
+        .translate(descriptions, engine, &app.claude_auth, &app.gp.account);
+    tokio::select! {
+        translated = run => Ok(json!({ "translated": translated? })),
+        // Dropping the run ends claude; GP's own shutdown ends Codex.
+        () = app.shutdown.cancelled() => bail!("アプリを終了しています"),
+    }
 }
 
 /// Only a listed skill can be deleted, so that no other path can be named.
