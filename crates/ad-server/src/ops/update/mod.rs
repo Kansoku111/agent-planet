@@ -37,6 +37,9 @@ const FIRST_CHECK: Duration = Duration::from_secs(15);
 const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 const BUSY: &str = "作業中のタスクがあります。終わってから更新してください";
 const NOTHING_TO_INSTALL: &str = "入れられる新しい版がありません";
+// One applier at a time: two would swap the files and start the app under each other.
+const UPDATING: &str = "更新の準備中です";
+const RESTARTING: &str = "再起動の準備中です";
 
 /// What updates work with. By default nothing: no program to start again, no source and no
 /// Claude Code (tests, and until the app says otherwise in src/main.rs).
@@ -434,6 +437,9 @@ impl Updates {
             if item.phase != Phase::Idle {
                 return Ok(serde_json::to_value(&state.view)?);
             }
+            if self.restarting.load(Ordering::SeqCst) {
+                bail!(RESTARTING);
+            }
             let found = state
                 .found
                 .clone()
@@ -513,8 +519,16 @@ impl Updates {
             .program
             .clone()
             .context("この起動方法では再起動できません")?;
-        if self.restarting.swap(true, Ordering::SeqCst) {
-            bail!("再起動の準備中です");
+        {
+            // Under the lock install_app takes, so that only one of them goes on.
+            let state = self.state();
+            let installing = state.view.app.as_ref();
+            if installing.is_some_and(|item| item.phase != Phase::Idle) {
+                bail!(UPDATING);
+            }
+            if self.restarting.swap(true, Ordering::SeqCst) {
+                bail!(RESTARTING);
+            }
         }
         let started = async {
             if let Some(root) = restart::checkout(&self.web_dist) {

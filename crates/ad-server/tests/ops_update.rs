@@ -51,6 +51,8 @@ fn release_files(folder: &Path, version: &str, program: Option<&[u8]>) {
 struct Published {
     releases: Vec<Value>,
     files: HashMap<String, Vec<u8>>,
+    /// How long a download takes.
+    delay: Duration,
 }
 
 type Shared = Arc<Mutex<Published>>;
@@ -67,6 +69,8 @@ async fn serve_github(published: Shared) -> String {
             "/files/{name}",
             get(
                 |State(published): State<Shared>, UrlPath(name): UrlPath<String>| async move {
+                    let delay = published.lock().unwrap().delay;
+                    tokio::time::sleep(delay).await;
                     published.lock().unwrap().files[&name].clone()
                 },
             ),
@@ -210,6 +214,12 @@ impl Window {
     }
 
     async fn call(&mut self, method: &str) -> Value {
+        let reply = self.reply(method).await;
+        assert_eq!(reply["ok"], true, "{method}: {reply}");
+        reply["result"].clone()
+    }
+
+    async fn reply(&mut self, method: &str) -> Value {
         self.next += 1;
         send(
             &mut self.socket,
@@ -219,8 +229,7 @@ impl Window {
         loop {
             let frame = next_frame(&mut self.socket).await;
             if frame["id"] == self.next {
-                assert_eq!(frame["ok"], true, "{method}: {frame}");
-                return frame["result"].clone();
+                return frame;
             }
         }
     }
@@ -314,7 +323,15 @@ async fn an_install_updates_itself_goes_back_from_a_broken_release_and_restarts(
     // A release whose program does not start: the old one comes back and says so.
     publish(&published, &origin, &base, "0.3.0", Some(b"not a program"));
     window.call("updates.check").await;
-    window.call("updates.installApp").await;
+    published.lock().unwrap().delay = Duration::from_secs(2);
+    let mut other = Window::open(&second).await;
+    let (_, refused) = tokio::join!(window.call("updates.installApp"), async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        // While the release downloads, nothing else may replace this server.
+        other.reply("app.restart").await
+    });
+    assert_eq!(refused["error"], "更新の準備中です", "{refused}");
+    drop(other);
     let third = next_server(&home, second.pid).await;
     assert_eq!((third.port, &third.token), (first.port, &first.token));
     let mut window = Window::open(&third).await;
