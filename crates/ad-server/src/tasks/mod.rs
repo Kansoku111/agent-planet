@@ -23,7 +23,7 @@ mod transcript;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use ad_agent::{Agent, InstructionSettings, ProjectInstructions};
@@ -36,6 +36,7 @@ use sha2::{Digest as _, Sha256};
 use tokio::sync::{Notify, oneshot, watch};
 
 use crate::attachments;
+use crate::builtin_mcp::BuiltinMcp;
 use crate::config::{AppPaths, UserFolders};
 use crate::hub::Hub;
 use crate::setup::Setup;
@@ -177,6 +178,7 @@ pub struct Tasks {
     /// Each task's instruction files, so that a folder's instructions are added once.
     instructions: Mutex<HashMap<String, Arc<Mutex<ProjectInstructions>>>>,
     mcp: mcp::McpCache,
+    builtin_mcp: OnceLock<Arc<BuiltinMcp>>,
     closing: CancellationToken,
     recovery: Option<String>,
 }
@@ -209,9 +211,15 @@ impl Tasks {
             publishing: Mutex::new(()),
             instructions: Mutex::default(),
             mcp: mcp::McpCache::default(),
+            builtin_mcp: OnceLock::new(),
             closing: CancellationToken::new(),
             recovery,
         }))
+    }
+
+    /// Lets turns use the built-in MCP servers.
+    pub fn offer_builtin_mcp(&self, builtin: Arc<BuiltinMcp>) {
+        let _ = self.builtin_mcp.set(builtin);
     }
 
     /// Whether a turn is running.
