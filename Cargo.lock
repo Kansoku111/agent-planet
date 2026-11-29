@@ -102,6 +102,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "ad-import"
+version = "0.1.0"
+dependencies = [
+ "ad-config",
+ "ad-core",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "ad-mcp"
 version = "0.1.0"
 dependencies = [
@@ -210,6 +226,7 @@ dependencies = [
  "ad-codex",
  "ad-config",
  "ad-core",
+ "ad-import",
  "ad-mcp",
  "ad-provider-openai",
  "ad-sandbox",

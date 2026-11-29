@@ -172,6 +172,7 @@ pub fn start(config: ServerConfig, listener: TcpListener) -> anyhow::Result<Runn
         tasks,
         gp,
         builtin_mcp,
+        import: Default::default(),
         desktop: config.desktop,
         shutdown,
         publishing: Default::default(),
