@@ -30,12 +30,19 @@ pub const PATH_PREFIX: &str = "/mcp/";
 /// waits for a child agent; a revoked grant closes its sessions at once anyway.
 const SESSION_IDLE: Duration = Duration::from_secs(24 * 60 * 60);
 
+/// How long a revoked grant's sessions stay open, so that its cancelled calls can still
+/// answer. Closed at once, the client would wait for the answer until its own timeout.
+const CLOSE_AFTER: Duration = Duration::from_secs(2);
+
 type Service = StreamableHttpService<McpHandler, LocalSessionManager>;
 
 struct Grant {
     token: String,
     service: Service,
+    /// Cancels the running calls.
     revoked: CancellationToken,
+    /// Closes the sessions and their streams.
+    sessions: CancellationToken,
 }
 
 /// One server a client can reach.
@@ -95,34 +102,46 @@ impl HttpHost {
     pub fn grant(&self, server: Arc<dyn ToolServer>) -> anyhow::Result<HttpGrant> {
         let id = random_hex::<16>()?;
         let token = random_hex::<32>()?;
-        let revoked = self.shutdown.child_token();
-        let mut sessions = SessionConfig::default();
-        sessions.keep_alive = Some(SESSION_IDLE);
+        let sessions = self.shutdown.child_token();
+        let revoked = sessions.child_token();
+        let mut session = SessionConfig::default();
+        session.keep_alive = Some(SESSION_IDLE);
         let mut manager = LocalSessionManager::default();
-        manager.session_config = sessions;
+        manager.session_config = session;
         let handler = McpHandler::new(server, revoked.clone());
         // The default allowed hosts are the loopback names, whatever the port.
-        let config = StreamableHttpServerConfig::default().with_cancellation_token(revoked.clone());
+        let config =
+            StreamableHttpServerConfig::default().with_cancellation_token(sessions.clone());
         let service =
             StreamableHttpService::new(move || Ok(handler.clone()), Arc::new(manager), config);
         let grant = Grant {
             token: token.clone(),
             service,
             revoked,
+            sessions,
         };
         self.grants().insert(id.clone(), Arc::new(grant));
         Ok(HttpGrant { id, token })
     }
 
-    /// Ends the grant: its running calls are cancelled and later requests are refused.
+    /// Ends the grant: later requests are refused, its running calls are cancelled, and
+    /// its sessions close shortly after.
     pub fn revoke(&self, id: &str) -> bool {
-        match self.grants().remove(id) {
-            Some(grant) => {
-                grant.revoked.cancel();
-                true
+        let Some(grant) = self.grants().remove(id) else {
+            return false;
+        };
+        grant.revoked.cancel();
+        let sessions = grant.sessions.clone();
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => {
+                runtime.spawn(async move {
+                    tokio::time::sleep(CLOSE_AFTER).await;
+                    sessions.cancel();
+                });
             }
-            None => false,
+            Err(_) => sessions.cancel(),
         }
+        true
     }
 
     /// Answers one request for `/mcp/{id}`.
