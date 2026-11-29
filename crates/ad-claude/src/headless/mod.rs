@@ -234,6 +234,11 @@ impl Runner {
         Some(session.summary(state.live.contains_key(id)))
     }
 
+    /// Every saved session.
+    pub fn ids(&self) -> Vec<String> {
+        self.0.lock().sessions.keys().cloned().collect()
+    }
+
     /// The kept turns, the running one last.
     pub fn turns(&self, id: &str) -> Option<Vec<Value>> {
         let state = self.0.lock();

@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 
 use crate::app::App;
 use crate::backend::{Backend, OpenUrl};
+use crate::bridge;
 use crate::config::AppPaths;
 use crate::tasks::Extensions;
 
@@ -81,9 +82,9 @@ pub fn open(
         // The old app gave GP the instructions meant for dsh.
         instructions: Arc::new(move || instructions.settings.get().custom_instructions(false)),
         price: price(backend.clone()),
-        // Agent Desk mounts no MCP server of its own in a GP task yet (subagents, teams).
-        trusted_mcp: Vec::new(),
-        mcp_guidance: Vec::new(),
+        // The app's own servers run without asking.
+        trusted_mcp: vec![bridge::SERVER.into()],
+        mcp_guidance: vec![(bridge::SERVER.into(), bridge::CODEX_GUIDANCE.into())],
         sink: Arc::new(move |event| {
             if let Some(app) = app.get().and_then(Weak::upgrade) {
                 forward(&app, event);
@@ -117,6 +118,16 @@ fn forward(app: &App, event: Event) {
 
 fn forward_task(app: &App, event: TaskEvent) {
     let meta = |id: &str| app.gp.runner.meta(id);
+    // The one who waits for a bridged subagent hears how its task goes.
+    match &event {
+        TaskEvent::Turn { task_id, .. } | TaskEvent::Finished { task_id, .. }
+            if meta(task_id).is_some_and(|meta| meta.is_subagent()) =>
+        {
+            app.bridge.codex_event(&event);
+        }
+        TaskEvent::Removed(id) => app.bridge.forget(id),
+        _ => {}
+    }
     match event {
         // A bridged subagent's session and a side chat are their owner's: the task list never
         // shows them.

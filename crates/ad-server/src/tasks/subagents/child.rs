@@ -618,22 +618,11 @@ impl Pump {
             .price
             .as_ref()
             .filter(|_| provider == self.model.provider && model == self.model.id);
-        {
-            let mut state = self.team.state();
-            let total = &mut state.children[self.index].record.usage;
-            total.requests += 1;
-            total.input += usage.input;
-            total.output += usage.output;
-            total.cache_read += usage.cache_read;
-            total.cache_write += usage.cache_write;
-            // Only a bill is shown: a subscription's equivalent price would read as one.
-            let bill = price
-                .filter(|price| price.metered)
-                .and_then(|price| price.pricing.cost_usd(&usage, Some(ad_core::now_ms())));
-            if let Some(bill) = bill {
-                *total.cost.get_or_insert(0.0) += bill;
-            }
-        }
+        super::count(
+            &mut self.team.state().children[self.index].record.usage,
+            &usage,
+            price,
+        );
         if let Some(lead) = self.team.parent.upgrade() {
             {
                 let mut state = lead.lock();
@@ -661,9 +650,19 @@ fn warn(saved: anyhow::Result<()>) {
 }
 
 /// A child never asks: what its mode does not allow is refused.
-struct ChildHooks {
+pub(in crate::tasks) struct ChildHooks {
     inbox: Arc<Mailbox>,
     instructions: Option<Arc<Mutex<ProjectInstructions>>>,
+}
+
+impl ChildHooks {
+    /// For a child that no agent sends messages to.
+    pub(in crate::tasks) fn new(instructions: Option<Arc<Mutex<ProjectInstructions>>>) -> Self {
+        ChildHooks {
+            inbox: Arc::default(),
+            instructions,
+        }
+    }
 }
 
 #[async_trait]

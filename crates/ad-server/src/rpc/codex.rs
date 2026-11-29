@@ -274,6 +274,8 @@ fn register_tasks(router: &mut Router) {
             bail!(USE_TEAM_VIEW);
         }
         let images = check_images(&ctx.app.paths.attachments, &message.images)?;
+        // The turn it starts gets the subagent tool as the settings say now.
+        ctx.app.bridge.mount_codex(&message.task_id).await?;
         let runner = &ctx.app.gp.runner;
         runner.send(&message.task_id, &message.text, images).await?;
         Ok(json!({ "sent": true }))

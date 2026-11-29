@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use crate::backend::Backend;
+use crate::bridge::Bridge;
 use crate::builtin_mcp::BuiltinMcp;
 use crate::config::AppPaths;
 use crate::desktop::Desktop;
@@ -37,6 +38,8 @@ pub struct App {
     pub claude_auth: Arc<Auth>,
     /// GP (Codex) tasks, the Codex sign-in and image generation.
     pub gp: Arc<Gp>,
+    /// Subagents that run as another kind of task.
+    pub bridge: Arc<Bridge>,
     /// The built-in MCP servers, and those the app serves itself.
     pub builtin_mcp: Arc<BuiltinMcp>,
     /// Bringing the old app's data over, when the user asks.
@@ -61,7 +64,11 @@ impl App {
     /// Whether an agent is working or an import runs: the app must not exit or be replaced
     /// then.
     pub fn busy(&self) -> bool {
-        self.tasks.busy() || self.claude.busy() || self.gp.busy() || self.import.running()
+        self.tasks.busy()
+            || self.claude.busy()
+            || self.gp.busy()
+            || self.bridge.busy()
+            || self.import.running()
     }
 
     /// The hello frame's `accounts`.

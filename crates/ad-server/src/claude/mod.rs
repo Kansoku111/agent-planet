@@ -62,6 +62,8 @@ impl ClaudeOptions {
 /// What the manager reports, passed on by a task of its own.
 enum Report {
     Window(&'static str, Value),
+    /// A task is gone: what its subagents showed goes with it.
+    Removed(String),
     TurnEnded,
 }
 
@@ -79,13 +81,13 @@ struct ServerHost {
     reports: mpsc::UnboundedSender<Report>,
 }
 
-/// The image server one start of Claude Code was given.
-struct ImageGrant {
+/// A server one start of Claude Code was given.
+struct Grant {
     builtin_mcp: Arc<BuiltinMcp>,
     id: String,
 }
 
-impl Drop for ImageGrant {
+impl Drop for Grant {
     fn drop(&mut self) {
         self.builtin_mcp.http.revoke(&self.id);
     }
@@ -112,26 +114,38 @@ impl Host for ServerHost {
         settings::for_tasks(&self.backend.settings.get())
     }
 
-    /// The desktop tool and image generation, as in the old app (which also gave the subagent
-    /// bridge: not ported).
-    fn task_mcp(&self, workspace: &Path) -> TaskMcp {
+    /// The desktop tool, image generation and the tool that runs subagents of another kind,
+    /// as in the old app.
+    fn task_mcp(&self, task: &str, workspace: &Path) -> TaskMcp {
         let mut servers = self.builtin_mcp.for_claude(workspace);
-        let mut lease: Option<Lease> = None;
+        let mut grants: Vec<Grant> = Vec::new();
+        let mut give = |spec: &ServerSpec, id: String| {
+            servers.insert(spec.name.clone(), claude_entry(spec));
+            grants.push(Grant {
+                builtin_mcp: self.builtin_mcp.clone(),
+                id,
+            });
+        };
         if let Some(app) = self.app.get().and_then(Weak::upgrade) {
             match gp::grant_image_server(&app, workspace.to_path_buf()) {
-                Ok(Some((grant, spec))) => {
-                    servers.insert(spec.name.clone(), claude_entry(&spec));
-                    lease = Some(Box::new(ImageGrant {
-                        builtin_mcp: self.builtin_mcp.clone(),
-                        id: grant.id,
-                    }));
-                }
+                Ok(Some((grant, spec))) => give(&spec, grant.id),
                 Ok(None) => {}
                 Err(error) => {
                     tracing::warn!("Claude Code starts without image generation: {error:#}");
                 }
             }
+            match app.bridge.claude_server(task, workspace) {
+                Ok(Some((grant, spec))) => give(&spec, grant),
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::warn!("Claude Code starts without its subagent tool: {error:#}");
+                }
+            }
         }
+        let lease: Option<Lease> = match grants.is_empty() {
+            true => None,
+            false => Some(Box::new(grants)),
+        };
         TaskMcp { servers, lease }
     }
 
@@ -142,7 +156,10 @@ impl Host for ServerHost {
     fn event(&self, event: Event) {
         let message = match event {
             Event::Terminal(terminal) => ("terminal", json!({ "terminal": terminal })),
-            Event::Removed { id } => ("terminalRemoved", json!({ "terminalId": id })),
+            Event::Removed { id } => {
+                let _ = self.reports.send(Report::Removed(id.clone()));
+                ("terminalRemoved", json!({ "terminalId": id }))
+            }
             Event::ApprovalNeeded { id, title } => (
                 "notify",
                 json!({ "kind": "approval-needed", "terminal": true, "threadId": id,
@@ -161,7 +178,14 @@ impl Host for ServerHost {
     }
 }
 
-/// The catalog's prices of Claude models.
+/// The catalog's prices of Claude models, for every runner of Claude Code.
+pub(crate) fn prices(backend: Arc<Backend>) -> Arc<dyn Pricer> {
+    Arc::new(CatalogPrices {
+        backend,
+        list: Mutex::default(),
+    })
+}
+
 struct CatalogPrices {
     backend: Arc<Backend>,
     list: Mutex<Option<(Instant, Arc<Snapshot>)>>,
@@ -237,10 +261,16 @@ pub fn start(
     } = shared;
     let (reports, mut queued) = mpsc::unbounded_channel();
     // Ends with the manager, which holds the sending side.
+    let slot = app.clone();
     tokio::spawn(async move {
         while let Some(report) = queued.recv().await {
             match report {
                 Report::Window(event, fields) => hub.broadcast(event, fields),
+                Report::Removed(task) => {
+                    if let Some(app) = slot.get().and_then(Weak::upgrade) {
+                        app.bridge.forget(&task);
+                    }
+                }
                 Report::TurnEnded => gp.ordinary_turn_ended(),
             }
         }
@@ -268,10 +298,7 @@ pub fn start(
             app,
             reports,
         }),
-        pricer: Arc::new(CatalogPrices {
-            backend,
-            list: Mutex::default(),
-        }),
+        pricer: prices(backend),
         timing: Timing::default(),
     })
 }

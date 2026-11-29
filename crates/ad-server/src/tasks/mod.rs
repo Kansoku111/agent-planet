@@ -16,6 +16,7 @@ mod goal;
 mod import;
 mod mcp;
 pub mod model;
+pub mod one_shot;
 mod prompt;
 mod run;
 mod side_chat;

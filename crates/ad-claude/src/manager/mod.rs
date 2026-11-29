@@ -144,9 +144,9 @@ pub trait Host: Send + Sync {
     /// Where the hooks report: `http://127.0.0.1:<port>/api/terminal-hook`.
     fn hook_url(&self) -> String;
     fn settings(&self) -> TaskSettings;
-    /// The MCP servers a task in `workspace` gets at this start, such as image
-    /// generation and desktop control.
-    fn task_mcp(&self, _workspace: &Path) -> TaskMcp {
+    /// The MCP servers the task `_task` in `workspace` gets at this start, such as
+    /// image generation and desktop control.
+    fn task_mcp(&self, _task: &str, _workspace: &Path) -> TaskMcp {
         TaskMcp::default()
     }
     /// A turn of some task ended, whether it finished, was stopped or lost its

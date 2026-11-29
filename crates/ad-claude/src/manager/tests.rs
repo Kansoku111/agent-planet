@@ -147,7 +147,7 @@ impl Host for TestHost {
     fn settings(&self) -> TaskSettings {
         self.settings.lock().unwrap().clone()
     }
-    fn task_mcp(&self, _workspace: &Path) -> TaskMcp {
+    fn task_mcp(&self, _task: &str, _workspace: &Path) -> TaskMcp {
         let Some(servers) = self.mcp.lock().unwrap().clone() else {
             return TaskMcp::default();
         };

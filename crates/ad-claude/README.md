@@ -19,11 +19,12 @@
 | `store.rs` | `terminals.json`（旧版と同じキー。会話履歴の検索 MCP もこれを読む） |
 | `headless/` | `claude -p`（stream-json）。ターンの順番待ち、追加指示、背景コマンドの待ち（2 時間）、停止、旧版と同じ形のセッション保存 |
 | `auth.rs` | `claude auth status` で支払い方法を調べ、利用者の同意を記録する |
+| `usage_limit.rs` | エラーの文章が利用上限を使い切ったことを示すかを判定する（旧版 `leader-usage-limit.js`。単なる HTTP 429 は含めない） |
 | `speed.rs` | 画面なしの実行で、返答の文章が届く速さ（`Turn.outputSpeed`、`RunnerEvent::Speed`）。通常タスクの `ad-server` の `tasks/speed.rs` と同じ規則 |
 | `fake/` | テスト用の偽の `claude`（端末と画面なしの両方） |
 
-`headless` は、いまはライブラリだけで、サーバーはまだ使っていない。サーバーが使っているのは
-`auth` だけ（`team.claudeAuth` と `fallback.confirmClaude`）。
+`headless` は、サブエージェントの橋渡し（`ad-server` の `bridge/`）が Claude Code の子に使う。
+記録はデータフォルダの `subagent-agents/` に置き、子が終わるたびに消す。
 
 ## 守っていること
 
@@ -63,7 +64,7 @@
 （`Host::task_mcp`）。このファイルはアドレスの鍵を含むことがある。そのため、プロセスが
 終わるか起動に失敗したら消し、その起動だけに許可したもの（`TaskMcp::lease`）も返す。
 
-ad-server が渡すのは次の 2 つで、どちらも設定がオンのときだけ（旧版と同じく、ブラウザーと
+ad-server が渡すのは次の 3 つで、どれも設定がそう指すときだけ（旧版と同じく、ブラウザーと
 会話の検索は渡さない）。
 
 - `desktop`: 組み込みのデスクトップ操作（stdio）。
@@ -74,13 +75,13 @@ ad-server が渡すのは次の 2 つで、どちらも設定がオンのとき�
   `MCP_TOOL_TIMEOUT` は設定しない。設定すると、利用者の MCP サーバーを含むすべての呼び出しの
   上限が、未設定なら約 28 時間のところから縮むため。
 
+- `agent-desk-subagent`: サブエージェントを Claude Code 以外の種類のタスクに向ける設定のときの
+  `subagent` ツール（`ad-server` の `bridge/`）。鍵は起動ごとに新しくし、`timeout` は 6 時間。
+  このとき、旧版と同じく Claude Code 自身の `Agent` / `Task` は使えなくする。
+
 ターンが終わるたび（Stop、Esc や定期確認で見つけた終わり、作業中のプロセスの終了、
 作業中のタスクの削除）に `Host::turn_ended` を呼ぶ。ad-server はそこで
 `gp.ordinary_turn_ended()` を呼び、画像に使った Codex アカウントの利用量を読み直す。
-
-旧版のサブエージェントの橋渡し（MCP）はまだ移していない。サブエージェントを Claude Code
-以外の種類のタスクに向ける設定では、旧版と同じく Claude Code 自身の `Agent` / `Task` を
-使えなくする。
 
 ## 試し方
 

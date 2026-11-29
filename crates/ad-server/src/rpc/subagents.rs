@@ -14,6 +14,9 @@ struct List {
 pub fn register(router: &mut Router) {
     router.add("subagents.list", |ctx, params| async move {
         let List { thread_id } = parse(params)?;
-        Ok(json!({ "subagents": ctx.app.tasks.subagents(&thread_id).await? }))
+        // The windows ask about tasks of every kind.
+        let mut subagents = ctx.app.tasks.subagents(&thread_id).await?;
+        subagents.extend(ctx.app.bridge.list(&thread_id));
+        Ok(json!({ "subagents": subagents }))
     });
 }

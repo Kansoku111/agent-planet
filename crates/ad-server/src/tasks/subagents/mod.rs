@@ -27,15 +27,17 @@ use std::time::Duration;
 use ad_agent::Agent;
 use ad_config::model_value::parse_model_value;
 use ad_config::settings::SubagentRoute;
-use ad_core::{CancellationToken, ContentBlock, Message, PermissionMode, Tool, UserMessage};
+use ad_core::{CancellationToken, ContentBlock, Message, PermissionMode, Tool, Usage, UserMessage};
 use serde_json::{Map, Value, json};
 use tokio::sync::{Notify, watch};
 
 use super::model::{Item, Turn, TurnStatus, UserInput, now_ms};
 use super::transcript::Recorder;
 use super::{LiveTask, Tasks, blocking, lock};
-use crate::setup::Selection;
+use crate::setup::{Price, Selection};
 use record::{ChildUsage, Record, Status};
+
+pub(in crate::tasks) use child::ChildHooks;
 
 /// Children running at once.
 pub const MAX_RUNNING: usize = 8;
@@ -819,8 +821,24 @@ fn check_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Adds a model request to a child's total. `price` is of the model that served it.
+pub(in crate::tasks) fn count(total: &mut ChildUsage, usage: &Usage, price: Option<&Price>) {
+    total.requests += 1;
+    total.input += usage.input;
+    total.output += usage.output;
+    total.cache_read += usage.cache_read;
+    total.cache_write += usage.cache_write;
+    // Only a bill is shown: a subscription's equivalent price would read as one.
+    let bill = price
+        .filter(|price| price.metered)
+        .and_then(|price| price.pricing.cost_usd(usage, Some(ad_core::now_ms())));
+    if let Some(bill) = bill {
+        *total.cost.get_or_insert(0.0) += bill;
+    }
+}
+
 /// The text blocks of a message, joined.
-fn text_of(content: &[ContentBlock]) -> String {
+pub(in crate::tasks) fn text_of(content: &[ContentBlock]) -> String {
     content
         .iter()
         .filter_map(|block| match block {

@@ -18,6 +18,7 @@ pub mod speed;
 pub mod store;
 pub mod transcript;
 pub mod usage;
+pub mod usage_limit;
 pub mod watch;
 
 /// The reasoning levels `claude --effort` takes.

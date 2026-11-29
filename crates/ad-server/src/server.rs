@@ -12,6 +12,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::app::App;
 use crate::backend::{Backend, BackendOptions, LIST_MAX_AGE, Lists};
+use crate::bridge::{self, Bridge};
 use crate::builtin_mcp::BuiltinMcp;
 use crate::claude::ClaudeOptions;
 use crate::config::{AppPaths, UserFolders};
@@ -74,7 +75,9 @@ impl Running {
     pub async fn wait(mut self) -> anyhow::Result<()> {
         let served = self.serve().await;
         tokio::join!(self.app.tasks.shutdown(), self.app.claude.shutdown());
-        // After the tasks: one may be drawing a picture.
+        // After the tasks, which may be waiting for a subagent.
+        self.app.bridge.shutdown().await;
+        // After them all: one may be drawing a picture.
         self.app.gp.shutdown().await;
         served
     }
@@ -165,6 +168,18 @@ pub fn start(config: ServerConfig, listener: TcpListener) -> anyhow::Result<Runn
     );
     tasks.offer_builtin_mcp(builtin_mcp.clone());
     let claude_auth = claude::auth(&config.claude, &config.paths);
+    // Before the CL tasks, whose starts may ask it for the subagent tool.
+    let bridge = Bridge::start(bridge::Options {
+        home: config.paths.home.clone(),
+        backend: backend.clone(),
+        hub: hub.clone(),
+        gp: gp.clone(),
+        tasks: Arc::downgrade(&tasks),
+        claude: config.claude.clone(),
+        claude_auth: claude_auth.clone(),
+        builtin_mcp: builtin_mcp.clone(),
+    })?;
+    tasks.bridge_subagents(Arc::new(bridge::Ordinary(Arc::downgrade(&bridge))));
     let claude = claude::start(
         config.claude,
         &config.paths,
@@ -189,6 +204,7 @@ pub fn start(config: ServerConfig, listener: TcpListener) -> anyhow::Result<Runn
         claude,
         claude_auth,
         gp,
+        bridge,
         builtin_mcp,
         import: Default::default(),
         desktop: config.desktop,

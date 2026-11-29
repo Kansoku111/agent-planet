@@ -96,7 +96,8 @@ impl Manager {
 
     /// Writes the MCP servers of one start of a task, if it gets any.
     fn task_mcp_file(&self, record: &Record) -> anyhow::Result<(Option<PathBuf>, Option<Lease>)> {
-        let given = self.options().host.task_mcp(Path::new(&record.workspace));
+        let host = &self.options().host;
+        let given = host.task_mcp(&record.id, Path::new(&record.workspace));
         if given.servers.is_empty() {
             return Ok((None, given.lease));
         }
