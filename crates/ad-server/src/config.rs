@@ -38,7 +38,8 @@ pub const HELP: &str =
     "ad-server [--port <n>] [--no-open] [--keep-alive] [--dev] [--web-dist <dir>] [--code-stamp]
   AGENT_DESK_PI_HOME      data folder (default: AgentDeskPi in the user's app data)
   AGENT_DESK_PI_PORT      preferred port (default: 47160)
-  AGENT_DESK_PI_WEB_DIST  built UI (default: web/dist of the source tree)";
+  AGENT_DESK_PI_WEB_DIST  built UI (default: web/dist of the source tree)
+  AGENT_DESK_PI_CLAUDE    the claude to run (default: the one on the PATH)";
 
 pub fn parse(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> anyhow::Result<Command> {
     let mut port = None;

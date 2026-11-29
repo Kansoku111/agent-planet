@@ -1,5 +1,5 @@
 //! HTTP on the loopback listener (the old server/http-routes.js): health and quit, attachments,
-//! local images and the built UI. The Claude Code hook and team endpoints come with those features.
+//! local images, the built UI and Claude Code's hooks. The team endpoints come with teams.
 
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -13,6 +13,7 @@ use axum::routing::any;
 use percent_encoding::percent_decode_str;
 use serde_json::json;
 
+use crate::claude::hooks;
 use crate::instance::APP_NAME;
 use crate::server::Site;
 use crate::ws;
@@ -98,6 +99,10 @@ async fn handle(State(site): State<Arc<Site>>, request: Request) -> Response {
         .unwrap_or("");
     if !host_ok(&site, host) {
         return text(StatusCode::MISDIRECTED_REQUEST, "misdirected request");
+    }
+    // A Claude Code task's hooks, authenticated by the secret only that process knows.
+    if hooks::is_hook_path(request.uri().path()) {
+        return hooks::handle(&site, request).await;
     }
     let uri = request.uri();
     let path = uri.path();

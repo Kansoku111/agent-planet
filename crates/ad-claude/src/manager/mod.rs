@@ -18,7 +18,7 @@ mod send;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
@@ -333,6 +333,8 @@ struct Inner {
     watching: Notify,
     runtime: Handle,
     tasks: Mutex<Vec<AbortHandle>>,
+    /// A damaged list was moved aside at load.
+    recovery: Option<String>,
 }
 
 impl Drop for Inner {
@@ -373,6 +375,12 @@ impl Manager {
     pub fn load(options: Options) -> anyhow::Result<Manager> {
         let saved =
             store::load(&options.store_file).context("Claude Code のタスクの一覧を読めません")?;
+        let recovery = saved.damaged.map(|aside| {
+            format!(
+                "Claude Code のタスクの一覧が壊れていたため、{} に退避しました。",
+                aside.display()
+            )
+        });
         let defaults = Defaults {
             model: saved
                 .defaults
@@ -397,6 +405,7 @@ impl Manager {
             runtime: Handle::current(),
             tasks: Mutex::new(Vec::new()),
             options,
+            recovery,
         });
         let manager = Manager { inner };
         manager.spawn_watching();
@@ -531,6 +540,11 @@ impl Manager {
         self.state().live.values().any(|live| {
             live.alive && (live.activity == Activity::Running || live.background.len(now) > 0)
         })
+    }
+
+    /// What the user should hear about the saved list.
+    pub fn recovery(&self) -> Option<&str> {
+        self.inner.recovery.as_deref()
     }
 
     pub fn claude_home(&self) -> &Path {
@@ -699,14 +713,5 @@ impl Manager {
     pub async fn flush(&self) {
         let manager = self.clone();
         let _ = tokio::task::spawn_blocking(move || manager.inner.saver.flush()).await;
-    }
-
-    /// The ids of the tasks, for tests and the server's checks.
-    pub fn ids(&self) -> HashSet<String> {
-        self.state()
-            .records
-            .iter()
-            .map(|record| record.id.clone())
-            .collect()
     }
 }

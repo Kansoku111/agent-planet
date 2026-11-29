@@ -77,6 +77,8 @@ pub struct Defaults {
 pub struct Saved {
     pub defaults: Defaults,
     pub terminals: Vec<Record>,
+    /// Where a damaged list was moved aside.
+    pub damaged: Option<PathBuf>,
 }
 
 /// Reads the list. A file that cannot be read is moved aside rather than
@@ -97,7 +99,10 @@ pub fn load(file: &Path) -> io::Result<Saved> {
             "the list of Claude Code tasks could not be read; kept as {}",
             aside.display()
         );
-        return Ok(Saved::default());
+        return Ok(Saved {
+            damaged: Some(aside),
+            ..Saved::default()
+        });
     };
     let defaults = saved
         .remove("defaults")
@@ -114,6 +119,7 @@ pub fn load(file: &Path) -> io::Result<Saved> {
     Ok(Saved {
         defaults,
         terminals,
+        damaged: None,
     })
 }
 

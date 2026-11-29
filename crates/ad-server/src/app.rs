@@ -2,6 +2,7 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
+use ad_claude::manager::Manager;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
@@ -25,6 +26,8 @@ pub struct App {
     pub setup: Arc<dyn Setup>,
     /// Ordinary tasks.
     pub tasks: Arc<Tasks>,
+    /// Claude Code tasks.
+    pub claude: Manager,
     /// The PC's dialogs and programs behind the file actions.
     pub desktop: Arc<dyn Desktop>,
     /// Cancelled once: connections close and the server stops.
@@ -44,7 +47,7 @@ pub struct ConfigView {
 impl App {
     /// Whether an agent is working: the app must not exit or be replaced then.
     pub fn busy(&self) -> bool {
-        self.tasks.busy()
+        self.tasks.busy() || self.claude.busy()
     }
 
     pub fn config_view(&self) -> ConfigView {
@@ -78,7 +81,11 @@ impl App {
 
     /// Damaged files moved aside at startup, which the user should hear of.
     pub fn notices(&self) -> Vec<String> {
-        let recovered = [self.backend.recovery.as_deref(), self.tasks.recovery()];
+        let recovered = [
+            self.backend.recovery.as_deref(),
+            self.tasks.recovery(),
+            self.claude.recovery(),
+        ];
         recovered
             .into_iter()
             .flatten()

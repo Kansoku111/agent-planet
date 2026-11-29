@@ -5,6 +5,7 @@ pub mod app;
 pub mod attachments;
 pub mod backend;
 pub mod browser;
+pub mod claude;
 pub mod code_stamp;
 pub mod config;
 pub mod desktop;

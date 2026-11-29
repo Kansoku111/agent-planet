@@ -11,11 +11,12 @@ mod settings;
 mod state;
 pub mod stubs;
 mod system;
+mod terminals;
 mod threads;
 
 use std::collections::HashMap;
 use std::future::Future;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use anyhow::bail;
 use futures::future::BoxFuture;
@@ -30,6 +31,26 @@ pub struct Ctx {
     pub app: Arc<App>,
     /// The window that asked, for frames only it should get (terminal output).
     pub client: Client,
+    /// For what must reach that window after the reply.
+    pub after_reply: AfterReply,
+}
+
+/// Work to run once the request's reply is queued for its window.
+#[derive(Clone, Default)]
+pub struct AfterReply(Arc<Mutex<Vec<Box<dyn FnOnce() + Send>>>>);
+
+impl AfterReply {
+    pub fn add(&self, work: impl FnOnce() + Send + 'static) {
+        let mut waiting = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        waiting.push(Box::new(work));
+    }
+
+    pub fn run(&self) {
+        let waiting = std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner));
+        for work in waiting {
+            work();
+        }
+    }
 }
 
 /// `Err`'s message is shown to the user.
@@ -89,6 +110,7 @@ pub fn router() -> Router {
     settings::register(&mut router);
     state::register(&mut router);
     system::register(&mut router);
+    terminals::register(&mut router);
     threads::register(&mut router);
     stubs::register(&mut router);
     router

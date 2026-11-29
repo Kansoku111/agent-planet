@@ -1,0 +1,220 @@
+//! Claude Code tasks and their terminals (the old server/rpc-handlers-terminals.js).
+//!
+//! Handlers do their work before the first await where they can, so that keys typed into a
+//! terminal keep the order the window sent them in.
+
+use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use ad_claude::launch::clamp_size;
+use ad_claude::manager::{Answer, Manager, NewTask, Reply as DialogReply, Summary, Viewer};
+use anyhow::{anyhow, bail};
+use serde_json::{Value, json};
+
+use super::{Ctx, Reply, Router};
+use crate::attachments;
+use crate::hub::Client;
+
+const BAD_TEXT: &str = "回答は制御文字を含まない8000文字以内のテキストにしてください";
+
+fn text<'a>(params: &'a Value, name: &str) -> &'a str {
+    params[name].as_str().unwrap_or("")
+}
+
+fn id(params: &Value) -> &str {
+    text(params, "terminalId")
+}
+
+fn task(terminal: Summary) -> Reply {
+    Ok(json!({ "terminal": terminal }))
+}
+
+fn claude(ctx: &Ctx) -> &Manager {
+    &ctx.app.claude
+}
+
+/// A model or level: left out keeps the current one, `null` is Claude Code's default.
+fn choice(params: &Value, name: &str, wrong: &str) -> anyhow::Result<Option<Option<String>>> {
+    match params.get(name) {
+        None => Ok(None),
+        Some(Value::Null) => Ok(Some(None)),
+        Some(Value::String(value)) => Ok(Some(Some(value.clone()))),
+        Some(_) => Err(anyhow!("{wrong}")),
+    }
+}
+
+/// A window to send a terminal's output to.
+fn viewer(client: &Client) -> Viewer {
+    let to = client.clone();
+    Viewer::new(client.id, move |frame| to.send(frame))
+}
+
+/// As [`viewer`], but output is held back until the request is answered: the window clears
+/// its screen and writes the snapshot when the answer arrives, so output sent before it would
+/// be lost. (The old server ran on one thread, which ordered them by itself.)
+fn viewer_after_reply(ctx: &Ctx) -> Viewer {
+    let held: Arc<Mutex<Option<Vec<Value>>>> = Arc::new(Mutex::new(Some(Vec::new())));
+    let (gate, to) = (held.clone(), ctx.client.clone());
+    let viewer = Viewer::new(ctx.client.id, move |frame| {
+        let mut gate = gate.lock().unwrap_or_else(PoisonError::into_inner);
+        match gate.as_mut() {
+            Some(waiting) => waiting.push(frame.clone()),
+            None => to.send(frame),
+        }
+    });
+    let to = ctx.client.clone();
+    ctx.after_reply.add(move || {
+        let mut gate = held.lock().unwrap_or_else(PoisonError::into_inner);
+        for frame in gate.take().into_iter().flatten() {
+            to.send(&frame);
+        }
+    });
+    viewer
+}
+
+fn create(ctx: &Ctx, params: &Value) -> Reply {
+    let terminal = claude(ctx).create(NewTask {
+        workspace: text(params, "workspace").to_string(),
+        size: Some(clamp_size(params.get("size"))),
+        ..NewTask::default()
+    })?;
+    let app = &ctx.app;
+    if Path::new(&terminal.workspace) != app.backend.my_pc() {
+        let before = app.config_view();
+        app.backend.settings.mutate(|settings| {
+            if !settings.workspaces.contains(&terminal.workspace) {
+                settings.workspaces.insert(0, terminal.workspace.clone());
+            }
+            Ok(())
+        })?;
+        app.publish_config(&before);
+    }
+    task(terminal)
+}
+
+/// One explicit action on the dialog the window showed.
+fn respond(ctx: &Ctx, params: &Value) -> Reply {
+    let reply = match (params.get("key"), params.get("text")) {
+        (Some(key), None) => DialogReply::Key(key.as_str().unwrap_or("")),
+        (None, Some(text)) => DialogReply::Text(text.as_str().ok_or_else(|| anyhow!(BAD_TEXT))?),
+        _ => bail!("回答の操作を一つ指定してください"),
+    };
+    claude(ctx).respond(id(params), text(params, "dialogId"), reply)?;
+    Ok(json!({ "sent": true }))
+}
+
+pub fn register(router: &mut Router) {
+    router.add("terminal.create", |ctx, params| async move {
+        create(&ctx, &params)
+    });
+    router.add("terminal.attach", |ctx, params| async move {
+        let viewer = viewer_after_reply(&ctx);
+        claude(&ctx).attach(id(&params), viewer, clamp_size(params.get("size")))
+    });
+    router.add("terminal.detach", |ctx, params| async move {
+        claude(&ctx).detach(id(&params), ctx.client.id);
+        Ok(Value::Null)
+    });
+    router.add("terminal.input", |ctx, params| async move {
+        let reply = params["reply"] == true;
+        claude(&ctx).input(id(&params), ctx.client.id, text(&params, "data"), reply);
+        Ok(Value::Null)
+    });
+    router.add("terminal.interrupt", |ctx, params| async move {
+        claude(&ctx).interrupt(id(&params), ctx.client.id);
+        Ok(Value::Null)
+    });
+    router.add("terminal.resize", |ctx, params| async move {
+        let size = clamp_size(params.get("size"));
+        let claim = params["claim"] != false;
+        claude(&ctx).resize(id(&params), ctx.client.id, size, claim);
+        Ok(Value::Null)
+    });
+    // `watch`: the chat showing it, told when the conversation changes.
+    router.add("terminal.conversation", |ctx, params| async move {
+        let epoch = params["epoch"].as_str().map(str::to_string);
+        let since = params["since"].as_u64().unwrap_or(0);
+        let watching = (params["watch"] == true).then(|| viewer(&ctx.client));
+        let (snapshot, file) = claude(&ctx)
+            .conversation(id(&params), epoch, since, watching)
+            .await?;
+        let mut reply = serde_json::to_value(snapshot)?;
+        reply["file"] = json!(file);
+        Ok(reply)
+    });
+    router.add("terminal.dialog", |ctx, params| async move {
+        Ok(json!({ "dialog": claude(&ctx).dialog(id(&params))? }))
+    });
+    router.add("terminal.choose", |ctx, params| async move {
+        let key = text(&params, "key");
+        // A dialog ID that is not text matches no dialog.
+        let seen = params.get("dialogId").map(|id| id.as_str().unwrap_or(""));
+        claude(&ctx).choose(id(&params), key, text(&params, "label"), seen)?;
+        Ok(json!({ "chosen": key }))
+    });
+    router.add("terminal.respond", |ctx, params| async move {
+        respond(&ctx, &params)
+    });
+    router.add("terminal.answer", |ctx, params| async move {
+        let answer = Answer {
+            answers: params["answers"].clone(),
+            decline: params["decline"] == true,
+        };
+        claude(&ctx).answer_question(id(&params), text(&params, "dialogId"), answer)?;
+        Ok(json!({ "answered": true }))
+    });
+    router.add("terminal.skills", |ctx, params| async move {
+        let skills = claude(&ctx)
+            .skills(id(&params))
+            .map_err(|_| anyhow!("Claude Code タスクが見つかりません"))?;
+        Ok(json!({ "skills": skills }))
+    });
+    // The replies are not null: the page takes null as a failure.
+    router.add("terminal.send", |ctx, params| async move {
+        let Some(message) = params["text"].as_str() else {
+            bail!("送る文章がありません");
+        };
+        claude(&ctx)
+            .send_message(id(&params), message.to_string())
+            .await?;
+        Ok(json!({ "sent": true }))
+    });
+    router.add("terminal.insertFile", |ctx, params| async move {
+        let saved = attachments::path_of(&ctx.app.paths.attachments, text(&params, "file"))
+            .ok_or_else(|| anyhow!("添付ファイルが見つかりません"))?;
+        claude(&ctx)
+            .insert_path(id(&params), &saved.to_string_lossy())
+            .await?;
+        Ok(json!({ "inserted": true }))
+    });
+    router.add("terminal.restart", |ctx, params| async move {
+        let size = params
+            .get("size")
+            .filter(|size| !size.is_null())
+            .map(|size| clamp_size(Some(size)));
+        task(claude(&ctx).restart(id(&params), Some(ctx.client.id), size, None)?)
+    });
+    router.add("terminal.configure", |ctx, params| async move {
+        let model = choice(&params, "model", "このモデルは指定できません")?;
+        let effort = choice(&params, "effort", "この推論レベルは指定できません")?;
+        task(
+            claude(&ctx)
+                .configure(id(&params), Some(ctx.client.id), model, effort)
+                .await?,
+        )
+    });
+    router.add("terminal.stop", |ctx, params| async move {
+        task(claude(&ctx).stop(id(&params))?)
+    });
+    router.add("terminal.update", |ctx, params| async move {
+        task(claude(&ctx).update(
+            id(&params),
+            params["title"].as_str(),
+            params["archived"].as_bool(),
+            params["pinned"].as_bool(),
+        )?)
+    });
+    router.add("terminal.remove", |ctx, params| async move {
+        Ok(claude(&ctx).remove(id(&params)))
+    });
+}

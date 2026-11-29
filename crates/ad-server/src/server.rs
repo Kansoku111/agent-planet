@@ -12,12 +12,13 @@ use tokio_util::sync::CancellationToken;
 
 use crate::app::App;
 use crate::backend::{Backend, BackendOptions, LIST_MAX_AGE, Lists};
+use crate::claude::ClaudeOptions;
 use crate::config::AppPaths;
 use crate::desktop::Desktop;
 use crate::hub::Hub;
 use crate::setup::Setup;
 use crate::tasks::Tasks;
-use crate::{code_stamp, http, rpc};
+use crate::{claude, code_stamp, http, rpc};
 
 /// How long the app stays up after its last window closed (the old app's value).
 pub const IDLE_EXIT_AFTER: Duration = Duration::from_secs(30);
@@ -48,6 +49,8 @@ pub struct ServerConfig {
     pub setup: Option<Arc<dyn Setup>>,
     /// The PC's dialogs and programs; tests record what they are asked.
     pub desktop: Arc<dyn Desktop>,
+    /// Where CL tasks find Claude Code; tests run a stand-in or none.
+    pub claude: ClaudeOptions,
 }
 
 pub struct Running {
@@ -66,7 +69,7 @@ impl Running {
     /// turns are closed and saved.
     pub async fn wait(mut self) -> anyhow::Result<()> {
         let served = self.serve().await;
-        self.app.tasks.shutdown().await;
+        tokio::join!(self.app.tasks.shutdown(), self.app.claude.shutdown());
         served
     }
 
@@ -133,6 +136,13 @@ pub fn start(config: ServerConfig, listener: TcpListener) -> anyhow::Result<Runn
         .setup
         .unwrap_or_else(|| backend.clone() as Arc<dyn Setup>);
     let tasks = Tasks::load(config.paths.clone(), hub.clone(), setup.clone())?;
+    let claude = claude::start(
+        config.claude,
+        &config.paths,
+        port,
+        hub.clone(),
+        backend.clone(),
+    )?;
     let app = Arc::new(App {
         ui_build: code_stamp::ui_build(&config.web_dist),
         paths: config.paths,
@@ -142,6 +152,7 @@ pub fn start(config: ServerConfig, listener: TcpListener) -> anyhow::Result<Runn
         backend,
         setup,
         tasks,
+        claude,
         desktop: config.desktop,
         shutdown: CancellationToken::new(),
         publishing: Default::default(),

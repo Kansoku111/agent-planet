@@ -12,6 +12,8 @@ ad-tools = { path = "../ad-tools" }
 ad-sandbox = { path = "../ad-sandbox" }
 ad-mcp = { path = "../ad-mcp" }
 ad-config = { path = "../ad-config" }
+# Claude Code (CL) tasks: the user's claude CLI in a terminal.
+ad-claude = { path = "../ad-claude" }
 # `error_info`: how long a ChatGPT failure asks to wait (src/tasks/run.rs).
 ad-provider-openai = { path = "../ad-provider-openai" }
 anyhow.workspace = true
@@ -39,5 +41,7 @@ percent-encoding = "2"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [dev-dependencies]
+# The tests run a stand-in for claude (examples/fake-claude-server.rs), never the real one.
+ad-claude = { path = "../ad-claude", features = ["fake"] }
 # MIT: the WebSocket client of the integration tests.
 tokio-tungstenite = "0.29"

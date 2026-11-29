@@ -1,10 +1,12 @@
 //! The launcher (the old server/index.js): one instance per data folder, the app window, and
 //! shutting down.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use ad_server::backend::BackendOptions;
+use ad_server::claude::ClaudeOptions;
 use ad_server::config::{self, AppPaths, Command, Options};
 use ad_server::desktop::SystemDesktop;
 use ad_server::instance::{Claim, Launch, ServerInfo, write_json};
@@ -15,6 +17,12 @@ use anyhow::Context as _;
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // Claude Code's hooks run this executable with one of these names.
+    if let [command] = args.as_slice()
+        && ad_claude::hook_client::run(command)
+    {
+        return Ok(());
+    }
     let env = |name: &str| std::env::var(name).ok();
     let exe = std::env::current_exe().context("cannot find this executable")?;
     match config::parse(&args, &env)? {
@@ -31,13 +39,13 @@ async fn main() -> anyhow::Result<()> {
             config::assert_not_old_data(&options.home, &env)?;
             // Taken at startup: this is the code that runs, even if the files change later.
             let stamp = code_stamp::code_stamp(&exe, &options.web_dist);
-            serve(options, stamp).await?;
+            serve(options, stamp, exe).await?;
         }
     }
     Ok(())
 }
 
-async fn serve(options: Options, stamp: String) -> anyhow::Result<()> {
+async fn serve(options: Options, stamp: String, exe: PathBuf) -> anyhow::Result<()> {
     let paths = AppPaths::new(&options.home);
     let profile = paths.browser_profile.clone();
     let open = move |url: &str| browser::open_app_window(url, &profile);
@@ -78,6 +86,7 @@ async fn serve(options: Options, stamp: String) -> anyhow::Result<()> {
             backend: BackendOptions::default(),
             setup: None,
             desktop: Arc::new(SystemDesktop::new(paths.home.join("scripts"))),
+            claude: ClaudeOptions::system(exe),
         },
         listener,
     )?;
