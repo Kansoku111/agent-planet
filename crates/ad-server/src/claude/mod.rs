@@ -29,6 +29,7 @@ use crate::builtin_mcp::BuiltinMcp;
 use crate::config::AppPaths;
 use crate::gp;
 use crate::hub::Hub;
+use crate::presets::TerminalSignal;
 use crate::tasks::TERMINAL;
 
 /// The `claude` to run instead of the one on the PATH: for trying the app with a stand-in.
@@ -67,6 +68,8 @@ enum Report {
     Window(&'static str, Value),
     /// A task is gone: what its subagents showed goes with it.
     Removed(String),
+    /// What task presets hear of a task that may be their parent.
+    Preset(TerminalSignal),
     TurnEnded,
     /// A usage limit stopped a task's turn.
     UsageLimit(String, Box<LimitedTurn>),
@@ -159,6 +162,9 @@ impl Host for ServerHost {
     }
 
     fn event(&self, event: Event) {
+        if let Some(signal) = preset_signal(&event) {
+            let _ = self.reports.send(Report::Preset(signal));
+        }
         let message = match event {
             Event::UsageLimit { id, turn } => {
                 let _ = self.reports.send(Report::UsageLimit(id, turn));
@@ -185,6 +191,15 @@ impl Host for ServerHost {
         };
         let _ = self.reports.send(Report::Window(message.0, message.1));
     }
+}
+
+fn preset_signal(event: &Event) -> Option<TerminalSignal> {
+    Some(match event {
+        Event::Terminal(terminal) => TerminalSignal::Changed(terminal.clone()),
+        Event::Removed { id } => TerminalSignal::Removed(id.clone()),
+        Event::TurnFinished { id, .. } => TerminalSignal::TurnFinished(id.clone()),
+        Event::ApprovalNeeded { .. } | Event::UsageLimit { .. } => return None,
+    })
 }
 
 struct CatalogPrices {
@@ -283,6 +298,11 @@ pub fn start(
                         tokio::spawn(async move {
                             tasks.side_chat_source_removed(TERMINAL, &task).await;
                         });
+                    }
+                }
+                Report::Preset(signal) => {
+                    if let Some(app) = slot.get().and_then(Weak::upgrade) {
+                        app.presets.terminal_event(signal);
                     }
                 }
                 Report::TurnEnded => gp.ordinary_turn_ended(),

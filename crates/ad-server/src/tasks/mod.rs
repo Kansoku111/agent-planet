@@ -22,7 +22,7 @@ pub mod one_shot;
 pub mod owner;
 mod prompt;
 mod run;
-mod side_chat;
+pub(crate) mod side_chat;
 mod speed;
 pub mod store;
 pub mod subagents;
@@ -1141,6 +1141,18 @@ impl Tasks {
         let thread = self.check_open(id)?;
         if handoff::is_hidden(&thread) {
             bail!(handoff::NOT_YET);
+        }
+        // A preset's worker runs as the start screen chose it.
+        let preset = thread
+            .extra
+            .get("preset")
+            .is_some_and(|mark| !mark.is_null());
+        if preset
+            && (changes.permission_mode.is_some()
+                || changes.model.is_some()
+                || changes.effort.is_some())
+        {
+            bail!("委託担当のモデルと実行設定は変更できません");
         }
         if let Some(mode) = changes.permission_mode
             && mode != thread.permission_mode

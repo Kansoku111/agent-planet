@@ -10,6 +10,7 @@ mod codex;
 mod files;
 mod import;
 mod models;
+mod presets;
 mod remote;
 mod settings;
 mod side_chat;
@@ -126,6 +127,7 @@ pub fn router() -> Router {
     files::register(&mut router);
     import::register(&mut router);
     models::register(&mut router);
+    presets::register(&mut router);
     updates::register(&mut router);
     remote::register(&mut router);
     settings::register(&mut router);

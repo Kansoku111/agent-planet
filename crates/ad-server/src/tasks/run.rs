@@ -25,6 +25,7 @@ use super::approval::{self, Answer, Ask, Escalatable, Grants};
 use super::command::Command;
 use super::goal::{self, GoalRun};
 use super::model::{Item, Thread, TurnStatus};
+use super::owner::McpScope;
 use super::speed::{self, Speed, SpeedMeter};
 use super::store::Store;
 use super::subagents::{self, BridgeContext, Lead, Mailbox, Plan, Team};
@@ -227,16 +228,18 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
     // How an agent team runs the turns of its tasks.
     let policy = tasks.owner().and_then(|owner| owner.policy(&thread));
     let builtin_tools_on = policy.as_ref().is_none_or(|policy| policy.builtin_tools);
+    let mcp_scope = policy.as_ref().map_or(McpScope::All, |policy| policy.mcp);
+    let escalation = !side && policy.as_ref().is_none_or(|policy| policy.escalation);
     let mut tools: Vec<Arc<dyn Tool>> = builtin_tools(&shell)
         .into_iter()
-        .map(|tool| match side {
-            true => tool,
-            false => Escalatable::wrap(tool, mode, &grants),
+        .map(|tool| match escalation {
+            true => Escalatable::wrap(tool, mode, &grants),
+            false => tool,
         })
         .collect();
 
     // The MCP tool list is taken anew every turn.
-    let configured = match side {
+    let configured = match side || mcp_scope != McpScope::All {
         true => Ok(Vec::new()),
         false => tasks.setup.mcp_servers(),
     };
@@ -244,12 +247,15 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
         live.notice("warning", &format!("MCP サーバーを使えません: {error:#}"));
         Vec::new()
     });
-    let builtin = match tasks
-        .builtin_mcp
-        .get()
-        .filter(|_| !side && builtin_tools_on)
-    {
-        Some(host) => host.add_to(&workspace, &mut servers).await,
+    let offered = match mcp_scope {
+        McpScope::All => builtin_tools_on,
+        McpScope::Browser(wanted) => wanted,
+    };
+    let builtin = match tasks.builtin_mcp.get().filter(|_| !side && offered) {
+        Some(host) => {
+            let browser_only = matches!(mcp_scope, McpScope::Browser(_));
+            host.add_to(&workspace, &mut servers, browser_only).await
+        }
         None => Default::default(),
     };
     for notice in &builtin.notices {

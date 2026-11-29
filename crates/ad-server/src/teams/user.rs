@@ -263,7 +263,7 @@ impl Teams {
                     model,
                     effort,
                     mode,
-                    team: json!({ "id": team_id, "role": "leader" }),
+                    mark: ("team", json!({ "id": team_id, "role": "leader" })),
                 },
                 LEADER_TITLE,
             )
@@ -598,6 +598,7 @@ impl Teams {
             }
             ChildKind::Codex => {
                 let app = self.app()?;
+                self.preset_guard(&team.workspace, Some(&task))?;
                 app.gp.runner.send(&task, text, images).await?;
             }
             ChildKind::Thread => bail!(NO_CHILD),

@@ -176,7 +176,7 @@ fn check_kind(kind: &str) -> anyhow::Result<()> {
 }
 
 /// Whether a task can have a side chat: not one that is part of something else.
-pub(super) fn ordinary(thread: &Thread) -> bool {
+pub(crate) fn ordinary(thread: &Thread) -> bool {
     thread.side_chat_of.is_none()
         && ["team", "ab", "preset"]
             .iter()
