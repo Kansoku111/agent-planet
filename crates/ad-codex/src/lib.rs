@@ -304,6 +304,13 @@ impl Gp {
     /// The usage limits, read again when older than `max_age`.
     pub async fn usage_within(&self, max_age: Duration) -> Value {
         let current = self.usage();
+        // Without any sign-in there is nothing to ask, and Codex is not started for it.
+        if current["status"] == "signed-out"
+            && !self.signed_in_before()
+            && !self.account.current().signed_in
+        {
+            return current;
+        }
         let fresh = current["fetchedAt"]
             .as_i64()
             .is_some_and(|at| now().saturating_sub(at) < max_age.as_millis() as i64);

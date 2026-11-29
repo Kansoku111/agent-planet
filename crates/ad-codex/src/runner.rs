@@ -487,6 +487,11 @@ impl Runner {
         !self.state().live.is_empty()
     }
 
+    /// Damaged files set aside, which the user should hear of.
+    pub fn damaged(&self) -> Vec<String> {
+        self.files.damaged()
+    }
+
     pub fn cached_models(&self) -> Vec<Model> {
         self.state().models.clone()
     }

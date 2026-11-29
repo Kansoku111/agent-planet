@@ -5,6 +5,7 @@
 //! out of memory.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use anyhow::{Context as _, bail};
 use serde::{Deserialize, Serialize};
@@ -159,13 +160,24 @@ pub fn is_safe_id(id: &str) -> bool {
 #[derive(Clone, Debug)]
 pub struct Files {
     home: PathBuf,
+    /// What to tell the user about files that were set aside.
+    damaged: Arc<Mutex<Vec<String>>>,
 }
 
 impl Files {
     pub fn new(home: &Path) -> Self {
         Files {
             home: home.to_path_buf(),
+            damaged: Arc::default(),
         }
+    }
+
+    /// Damaged files set aside so far, for the app's notices.
+    pub fn damaged(&self) -> Vec<String> {
+        self.damaged
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     fn index(&self) -> PathBuf {
@@ -208,6 +220,13 @@ impl Files {
                     file.display(),
                     aside.display()
                 );
+                self.damaged
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(format!(
+                        "GP の記録 {name} が壊れていたため、{} に退避しました。",
+                        aside.display()
+                    ));
                 Ok(None)
             }
         }
@@ -329,6 +348,11 @@ mod tests {
             })
             .count();
         assert_eq!(kept, 1);
+        assert!(
+            files.damaged()[0].contains("退避しました"),
+            "{:?}",
+            files.damaged()
+        );
         std::fs::write(dir.join("codex-tasks.json"), r#"["../x"]"#).unwrap();
         assert!(files.load_index().is_err());
         files
