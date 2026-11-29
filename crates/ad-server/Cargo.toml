@@ -43,6 +43,10 @@ sha2 = "0.10"
 percent-encoding = "2"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
+[target.'cfg(windows)'.dependencies]
+# MIT OR Apache-2.0: keeping the std handles from child programs (src/browser.rs).
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console"] }
+
 [dev-dependencies]
 # MIT: the WebSocket client of the integration tests.
 tokio-tungstenite = "0.29"

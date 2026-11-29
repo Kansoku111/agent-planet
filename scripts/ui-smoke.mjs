@@ -110,7 +110,7 @@ try {
 } finally {
   await browser?.close()
   await stopServer(server, problems)
-  await removeScratch(scratch, out, ['home', 'browser', 'hello.ts', 'tsconfig.json'])
+  await removeScratch(scratch, out, ['home', 'user', 'browser', 'hello.ts', 'tsconfig.json'])
 }
 
 if (problems.length) {
