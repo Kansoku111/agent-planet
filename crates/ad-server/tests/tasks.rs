@@ -300,14 +300,15 @@ impl Setup for ScriptSetup {
         self.0.custom.lock().unwrap().clone()
     }
 
-    fn select(&self, model: &str, _effort: &str) -> anyhow::Result<Selection> {
+    fn select(&self, model: &str, effort: &str) -> anyhow::Result<Selection> {
         anyhow::ensure!(model == MODEL, "このモデルは利用できません: {model}");
         Ok(Selection {
             provider: self.0.clone(),
             model: ModelRef {
                 provider: "local-llm".into(),
                 id: "scripted".into(),
-                reasoning: None,
+                // The model has no level above `high`.
+                reasoning: Some(if effort == "xhigh" { "high" } else { effort }.to_string()),
                 context_window: 100_000,
                 max_output: 0,
                 supports_images: false,
@@ -1360,5 +1361,24 @@ async fn a_stop_ends_the_goals_own_rounds_until_the_user_asks_again() {
     let done = script.texts(6).pop().unwrap();
     assert!(done.contains("<goal_complete>"), "{done}");
     assert_eq!(script.requests(), 7);
+    running.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_task_shows_the_reasoning_level_that_is_really_used() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let script = Script::new([Step::Text("はい")]);
+    let (running, mut window) = start(&folder, &script).await;
+    let mut params = create_params(&work, "read-only", "質問", &new_id());
+    params["effort"] = json!("xhigh");
+    let created = window.ok("thread.create", params).await;
+    let thread = created["thread"]["id"].as_str().unwrap().to_string();
+    window.turn_ended(&thread).await;
+    let listed = window.ok("thread.get", json!({ "threadId": thread })).await;
+    assert_eq!(listed["thread"]["effort"], "high", "{listed}");
+    // The choice the next task starts with is still what the user picked.
+    let settings = window.ok("state.get", json!({})).await["settings"].clone();
+    assert_eq!(settings["defaultEffort"], "xhigh");
     running.stop().await.unwrap();
 }

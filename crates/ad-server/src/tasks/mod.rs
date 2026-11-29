@@ -242,10 +242,28 @@ impl Tasks {
 
     /// A goal changed: saved with the task list, in the background.
     fn goal_changed(self: &Arc<Self>, id: &str) {
+        self.save_and_publish(id);
+    }
+
+    /// The turn runs at `used`, not at the asked level. A level chosen meanwhile stays.
+    fn effort_used(self: &Arc<Self>, id: &str, asked: &str, used: &str) {
+        let changed = self.edit(id, |thread| {
+            let same = thread.effort == asked;
+            if same {
+                thread.effort = used.to_string();
+            }
+            same
+        });
+        if changed == Some(true) {
+            self.save_and_publish(id);
+        }
+    }
+
+    fn save_and_publish(self: &Arc<Self>, id: &str) {
         let (tasks, id) = (self.clone(), id.to_string());
         tokio::spawn(async move {
             if let Err(error) = tasks.save_index().await {
-                tracing::warn!("cannot save the goal: {error:#}");
+                tracing::warn!("cannot save the task list: {error:#}");
             }
             tasks.publish_thread(&id);
         });
