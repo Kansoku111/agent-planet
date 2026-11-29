@@ -71,7 +71,7 @@ try {
   await until('the settings dialog', () => evaluate(`Boolean(document.querySelector('.settings-tabs [role="tab"]'))`), 10_000).catch(() => {})
   await settle()
   const tabs = await evaluate(`[...document.querySelectorAll('.settings-tabs [role="tab"]')].map((tab) => tab.textContent.trim())`)
-  if (tabs.length !== 9) problems.push(`expected 9 settings tabs, got ${tabs.length}`)
+  if (tabs.length !== 10) problems.push(`expected 10 settings tabs, got ${tabs.length}`)
   for (const [index, label] of tabs.entries()) {
     await need('.settings-tabs [role="tab"]', label)
     await shot(`settings-${index}`)
