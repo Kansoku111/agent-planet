@@ -615,7 +615,8 @@ impl Presets {
         .into_iter()
         .filter(|part| !part.is_empty())
         .collect();
-        self.send_worker(id, &prompt.join("\n\n"), false).await
+        self.send_worker(id, &prompt.join("\n\n"), false).await?;
+        self.name_worker(&self.require(id)?).await
     }
 
     /// Sends the worker back to unfinished work, unless nothing moved since the last time.

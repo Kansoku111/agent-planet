@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use super::model::{Run, Worker, WorkerKind};
 use super::protocol::{self, PROMPT_MARK};
 use super::{ACTING, Presets};
+use crate::tasks::Changes;
 use crate::tasks::model::{Thread, parse_mode};
 use crate::tasks::owner::{McpScope, OwnedTask, TurnPolicy};
 
@@ -73,7 +74,7 @@ impl Presets {
         let app = self.app()?;
         let mode: PermissionMode =
             parse_mode(&run.permission_mode).context("不明な権限モードです")?;
-        let title = format!("{}: {}", run.kind.label(), run.title);
+        let title = worker_title(run);
         let id = app
             .tasks
             .create_owned(
@@ -91,6 +92,21 @@ impl Presets {
             kind: WorkerKind::Thread,
             id,
         })
+    }
+
+    /// A first message names a task; the run's name for its worker stands.
+    pub(super) async fn name_worker(&self, run: &Run) -> anyhow::Result<()> {
+        let Some(worker) = &run.worker else {
+            return Ok(());
+        };
+        if worker.kind == WorkerKind::Thread {
+            let changes = Changes {
+                title: Some(worker_title(run)),
+                ..Changes::default()
+            };
+            self.app()?.tasks.update(&worker.id, changes).await?;
+        }
+        Ok(())
     }
 
     /// Sends the worker its next turn. `by_user`: the user's own words, which carry no
@@ -190,6 +206,11 @@ impl Presets {
         };
         turns.unwrap_or_else(|| json!([]))
     }
+}
+
+/// An ordinary worker's name in the notices.
+fn worker_title(run: &Run) -> String {
+    format!("{}: {}", run.kind.label(), run.title)
 }
 
 async fn wait_until(done: impl Fn() -> bool) {

@@ -545,6 +545,8 @@ async fn a_delegate_works_is_checked_sent_back_and_returned_to_its_parent() {
 
     // The worker is a task of the run's: only the result screen writes to it.
     let task = run["worker"]["id"].as_str().unwrap().to_string();
+    let named = window.ok("thread.get", json!({ "threadId": task })).await;
+    assert_eq!(named["thread"]["title"], "子に委託: 方針を決めて");
     let message = json!({ "threadId": task, "messageId": new_id(), "text": "直接", "images": [] });
     let refused = window.request("thread.send", message).await.unwrap_err();
     assert_eq!(refused, "委託の担当には結果画面から操作してください");
