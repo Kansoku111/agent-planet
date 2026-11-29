@@ -340,6 +340,8 @@ eco（削除済み）のチームは、操作系がすべて `RETIRED_ECO` の�
 
 `kind` は `thread` / `codex` / `terminal`、`id` はそのタスクの ID。
 
+新版では対象のタスクを `taskId` で送る（`{kind, taskId, ...}`）。旧版の `{kind, id}` は、JSON-RPC の要求番号の `id` に上書きされ、旧版の画面からは動かなかったとみられるため。下の表の `id` は旧版の記録。
+
 | メソッド | 引数 | 戻り値 | 行 |
 |---|---|---|---|
 | `sideChat.get` | `{kind, id}` | `{chat: SideChatSummary \| null, turns}` | :4 |

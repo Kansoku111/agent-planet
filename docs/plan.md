@@ -51,3 +51,4 @@ worktree の担当は、終える前に main を取り込み（git merge main）
 | ops | F:\Agent-Desk-Pi-wt\ops（wave3/ops） | 段 7: 使用量・料金の画面と記録、スマホ接続、更新と配布、Command Code などの一覧の自動更新。ad-server の該当モジュール、web の該当画面、scripts/ の配布用 |
 | import | F:\Agent-Desk-Pi-wt\import（wave3/import） | 段 8: 旧データの取り込み。新クレート crates/ad-import、ad-server の取り込み RPC、web の取り込み画面 |
 （2026-11-30 追記）server は main で段 5 のうち GP・CL に依存しない部分（同じ種類のサブエージェントとパネル、サイドチャット、通常タスクの利用上限フォールバック）を担当。
+（2026-11-30 追記）server は完了。チーム（TM）とプリセットは担当 team が main で行う。cl は wave3/cl でサブエージェントの橋渡し・CL と GP の上限切り替え・GP と CL のサイドチャット。ops は wave3/ops で段 7。ビルドは CARGO_INCREMENTAL=0（F: が一度満杯になった）。
