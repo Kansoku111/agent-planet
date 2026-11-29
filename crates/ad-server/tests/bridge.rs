@@ -687,3 +687,42 @@ async fn an_ordinary_child_of_a_codex_task_counts_in_the_usage_history() {
     client.shutdown().await;
     running.stop().await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_teams_codex_task_gets_no_subagent_tool_and_no_side_chat() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let (running, mut window) = start_with_codex(&folder).await;
+    let created = window
+        .ok(
+            "codex.task.create",
+            json!({ "workspace": work, "model": "gpt-6-luna", "effort": "low",
+                "permissionMode": "danger-full-access" }),
+        )
+        .await;
+    let task = created["task"]["id"].as_str().unwrap().to_string();
+    drop(window);
+    running.stop().await.unwrap();
+
+    // Teams cannot be started from a window yet: the record of one the task leads.
+    let teams = json!({ "version": 1, "teams": [{ "id": "team-1", "secret": "s",
+        "workspace": work, "leaderId": task, "leaderKind": "codex",
+        "children": [], "queue": [] }] });
+    std::fs::write(folder.paths().home.join("teams.json"), teams.to_string()).unwrap();
+    let (running, mut window) = start_with_codex(&folder).await;
+
+    let ask = json!({ "kind": "codex", "taskId": task, "text": "どう？" });
+    let refused = window.request("sideChat.send", ask).await.unwrap_err();
+    assert!(
+        refused.contains("サイドチャットは通常のタスクでだけ使えます"),
+        "{refused}"
+    );
+    let turn = codex_send(&mut window, &task, "hello").await;
+    assert_eq!(turn["status"], "done", "{turn}");
+    let thread = sent(&folder, "thread/start").pop().unwrap();
+    assert!(
+        thread["config"]["mcp_servers"][SERVER].is_null(),
+        "{thread}"
+    );
+    running.stop().await.unwrap();
+}

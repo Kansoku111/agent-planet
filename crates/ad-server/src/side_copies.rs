@@ -176,7 +176,8 @@ impl SideEngines for SideCopies {
                 let of_its_own = [&meta.team, &meta.ab, &meta.subagent, &meta.side_chat]
                     .iter()
                     .all(|part| part.is_none());
-                of_its_own.then_some(meta.title)
+                // A team of this app leaves no mark in the record of its Codex task.
+                (of_its_own && app.teams.codex_team(id).is_none()).then_some(meta.title)
             }
             TERMINAL => app.claude.side_source(id).map(|source| source.title),
             _ => None,
