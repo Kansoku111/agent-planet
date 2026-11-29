@@ -14,6 +14,7 @@ pub mod gp;
 pub mod hello;
 pub mod http;
 pub mod hub;
+pub mod importing;
 pub mod instance;
 pub mod key_check;
 pub mod ops;

@@ -15,6 +15,8 @@ ad-builtin-mcp = { path = "../ad-builtin-mcp" }
 ad-config = { path = "../ad-config" }
 # GP: the bundled Codex app-server (src/gp.rs, src/rpc/codex.rs).
 ad-codex = { path = "../ad-codex" }
+# Bringing the old app's data over (src/importing.rs, src/rpc/import.rs).
+ad-import = { path = "../ad-import" }
 # `error_info`: how long a ChatGPT failure asks to wait (src/tasks/run.rs).
 ad-provider-openai = { path = "../ad-provider-openai" }
 anyhow.workspace = true

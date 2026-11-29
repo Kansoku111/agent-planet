@@ -20,6 +20,7 @@ use serde::de::DeserializeOwned;
 use super::model::{
     Index, Item, LiveTurn, ToolStatus, Transcript, Turn, TurnError, TurnStatus, now_ms,
 };
+use super::side_chat;
 
 pub const CUT_OFF: &str = "アプリの終了により中断されました。";
 
@@ -252,14 +253,62 @@ impl Store {
         )
     }
 
+    /// Whether any file of the task or of the session is there. An ID that cannot name a
+    /// file counts as taken.
+    pub fn has_files(&self, id: &str, session: &str) -> bool {
+        [
+            self.transcript_path(id),
+            self.live_path(id),
+            self.session_path(session),
+        ]
+        .into_iter()
+        .any(|path| path.map_or(true, |path| std::fs::symlink_metadata(path).is_ok()))
+    }
+
     /// Deletes a task's files. The history file goes with it.
     pub fn delete(&self, id: &str, session: Option<&str>) -> anyhow::Result<()> {
         remove_if_present(&self.live_path(id)?)?;
         remove_if_present(&self.transcript_path(id)?)?;
         if let Some(session) = session {
-            remove_if_present(&self.session_path(session)?)?;
+            self.delete_session(session)?;
         }
         Ok(())
+    }
+
+    pub fn delete_session(&self, session: &str) -> anyhow::Result<()> {
+        remove_if_present(&self.session_path(session)?)
+    }
+
+    pub fn delete_file(&self, file: &Path) -> anyhow::Result<()> {
+        remove_if_present(file)
+    }
+
+    /// `subagents/<threadId>.json` (see `subagents::record`).
+    /// `side-chats.json`. A damaged file is set aside (the second value), so that it is not
+    /// overwritten.
+    pub fn load_side_chats(&self) -> anyhow::Result<(side_chat::File, bool)> {
+        let path = self.home.join("side-chats.json");
+        match read_json::<side_chat::File>(&path) {
+            Ok(file) => Ok((file.unwrap_or_default(), false)),
+            Err(error) => {
+                let aside = path.with_file_name(format!("side-chats.json.corrupt-{}", now_ms()));
+                std::fs::rename(&path, &aside)
+                    .with_context(|| format!("cannot set aside the damaged {}", path.display()))?;
+                tracing::warn!("{error:#}; kept as {}", aside.display());
+                Ok((side_chat::File::default(), true))
+            }
+        }
+    }
+
+    pub fn save_side_chats(&self, file: &side_chat::File) -> anyhow::Result<()> {
+        write_json(&self.home.join("side-chats.json"), file)
+    }
+
+    pub fn subagents_path(&self, id: &str) -> anyhow::Result<PathBuf> {
+        Ok(self
+            .home
+            .join("subagents")
+            .join(format!("{}.json", safe_name(id)?)))
     }
 
     /// The saved model history; `None` when there is none. A last line cut off by a crash is

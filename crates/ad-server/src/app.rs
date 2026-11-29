@@ -12,6 +12,7 @@ use crate::config::AppPaths;
 use crate::desktop::Desktop;
 use crate::gp;
 use crate::hub::Hub;
+use crate::importing::ImportJob;
 use crate::ops::Ops;
 use crate::setup::Setup;
 use crate::tasks::Tasks;
@@ -35,6 +36,8 @@ pub struct App {
     pub gp: Arc<Gp>,
     /// The built-in MCP servers, and those the app serves itself.
     pub builtin_mcp: Arc<BuiltinMcp>,
+    /// Bringing the old app's data over, when the user asks.
+    pub import: ImportJob,
     /// The PC's dialogs and programs behind the file actions.
     pub desktop: Arc<dyn Desktop>,
     /// Cancelled once: connections close and the server stops.
@@ -53,9 +56,10 @@ pub struct ConfigView {
 }
 
 impl App {
-    /// Whether an agent is working: the app must not exit or be replaced then.
+    /// Whether an agent is working or an import runs: the app must not exit or be replaced
+    /// then.
     pub fn busy(&self) -> bool {
-        self.tasks.busy() || self.gp.busy()
+        self.tasks.busy() || self.gp.busy() || self.import.running()
     }
 
     /// The hello frame's `accounts`.

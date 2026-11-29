@@ -13,17 +13,20 @@ pub mod approval;
 mod command;
 mod errors;
 mod goal;
+mod import;
 mod mcp;
 pub mod model;
 mod prompt;
 mod run;
+mod side_chat;
 mod speed;
 pub mod store;
+pub mod subagents;
 mod transcript;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
 use ad_agent::{Agent, InstructionSettings, ProjectInstructions};
@@ -45,8 +48,8 @@ use crate::skills::{self, Skill, SkillTool};
 use approval::{Answer, Ask};
 use model::{
     CreateReceipt, Decision, FileRef, Index, Item, NEW_TITLE, Payload, Permission, Receipt,
-    ReceiptStatus, SendKind, SteerItem, Thread, ToolStatus, Transcript, Turn, TurnStatus,
-    UserInput, mode_name, now_ms,
+    ReceiptStatus, SendKind, SideChatOf, SteerItem, Thread, ToolStatus, Transcript, Turn,
+    TurnStatus, UserInput, mode_name, now_ms,
 };
 use run::{Ending, Job};
 use store::{CUT_OFF, Store};
@@ -126,6 +129,8 @@ impl LiveState {
 /// A task whose turn is running.
 struct LiveTask {
     thread_id: String,
+    /// Set for the hidden task of a side chat: the windows hear of it as that.
+    side_chat: Option<SideChatOf>,
     turn_id: String,
     cancel: CancellationToken,
     state: Mutex<LiveState>,
@@ -136,6 +141,9 @@ struct LiveTask {
     /// Held while a steer is delivered, and while the turn closes.
     steering: tokio::sync::Mutex<()>,
     done: watch::Sender<bool>,
+    /// What `wait_agent` of the task's agent waits for.
+    input: Arc<subagents::Mailbox>,
+    team: OnceLock<Weak<subagents::Team>>,
 }
 
 impl LiveTask {
@@ -190,6 +198,8 @@ pub struct Tasks {
     extensions: OnceLock<Arc<dyn Extensions>>,
     builtin_mcp: OnceLock<Arc<BuiltinMcp>>,
     usage: OnceLock<Arc<Usage>>,
+    bridge: OnceLock<Arc<dyn subagents::SubagentBridge>>,
+    side: side_chat::SideChats,
     closing: CancellationToken,
     recovery: Option<String>,
 }
@@ -206,7 +216,7 @@ impl Tasks {
         let sandbox = Arc::new(SandboxRunner::new(SandboxOptions::new(
             paths.home.join("sandbox"),
         )));
-        Ok(Arc::new(Tasks {
+        let tasks = Arc::new(Tasks {
             paths,
             user,
             hub,
@@ -225,9 +235,13 @@ impl Tasks {
             extensions: OnceLock::new(),
             builtin_mcp: OnceLock::new(),
             usage: OnceLock::new(),
+            bridge: OnceLock::new(),
+            side: Default::default(),
             closing: CancellationToken::new(),
             recovery,
-        }))
+        });
+        tasks.load_side_chats();
+        Ok(tasks)
     }
 
     /// Once, before the first turn.
@@ -243,6 +257,37 @@ impl Tasks {
     /// Adds what turns use to the app's totals.
     pub fn count_usage(&self, usage: Arc<Usage>) {
         let _ = self.usage.set(usage);
+    }
+
+    /// Lets tasks send their subagents to another kind of task. Once, before the first turn.
+    pub fn bridge_subagents(&self, bridge: Arc<dyn subagents::SubagentBridge>) {
+        let _ = self.bridge.set(bridge);
+    }
+
+    fn bridged(&self, context: subagents::BridgeContext) -> anyhow::Result<subagents::BridgeTools> {
+        let bridge = self.bridge.get().context(
+            "設定の「サブエージェント」の送り先（Codex / Claude Code）はまだ使えないため、このタスクではサブエージェントを使えません。",
+        )?;
+        bridge.tools(context)
+    }
+
+    /// `subagents.list`: what the panel shows. Quietly empty for other kinds of task.
+    pub async fn subagents(&self, id: &str) -> anyhow::Result<Vec<Value>> {
+        if self.thread(id).is_none() {
+            return Ok(Vec::new());
+        }
+        let team = self
+            .live_task(id)
+            .and_then(|live| live.team.get().and_then(Weak::upgrade));
+        if let Some(team) = team {
+            return Ok(team.views());
+        }
+        let (store, id) = (self.store.clone(), id.to_string());
+        let records = blocking(move || subagents::record::load(&store, &id)).await?;
+        Ok(records
+            .iter()
+            .map(|record| record.view(&record.items))
+            .collect())
     }
 
     /// Whether a turn is running.
@@ -340,6 +385,7 @@ impl Tasks {
     /// Every task, the most recently changed first (for the hello frame).
     pub fn summaries(&self) -> Vec<Value> {
         let mut threads = lock(&self.index).threads.clone();
+        threads.retain(|thread| thread.side_chat_of.is_none());
         threads.sort_by_key(|thread| std::cmp::Reverse(thread.updated_at));
         threads
             .iter()
@@ -352,7 +398,12 @@ impl Tasks {
 
     fn publish_thread(&self, id: &str) {
         let _order = lock(&self.publishing);
-        if let Some(thread) = self.summary(id) {
+        let Some(thread) = self.thread(id) else {
+            return;
+        };
+        if let Some(of) = &thread.side_chat_of {
+            self.broadcast_side_chat(of, id);
+        } else if let Some(thread) = self.summary(id) {
             self.hub.broadcast("thread", json!({ "thread": thread }));
         }
     }
@@ -360,12 +411,20 @@ impl Tasks {
     fn publish_turn(&self, live: &LiveTask) {
         let _order = lock(&self.publishing);
         let turn = live.lock().turn().clone();
-        self.hub
-            .broadcast("turn", json!({ "threadId": live.thread_id, "turn": turn }));
+        match &live.side_chat {
+            Some(of) => self.broadcast_side_turn(of, &turn),
+            None => self
+                .hub
+                .broadcast("turn", json!({ "threadId": live.thread_id, "turn": turn })),
+        }
     }
 
     /// The live rate goes on its own, without the whole turn.
     fn publish_speed(&self, live: &LiveTask, speed: Option<&speed::Speed>) {
+        // A side chat has no frame for it; its turns carry the rate.
+        if live.side_chat.is_some() {
+            return;
+        }
         let _order = lock(&self.publishing);
         self.hub.broadcast(
             "turnSpeed",
@@ -456,6 +515,16 @@ impl Tasks {
         if let Some(found) = lock(&self.instructions).get(id) {
             return Ok(found.clone());
         }
+        let loaded = self.load_instructions(workspace).await?;
+        lock(&self.instructions).insert(id.to_string(), loaded.clone());
+        Ok(loaded)
+    }
+
+    /// The instruction files of a folder, not yet added to any conversation.
+    async fn load_instructions(
+        &self,
+        workspace: &Path,
+    ) -> anyhow::Result<Arc<Mutex<ProjectInstructions>>> {
         // The old app's user files: AGENTS.md in the data folder and in the agents folder.
         let mut user_files = vec![self.paths.home.join("AGENTS.md")];
         if let Some(agents) = &self.user.agents {
@@ -467,9 +536,7 @@ impl Tasks {
         };
         let workspace = workspace.to_path_buf();
         let loaded = blocking(move || Ok(ProjectInstructions::load(&workspace, settings)?)).await?;
-        let loaded = Arc::new(Mutex::new(loaded));
-        lock(&self.instructions).insert(id.to_string(), loaded.clone());
-        Ok(loaded)
+        Ok(Arc::new(Mutex::new(loaded)))
     }
 
     /// The skills a task in `workspace` sees, read anew.
@@ -577,6 +644,7 @@ impl Tasks {
             usage: None,
             goal: None,
             failed: false,
+            side_chat_of: None,
             extra: Map::new(),
         };
         {
@@ -636,6 +704,18 @@ impl Tasks {
         payload: Payload,
         message_id: String,
     ) -> anyhow::Result<Value> {
+        self.send_with(id, payload, message_id, None).await
+    }
+
+    /// `context` is what a side chat's question goes with: the model reads it before the
+    /// message, and the conversation does not show it.
+    async fn send_with(
+        self: &Arc<Self>,
+        id: &str,
+        payload: Payload,
+        message_id: String,
+        context: Option<String>,
+    ) -> anyhow::Result<Value> {
         let operation = self.operation(id);
         let _operation = operation.lock().await;
         let thread = self.check_open(id)?;
@@ -650,10 +730,12 @@ impl Tasks {
             return replay(receipt, &payload);
         }
         check_not_empty(&payload)?;
-        let command = command::parse(&payload);
+        // A side chat takes no commands: its questions go to the model as they are.
+        let side = thread.side_chat_of.is_some();
+        let command = command::parse(&payload).filter(|_| !side);
         // Only the window sends messages, so this is always the user's own `/goal`. A
         // message the app writes itself (a report, a delegated task) must not come here.
-        let started = match goal::command(&payload.text) {
+        let started = match goal::command(&payload.text).filter(|_| !side) {
             Some(objective) => {
                 let objective = objective?;
                 goal::check_replaceable(thread.goal.as_ref())?;
@@ -671,6 +753,9 @@ impl Tasks {
         };
         if let Some(goal) = &started {
             content.push(ContentBlock::text(goal.instruction()));
+        }
+        if let Some(context) = context {
+            content.insert(0, ContentBlock::text(context));
         }
 
         let turn_id = format!("turn-{}", uuid::Uuid::new_v4());
@@ -706,6 +791,7 @@ impl Tasks {
         transcript.receipts.push(receipt);
         let live = Arc::new(LiveTask {
             thread_id: id.to_string(),
+            side_chat: thread.side_chat_of.clone(),
             turn_id,
             cancel: CancellationToken::new(),
             state: Mutex::new(LiveState {
@@ -722,6 +808,8 @@ impl Tasks {
             saving: tokio::sync::Mutex::new(()),
             steering: tokio::sync::Mutex::new(()),
             done: watch::Sender::new(false),
+            input: Arc::default(),
+            team: OnceLock::new(),
         });
         lock(&self.live).insert(id.to_string(), live.clone());
         if self.closing.is_cancelled() {
@@ -846,6 +934,7 @@ impl Tasks {
             }
             return Ok(not_steered);
         }
+        live.input.arrive();
         set_receipt_status(&live, &message_id, ReceiptStatus::Accepted);
         let reply = match self.save_conversation(&live).await {
             Ok(()) => json!({
@@ -955,6 +1044,28 @@ impl Tasks {
         lock(&self.removing).insert(id.to_string());
         let result = self.delete(&thread).await;
         lock(&self.removing).remove(id);
+        if result.is_ok() && thread.side_chat_of.is_none() {
+            self.side_chat_source_removed(id).await;
+        }
+        result
+    }
+
+    /// Removes the hidden task of a side chat.
+    async fn remove_hidden(self: &Arc<Self>, id: &str) -> anyhow::Result<()> {
+        let operation = self.operation(id);
+        let _operation = operation.lock().await;
+        let Some(thread) = self
+            .thread(id)
+            .filter(|thread| thread.side_chat_of.is_some())
+        else {
+            return Ok(());
+        };
+        if self.closing.is_cancelled() {
+            bail!(CLOSING);
+        }
+        lock(&self.removing).insert(id.to_string());
+        let result = self.delete(&thread).await;
+        lock(&self.removing).remove(id);
         result
     }
 
@@ -997,6 +1108,7 @@ impl Tasks {
         let (store, dir) = (self.store.clone(), self.paths.attachments.clone());
         let (id_owned, session) = (id.clone(), thread.session_id.clone());
         blocking(move || {
+            subagents::record::delete(&store, &id_owned)?;
             store.delete(&id_owned, session.as_deref())?;
             attachments::remove(&dir, &files);
             Ok(())
@@ -1008,13 +1120,21 @@ impl Tasks {
         }
         lock(&self.instructions).remove(id);
         lock(&self.operations).remove(id);
-        let _order = lock(&self.publishing);
-        self.hub.broadcast("removed", json!({ "threadId": id }));
+        if thread.side_chat_of.is_none() {
+            let _order = lock(&self.publishing);
+            self.hub.broadcast("removed", json!({ "threadId": id }));
+        }
         Ok(())
     }
 
     /// Shows a question on the call's card.
     fn open_approval(&self, live: &LiveTask, ask: Ask) {
+        if live.side_chat.is_some() {
+            self.refuse_in_side_chat(live);
+            // The old app answered as a question closed without a choice.
+            let _ = ask.reply.send(Answer::Cancelled);
+            return;
+        }
         let tool_name = {
             let mut state = live.lock();
             let request_id = format!("permission-{}", uuid::Uuid::new_v4());
@@ -1163,17 +1283,19 @@ impl Tasks {
         lock(&self.live).remove(&live.thread_id);
         self.publish_turn(live);
         self.publish_thread(&live.thread_id);
-        let title = self
-            .thread(&live.thread_id)
-            .map(|thread| thread.title)
-            .unwrap_or_default();
-        self.hub.broadcast(
-            "notify",
-            json!({
-                "kind": "turn-finished", "threadId": live.thread_id,
-                "title": title, "status": status,
-            }),
-        );
+        if live.side_chat.is_none() {
+            let title = self
+                .thread(&live.thread_id)
+                .map(|thread| thread.title)
+                .unwrap_or_default();
+            self.hub.broadcast(
+                "notify",
+                json!({
+                    "kind": "turn-finished", "threadId": live.thread_id,
+                    "title": title, "status": status,
+                }),
+            );
+        }
         if let Some(extensions) = self.extensions.get() {
             extensions.turn_ended();
         }

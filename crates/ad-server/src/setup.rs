@@ -8,7 +8,10 @@ use ad_core::{ModelRef, Provider};
 use ad_mcp::McpServerConfig;
 use serde_json::Value;
 
+use crate::tasks::subagents::SubagentSettings;
+
 /// What one task turn runs on.
+#[derive(Clone)]
 pub struct Selection {
     pub provider: Arc<dyn Provider>,
     pub model: ModelRef,
@@ -41,6 +44,11 @@ pub trait Setup: Send + Sync + 'static {
     /// there are none. Read every turn.
     fn custom_instructions(&self) -> String {
         String::new()
+    }
+
+    /// Whether ordinary tasks may start subagents, and where they run. Read at every use.
+    fn subagents(&self) -> SubagentSettings {
+        SubagentSettings::default()
     }
 
     /// A task is gone: what is kept for its model session can go.

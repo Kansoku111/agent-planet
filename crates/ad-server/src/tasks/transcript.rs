@@ -42,17 +42,19 @@ pub fn output_text(output: &ToolOutput) -> String {
 }
 
 fn shorten(text: String) -> String {
+    clip(text, MAX_OUTPUT_CHARS)
+}
+
+/// `text` with its middle left out when longer than `max` characters.
+pub fn clip(text: String, max: usize) -> String {
     let count = text.chars().count();
-    if count <= MAX_OUTPUT_CHARS {
+    if count <= max {
         return text;
     }
-    let half = MAX_OUTPUT_CHARS / 2;
+    let half = max / 2;
     let head: String = text.chars().take(half).collect();
     let tail: String = text.chars().skip(count - half).collect();
-    format!(
-        "{head}\n… ({} 文字省略) …\n{tail}",
-        count - MAX_OUTPUT_CHARS
-    )
+    format!("{head}\n… ({} 文字省略) …\n{tail}", count - 2 * half)
 }
 
 /// The API-equivalent score's unit (web/shared/usage-score.js).
@@ -205,17 +207,45 @@ impl Recorder {
         turn.usage = Some(self.usage_value());
     }
 
+    /// A request of a subagent, at the subagent's price: the turn that waits for it pays for
+    /// it too.
+    pub fn delegated_usage(
+        &mut self,
+        turn: &mut Turn,
+        usage: &Usage,
+        provider: &str,
+        model: &str,
+        price: Option<&Price>,
+    ) {
+        let at = ad_core::now_ms();
+        self.tally(usage, provider, model, at, price.cloned(), false);
+        turn.usage = Some(self.usage_value());
+    }
+
     fn count(&mut self, usage: &Usage, provider: &str, model: &str, at: i64, interrupted: bool) {
-        let reported = usage.input + usage.output + usage.cache_read + usage.cache_write > 0;
-        // A request without usage is unknown, not free.
-        let priced = self
+        let price = self
             .price
             .as_ref()
-            .filter(|(of, _)| reported && of.provider == provider && of.id == model)
-            .and_then(|(_, price)| {
-                let usd = price.pricing.cost_usd(usage, Some(at))?;
-                Some((usd, price.metered))
-            });
+            .filter(|(of, _)| of.provider == provider && of.id == model)
+            .map(|(_, price)| price.clone());
+        self.tally(usage, provider, model, at, price, interrupted);
+    }
+
+    fn tally(
+        &mut self,
+        usage: &Usage,
+        provider: &str,
+        model: &str,
+        at: i64,
+        price: Option<Price>,
+        interrupted: bool,
+    ) {
+        let reported = usage.input + usage.output + usage.cache_read + usage.cache_write > 0;
+        // A request without usage is unknown, not free.
+        let priced = price.filter(|_| reported).and_then(|price| {
+            let usd = price.pricing.cost_usd(usage, Some(at))?;
+            Some((usd, price.metered))
+        });
         if let Some(sums) = &self.sums {
             sums.record(&Response {
                 provider: provider.to_string(),

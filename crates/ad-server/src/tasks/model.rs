@@ -92,8 +92,18 @@ pub struct Thread {
     /// like the old app, a restarted server shows every task as idle.
     #[serde(skip)]
     pub failed: bool,
+    /// The task this hidden one is the side chat of. Such a task is not in the task list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side_chat_of: Option<SideChatOf>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+}
+
+/// A task a side chat stands beside: `kind` is `thread`, `codex` or `terminal`.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SideChatOf {
+    pub kind: String,
+    pub id: String,
 }
 
 /// A goal this version cannot read is dropped rather than losing the whole task list.

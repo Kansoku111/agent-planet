@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use crate::config::AppPaths;
 use crate::key_check::{KeyChecker, KeyEndpoints};
 use crate::setup::{Price, Selection, Setup};
+use crate::tasks::subagents::SubagentSettings;
 
 /// The old app read the service model lists again after six hours.
 pub const LIST_MAX_AGE: Duration = Duration::from_secs(6 * 60 * 60);
@@ -353,6 +354,14 @@ impl Setup for Backend {
 
     fn custom_instructions(&self) -> String {
         self.settings.get().custom_instructions(false)
+    }
+
+    fn subagents(&self) -> SubagentSettings {
+        let settings = self.settings.get();
+        SubagentSettings {
+            enabled: settings.subagents_enabled,
+            route: settings.subagent_routes.dsh.clone(),
+        }
     }
 
     fn close_session(&self, session_id: &str) {

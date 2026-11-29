@@ -56,13 +56,13 @@ async function waitForExit(name, child, problems) {
 /**
  * The caller's environment without anything that could point the server at the user's own
  * data: no AGENT_DESK settings, and `user` as the home folder, so no personal skill or
- * instruction file is read.
+ * instruction file is read. APPDATA too: the import screen offers the old app's folder there.
  */
 export function isolatedEnv(user) {
   fs.mkdirSync(user, { recursive: true })
   const env = Object.fromEntries(Object.entries(process.env)
     .filter(([name]) => !name.toUpperCase().startsWith('AGENT_DESK') && name.toUpperCase() !== 'DSH_AGENTS_HOME'))
-  return { ...env, USERPROFILE: user, HOME: user }
+  return { ...env, USERPROFILE: user, HOME: user, APPDATA: path.join(user, 'AppData', 'Roaming'), XDG_CONFIG_HOME: path.join(user, '.config') }
 }
 
 /** Starts ad-server on a free port with `home` as its data folder. */
@@ -187,7 +187,8 @@ export async function openBrowser(scratch, problems) {
   page.on('Network.webSocketFrameReceived', ({ response }) => {
     const frame = JSON.parse(response.payloadData)
     if (frame.event === 'hello') rpc.hello = frame.state
-    if (frame.id === undefined) return
+    // Events about an agent or a side chat carry an `id` of their own, a string.
+    if (typeof frame.id !== 'number') return
     const method = rpc.waiting.get(frame.id)
     rpc.waiting.delete(frame.id)
     rpc.called.add(method)
