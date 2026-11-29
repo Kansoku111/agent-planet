@@ -20,6 +20,7 @@ use serde::de::DeserializeOwned;
 use super::model::{
     Index, Item, LiveTurn, ToolStatus, Transcript, Turn, TurnError, TurnStatus, now_ms,
 };
+use super::side_chat;
 
 pub const CUT_OFF: &str = "アプリの終了により中断されました。";
 
@@ -271,6 +272,26 @@ impl Store {
     }
 
     /// `subagents/<threadId>.json` (see `subagents::record`).
+    /// `side-chats.json`. A damaged file is set aside (the second value), so that it is not
+    /// overwritten.
+    pub fn load_side_chats(&self) -> anyhow::Result<(side_chat::File, bool)> {
+        let path = self.home.join("side-chats.json");
+        match read_json::<side_chat::File>(&path) {
+            Ok(file) => Ok((file.unwrap_or_default(), false)),
+            Err(error) => {
+                let aside = path.with_file_name(format!("side-chats.json.corrupt-{}", now_ms()));
+                std::fs::rename(&path, &aside)
+                    .with_context(|| format!("cannot set aside the damaged {}", path.display()))?;
+                tracing::warn!("{error:#}; kept as {}", aside.display());
+                Ok((side_chat::File::default(), true))
+            }
+        }
+    }
+
+    pub fn save_side_chats(&self, file: &side_chat::File) -> anyhow::Result<()> {
+        write_json(&self.home.join("side-chats.json"), file)
+    }
+
     pub fn subagents_path(&self, id: &str) -> anyhow::Result<PathBuf> {
         Ok(self
             .home

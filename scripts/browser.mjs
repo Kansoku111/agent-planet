@@ -187,7 +187,8 @@ export async function openBrowser(scratch, problems) {
   page.on('Network.webSocketFrameReceived', ({ response }) => {
     const frame = JSON.parse(response.payloadData)
     if (frame.event === 'hello') rpc.hello = frame.state
-    if (frame.id === undefined) return
+    // Events about an agent or a side chat carry an `id` of their own, a string.
+    if (typeof frame.id !== 'number') return
     const method = rpc.waiting.get(frame.id)
     rpc.waiting.delete(frame.id)
     rpc.called.add(method)

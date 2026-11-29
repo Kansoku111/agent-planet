@@ -2,7 +2,8 @@
 // server on 127.0.0.1: connect it as the local LLM in the settings → create → send → streamed
 // reply → approve a tool call → stop → restart the server → continue the same conversation →
 // steer a running turn and queue a follow-up → run a /goal → load a /skill → delegate to a
-// subagent and watch it in the panel. No real model is called.
+// subagent and watch it in the panel → ask about the task in a side chat. No real model is
+// called.
 //
 //   npm run build && cargo build -p ad-server && node scripts/e2e-task.mjs
 //
@@ -33,6 +34,7 @@ const textOf = (message) => typeof message?.content === 'string'
 /** What the fake model answers, from the last message it was sent. */
 function plan(messages) {
   const last = messages.at(-1)
+  if (textOf(last).includes('[Agent Desk side chat]')) return { text: 'このタスクでは調査をしていました。' }
   // A subagent's requests: it reads the file, then reports slowly.
   if (textOf(messages[0]).includes('You are a subagent delegated')) {
     if (last.role === 'tool') return { text: '子の調査が終わりました。ファイルには一行だけ書かれていました。', slow: true }
@@ -315,6 +317,25 @@ try {
   await until('the finished subagent', () => exists('.subagent-badge.status-done'))
   const notice = textOf(requests.at(-1).messages.at(-1))
   check(notice.includes('Background subagent agent-1 finished') && notice.includes('ファイルには一行だけ'), `unexpected notice: ${notice}`)
+
+  // A side chat answers about the task without adding to it.
+  // The task's own turns, outside either panel.
+  const taskTurns = () => evaluate(`[...document.querySelectorAll('section.turn')].filter((el) => !el.closest('.subagent-panel')).length`)
+  const turnsBefore = await taskTurns()
+  await press('button[aria-label="サイドチャット"]')
+  await until('the side chat', () => exists('textarea[aria-label="サイドチャットへのメッセージ"]'))
+  await evaluate(`document.querySelector('textarea[aria-label="サイドチャットへのメッセージ"]').focus()`)
+  await browser.send('Input.insertText', { text: '何をしていましたか' })
+  await press('.side-chat-composer button[aria-label="送信"]:not([disabled])')
+  await see('このタスクでは調査をしていました。')
+  await until('the side chat to be idle', async () => !await exists('.side-chat-composer button[aria-label="停止"]'))
+  await shot('15-side-chat')
+  const aside = textOf(requests.at(-1).messages.at(-1))
+  check(aside.includes('<task_conversation>') && aside.endsWith('何をしていましたか'), `unexpected side chat question: ${aside.slice(-400)}`)
+  check(turnsBefore > 0 && await taskTurns() === turnsBefore, 'the side chat added to the task')
+  check(await turnCount('.side-chat-turns .turn') === 1, 'the side chat does not show its one turn')
+  await press('.side-chat-panel button[aria-label="新しく始める"]')
+  await until('an empty side chat', async () => await turnCount('.side-chat-turns .turn') === 0)
   for (const failure of rpc.refused) problems.push(`request refused: ${failure}`)
 
   console.log(`requests answered: ${[...rpc.called].sort().join(', ')}`)
@@ -339,4 +360,4 @@ if (problems.length) {
   console.error(`FAILED (${problems.length})\n- ${problems.join('\n- ')}`)
   process.exit(1)
 }
-console.log('ok: connect, create, stream, approve, stop, restart, continue, steer, queue, goal, skill and subagent all worked')
+console.log('ok: connect, create, stream, approve, stop, restart, continue, steer, queue, goal, skill, subagent and side chat all worked')

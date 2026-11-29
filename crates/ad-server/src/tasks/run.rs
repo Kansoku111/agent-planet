@@ -221,17 +221,27 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
 
     let shell = shell_of(&tasks, mode);
     let grants = Arc::new(Grants::default());
+    // The hidden task of a side chat only reads: it is offered no way to ask for more, no MCP
+    // server, no goal and none of the extensions.
+    let side = thread.side_chat_of.is_some();
     let mut tools: Vec<Arc<dyn Tool>> = builtin_tools(&shell)
         .into_iter()
-        .map(|tool| Escalatable::wrap(tool, mode, &grants))
+        .map(|tool| match side {
+            true => tool,
+            false => Escalatable::wrap(tool, mode, &grants),
+        })
         .collect();
 
     // The MCP tool list is taken anew every turn.
-    let mut servers = tasks.setup.mcp_servers().unwrap_or_else(|error| {
+    let configured = match side {
+        true => Ok(Vec::new()),
+        false => tasks.setup.mcp_servers(),
+    };
+    let mut servers = configured.unwrap_or_else(|error| {
         live.notice("warning", &format!("MCP サーバーを使えません: {error:#}"));
         Vec::new()
     });
-    let builtin = match tasks.builtin_mcp.get() {
+    let builtin = match tasks.builtin_mcp.get().filter(|_| !side) {
         Some(host) => host.add_to(&workspace, &mut servers).await,
         None => Default::default(),
     };
@@ -263,11 +273,13 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
             None
         }
     };
-    let mut system = prompt::system_prompt(&workspace, mode, shell.name, &tools, true);
+    let mut system = prompt::system_prompt(&workspace, mode, shell.name, &tools, !side);
     tools.push(Arc::new(tasks.skill_tool()));
     let goals = GoalRun::new(tasks.clone(), &thread.id);
-    tools.extend(goals.tools());
-    system = format!("{system}\n\n{}", goal::guidance());
+    if !side {
+        tools.extend(goals.tools());
+        system = format!("{system}\n\n{}", goal::guidance());
+    }
     // A command runs no conversation that could delegate.
     let delegating = match job.command {
         Some(_) => Plan::Off,
@@ -317,7 +329,7 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
         }
     }
     tools.extend(builtin.wrap(mcp.tools));
-    if let Some(extensions) = tasks.extensions.get() {
+    if let Some(extensions) = tasks.extensions.get().filter(|_| !side) {
         for tool in extensions.tools() {
             let name = tool.spec().name;
             // A server of the user's with the same name wins: two tools cannot share one.

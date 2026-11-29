@@ -932,6 +932,7 @@ export function setSideChatPanel(open: boolean) {
 }
 
 export async function loadSideChat(kind: SideChatKind, id: string) {
-  const result = await act<{ chat: SideChatSummary | null; turns: Turn[] }>('sideChat.get', { kind, id })
+  // Not `id`: that is the request's own number (rpc-client.ts).
+  const result = await act<{ chat: SideChatSummary | null; turns: Turn[] }>('sideChat.get', { kind, taskId: id })
   if (result) setState((current) => ({ sideChats: { ...current.sideChats, [`${kind}:${id}`]: { chat: result.chat, turns: result.turns } } }))
 }

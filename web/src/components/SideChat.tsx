@@ -41,7 +41,7 @@ export const SideChatPanel = memo(function SideChatPanel({ kind, id, workspace }
     const sent = getDraft(draftKey)
     if (busy || running || !sent.trim()) return
     setBusy(true)
-    const result = await act('sideChat.send', { kind, id, text: sent.trim() })
+    const result = await act('sideChat.send', { kind, taskId: id, text: sent.trim() })
     setBusy(false)
     if (!result) return
     if (getDraft(draftKey) === sent) setText('')
@@ -58,7 +58,7 @@ export const SideChatPanel = memo(function SideChatPanel({ kind, id, workspace }
           <span className="subagent-panel-title">サイドチャット</span>
           {entry?.chat && (
             <button type="button" className="icon-button small" aria-label="新しく始める" title="新しく始める" disabled={running || busy}
-              onClick={() => void act('sideChat.reset', { kind, id })}>
+              onClick={() => void act('sideChat.reset', { kind, taskId: id })}>
               <RotateCcw size={14} />
             </button>
           )}
@@ -90,7 +90,7 @@ export const SideChatPanel = memo(function SideChatPanel({ kind, id, workspace }
             <div className="composer-left" />
             <div className="composer-right">
               {running
-                ? <button type="button" className="send-button stop" aria-label="停止" title="停止" onClick={() => void act('sideChat.stop', { kind, id })}><Square size={13} fill="currentColor" /></button>
+                ? <button type="button" className="send-button stop" aria-label="停止" title="停止" onClick={() => void act('sideChat.stop', { kind, taskId: id })}><Square size={13} fill="currentColor" /></button>
                 : <button type="button" className="send-button" aria-label="送信" title="送信" disabled={busy || !text.trim()}
                   onPointerDown={(event) => { event.preventDefault(); ime.confirm() }} onClick={() => void send()}><ArrowUp size={17} /></button>}
             </div>

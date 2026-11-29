@@ -17,6 +17,7 @@ mod mcp;
 pub mod model;
 mod prompt;
 mod run;
+mod side_chat;
 mod speed;
 pub mod store;
 pub mod subagents;
@@ -45,8 +46,8 @@ use crate::skills::{self, Skill, SkillTool};
 use approval::{Answer, Ask};
 use model::{
     CreateReceipt, Decision, FileRef, Index, Item, NEW_TITLE, Payload, Permission, Receipt,
-    ReceiptStatus, SendKind, SteerItem, Thread, ToolStatus, Transcript, Turn, TurnStatus,
-    UserInput, mode_name, now_ms,
+    ReceiptStatus, SendKind, SideChatOf, SteerItem, Thread, ToolStatus, Transcript, Turn,
+    TurnStatus, UserInput, mode_name, now_ms,
 };
 use run::{Ending, Job};
 use store::{CUT_OFF, Store};
@@ -126,6 +127,8 @@ impl LiveState {
 /// A task whose turn is running.
 struct LiveTask {
     thread_id: String,
+    /// Set for the hidden task of a side chat: the windows hear of it as that.
+    side_chat: Option<SideChatOf>,
     turn_id: String,
     cancel: CancellationToken,
     state: Mutex<LiveState>,
@@ -193,6 +196,7 @@ pub struct Tasks {
     extensions: OnceLock<Arc<dyn Extensions>>,
     builtin_mcp: OnceLock<Arc<BuiltinMcp>>,
     bridge: OnceLock<Arc<dyn subagents::SubagentBridge>>,
+    side: side_chat::SideChats,
     closing: CancellationToken,
     recovery: Option<String>,
 }
@@ -209,7 +213,7 @@ impl Tasks {
         let sandbox = Arc::new(SandboxRunner::new(SandboxOptions::new(
             paths.home.join("sandbox"),
         )));
-        Ok(Arc::new(Tasks {
+        let tasks = Arc::new(Tasks {
             paths,
             user,
             hub,
@@ -228,9 +232,12 @@ impl Tasks {
             extensions: OnceLock::new(),
             builtin_mcp: OnceLock::new(),
             bridge: OnceLock::new(),
+            side: Default::default(),
             closing: CancellationToken::new(),
             recovery,
-        }))
+        });
+        tasks.load_side_chats();
+        Ok(tasks)
     }
 
     /// Once, before the first turn.
@@ -369,6 +376,7 @@ impl Tasks {
     /// Every task, the most recently changed first (for the hello frame).
     pub fn summaries(&self) -> Vec<Value> {
         let mut threads = lock(&self.index).threads.clone();
+        threads.retain(|thread| thread.side_chat_of.is_none());
         threads.sort_by_key(|thread| std::cmp::Reverse(thread.updated_at));
         threads
             .iter()
@@ -381,7 +389,12 @@ impl Tasks {
 
     fn publish_thread(&self, id: &str) {
         let _order = lock(&self.publishing);
-        if let Some(thread) = self.summary(id) {
+        let Some(thread) = self.thread(id) else {
+            return;
+        };
+        if let Some(of) = &thread.side_chat_of {
+            self.broadcast_side_chat(of, id);
+        } else if let Some(thread) = self.summary(id) {
             self.hub.broadcast("thread", json!({ "thread": thread }));
         }
     }
@@ -389,12 +402,20 @@ impl Tasks {
     fn publish_turn(&self, live: &LiveTask) {
         let _order = lock(&self.publishing);
         let turn = live.lock().turn().clone();
-        self.hub
-            .broadcast("turn", json!({ "threadId": live.thread_id, "turn": turn }));
+        match &live.side_chat {
+            Some(of) => self.broadcast_side_turn(of, &turn),
+            None => self
+                .hub
+                .broadcast("turn", json!({ "threadId": live.thread_id, "turn": turn })),
+        }
     }
 
     /// The live rate goes on its own, without the whole turn.
     fn publish_speed(&self, live: &LiveTask, speed: Option<&speed::Speed>) {
+        // A side chat has no frame for it; its turns carry the rate.
+        if live.side_chat.is_some() {
+            return;
+        }
         let _order = lock(&self.publishing);
         self.hub.broadcast(
             "turnSpeed",
@@ -614,6 +635,7 @@ impl Tasks {
             usage: None,
             goal: None,
             failed: false,
+            side_chat_of: None,
             extra: Map::new(),
         };
         {
@@ -673,6 +695,18 @@ impl Tasks {
         payload: Payload,
         message_id: String,
     ) -> anyhow::Result<Value> {
+        self.send_with(id, payload, message_id, None).await
+    }
+
+    /// `context` is what a side chat's question goes with: the model reads it before the
+    /// message, and the conversation does not show it.
+    async fn send_with(
+        self: &Arc<Self>,
+        id: &str,
+        payload: Payload,
+        message_id: String,
+        context: Option<String>,
+    ) -> anyhow::Result<Value> {
         let operation = self.operation(id);
         let _operation = operation.lock().await;
         let thread = self.check_open(id)?;
@@ -687,10 +721,12 @@ impl Tasks {
             return replay(receipt, &payload);
         }
         check_not_empty(&payload)?;
-        let command = command::parse(&payload);
+        // A side chat takes no commands: its questions go to the model as they are.
+        let side = thread.side_chat_of.is_some();
+        let command = command::parse(&payload).filter(|_| !side);
         // Only the window sends messages, so this is always the user's own `/goal`. A
         // message the app writes itself (a report, a delegated task) must not come here.
-        let started = match goal::command(&payload.text) {
+        let started = match goal::command(&payload.text).filter(|_| !side) {
             Some(objective) => {
                 let objective = objective?;
                 goal::check_replaceable(thread.goal.as_ref())?;
@@ -708,6 +744,9 @@ impl Tasks {
         };
         if let Some(goal) = &started {
             content.push(ContentBlock::text(goal.instruction()));
+        }
+        if let Some(context) = context {
+            content.insert(0, ContentBlock::text(context));
         }
 
         let turn_id = format!("turn-{}", uuid::Uuid::new_v4());
@@ -743,6 +782,7 @@ impl Tasks {
         transcript.receipts.push(receipt);
         let live = Arc::new(LiveTask {
             thread_id: id.to_string(),
+            side_chat: thread.side_chat_of.clone(),
             turn_id,
             cancel: CancellationToken::new(),
             state: Mutex::new(LiveState {
@@ -995,6 +1035,28 @@ impl Tasks {
         lock(&self.removing).insert(id.to_string());
         let result = self.delete(&thread).await;
         lock(&self.removing).remove(id);
+        if result.is_ok() && thread.side_chat_of.is_none() {
+            self.side_chat_source_removed(id).await;
+        }
+        result
+    }
+
+    /// Removes the hidden task of a side chat.
+    async fn remove_hidden(self: &Arc<Self>, id: &str) -> anyhow::Result<()> {
+        let operation = self.operation(id);
+        let _operation = operation.lock().await;
+        let Some(thread) = self
+            .thread(id)
+            .filter(|thread| thread.side_chat_of.is_some())
+        else {
+            return Ok(());
+        };
+        if self.closing.is_cancelled() {
+            bail!(CLOSING);
+        }
+        lock(&self.removing).insert(id.to_string());
+        let result = self.delete(&thread).await;
+        lock(&self.removing).remove(id);
         result
     }
 
@@ -1049,13 +1111,21 @@ impl Tasks {
         }
         lock(&self.instructions).remove(id);
         lock(&self.operations).remove(id);
-        let _order = lock(&self.publishing);
-        self.hub.broadcast("removed", json!({ "threadId": id }));
+        if thread.side_chat_of.is_none() {
+            let _order = lock(&self.publishing);
+            self.hub.broadcast("removed", json!({ "threadId": id }));
+        }
         Ok(())
     }
 
     /// Shows a question on the call's card.
     fn open_approval(&self, live: &LiveTask, ask: Ask) {
+        if live.side_chat.is_some() {
+            self.refuse_in_side_chat(live);
+            // The old app answered as a question closed without a choice.
+            let _ = ask.reply.send(Answer::Cancelled);
+            return;
+        }
         let tool_name = {
             let mut state = live.lock();
             let request_id = format!("permission-{}", uuid::Uuid::new_v4());
@@ -1204,17 +1274,19 @@ impl Tasks {
         lock(&self.live).remove(&live.thread_id);
         self.publish_turn(live);
         self.publish_thread(&live.thread_id);
-        let title = self
-            .thread(&live.thread_id)
-            .map(|thread| thread.title)
-            .unwrap_or_default();
-        self.hub.broadcast(
-            "notify",
-            json!({
-                "kind": "turn-finished", "threadId": live.thread_id,
-                "title": title, "status": status,
-            }),
-        );
+        if live.side_chat.is_none() {
+            let title = self
+                .thread(&live.thread_id)
+                .map(|thread| thread.title)
+                .unwrap_or_default();
+            self.hub.broadcast(
+                "notify",
+                json!({
+                    "kind": "turn-finished", "threadId": live.thread_id,
+                    "title": title, "status": status,
+                }),
+            );
+        }
         if let Some(extensions) = self.extensions.get() {
             extensions.turn_ended();
         }

@@ -99,14 +99,6 @@ pub const STUBS: &[(&str, Stub)] = &[
     ("preset.resume", Nothing),
     ("preset.message", Unavailable),
     ("preset.deliver", Nothing),
-    // Side chats.
-    (
-        "sideChat.get",
-        Empty(|| json!({ "chat": null, "turns": [] })),
-    ),
-    ("sideChat.send", Nothing),
-    ("sideChat.stop", Nothing),
-    ("sideChat.reset", Nothing),
     // Phones (remote access).
     ("remote.set", Nothing),
     ("remote.rotate", Nothing),

@@ -9,6 +9,7 @@ mod accounts;
 mod codex;
 mod files;
 mod settings;
+mod side_chat;
 mod skills;
 mod state;
 pub mod stubs;
@@ -94,6 +95,7 @@ pub fn router() -> Router {
     skills::register(&mut router);
     state::register(&mut router);
     subagents::register(&mut router);
+    side_chat::register(&mut router);
     system::register(&mut router);
     threads::register(&mut router);
     stubs::register(&mut router);
