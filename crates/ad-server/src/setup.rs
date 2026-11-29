@@ -67,6 +67,11 @@ pub trait Setup: Send + Sync + 'static {
         })
     }
 
+    /// The `web_search` tool, while it can search (crate::web_search). Read every turn.
+    fn web_search(&self) -> Option<Arc<dyn ad_core::Tool>> {
+        None
+    }
+
     /// A task is gone: what is kept for its model session can go.
     fn close_session(&self, _session_id: &str) {}
 

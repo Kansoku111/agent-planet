@@ -20,7 +20,7 @@ pub fn tool_kind(name: &str) -> &'static str {
     match name {
         "read" | "ls" => "read",
         "write" | "edit" => "edit",
-        "glob" | "grep" => "search",
+        "glob" | "grep" | crate::web_search::TOOL_NAME => "search",
         "pwsh" | "bash" => "execute",
         _ => "other",
     }

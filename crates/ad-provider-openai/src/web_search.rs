@@ -285,13 +285,18 @@ mod tests {
             .collect();
         assert_eq!(
             urls,
-            [("https://a.example/", Some("A")), ("https://b.example/", None)]
+            [
+                ("https://a.example/", Some("A")),
+                ("https://b.example/", None)
+            ]
         );
     }
 
     #[test]
     fn an_answer_without_a_search_fails() {
-        let items = [json!({ "type": "message", "content": [{ "type": "output_text", "text": "I know this." }] })];
+        let items = [
+            json!({ "type": "message", "content": [{ "type": "output_text", "text": "I know this." }] }),
+        ];
         assert_eq!(
             search_from_items(&items).unwrap_err(),
             "the model did not search the web; it said: I know this."

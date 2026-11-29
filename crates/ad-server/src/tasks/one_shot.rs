@@ -55,6 +55,7 @@ impl Tasks {
         let shell = run::shell_of(self, mode);
         let mut tools: Vec<Arc<dyn Tool>> = run::builtin_tools(&shell);
         tools.push(Arc::new(self.skill_tool()));
+        let searching = crate::web_search::offer(self.setup.as_ref(), &mut tools);
         let instructions = self.load_instructions(&cwd).await.ok();
         let catalog = match self.skills(&cwd).await {
             Ok(found) => skills::catalog_prompt(&found),
@@ -62,6 +63,9 @@ impl Tasks {
         };
         let mut system = prompt::system_prompt(&cwd, mode, shell.name, &tools, false);
         system = format!("{system}\n\n{}", request.note);
+        if searching {
+            system = format!("{system}\n\n{}", crate::web_search::GUIDANCE);
+        }
         if let Some(instructions) = &instructions {
             system = instructions
                 .lock()

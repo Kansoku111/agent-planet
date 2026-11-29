@@ -27,7 +27,10 @@ fn searched() -> Vec<Value> {
                           "action": { "type": "search", "query": "rust 2027",
                                       "sources": [{ "type": "url", "url": "https://read.example/page" }] } } }),
         message_added(1),
-        text_delta(1, "Rust 2027 is planned ([Blog](https://blog.example/r?utm_source=openai))."),
+        text_delta(
+            1,
+            "Rust 2027 is planned ([Blog](https://blog.example/r?utm_source=openai)).",
+        ),
         json!({ "type": "response.output_item.done", "output_index": 1,
                 "item": { "type": "message", "id": "msg_1", "role": "assistant",
                           "content": [{ "type": "output_text",
@@ -117,7 +120,9 @@ async fn an_answer_from_memory_and_a_failed_response_are_errors() {
     let cancel = CancellationToken::new();
     let error = provider.web_search("q", &cancel).await.unwrap_err();
     assert!(
-        error.message.contains("did not search the web; it said: I remember it."),
+        error
+            .message
+            .contains("did not search the web; it said: I remember it."),
         "{error}"
     );
     let error = provider.web_search("q", &cancel).await.unwrap_err();
@@ -153,7 +158,11 @@ async fn without_a_listed_model_nothing_is_searched() {
         let Incoming::Http(_, stream) = incoming else {
             return;
         };
-        reply_json(stream, json!({ "models": [{ "slug": "gpt-hidden", "visibility": "hide" }] })).await;
+        reply_json(
+            stream,
+            json!({ "models": [{ "slug": "gpt-hidden", "visibility": "hide" }] }),
+        )
+        .await;
     })
     .await;
     let (provider, _) = codex(&server, Transport::Http);

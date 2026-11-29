@@ -186,6 +186,7 @@ async fn build(
     let shell = run::shell_of(&tasks, mode);
     let mut tool_list: Vec<Arc<dyn Tool>> = run::builtin_tools(&shell);
     tool_list.push(Arc::new(tasks.skill_tool()));
+    let searching = crate::web_search::offer(tasks.setup.as_ref(), &mut tool_list);
     tool_list.extend(tools::control(team, &name, inbox.clone()));
     let instructions = tasks.load_instructions(&cwd).await.ok();
     let catalog = match tasks.skills(&cwd).await {
@@ -198,6 +199,9 @@ async fn build(
         tools::CHILD_CONTEXT,
         tools::child_identity(&name)
     );
+    if searching {
+        system = format!("{system}\n\n{}", crate::web_search::GUIDANCE);
+    }
     if let Some(instructions) = &instructions {
         system = instructions
             .lock()
