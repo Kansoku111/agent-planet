@@ -500,3 +500,53 @@ async fn the_speed_of_a_reply_is_shown_while_it_arrives_and_kept_with_the_turn()
     assert_eq!(shown.last(), Some(&Value::Null), "{shown:?}");
     assert_eq!(turn.get("outputSpeed"), None, "{turn}");
 }
+
+#[tokio::test]
+async fn checks_of_the_sign_in_asked_together_run_once_and_a_started_one_is_not_joined() {
+    let setup = Setup::new();
+    let work = setup.path("work");
+    let auth = Arc::new(Auth::load(
+        setup.path("auth.json"),
+        setup.environment(&[("FAKE_CLAUDE_AUTH_WAIT_MS", "500")]),
+        setup.find(),
+    ));
+    let asked = || {
+        std::fs::read_to_string(setup.path("starts.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .count()
+    };
+    let (first, second, third) = tokio::join!(
+        auth.problem(&work),
+        auth.problem(&work),
+        auth.inspect(&work)
+    );
+    assert_eq!(
+        (first.as_deref(), second.as_deref(), third.confirmed),
+        (Some(AUTH_REQUIRED), Some(AUTH_REQUIRED), false)
+    );
+    assert_eq!(asked(), 1);
+    // Each of them gets its own challenge to answer.
+    let (one, two) = tokio::join!(auth.inspect(&work), auth.inspect(&work));
+    assert_ne!(one.challenge, two.challenge);
+    assert_eq!(asked(), 2);
+
+    // While a check shown to the user runs, another to show joins it, but a check before
+    // work starts its own.
+    let running = tokio::spawn({
+        let (auth, work) = (auth.clone(), work.clone());
+        async move { auth.inspect(&work).await }
+    });
+    for _ in 0..600 {
+        if asked() == 3 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(asked(), 3, "the shown check started");
+    let (shown, guarded) = tokio::join!(auth.inspect(&work), auth.problem(&work));
+    assert!(shown.challenge.is_some());
+    assert_eq!(guarded.as_deref(), Some(AUTH_REQUIRED));
+    running.await.unwrap();
+    assert_eq!(asked(), 4);
+}

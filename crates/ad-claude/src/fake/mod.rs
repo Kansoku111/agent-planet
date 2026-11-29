@@ -21,6 +21,8 @@ pub const LOG_ENV: &str = "FAKE_CLAUDE_LOG";
 /// What `auth status` prints, and its exit code.
 pub const AUTH_ENV: &str = "FAKE_CLAUDE_AUTH";
 pub const AUTH_EXIT_ENV: &str = "FAKE_CLAUDE_AUTH_EXIT";
+/// Milliseconds `auth status` takes.
+pub const AUTH_WAIT_ENV: &str = "FAKE_CLAUDE_AUTH_WAIT_MS";
 /// Set: the terminal first asks to trust the folder.
 pub const TRUST_ENV: &str = "FAKE_CLAUDE_TRUST";
 
@@ -127,6 +129,12 @@ fn auth_status() -> i32 {
         json!({ "loggedIn": true, "authMethod": "claude.ai", "apiProvider": "firstParty" })
             .to_string()
     });
+    if let Some(wait) = std::env::var(AUTH_WAIT_ENV)
+        .ok()
+        .and_then(|wait| wait.parse().ok())
+    {
+        std::thread::sleep(std::time::Duration::from_millis(wait));
+    }
     println!("{reply}");
     std::env::var(AUTH_EXIT_ENV)
         .ok()

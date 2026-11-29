@@ -8,6 +8,7 @@
 //! acts on it.
 
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -17,6 +18,7 @@ use anyhow::{Context as _, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::AsyncReadExt as _;
+use tokio::sync::OnceCell;
 use uuid::Uuid;
 
 use crate::headless::{Preflight, PreflightRequest, no_window};
@@ -130,6 +132,58 @@ pub async fn status(claude: &Path, cwd: &Path, env: &Env) -> Option<Value> {
     tokio::time::timeout(TIMEOUT, answered).await.ok()?
 }
 
+/// What a check asks about: the claude, the folder and the whole environment.
+#[derive(Clone, PartialEq, Eq)]
+struct Asked {
+    claude: PathBuf,
+    cwd: PathBuf,
+    env: Vec<(OsString, OsString)>,
+}
+
+impl Asked {
+    fn new(claude: PathBuf, cwd: &Path, env: &Env) -> Asked {
+        let mut entries = env.entries().to_vec();
+        entries.sort();
+        Asked {
+            claude,
+            cwd: cwd.to_path_buf(),
+            env: entries,
+        }
+    }
+
+    async fn status(&self) -> Option<Value> {
+        let env = Env::from_pairs(self.env.clone());
+        status(&self.claude, &self.cwd, &env).await
+    }
+}
+
+type Answer = Arc<OnceCell<Option<Value>>>;
+
+/// Checks that callers asking the same thing wait for together.
+#[derive(Default)]
+struct Joined(Mutex<Vec<(Asked, Answer)>>);
+
+impl Joined {
+    fn lock(&self) -> MutexGuard<'_, Vec<(Asked, Answer)>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn join(&self, asked: &Asked) -> Answer {
+        let mut waiting = self.lock();
+        if let Some((_, answer)) = waiting.iter().find(|(other, _)| other == asked) {
+            return answer.clone();
+        }
+        let answer = Answer::default();
+        waiting.push((asked.clone(), answer.clone()));
+        answer
+    }
+
+    /// Later callers no longer join `answer`.
+    fn leave(&self, answer: &Answer) {
+        self.lock().retain(|(_, other)| !Arc::ptr_eq(other, answer));
+    }
+}
+
 /// `ClaudeAuthInspection` in web/src/types.ts.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Inspection {
@@ -183,6 +237,10 @@ pub struct Auth {
     environment: Environment,
     find_claude: FindClaude,
     state: Mutex<State>,
+    /// Checks whose `claude` has not started yet.
+    queued: Joined,
+    /// Checks being shown to the user.
+    shown: Joined,
 }
 
 fn absolute(path: &Path) -> PathBuf {
@@ -210,6 +268,8 @@ impl Auth {
                 accepted,
                 challenges: HashMap::new(),
             }),
+            queued: Joined::default(),
+            shown: Joined::default(),
         }
     }
 
@@ -229,16 +289,49 @@ impl Auth {
         self.context().0.is_some()
     }
 
+    /// Asks `claude auth status`. Checks asked for at the same moment share one run; one
+    /// that has started is not joined, so that a consent or the start of a turn sees the
+    /// sign-in as it is then.
+    async fn check(&self, asked: &Asked) -> Option<Value> {
+        let answer = self.queued.join(asked);
+        answer
+            .get_or_init(|| async {
+                // Those asking at the same moment join first.
+                tokio::task::yield_now().await;
+                self.queued.leave(&answer);
+                asked.status().await
+            })
+            .await
+            .clone()
+    }
+
+    /// For showing only, where a check already running will do.
+    async fn look(&self, asked: &Asked) -> Option<Value> {
+        let answer = self.shown.join(asked);
+        let status = answer.get_or_init(|| self.check(asked)).await.clone();
+        self.shown.leave(&answer);
+        status
+    }
+
+    /// The check a run in `workspace` would be asked for; none without a claude.
+    fn asked(&self, workspace: &Path) -> Option<Asked> {
+        let (claude, env) = self.context();
+        Some(Asked::new(claude?, workspace, &env))
+    }
+
     async fn current(&self, workspace: &Path) -> Descriptor {
-        match self.context() {
-            (Some(claude), env) => describe(status(&claude, workspace, &env).await.as_ref()),
-            (None, _) => describe(None),
+        match self.asked(workspace) {
+            Some(asked) => describe(self.check(&asked).await.as_ref()),
+            None => describe(None),
         }
     }
 
     /// The sign-in runs in `workspace` would use, to show to the user.
     pub async fn inspect(&self, workspace: &Path) -> Inspection {
-        let descriptor = self.current(workspace).await;
+        let descriptor = match self.asked(workspace) {
+            Some(asked) => describe(self.look(&asked).await.as_ref()),
+            None => describe(None),
+        };
         let mut state = self.lock();
         let now = Instant::now();
         state
@@ -339,7 +432,8 @@ impl Auth {
         Arc::new(move |request: PreflightRequest| {
             let auth = auth.clone();
             Box::pin(async move {
-                let status = status(&request.claude, &request.cwd, &request.env).await;
+                let asked = Asked::new(request.claude, &request.cwd, &request.env);
+                let status = auth.check(&asked).await;
                 Ok(auth.judge(&describe(status.as_ref())))
             })
         })
