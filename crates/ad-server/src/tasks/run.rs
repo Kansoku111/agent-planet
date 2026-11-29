@@ -124,6 +124,11 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
         bail!("フォルダが見つかりません: {}", thread.workspace);
     }
     let selection = tasks.setup.select(&model_value, &thread.effort)?;
+    // A level the model does not have was replaced: the task shows the one really sent.
+    let used = selection.model.reasoning.as_deref().unwrap_or_default();
+    if used != thread.effort {
+        tasks.effort_used(&thread.id, &thread.effort, used);
+    }
     live.lock()
         .recorder
         .set_price(&selection.model, selection.price.clone());
