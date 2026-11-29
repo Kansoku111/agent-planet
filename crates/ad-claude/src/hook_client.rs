@@ -270,7 +270,7 @@ mod tests {
     fn a_question_waits_for_the_decision() {
         let (port, request) = server(
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n\
-             1c\r\n{\"decision\":{\"behavior\":\"al\r\n6\r\nlow\"}}\r\n0\r\n\r\n",
+             1b\r\n{\"decision\":{\"behavior\":\"al\r\n6\r\nlow\"}}\r\n0\r\n\r\n",
         );
         let event = json!({ "hook_event_name": "PermissionRequest", "tool_name": "AskUserQuestion",
             "tool_input": { "questions": [] } });
