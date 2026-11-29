@@ -262,7 +262,8 @@ impl Gp {
         });
     }
 
-    /// Whether a turn or an image is in progress.
+    /// Whether a GP turn is running. Images are not counted, as in the old app: the turn
+    /// that asked for one is.
     pub fn busy(&self) -> bool {
         self.runner.busy()
     }

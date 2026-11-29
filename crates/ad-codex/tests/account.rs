@@ -10,6 +10,7 @@ use ad_codex::images::{Enabled, Folders};
 use ad_codex::{Event, LoginState};
 use common::{Folder, assert_conforms, open, open_with, timing};
 use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
 
 fn always() -> Enabled {
     Arc::new(|| true)
@@ -158,9 +159,16 @@ async fn images_are_drawn_one_at_a_time_and_saved_without_overwriting() {
     };
     let arguments = json!({ "prompt": "slow red fox", "format": "webp", "size": "1024x1024" });
     let enabled = always();
+    let keep = CancellationToken::new();
     let (first, second) = tokio::join!(
-        setup.gp.images.generate(&arguments, folders(), &enabled),
-        setup.gp.images.generate(&arguments, folders(), &enabled),
+        setup
+            .gp
+            .images
+            .generate(&arguments, folders(), &enabled, &keep),
+        setup
+            .gp
+            .images
+            .generate(&arguments, folders(), &enabled, &keep),
     );
     let (first, second) = (first.unwrap(), second.unwrap());
     assert!(
@@ -211,7 +219,12 @@ async fn images_are_drawn_one_at_a_time_and_saved_without_overwriting() {
     let error = setup
         .gp
         .images
-        .generate(&json!({ "prompt": "refuse this" }), folders(), &enabled)
+        .generate(
+            &json!({ "prompt": "refuse this" }),
+            folders(),
+            &enabled,
+            &keep,
+        )
         .await
         .unwrap_err();
     assert_eq!(error.to_string(), "Codex image turn failed: refused");
@@ -224,8 +237,11 @@ async fn images_are_drawn_one_at_a_time_and_saved_without_overwriting() {
     let queued = json!({ "prompt": "queued one" });
     let started = folder.sent("thread/start").len();
     let (running, waiting, ()) = tokio::join!(
-        setup.gp.images.generate(&slow, folders(), &enabled),
-        setup.gp.images.generate(&queued, folders(), &enabled),
+        setup.gp.images.generate(&slow, folders(), &enabled, &keep),
+        setup
+            .gp
+            .images
+            .generate(&queued, folders(), &enabled, &keep),
         async {
             tokio::time::sleep(Duration::from_millis(100)).await;
             on.store(false, Ordering::SeqCst);
@@ -242,7 +258,7 @@ async fn images_are_drawn_one_at_a_time_and_saved_without_overwriting() {
     let error = setup
         .gp
         .images
-        .generate(&json!({ "prompt": "p" }), folders(), &always())
+        .generate(&json!({ "prompt": "p" }), folders(), &always(), &keep)
         .await
         .unwrap_err();
     assert!(
@@ -274,6 +290,7 @@ async fn an_image_that_never_comes_times_out_and_is_interrupted() {
                 previews: &previews,
             },
             &always(),
+            &CancellationToken::new(),
         )
         .await
         .unwrap_err();
@@ -282,6 +299,55 @@ async fn an_image_that_never_comes_times_out_and_is_interrupted() {
     assert_eq!(folder.sent("thread/unsubscribe").len(), 1);
     assert!(!workspace.join("generated-images").exists());
     assert_conforms(&folder);
+}
+
+#[tokio::test]
+async fn a_cancelled_image_interrupts_the_codex_turn() {
+    let folder = Folder::new();
+    let setup = open(&folder);
+    let workspace = folder.workspace();
+    let previews = folder.home().join("attachments");
+    let folders = || Folders {
+        workspace: &workspace,
+        previews: &previews,
+    };
+    let cancel = CancellationToken::new();
+    let waiting = CancellationToken::new();
+    let enabled = always();
+    let arguments = json!({ "prompt": "never ends" });
+    let (drawn, queued, ()) = tokio::join!(
+        setup
+            .gp
+            .images
+            .generate(&arguments, folders(), &enabled, &cancel),
+        setup
+            .gp
+            .images
+            .generate(&arguments, folders(), &enabled, &waiting),
+        async {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            while folder.sent("turn/start").is_empty() {
+                assert!(tokio::time::Instant::now() < deadline, "no turn");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            // The queued one first: it never reaches Codex.
+            waiting.cancel();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            cancel.cancel();
+        }
+    );
+    for result in [drawn, queued] {
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "画像の生成を中止しました。"
+        );
+    }
+    assert_eq!(folder.sent("thread/start").len(), 1);
+    assert_eq!(folder.sent("turn/interrupt").len(), 1);
+    assert_eq!(folder.sent("thread/unsubscribe").len(), 1);
+    assert!(!workspace.join("generated-images").exists());
+    assert_conforms(&folder);
+    setup.gp.shutdown().await;
 }
 
 #[tokio::test]

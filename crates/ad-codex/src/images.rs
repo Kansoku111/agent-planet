@@ -11,6 +11,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
 
 use crate::account::AccountService;
 use crate::home;
@@ -22,6 +23,7 @@ pub const TURN_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 /// Economical for making one tool call; without it, the account's default model.
 const PREFERRED_MODEL: &str = "gpt-6-luna";
 const DISABLED: &str = "画像生成は設定で無効になっています。";
+const CANCELLED: &str = "画像の生成を中止しました。";
 
 pub const TOOL_NAME: &str = "generate_image";
 pub const TOOL_DESCRIPTION: &str = "Generate an image with OpenAI's image model (GPT on the user's ChatGPT subscription) and save it in the workspace. \
@@ -432,18 +434,23 @@ impl Images {
     }
 
     /// One call of `generate_image`: draws, saves into the workspace and answers with the
-    /// text of the tool's result.
+    /// text of the tool's result. Cancelling interrupts the Codex turn, which would otherwise
+    /// go on using the allowance: wait for the answer instead of dropping the future.
     pub async fn generate(
         &self,
         arguments: &Value,
         folders: Folders<'_>,
         enabled: &Enabled,
+        cancel: &CancellationToken,
     ) -> anyhow::Result<String> {
         if !enabled() {
             bail!(DISABLED);
         }
         let request = parse(arguments, folders.workspace)?;
-        let _turn = self.queue.lock().await;
+        let _turn = tokio::select! {
+            turn = self.queue.lock() => turn,
+            _ = cancel.cancelled() => bail!(CANCELLED),
+        };
         // The user may have switched the tool off while this waited behind another image.
         if !enabled() {
             bail!(DISABLED);
@@ -451,12 +458,17 @@ impl Images {
         let server = self.account.server.clone();
         let drawn = {
             let _lease = server.lease().await?;
-            self.draw(&server, &request).await?
+            self.draw(&server, &request, cancel).await?
         };
         store(&drawn, arguments, &request, &folders)
     }
 
-    async fn draw(&self, server: &Arc<AppServer>, request: &Request) -> anyhow::Result<Drawn> {
+    async fn draw(
+        &self,
+        server: &Arc<AppServer>,
+        request: &Request,
+        cancel: &CancellationToken,
+    ) -> anyhow::Result<Drawn> {
         if !self.account.read().await?.signed_in {
             bail!(SIGN_IN_HINT);
         }
@@ -488,7 +500,7 @@ impl Images {
             .filter(|id| is_thread_id(id))
             .context("Unexpected Codex image thread ID")?
             .to_string();
-        let outcome = self.draw_in(server, &thread, request).await;
+        let outcome = self.draw_in(server, &thread, request, cancel).await;
         if let Err(error) = server
             .request("thread/unsubscribe", json!({ "threadId": thread }))
             .await
@@ -510,7 +522,11 @@ impl Images {
         server: &Arc<AppServer>,
         thread: &str,
         request: &Request,
+        cancel: &CancellationToken,
     ) -> anyhow::Result<Drawn> {
+        if cancel.is_cancelled() {
+            bail!(CANCELLED);
+        }
         let mut events = server.subscribe();
         let text = format!(
             "Create one image with the image generation tool.\n\
@@ -527,6 +543,7 @@ impl Images {
                 .map(|path| json!({ "type": "localImage", "path": path.to_string_lossy() })),
         );
         let mut turn_id = None;
+        let started = CancellationToken::new();
         let mut items = Vec::new();
         let mut token_usage = Value::Null;
         let turn = async {
@@ -537,11 +554,23 @@ impl Images {
                 )
                 .await?;
             turn_id = reply["turn"]["id"].as_str().map(str::to_string);
+            started.cancel();
             follow_turn(&mut events, thread, &mut items, &mut token_usage).await
         };
-        let outcome = match tokio::time::timeout(self.turn_timeout, turn).await {
-            Ok(outcome) => outcome,
-            Err(_) => Err(anyhow!("Codex image generation timed out")),
+        // The turn's ID is needed to interrupt it, so a cancel waits for `turn/start`'s answer
+        // (the request has its own time limit).
+        let outcome = {
+            let turn = tokio::time::timeout(self.turn_timeout, turn);
+            tokio::pin!(turn);
+            tokio::select! {
+                outcome = &mut turn => outcome.unwrap_or_else(|_| {
+                    Err(anyhow!("Codex image generation timed out"))
+                }),
+                _ = async {
+                    cancel.cancelled().await;
+                    started.cancelled().await;
+                } => Err(anyhow!(CANCELLED)),
+            }
         };
         if let Err(error) = outcome {
             if let Some(turn) = turn_id
