@@ -1,5 +1,5 @@
-import { Suspense, useEffect } from 'react'
-import { AlertTriangle, CheckCircle2, Info, Loader2, WifiOff } from 'lucide-react'
+import { Suspense, useEffect, useState } from 'react'
+import { AlertTriangle, CheckCircle2, Info, Loader2, WifiOff, X } from 'lucide-react'
 import { Home } from './components/Home'
 import { ProjectDialog } from './components/ProjectDialog'
 import { TeamStartDialog } from './components/TeamSettings'
@@ -69,6 +69,26 @@ function useShortcuts() {
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [])
+}
+
+/**
+ * Damaged files: those set aside at this start, and a credential file that cannot be read (every
+ * account then looks unconnected). Each stays until closed.
+ */
+function DamagedFileNotices() {
+  const startup = useStore((state) => state.server?.app.notices)
+  const accounts = useStore((state) => state.server?.accounts.error)
+  const [closed, setClosed] = useState<string[]>([])
+  const notices = [...(startup ?? []), ...(accounts ? [accounts] : [])]
+  return notices.filter((notice) => !closed.includes(notice)).map((notice) => (
+    <div key={notice} className="banner banner-notice" role="alert">
+      <AlertTriangle size={14} />
+      <span>{notice}</span>
+      <button type="button" className="icon-button small" aria-label="お知らせを閉じる" onClick={() => setClosed((list) => [...list, notice])}>
+        <X size={13} />
+      </button>
+    </div>
+  ))
 }
 
 function Toasts() {
@@ -163,6 +183,7 @@ export function App() {
               <WifiOff size={14} /> {remoteHost ? 'PC との接続が切れました。再接続しています…' : 'サーバーとの接続が切れました。再接続しています…'}
             </div>
           )}
+        <DamagedFileNotices />
         {route.view === 'codex' ? <CodexView key={route.id} taskId={route.id} /> : route.view === 'thread' ? <ThreadView threadId={route.id} />
           : route.view === 'terminal' ? <Suspense fallback={null}><TerminalView key={route.id} terminalId={route.id} /></Suspense>
             : route.view === 'agent' ? <AgentView taskId={route.id} />

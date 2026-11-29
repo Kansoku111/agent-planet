@@ -1,6 +1,7 @@
 // An ordinary task through the built UI in a headless browser, against a fake OpenAI-compatible
-// server on 127.0.0.1: create → send → streamed reply → approve a tool call → stop → restart the
-// server → continue the same conversation. No real model is called.
+// server on 127.0.0.1: connect it as the local LLM in the settings → create → send → streamed
+// reply → approve a tool call → stop → restart the server → continue the same conversation. No
+// real model is called.
 //
 //   npm run build && cargo build -p ad-server && node scripts/e2e-task.mjs
 //
@@ -77,6 +78,11 @@ const model = http.createServer((request, response) => {
   request.setEncoding('utf8')
   request.on('data', (part) => { raw += part })
   request.on('end', () => {
+    if (request.method === 'GET' && request.url === '/v1/models') {
+      response.writeHead(200, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({ data: [{ id: MODEL, context_length: 100_000 }] }))
+      return
+    }
     if (request.method !== 'POST' || request.url !== '/v1/chat/completions') {
       response.writeHead(404).end()
       return
@@ -103,12 +109,7 @@ try {
   fs.mkdirSync(personal)
   // Nothing from the caller's environment may point the server at another model.
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.toUpperCase().startsWith('AGENT_DESK')))
-  Object.assign(env, {
-    USERPROFILE: personal,
-    HOME: personal,
-    AGENT_DESK_PI_OPENAI_BASE_URL: `http://127.0.0.1:${model.address().port}/v1`,
-    AGENT_DESK_PI_OPENAI_MODELS: MODEL,
-  })
+  Object.assign(env, { USERPROFILE: personal, HOME: personal })
   const start = () => startServer({ binary, webDist, home, env })
 
   server = await start()
@@ -138,6 +139,18 @@ try {
   await browser.open(server.url)
   await until('the home screen', () => exists('.home .home-composer textarea'))
   await settle()
+
+  // Connect the fake server as the local LLM in 設定 → アカウント.
+  const localUrl = `http://127.0.0.1:${model.address().port}/v1`
+  await press('.onboarding button')
+  await until('the local LLM card', () => exists('input[aria-label="ローカル LLM の URL"]'))
+  await evaluate(`document.querySelector('input[aria-label="ローカル LLM の URL"]').focus()`)
+  await browser.send('Input.insertText', { text: localUrl })
+  await press('.account-card button[type="submit"]', '接続')
+  await see('ローカル LLM のモデルを 1 件読み込みました')
+  await shot('0-connected')
+  await browser.press('Escape', 'Escape', 27)
+  await until('the settings dialog to close', async () => !await exists('[role="dialog"]'))
   await see(MODEL)
   check(!await exists('.onboarding'), 'the onboarding card stayed although a model is configured')
 
@@ -210,6 +223,9 @@ try {
   }
   check(sent.some((message) => message.role === 'tool'), 'after the restart the model did not get the tool result')
   check(sent.some((message) => message.role === 'assistant' && textOf(message) === FIRST_ANSWER), 'after the restart the model did not get its first reply')
+  const settings = JSON.parse(fs.readFileSync(path.join(home, 'settings.json'), 'utf8'))
+  check(settings.localLlm?.baseURL === localUrl, `the local server was not saved: ${JSON.stringify(settings.localLlm)}`)
+  check(settings.defaultPermissionMode === 'read-only', 'the new task did not remember its permission mode')
   const saved = fs.readdirSync(path.join(home, 'threads'))
   check(saved.length === 1 && saved[0].endsWith('.json') && !saved[0].endsWith('.live.json'), `unexpected task files: ${saved}`)
   for (const failure of rpc.refused) problems.push(`request refused: ${failure}`)
@@ -236,4 +252,4 @@ if (problems.length) {
   console.error(`FAILED (${problems.length})\n- ${problems.join('\n- ')}`)
   process.exit(1)
 }
-console.log('ok: create, stream, approve, stop, restart and continue all worked')
+console.log('ok: connect, create, stream, approve, stop, restart and continue all worked')

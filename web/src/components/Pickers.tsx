@@ -12,12 +12,13 @@ import { Dropdown, MenuDivider, MenuHeading, MenuItem } from './Popover'
 import { openProjectDialog } from './ProjectDialog'
 import { useWheelSelect } from './useWheelSelect'
 
-export const PROVIDER_ORDER = ['openai-codex', 'anthropic', 'deepseek-official', 'opencode-go', 'command-code', 'command-code-claude', 'local-llm']
+export const PROVIDER_ORDER = ['openai-codex', 'openai', 'anthropic', 'deepseek', 'opencode-go', 'command-code', 'command-code-claude', 'local-llm']
 export const providerHeading = (server: AppState, provider: string) => provider === 'anthropic' ? 'Claude（API）' : server.catalog.providers[provider] ?? provider
 export const PROVIDER_NOTE: Record<string, string> = {
   'openai-codex': 'ChatGPT サブスクリプション',
+  openai: 'OpenAI API キー（従量課金）',
   anthropic: 'Anthropic API キー',
-  'deepseek-official': 'DeepSeek API キー',
+  deepseek: 'DeepSeek API キー',
   'opencode-go': 'OpenCode Go サブスクリプション',
   'command-code': 'API・プラン対象を確認',
   'command-code-claude': 'API・プラン対象を確認',

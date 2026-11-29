@@ -693,6 +693,13 @@ select:focus {
   font-size: 13px;
 }
 
+/* A startup notice can hold a long file path. */
+.banner-notice span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 /* ---------------------------------------------------------------- sidebar */
 
 .sidebar {

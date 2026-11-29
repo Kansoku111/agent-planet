@@ -34,8 +34,9 @@ export function retiredModelName(value: string) {
 export function providerReady(server: AppState, provider: string) {
   if (provider === 'codex') return Boolean(server.accounts.codex?.signedIn)
   if (provider === 'openai-codex') return server.accounts.chatgpt.signedIn
+  if (provider === 'openai') return Boolean(server.accounts.openai?.configured)
   if (provider === 'anthropic') return server.accounts.claude.configured
-  if (provider === 'deepseek-official') return server.accounts.deepseek.configured
+  if (provider === 'deepseek') return server.accounts.deepseek.configured
   if (provider === 'opencode-go') return Boolean(server.accounts.opencodeGo?.configured)
   if (provider === 'command-code' || provider === 'command-code-claude') return Boolean(server.accounts.commandCode?.configured)
   if (provider === 'local-llm') return Boolean(server.accounts.localLlm?.configured)

@@ -355,7 +355,7 @@ function UsageLine({ usage, taskCost, speed, score, previousLegacyEstimate }: { 
     usage.cost !== null ? `このターンの従量課金概算 ${lowerBound}${formatUsd(usage.cost)}` : null,
     usage.cost !== null && taskCost !== null && taskCost > usage.cost ? `このセッションの従量課金概算累計 ${formatUsd(taskCost)}` : null,
     usage.cost !== null ? 'モデルの単価に基づく概算です。正確な請求額は各社の管理画面で確認してください。' : null,
-    usage.cost !== null && usage.models.some((model) => model.startsWith('deepseek-official/'))
+    usage.cost !== null && usage.models.some((model) => model.startsWith('deepseek/'))
       ? 'DeepSeek は公式料金表と応答記録の時刻でピーク／オフピーク料金を適用します。' : null,
   ].filter(Boolean).join('\n')
   return (

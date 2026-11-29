@@ -18,7 +18,7 @@ export function Home() {
 
   if (!server) return null
   const { accounts } = server
-  const noAccount = !accounts.chatgpt.signedIn && !accounts.claude.configured && !accounts.deepseek.configured
+  const noAccount = !accounts.chatgpt.signedIn && !accounts.openai?.configured && !accounts.claude.configured && !accounts.deepseek.configured
     && !accounts.opencodeGo?.configured && !accounts.commandCode?.configured
     && !accounts.localLlm?.configured
 

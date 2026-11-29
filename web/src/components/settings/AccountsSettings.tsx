@@ -67,7 +67,7 @@ function ClaudeWorkspace({ current, choices, onDone }: {
 }
 
 function ApiKeyCard({ provider, title, description, consoleUrl, placeholder, hint }: {
-  provider: 'anthropic' | 'deepseek' | 'opencodeGo' | 'commandCode'
+  provider: 'openai' | 'anthropic' | 'deepseek' | 'opencodeGo' | 'commandCode'
   title: string
   description: string
   consoleUrl: string
@@ -95,8 +95,10 @@ function ApiKeyCard({ provider, title, description, consoleUrl, placeholder, hin
     setVerified('checking')
     request<{ check: KeyCheck | null }>('account.verify', { provider })
       .then(({ check }) => {
-        if (!live || !check) return
-        setVerified(check.status)
+        if (!live) return
+        // null: the server does not check saved keys, so no line is shown.
+        setVerified(check?.status ?? null)
+        if (!check) return
         if (check.status === 'needs-workspace') setWorkspaceChoices(check.workspaces ?? null)
       })
       .catch(() => live && setVerified(null))
@@ -228,13 +230,16 @@ function LocalLlmCard() {
   const [key, setKey] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [forgotKey, setForgotKey] = useState(false)
 
   const connect = async () => {
     setBusy(true)
     setError(null)
+    setForgotKey(false)
     try {
-      const result = await request<{ models: { id: string }[] }>('localLlm.set', { baseURL: url, key })
+      const result = await request<{ models: { id: string }[]; forgotKey?: boolean }>('localLlm.set', { baseURL: url, key })
       setKey('')
+      setForgotKey(Boolean(result.forgotKey))
       toast(`ローカル LLM のモデルを ${result.models.length} 件読み込みました`, 'success')
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
@@ -278,14 +283,28 @@ function LocalLlmCard() {
         </button>
       </form>
       {error && <p className="form-error">{error}</p>}
+      {forgotKey && (
+        <p className="form-warning" role="alert">
+          保存していた API キーは別の接続先のものだったため、送らずに削除しました。この接続先にキーが必要なら、入力して「再読み込み」を押してください。
+        </p>
+      )}
     </section>
   )
 }
 
 export function AccountsSettings() {
+  const error = useStore((state) => state.server?.accounts.error)
   return (
     <div className="settings-section">
+      {error && <p className="form-error" role="alert">{error}</p>}
       <ChatGptCard />
+      <ApiKeyCard
+        provider="openai"
+        title="OpenAI（API）"
+        description="API キー（従量課金。ChatGPT のサブスクリプションとは別の請求です）"
+        consoleUrl="https://platform.openai.com/api-keys"
+        placeholder="sk-…"
+      />
       <ApiKeyCard
         provider="anthropic"
         title="Claude"

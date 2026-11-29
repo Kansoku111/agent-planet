@@ -401,6 +401,8 @@ export interface Catalog {
 export interface Accounts {
   chatgpt: { signedIn: boolean; email?: string | null; plan?: string | null; expiresAt?: number | null; official?: boolean; planEnabled?: boolean; needsOfficialLogin?: boolean }
   codex?: { signedIn: boolean; email?: string | null; plan?: string | null }
+  /** The OpenAI API key, billed per token (apart from the ChatGPT subscription). Older servers lack it. */
+  openai?: { configured: boolean; masked: string | null }
   claude: { configured: boolean; masked: string | null; workspaceId: string | null }
   deepseek: { configured: boolean; masked: string | null }
   opencodeGo?: { configured: boolean; masked: string | null }
@@ -428,7 +430,6 @@ export interface Settings extends UsageDisplay {
   theme: Theme
   defaultModel: string | null
   defaultEffort: string
-  observerModel: { model: string; effort: string | null } | null
   usageFallbackRoutes?: { model: string; effort: string }[] | null
   defaultPermissionMode: PermissionMode
   codexDefaults?: Pick<CodexTaskSummary, 'model' | 'effort' | 'permissionMode'> | null
@@ -612,6 +613,8 @@ export interface AppState {
     browserUse?: { status: 'ready' | 'missing' | 'unsupported'; installCommand: string }
     /** Claude Code has recorded the user's consent to Code Mode. */
     codeModeConsented?: boolean
+    /** What the user should know about this start, such as a damaged file that was moved aside. */
+    notices?: string[]
   }
   settings: Settings
   accounts: Accounts

@@ -297,7 +297,26 @@ async fn damaged_files_are_set_aside_and_reported() {
     std::fs::create_dir_all(&home).unwrap();
     std::fs::write(home.join("settings.json"), "\0\0\0\0").unwrap();
     std::fs::write(home.join("threads.json"), "{").unwrap();
-    let (running, window) = start(&folder).await;
+    // The credential file is not moved or overwritten: the accounts say why they look empty.
+    std::fs::write(home.join("credentials.json"), "{ secret-in-a-damaged-file").unwrap();
+    let (running, mut window) = start(&folder).await;
+    let error = window.hello["accounts"]["error"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(error.contains("credentials.json"), "{error}");
+    assert!(!error.contains("secret-in-a-damaged-file"), "{error}");
+    let refused = window
+        .request(
+            "account.setKey",
+            json!({ "provider": "deepseek", "key": "sk-test-0123456789abcdefghij" }),
+        )
+        .await;
+    assert!(refused.is_err(), "{refused:?}");
+    assert_eq!(
+        std::fs::read_to_string(home.join("credentials.json")).unwrap(),
+        "{ secret-in-a-damaged-file"
+    );
     let notices: Vec<&str> = window.hello["app"]["notices"]
         .as_array()
         .unwrap()

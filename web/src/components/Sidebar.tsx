@@ -730,6 +730,7 @@ export function Sidebar() {
 
   const connected = [
     accounts?.chatgpt.signedIn && 'ChatGPT',
+    accounts?.openai?.configured && 'OpenAI',
     accounts?.claude.configured && 'Claude',
     accounts?.deepseek.configured && 'DeepSeek',
     accounts?.opencodeGo?.configured && 'OpenCode Go',
