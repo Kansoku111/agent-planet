@@ -283,10 +283,26 @@ https://github.com/deepseek-ai/deepseek-harness
 | `crates/ad-agent/src/instructions.rs` | From `dsh-agent-instructions`: how instruction files are found, their limits and the text given to the model |
 | `crates/ad-tools/` | Tool names, argument names, tool descriptions and the result text the model sees follow `@deepseek-ai/dsh-tool-fs`, `-fs-search`, `-pwsh` and `-bash` as the previous Agent Desk used them, including its own patches. The `details` field has the shape of dsh's `presentationMeta`. dsh has no `ls` tool; ours reuses the format of `read` |
 | `crates/ad-mcp/` | The naming of MCP tools (`src/naming.rs`) and the conversion of their results follow `mcp-client` and `dsh-acp`, as do other behaviors listed in the crate's README. The expected values in the naming tests were computed with the functions of dsh 0.2.2-rc.2 |
+| `crates/ad-server/src/skills/` | From `dsh-skill-filesystem`, `dsh-skill` and `dsh-tool-skill`: where skills are looked for and in what order, how their frontmatter is read, the skill list and loaded-skill text, the `skill` tool's description and errors, and how `/name` is picked up |
+| `crates/ad-server/src/tasks/goal.rs` | From `dsh-goal`, `dsh-goal-round-driver` and `dsh-tool-goal`: how a goal's state moves, the descriptions, permissions and errors of `get_goal` and `update_goal`, and the texts of a round and its wrap-up |
 
 Copyright (c) 2026 DeepSeek
 
 The permission notice is under "MIT License" below.
+
+## Agent Desk (MIT)
+
+Parts of `crates/ad-builtin-mcp/` (the desktop helper script and the desktop, history and browser servers) are copied or ported from the previous Agent Desk, https://github.com/Kansoku111/agent-desk, by the same author under the MIT License.
+
+## Programs started as separate processes
+
+These are not linked into Agent Desk Pi; it installs them through npm and runs them. Their licenses come with their packages.
+
+| Package | License | Used for |
+|---|---|---|
+| `chrome-devtools-mcp` 1.10.1 | Apache-2.0 | Browser tool |
+| `agent-desktop` 1.0.2 | Apache-2.0 | UI element tools of the desktop server |
+| `@openai/codex` 0.169.0 | Apache-2.0 | GP tasks and image generation |
 
 ## MIT License
 

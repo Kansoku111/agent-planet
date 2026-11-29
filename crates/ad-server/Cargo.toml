@@ -11,6 +11,7 @@ ad-agent = { path = "../ad-agent" }
 ad-tools = { path = "../ad-tools" }
 ad-sandbox = { path = "../ad-sandbox" }
 ad-mcp = { path = "../ad-mcp" }
+ad-builtin-mcp = { path = "../ad-builtin-mcp" }
 ad-config = { path = "../ad-config" }
 # GP: the bundled Codex app-server (src/gp.rs, src/rpc/codex.rs).
 ad-codex = { path = "../ad-codex" }

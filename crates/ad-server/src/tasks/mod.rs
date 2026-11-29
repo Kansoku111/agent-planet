@@ -36,6 +36,7 @@ use sha2::{Digest as _, Sha256};
 use tokio::sync::{Notify, oneshot, watch};
 
 use crate::attachments;
+use crate::builtin_mcp::BuiltinMcp;
 use crate::config::{AppPaths, UserFolders};
 use crate::hub::Hub;
 use crate::setup::Setup;
@@ -186,6 +187,7 @@ pub struct Tasks {
     instructions: Mutex<HashMap<String, Arc<Mutex<ProjectInstructions>>>>,
     mcp: mcp::McpCache,
     extensions: OnceLock<Arc<dyn Extensions>>,
+    builtin_mcp: OnceLock<Arc<BuiltinMcp>>,
     closing: CancellationToken,
     recovery: Option<String>,
 }
@@ -219,6 +221,7 @@ impl Tasks {
             instructions: Mutex::default(),
             mcp: mcp::McpCache::default(),
             extensions: OnceLock::new(),
+            builtin_mcp: OnceLock::new(),
             closing: CancellationToken::new(),
             recovery,
         }))
@@ -227,6 +230,11 @@ impl Tasks {
     /// Once, before the first turn.
     pub fn extend(&self, extensions: Arc<dyn Extensions>) {
         let _ = self.extensions.set(extensions);
+    }
+
+    /// Lets turns use the built-in MCP servers.
+    pub fn offer_builtin_mcp(&self, builtin: Arc<BuiltinMcp>) {
+        let _ = self.builtin_mcp.set(builtin);
     }
 
     /// Whether a turn is running.
