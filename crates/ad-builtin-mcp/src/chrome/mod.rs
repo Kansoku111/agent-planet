@@ -11,13 +11,14 @@
 //! and runs chrome-devtools-mcp directly. Other agents run `ad-server mcp chrome`
 //! ([`proxy`]), which starts Chrome outside their job where Windows allows it.
 
+mod launch;
 mod state;
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::Duration;
 
 use anyhow::{Context as _, anyhow, bail};
@@ -50,12 +51,15 @@ pub fn find_devtools_mcp() -> Option<PathBuf> {
     )
 }
 
-/// The environment chrome-devtools-mcp is started with.
+/// The environment chrome-devtools-mcp is started with: nothing is sent about its use, and
+/// it does not look for updates. Its update check (which the old app left on) writes to the
+/// user's home and starts a detached process that asks the npm registry.
 pub fn devtools_env() -> BTreeMap<String, String> {
-    [(
-        "CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS".to_string(),
-        "1".to_string(),
-    )]
+    [
+        "CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS",
+        "CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS",
+    ]
+    .map(|name| (name.to_string(), "1".to_string()))
     .into()
 }
 
@@ -161,58 +165,18 @@ impl SharedChrome {
         std::fs::create_dir_all(&self.profile)
             .with_context(|| format!("cannot create {}", self.profile.display()))?;
         tracing::info!("starting the shared browser on port {}", self.port);
-        let mut child = start_detached(&program, &self.arguments())
+        launch::start_detached(&program, &self.arguments())
             .map_err(|error| anyhow!("Chrome could not start: {error}"))?;
         let deadline = tokio::time::Instant::now() + START_TIMEOUT;
         while tokio::time::Instant::now() < deadline {
             if answers(self.port).await {
-                // The browser outlives this process; only reap it if it ever ends.
-                std::thread::spawn(move || child.wait());
                 return Ok(());
             }
             // Chrome hands over to a running instance of its profile and exits at once;
             // the running one answers only if it was started with this port.
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
-        std::thread::spawn(move || child.wait());
         bail!("Chrome did not open its debugging port {}", self.port)
-    }
-}
-
-/// Starts a browser that outlives this process.
-fn start_detached(program: &Path, args: &[OsString]) -> std::io::Result<std::process::Child> {
-    let command = || {
-        let mut command = Command::new(program);
-        command
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        command
-    };
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const DETACHED_PROCESS: u32 = 0x0000_0008;
-        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-        const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
-        let flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
-        // Leaving the caller's job keeps the browser open after the caller ends; a job
-        // that does not allow it refuses the whole start.
-        match command()
-            .creation_flags(flags | CREATE_BREAKAWAY_FROM_JOB)
-            .spawn()
-        {
-            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
-                command().creation_flags(flags).spawn()
-            }
-            other => other,
-        }
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        command().process_group(0).spawn()
     }
 }
 

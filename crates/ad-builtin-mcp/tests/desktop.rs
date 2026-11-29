@@ -78,7 +78,9 @@ fn helper(folder: &Folder, mode: &str, ready: Duration, per_call: Duration) -> H
     HelperCommand {
         program: node(),
         args: vec![fake("desktop-helper.cjs"), folder.log().into(), mode.into()],
-        cwd: folder.0.clone(),
+        // Not the test's folder: the helper may outlive the test by a moment, and Windows
+        // cannot remove a running program's working folder.
+        cwd: std::env::temp_dir(),
         ready_timeout: ready,
         call_timeout: per_call,
     }
