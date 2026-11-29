@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use ad_agent::{
-    Agent, AgentSettings, Event, Hooks, ProjectInstructions, RetryPolicy, RunHandle, RunOutcome,
-    RunStatus, ToolCallInfo, ToolDecision, touched_file,
+    Agent, AgentError, AgentSettings, CompactionReason, Event, Hooks, ProjectInstructions,
+    PrunedResult, RetryPolicy, RunOutcome, RunStatus, ToolCallInfo, ToolDecision, touched_file,
 };
 use ad_core::{
     AgentEvent, AssistantMessage, CancellationToken, ContentBlock, Message, ModelRef, StreamEvent,
@@ -21,6 +21,7 @@ use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 use super::approval::{self, Answer, Ask, Escalatable, Grants};
+use super::command::Command;
 use super::model::{Item, Thread, TurnStatus};
 use super::{AgentSlot, LiveTask, Tasks, errors, prompt};
 
@@ -39,6 +40,8 @@ pub(super) struct Job {
     pub content: Vec<ContentBlock>,
     /// Whether the conversation had turns before this one.
     pub earlier_turns: bool,
+    /// What the app does instead of sending the message to the model.
+    pub command: Option<Command>,
 }
 
 /// How a turn ended.
@@ -197,6 +200,9 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
             .unwrap_or_else(PoisonError::into_inner)
             .system_prompt(&system);
     }
+    if let Some(text) = prompt::user_instructions(&tasks.setup.custom_instructions()) {
+        system = format!("{system}\n\n{text}");
+    }
 
     let has_image = job
         .content
@@ -255,6 +261,14 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
         instructions,
     };
 
+    if let Some(Command::Compact { instructions }) = job.command {
+        let ending = keeper
+            .compact(&agent, instructions, &mut events, &mut questions)
+            .await?;
+        keeper.finish_session(&agent).await;
+        return Ok(ending);
+    }
+
     let mut next = vec![UserMessage {
         content: job.content,
         timestamp: ad_core::now_ms(),
@@ -266,7 +280,7 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
         let handle = agent.prompt_messages(next)?;
         live.connect(&agent).await;
         let outcome = keeper
-            .pump(&agent, handle, &mut events, &mut questions)
+            .pump(&agent, handle.wait(), &mut events, &mut questions)
             .await;
         // Sent too late for this round of the model: answer them in the same turn.
         if outcome.status == RunStatus::Completed
@@ -319,16 +333,16 @@ async fn until(at: Option<Instant>) {
 }
 
 impl Turnkeeper {
-    async fn pump(
+    /// Applies what the agent does to the turn until `work` is done.
+    async fn pump<T>(
         &mut self,
         agent: &Agent,
-        handle: RunHandle,
+        work: impl Future<Output = T>,
         events: &mut mpsc::UnboundedReceiver<Event>,
         questions: &mut mpsc::UnboundedReceiver<Ask>,
-    ) -> RunOutcome {
+    ) -> T {
         let live = self.live.clone();
-        let wait = handle.wait();
-        tokio::pin!(wait);
+        tokio::pin!(work);
         let mut aborting = false;
         let (mut publish_at, mut save_at) = (None, None);
         let outcome = loop {
@@ -364,7 +378,7 @@ impl Turnkeeper {
                     true
                 }
                 _ = live.changed.notified() => true,
-                outcome = &mut wait => break outcome,
+                outcome = &mut work => break outcome,
             };
             if dirty {
                 publish_at.get_or_insert_with(|| Instant::now() + PUBLISH_AFTER);
@@ -375,6 +389,44 @@ impl Turnkeeper {
             self.apply(event).await;
         }
         outcome
+    }
+
+    /// `/compact`: summarizes the older conversation now, without asking the model anything
+    /// else. The command itself does not join the history.
+    async fn compact(
+        &mut self,
+        agent: &Agent,
+        instructions: Option<String>,
+        events: &mut mpsc::UnboundedReceiver<Event>,
+        questions: &mut mpsc::UnboundedReceiver<Ask>,
+    ) -> anyhow::Result<Ending> {
+        if self.live.cancel.is_cancelled() {
+            return Ok(Ending::cancelled());
+        }
+        let handle = agent.start_compaction(instructions)?;
+        let result = self.pump(agent, handle.wait(), events, questions).await;
+        Ok(match result {
+            Ok(Some(_)) => Ending::done("end_turn"),
+            Ok(None) => {
+                self.live
+                    .notice("info", "要約できる古い会話はまだありません。");
+                Ending::done("end_turn")
+            }
+            Err(AgentError::Aborted) => Ending::cancelled(),
+            // The failure is already shown (`CompactionFailed`).
+            Err(AgentError::Compaction(_)) => Ending::done("end_turn"),
+            Err(error) => return Err(error.into()),
+        })
+    }
+
+    fn forget_instructions(&self) {
+        if let Some(instructions) = &self.instructions {
+            // Instructions added to results that were summarized or cut are given again.
+            instructions
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .forget_additions();
+        }
     }
 
     async fn apply(&mut self, event: Event) {
@@ -402,19 +454,39 @@ impl Turnkeeper {
                         ),
                     ));
                 }
-                if let Some(instructions) = &self.instructions {
-                    // Instructions added to summarized results are given again.
-                    instructions
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .forget_additions();
-                }
+                self.forget_instructions();
                 let (store, id) = (self.tasks.store.clone(), self.session.id.clone());
                 let (replaced, summary) = (record.replaced, record.summary);
                 let result = super::blocking(move || {
                     let mut saved = store.load_session(&id)?.unwrap_or_default();
                     let replaced = replaced.min(saved.len());
                     saved.splice(..replaced, [summary]);
+                    store.rewrite_session(&id, &saved)
+                })
+                .await;
+                self.check_saved(result);
+            }
+            Event::ToolResultsPruned {
+                reason,
+                replaced,
+                tokens_saved,
+            } => {
+                // Before a summary this goes on silently, as in the old app; on `/compact`
+                // the user asked, and hears of it.
+                if reason == CompactionReason::Manual {
+                    self.live.notice(
+                        "info",
+                        &format!(
+                            "長いツール結果 {} 件の中ほどを省きました（約 {tokens_saved} トークン減）。",
+                            replaced.len()
+                        ),
+                    );
+                }
+                self.forget_instructions();
+                let (store, id) = (self.tasks.store.clone(), self.session.id.clone());
+                let result = super::blocking(move || {
+                    let mut saved = store.load_session(&id)?.unwrap_or_default();
+                    apply_pruned(&mut saved, replaced)?;
                     store.rewrite_session(&id, &saved)
                 })
                 .await;
@@ -537,6 +609,24 @@ impl Turnkeeper {
             Err(error) => tracing::warn!("cannot save the conversation history: {error:#}"),
         }
     }
+}
+
+/// Replaces the pruned results in the saved history. A history that does not match is left for
+/// the full rewrite at the end of the turn.
+fn apply_pruned(saved: &mut [Message], replaced: Vec<PrunedResult>) -> anyhow::Result<()> {
+    for PrunedResult { index, message } in replaced {
+        let matches = match (saved.get(index), &message) {
+            (Some(Message::ToolResult(old)), Message::ToolResult(new)) => {
+                old.tool_call_id == new.tool_call_id
+            }
+            _ => false,
+        };
+        if !matches {
+            bail!("the saved history does not match the pruned one");
+        }
+        saved[index] = message;
+    }
+    Ok(())
 }
 
 struct TaskHooks {

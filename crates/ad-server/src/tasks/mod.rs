@@ -10,6 +10,7 @@
 //! `publishing`, so that an older state never arrives after a newer one.
 
 pub mod approval;
+mod command;
 mod errors;
 mod mcp;
 pub mod model;
@@ -360,10 +361,10 @@ impl Tasks {
         if let Some(found) = lock(&self.instructions).get(id) {
             return Ok(found.clone());
         }
-        // The old app's user files: AGENTS.md in the data folder and ~/.agents/AGENTS.md.
+        // The old app's user files: AGENTS.md in the data folder and in the agents folder.
         let mut user_files = vec![self.paths.home.join("AGENTS.md")];
-        if let Some(home) = user_home() {
-            user_files.push(home.join(".agents").join("AGENTS.md"));
+        if let Some(agents) = agents_home() {
+            user_files.push(agents.join("AGENTS.md"));
         }
         let settings = InstructionSettings {
             user_files,
@@ -502,6 +503,7 @@ impl Tasks {
             return replay(receipt, &payload);
         }
         check_not_empty(&payload)?;
+        let command = command::parse(&payload);
         if thread.model.is_none() {
             bail!("モデルを選択してください");
         }
@@ -549,7 +551,11 @@ impl Tasks {
                 transcript,
                 recorder: Recorder::default(),
                 approvals: HashMap::new(),
-                agent: AgentSlot::Preparing(Vec::new()),
+                // A command runs no conversation that a steer could join.
+                agent: match command {
+                    Some(_) => AgentSlot::Closing,
+                    None => AgentSlot::Preparing(Vec::new()),
+                },
             }),
             changed: Notify::new(),
             saving: tokio::sync::Mutex::new(()),
@@ -590,6 +596,7 @@ impl Tasks {
             thread: self.thread(id).context(NOT_FOUND)?,
             content,
             earlier_turns,
+            command,
         };
         tokio::spawn(run::run(self.clone(), live, job));
         Ok(reply)
@@ -607,6 +614,10 @@ impl Tasks {
         let _operation = operation.lock().await;
         self.check_open(id)?;
         let not_steered = json!({ "steered": false });
+        // A command waits for the turn to end and then goes as a message of its own.
+        if command::parse(&payload).is_some() {
+            return Ok(not_steered);
+        }
         let Some(live) = self.live_task(id) else {
             return match self.transcript_of(id).await?.receipt(&message_id) {
                 Some(receipt) => steer_replay(receipt, &payload),
@@ -1166,7 +1177,16 @@ fn attachment_files(transcript: &Transcript) -> Vec<String> {
     files.into_iter().collect()
 }
 
-fn user_home() -> Option<PathBuf> {
+/// The folder for what all agents share: `~/.agents`, or `DSH_AGENTS_HOME` as in the old
+/// app.
+pub(crate) fn agents_home() -> Option<PathBuf> {
+    match std::env::var_os("DSH_AGENTS_HOME").filter(|value| !value.is_empty()) {
+        Some(path) => Some(PathBuf::from(path)),
+        None => Some(user_home()?.join(".agents")),
+    }
+}
+
+pub(crate) fn user_home() -> Option<PathBuf> {
     let name = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
     std::env::var_os(name).map(PathBuf::from)
 }

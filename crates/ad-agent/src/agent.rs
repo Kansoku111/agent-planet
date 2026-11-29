@@ -70,6 +70,19 @@ pub struct RunOutcome {
     pub undelivered_follow_ups: Vec<UserMessage>,
 }
 
+/// 開始した手動の要約。捨てても要約は止まらない (止めるのは [`Agent::abort`])。
+pub struct CompactionHandle {
+    task: JoinHandle<Result<Option<CompactionRecord>, AgentError>>,
+}
+
+impl CompactionHandle {
+    pub async fn wait(self) -> Result<Option<CompactionRecord>, AgentError> {
+        self.task
+            .await
+            .unwrap_or_else(|error| Err(AgentError::Compaction(error.to_string())))
+    }
+}
+
 /// 開始した実行。捨てても実行は止まらない (止めるのは [`Agent::abort`])。
 pub struct RunHandle {
     task: JoinHandle<RunOutcome>,
@@ -346,12 +359,20 @@ impl Agent {
         Ok(self.spawn(Vec::new(), cancel))
     }
 
-    /// しきい値に関係なく、直近を残して今すぐ要約する。要約できる部分がなければ
-    /// `Ok(None)`。
+    /// しきい値に関係なく、直近を残して今すぐ要約する。先に長いツール結果を削る
+    /// ([`Event::ToolResultsPruned`])。要約できる部分がなければ `Ok(None)`。
     pub async fn compact(
         &self,
         instructions: Option<String>,
     ) -> Result<Option<CompactionRecord>, AgentError> {
+        self.start_compaction(instructions)?.wait().await
+    }
+
+    /// [`Agent::compact`] を始める。戻った時点で実行中なので、`abort` で止められる。
+    pub fn start_compaction(
+        &self,
+        instructions: Option<String>,
+    ) -> Result<CompactionHandle, AgentError> {
         let cancel = {
             let mut state = self.shared.lock();
             self.begin(&mut state, false)?
@@ -360,14 +381,18 @@ impl Agent {
         // 呼び出し側が待つのをやめても、実行中の印が残らないように別タスクにする。
         let task = tokio::spawn(async move {
             let _idle = IdleGuard(shared.clone());
-            run::compact_history(&shared, CompactionReason::Manual, 0, instructions, &cancel).await
+            run::prune_history(&shared, CompactionReason::Manual);
+            let compacted =
+                run::compact_history(&shared, CompactionReason::Manual, 0, instructions, &cancel);
+            compacted.await.map_err(|failure| {
+                if failure.aborted {
+                    AgentError::Aborted
+                } else {
+                    AgentError::Compaction(failure.error)
+                }
+            })
         });
-        match task.await {
-            Ok(Ok(record)) => Ok(record),
-            Ok(Err(failure)) if failure.aborted => Err(AgentError::Aborted),
-            Ok(Err(failure)) => Err(AgentError::Compaction(failure.error)),
-            Err(error) => Err(AgentError::Compaction(error.to_string())),
-        }
+        Ok(CompactionHandle { task })
     }
 
     fn begin(

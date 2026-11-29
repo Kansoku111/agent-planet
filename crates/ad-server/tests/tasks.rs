@@ -29,6 +29,8 @@ enum Step {
     Tool(&'static str, Value),
     /// Streams the start of an answer and waits to be stopped.
     Hang,
+    /// Fails with this error.
+    Fail(&'static str),
     /// Waits for the test, then answers with the step.
     After(Arc<Notify>, Box<Step>),
 }
@@ -40,6 +42,10 @@ struct Script {
     seen: Mutex<Vec<Vec<Message>>>,
     /// The names of the tools offered with each request.
     offered: Mutex<Vec<Vec<String>>>,
+    /// The system prompt of each request.
+    systems: Mutex<Vec<String>>,
+    /// The user's standing instructions in the settings.
+    custom: Mutex<String>,
     /// An `{"mcpServers": …}` object for the setup to hand to the tasks.
     mcp: Mutex<Option<Value>>,
 }
@@ -133,6 +139,11 @@ fn answer(step: &Step, call: usize) -> Vec<StreamEvent> {
                 },
             ]
         }
+        Step::Fail(error) => {
+            let mut message = reply(Vec::new(), StopReason::Error);
+            message.error = Some(error.to_string());
+            vec![StreamEvent::Start, StreamEvent::Error { message }]
+        }
         Step::Hang | Step::After(..) => unreachable!(),
     }
 }
@@ -150,6 +161,10 @@ impl Provider for Script {
         _options: &StreamOptions,
         cancel: CancellationToken,
     ) -> anyhow::Result<BoxStream<'static, StreamEvent>> {
+        self.systems
+            .lock()
+            .unwrap()
+            .push(context.system_prompt.clone());
         self.offered
             .lock()
             .unwrap()
@@ -205,6 +220,10 @@ impl Setup for ScriptSetup {
             .map(ad_mcp::parse_mcp_servers)
             .transpose()?
             .unwrap_or_default())
+    }
+
+    fn custom_instructions(&self) -> String {
+        self.0.custom.lock().unwrap().clone()
     }
 
     fn select(&self, model: &str, _effort: &str) -> anyhow::Result<Selection> {
@@ -567,6 +586,15 @@ async fn a_running_turn_takes_steers_and_can_be_stopped() {
     assert_eq!(renamed["thread"]["pinned"], true);
     assert_eq!(renamed["thread"]["status"], "running");
 
+    // A command is not a steer: the window sends it again once the turn has ended.
+    let command = window
+        .ok(
+            "thread.steer",
+            json!({ "threadId": thread, "messageId": new_id(), "text": "/compact", "images": [] }),
+        )
+        .await;
+    assert_eq!(command["steered"], false, "{command}");
+
     let steer_id = new_id();
     let steer =
         json!({ "threadId": thread, "messageId": steer_id, "text": "READMEも見て", "images": [] });
@@ -881,5 +909,115 @@ async fn a_shell_command_runs_in_the_sandbox_and_writes_in_the_workspace() {
             .any(|text| text.contains("read back: sandboxed"))
     );
     drop(window);
+    running.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn compact_summarizes_on_request_without_sending_the_command() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    std::fs::write(
+        work.join("long.txt"),
+        format!("{}\n", "row ".repeat(25)).repeat(300),
+    )
+    .unwrap();
+    let script = Script::new([
+        Step::Tool("read", json!({ "file_path": "long.txt" })),
+        Step::Text("読みました"),
+    ]);
+    let (running, mut window) = start(&folder, &script).await;
+    let thread = create(&mut window, &work, "read-only", "長いファイルを読んで").await;
+    window.turn_ended(&thread).await;
+
+    // The summary fails: the long result stays cut, and is saved so.
+    script.push(Step::Fail("401 unauthorized"));
+    let send = |text: &str| json!({ "threadId": thread, "messageId": new_id(), "text": text, "images": [] });
+    window
+        .ok("thread.send", send("/compact keep the file names"))
+        .await;
+    let turn = window.turn_ended(&thread).await;
+    assert_eq!(turn["status"], "done", "{turn}");
+    assert_eq!(turn["user"]["text"], "/compact keep the file names");
+    let notices: Vec<&str> = turn["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|item| item["text"].as_str())
+        .collect();
+    assert!(notices[0].contains("長いツール結果 1 件"), "{notices:?}");
+    assert!(
+        notices
+            .iter()
+            .any(|text| text.contains("要約に失敗しました")),
+        "{notices:?}"
+    );
+    let asked = script.texts(2);
+    assert!(asked.last().unwrap().contains("keep the file names"));
+    assert!(asked.iter().all(|text| !text.starts_with("/compact")));
+    assert!(
+        asked
+            .iter()
+            .any(|text| text.contains(ad_agent::PRUNE_MARKER))
+    );
+
+    script.push(Step::Text(
+        "## Primary Request and Intent\n- read the long file",
+    ));
+    window.ok("thread.send", send("/compact")).await;
+    let turn = window.turn_ended(&thread).await;
+    let said = turn["items"].to_string();
+    assert!(said.contains("古い会話を要約しました"), "{said}");
+    assert_eq!(turn["usage"]["requests"], 1);
+
+    script.push(Step::Text("次の返事"));
+    window.ok("thread.send", send("次は？")).await;
+    window.turn_ended(&thread).await;
+    let asked = script.texts(4);
+    assert!(asked[0].contains("<compacted-summary>"), "{asked:?}");
+    assert!(
+        asked.iter().all(|text| !text.starts_with("/compact")),
+        "{asked:?}"
+    );
+    assert_eq!(asked.last().unwrap(), "次は？");
+
+    // A new task has nothing to summarize, and the model is not asked.
+    let before = script.requests();
+    let fresh = create(&mut window, &work, "read-only", "/compact").await;
+    let turn = window.turn_ended(&fresh).await;
+    assert_eq!(turn["status"], "done", "{turn}");
+    assert!(
+        turn["items"]
+            .to_string()
+            .contains("要約できる古い会話はまだありません")
+    );
+    assert_eq!(script.requests(), before);
+    running.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn standing_instructions_end_the_system_prompt_and_follow_the_settings() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let script = Script::new([Step::Text("はい"), Step::Text("はい")]);
+    *script.custom.lock().unwrap() = "  常に敬語で答える。\n".into();
+    let (running, mut window) = start(&folder, &script).await;
+    let thread = create(&mut window, &work, "read-only", "挨拶して").await;
+    window.turn_ended(&thread).await;
+    script.custom.lock().unwrap().clear();
+    window
+        .ok(
+            "thread.send",
+            json!({ "threadId": thread, "messageId": new_id(), "text": "もう一度", "images": [] }),
+        )
+        .await;
+    window.turn_ended(&thread).await;
+    let systems = script.systems.lock().unwrap().clone();
+    assert!(
+        systems[0].ends_with("<user_instructions>\n常に敬語で答える。\n</user_instructions>"),
+        "{}",
+        systems[0]
+    );
+    assert!(systems[0].contains("# User instructions\n\nThe user wrote these"));
+    assert!(!systems[1].contains("User instructions"), "{}", systems[1]);
     running.stop().await.unwrap();
 }

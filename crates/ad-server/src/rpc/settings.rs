@@ -1,5 +1,5 @@
-//! Settings, workspaces and projects (the old server/rpc-handlers-workspaces.js). Choosing a
-//! folder in a dialog is not ported: the UI offers to type the path instead.
+//! Settings, workspaces and projects (the old server/rpc-handlers-workspaces.js; the folder
+//! dialogs are in [`super::files`]).
 
 use std::path::Path;
 
@@ -76,7 +76,7 @@ fn forget_last(settings: &mut Settings, dir: &str) {
 }
 
 /// Adds a folder to the recent workspaces; with `project`, as a project of that name.
-async fn add_workspace(
+pub(super) async fn add_workspace(
     app: &App,
     dir: Option<&str>,
     project: Option<&str>,

@@ -148,7 +148,8 @@ async fn a_saved_key_lists_its_models_and_never_goes_back_to_a_window() {
             json!({ "provider": "deepseek", "key": KEY }),
         )
         .await;
-    assert_eq!(saved["check"], json!({ "status": "unverified" }));
+    // No service is reachable here, which does not stop the key from being saved.
+    assert_eq!(saved["check"]["status"], "unreachable");
     assert_eq!(saved["accounts"]["deepseek"]["configured"], true);
     assert_eq!(saved["accounts"]["codex"]["signedIn"], false);
     let catalog = window
@@ -166,11 +167,11 @@ async fn a_saved_key_lists_its_models_and_never_goes_back_to_a_window() {
         saved["accounts"]["deepseek"]
     );
 
-    // Nothing sent is checked or shown again.
+    // The key is checked again but never shown.
     let verified = window
         .ok("account.verify", json!({ "provider": "deepseek" }))
         .await;
-    assert_eq!(verified, json!({ "check": null }));
+    assert_eq!(verified["check"]["status"], "unreachable");
     let state = window.ok("state.get", json!({})).await;
     assert!(!leaked(&window, &[saved, verified, state], KEY));
     let mut second = Window::open(&running).await;

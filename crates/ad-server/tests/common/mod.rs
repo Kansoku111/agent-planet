@@ -3,7 +3,7 @@
 
 #![allow(dead_code)] // Each test binary uses its own part.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -12,8 +12,11 @@ use ad_config::catalog::Endpoints;
 use ad_config::factory::ProviderEndpoints;
 use ad_server::backend::BackendOptions;
 use ad_server::config::AppPaths;
+use ad_server::desktop::{Desktop, OpenHow};
+use ad_server::key_check::KeyEndpoints;
 use ad_server::server::{self, Running, ServerConfig};
 use ad_server::setup::Setup;
+use async_trait::async_trait;
 use futures::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
@@ -66,6 +69,7 @@ pub fn services_at(base: &str, opened: Opened) -> BackendOptions {
     BackendOptions {
         lists: Some(Endpoints::loopback(base).unwrap()),
         providers: ProviderEndpoints::loopback(base).unwrap(),
+        key_checks: KeyEndpoints::loopback(base).unwrap(),
         open_url: Arc::new(move |url: &str| {
             opened.lock().unwrap().push(url.to_string());
             Ok(())
@@ -78,12 +82,56 @@ pub fn offline() -> BackendOptions {
     services_at("http://127.0.0.1:9", Opened::default())
 }
 
+/// Records what the app asks of the desktop instead of doing it: no test opens a window.
+#[derive(Default)]
+pub struct FakeDesktop {
+    pub calls: Mutex<Vec<String>>,
+    /// What the folder dialog answers.
+    pub picked: Mutex<Option<String>>,
+    /// Whether opened windows stay behind others.
+    pub background: bool,
+}
+
+#[async_trait]
+impl Desktop for FakeDesktop {
+    async fn pick_folder(&self, title: &str, initial: &Path) -> Option<String> {
+        let call = format!("pick {title} from {}", initial.display());
+        self.calls.lock().unwrap().push(call);
+        self.picked.lock().unwrap().clone()
+    }
+
+    async fn open_file(&self, file: &Path, how: OpenHow) -> anyhow::Result<bool> {
+        let call = format!("{how:?} {}", file.display());
+        self.calls.lock().unwrap().push(call);
+        Ok(self.background)
+    }
+
+    async fn open_terminal(&self, dir: &Path) -> anyhow::Result<()> {
+        let call = format!("terminal {}", dir.display());
+        self.calls.lock().unwrap().push(call);
+        Ok(())
+    }
+}
+
 pub async fn start_server(
     folder: &Folder,
     stamp: &str,
     token: &str,
     backend: BackendOptions,
     setup: Option<Arc<dyn Setup>>,
+) -> Running {
+    let desktop = Arc::new(FakeDesktop::default());
+    start_on(folder, stamp, token, backend, setup, desktop).await
+}
+
+/// As [`start_server`], with a desktop the test looks at.
+pub async fn start_on(
+    folder: &Folder,
+    stamp: &str,
+    token: &str,
+    backend: BackendOptions,
+    setup: Option<Arc<dyn Setup>>,
+    desktop: Arc<dyn Desktop>,
 ) -> Running {
     let config = ServerConfig {
         paths: folder.paths(),
@@ -93,6 +141,7 @@ pub async fn start_server(
         token: token.into(),
         backend,
         setup,
+        desktop,
     };
     server::start(config, server::bind(0, 1).await.unwrap()).unwrap()
 }

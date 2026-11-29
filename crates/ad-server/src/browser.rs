@@ -7,7 +7,10 @@ use std::process::{Command, Stdio};
 use anyhow::Context as _;
 
 /// Starts a program that outlives this process.
-fn detached(program: impl AsRef<std::ffi::OsStr>, args: &[String]) -> std::io::Result<()> {
+pub(crate) fn detached(
+    program: impl AsRef<std::ffi::OsStr>,
+    args: &[impl AsRef<std::ffi::OsStr>],
+) -> std::io::Result<()> {
     let mut command = Command::new(program);
     command
         .args(args)
@@ -36,10 +39,7 @@ pub fn open_external(url: &str) -> anyhow::Result<()> {
     }
     let result = if cfg!(windows) {
         // rundll32 avoids cmd.exe parsing of `&` in OAuth URLs.
-        detached(
-            "rundll32.exe",
-            &["url.dll,FileProtocolHandler".into(), url.into()],
-        )
+        detached("rundll32.exe", &["url.dll,FileProtocolHandler", url])
     } else {
         detached(
             if cfg!(target_os = "macos") {
@@ -47,7 +47,7 @@ pub fn open_external(url: &str) -> anyhow::Result<()> {
             } else {
                 "xdg-open"
             },
-            &[url.into()],
+            &[url],
         )
     };
     result.context("ブラウザを開けませんでした")

@@ -9,6 +9,7 @@
 | [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) `dsh-compaction-basic` | 要約の指示文と要約メッセージの前置き、要約範囲の選び方（`src/compaction.rs`） |
 | DeepSeek Harness `dsh-repeat-tool-reminder` | 同じツール呼び出しが続いたときの注意文（`src/repetition.rs`） |
 | DeepSeek Harness `dsh-agent-instructions` | 指示ファイルの探し方・上限・モデルに渡す文面（`src/instructions.rs`） |
+| DeepSeek Harness `dsh-compaction-tool-result-pruner` | 長いツール結果の削り方としきい値（`src/prune.rs`） |
 
 `src/argument_guard.rs` は旧 Agent Desk の `server/siwc-stream-guard.js` の移植です。
 
