@@ -270,6 +270,17 @@ pub(crate) fn is_silent_overflow(message: &AssistantMessage, context_window: u64
         && (message.usage.input + message.usage.cache_read) as f64 >= context_window as f64 * 0.99
 }
 
+/// 文脈が足りず、何も出力できずに `Length` で終わった応答。プロバイダーが理由を
+/// `context_length_exceeded:` で始まる `error` に書く。
+pub(crate) fn is_empty_overflow(message: &AssistantMessage) -> bool {
+    message.stop_reason == StopReason::Length
+        && message.usage.output == 0
+        && message
+            .error
+            .as_deref()
+            .is_some_and(|error| error.starts_with("context_length_exceeded:"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

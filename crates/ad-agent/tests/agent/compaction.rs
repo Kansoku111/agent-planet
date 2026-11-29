@@ -2,9 +2,12 @@ use std::sync::{Arc, Mutex};
 
 use ad_agent::{
     AgentError, AgentSettings, CompactionPolicy, CompactionReason, ContextPurpose, Event, Hooks,
-    RunStatus, is_summary_message, user_message,
+    PRUNE_MARKER, RunStatus, is_summary_message, user_message,
 };
-use ad_core::{CancellationToken, ContentBlock, Message, ModelRef, StopReason, Usage, now_ms};
+use ad_core::{
+    CancellationToken, ContentBlock, Message, ModelRef, StopReason, ToolResultMessage, Usage,
+    now_ms,
+};
 use async_trait::async_trait;
 use serde_json::json;
 
@@ -47,6 +50,36 @@ fn long_history(tokens: usize) -> Vec<Message> {
             ]
         })
         .collect()
+}
+
+/// 1 回のツール呼び出しと、`chars` 文字の結果。
+fn history_with_result(chars: usize) -> Vec<Message> {
+    vec![
+        Message::User(user_message("look")),
+        Message::Assistant(reply(
+            vec![ContentBlock::ToolCall {
+                id: "r1".into(),
+                name: "read".into(),
+                arguments: json!({}),
+            }],
+            StopReason::ToolUse,
+        )),
+        Message::ToolResult(ToolResultMessage {
+            tool_call_id: "r1".into(),
+            tool_name: "read".into(),
+            content: vec![ContentBlock::text("x".repeat(chars))],
+            is_error: false,
+            timestamp: now_ms(),
+        }),
+        Message::Assistant(reply(vec![ContentBlock::text("seen")], StopReason::Stop)),
+    ]
+}
+
+fn has_marker(request: &Request) -> bool {
+    request.context.messages.iter().any(|message| {
+        matches!(message, Message::ToolResult(result)
+            if matches!(result.content.first(), Some(ContentBlock::Text { text }) if text.contains(PRUNE_MARKER)))
+    })
 }
 
 fn instruction_of(request: &Request) -> String {
@@ -137,6 +170,122 @@ async fn old_history_is_summarized_before_the_request_that_would_be_too_large() 
     // 残した応答が要約前の使用量を持っていても、すぐには要約し直さない。
     agent.prompt(user_message("more")).unwrap().wait().await;
     assert_eq!(provider.requests().len(), 3);
+}
+
+#[tokio::test(start_paused = true)]
+async fn pruning_long_tool_results_can_make_a_summary_unnecessary() {
+    let mut history = history_with_result(9000);
+    // 削る前の大きさを報告した使用量。減った分を引けば、しきい値を下回る。
+    let Message::Assistant(last) = history.last_mut().unwrap() else {
+        unreachable!()
+    };
+    last.usage = Usage {
+        input: 2400,
+        output: 5,
+        ..Default::default()
+    };
+    let provider = FakeProvider::new([text("ok")]);
+    let agent = builder(&provider)
+        .settings(small_settings())
+        .messages(history.clone())
+        .build();
+    agent.set_model(provider.clone(), small_model());
+    let mut events = agent.subscribe();
+
+    let outcome = agent.prompt(user_message("next")).unwrap().wait().await;
+
+    assert_eq!(outcome.status, RunStatus::Completed);
+    assert_eq!(provider.requests().len(), 1);
+    assert!(has_marker(&provider.requests()[0]));
+    let events = drain(&mut events);
+    assert!(labels(&events).contains(&"pruned Threshold 1".to_string()));
+    assert_eq!(replay(history, &events), agent.messages());
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_overflow_prunes_before_it_summarizes() {
+    let history = history_with_result(20_000);
+    let provider = FakeProvider::new([
+        failure("prompt is too long"),
+        text(SUMMARY),
+        text("recovered"),
+    ]);
+    let agent = builder(&provider).messages(history.clone()).build();
+    let mut events = agent.subscribe();
+
+    let outcome = agent.prompt(user_message("next")).unwrap().wait().await;
+
+    assert_eq!(outcome.status, RunStatus::Completed);
+    let events = drain(&mut events);
+    let seen = labels(&events);
+    let retry = seen
+        .iter()
+        .position(|l| l == "retry ContextOverflow 1")
+        .unwrap();
+    assert_eq!(
+        seen[retry + 1..retry + 3],
+        ["pruned Overflow 1", "compaction_start Overflow"]
+    );
+    assert!(
+        has_marker(&provider.requests()[1]),
+        "the summary sees the pruned result"
+    );
+    assert_eq!(replay(history, &events), agent.messages());
+}
+
+#[tokio::test(start_paused = true)]
+async fn pruning_alone_is_enough_to_retry_an_overflow() {
+    let provider = FakeProvider::new([
+        failure("prompt is too long"),
+        failure("401 unauthorized"),
+        text("recovered"),
+    ]);
+    let agent = builder(&provider)
+        .messages(history_with_result(20_000))
+        .build();
+
+    let outcome = agent.prompt(user_message("next")).unwrap().wait().await;
+
+    assert_eq!(outcome.status, RunStatus::Completed);
+    assert_eq!(provider.requests().len(), 3);
+    assert!(has_marker(&provider.requests()[2]));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_empty_reply_cut_for_lack_of_context_counts_as_an_overflow() {
+    let mut cut = reply(vec![], StopReason::Length);
+    cut.error = Some("context_length_exceeded: model_context_window_exceeded".into());
+    let provider = FakeProvider::new([done(cut), text(SUMMARY), text("recovered")]);
+    let agent = builder(&provider).messages(long_history(1000)).build();
+    let mut events = agent.subscribe();
+
+    let outcome = agent.prompt(user_message("next")).unwrap().wait().await;
+
+    assert_eq!(outcome.status, RunStatus::Completed);
+    assert!(labels(&drain(&mut events)).contains(&"retry ContextOverflow 1".to_string()));
+    assert_eq!(
+        briefs(&agent.messages()).last().unwrap(),
+        "assistant:recovered"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn manual_compaction_prunes_first() {
+    let mut history = history_with_result(20_000);
+    history.extend(long_history(100));
+    let provider = FakeProvider::new([text(SUMMARY)]);
+    let agent = builder(&provider).messages(history.clone()).build();
+    let mut events = agent.subscribe();
+
+    agent.compact(None).await.unwrap().unwrap();
+
+    let events = drain(&mut events);
+    assert_eq!(
+        labels(&events)[..2],
+        ["pruned Manual 1", "compaction_start Manual"]
+    );
+    assert!(has_marker(&provider.requests()[0]));
+    assert_eq!(replay(history, &events), agent.messages());
 }
 
 #[tokio::test(start_paused = true)]
