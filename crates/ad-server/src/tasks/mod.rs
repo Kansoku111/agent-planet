@@ -978,10 +978,7 @@ impl Tasks {
             tool.status = ToolStatus::Pending;
             tool.permission = Some(Permission {
                 request_id: request_id.clone(),
-                options: json!([
-                    { "optionId": "allow-once", "name": "Allow once", "kind": "allow_once" },
-                    { "optionId": "reject-once", "name": "Reject", "kind": "reject_once" },
-                ]),
+                options: approval::options(),
             });
             let name = tool.name.clone();
             state.approvals.insert(
@@ -1010,12 +1007,7 @@ impl Tasks {
 
     /// `permission.respond`. `None` cancels the call.
     pub fn respond(&self, request_id: &str, option_id: Option<&str>) -> anyhow::Result<()> {
-        let answer = match option_id {
-            Some("allow-once") => Answer::Allowed,
-            Some("reject-once") => Answer::Rejected,
-            None => Answer::Cancelled,
-            Some(_) => bail!("不明な選択肢です"),
-        };
+        let answer = approval::answer_of(option_id).context("不明な選択肢です")?;
         let tasks: Vec<Arc<LiveTask>> = lock(&self.live).values().cloned().collect();
         for live in tasks {
             {

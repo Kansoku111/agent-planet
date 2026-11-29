@@ -300,7 +300,28 @@ pub enum ToolStatus {
 #[serde(rename_all = "camelCase")]
 pub struct Permission {
     pub request_id: String,
-    pub options: Value,
+    pub options: Vec<PermissionOption>,
+}
+
+/// What a choice on the approval card does (`PermissionOption.kind` in web/src/types.ts).
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionKind {
+    AllowOnce,
+    AllowAlways,
+    RejectOnce,
+    RejectAlways,
+}
+
+/// `PermissionOption` in web/src/types.ts: one choice on the approval card.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PermissionOption {
+    /// What `permission.respond` names.
+    pub option_id: String,
+    /// The card's own button labels come from `kind`; this is for other readers.
+    pub name: String,
+    pub kind: PermissionKind,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
