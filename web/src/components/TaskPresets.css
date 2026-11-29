@@ -1,4 +1,5 @@
-.preset-form, .preset-result { display: grid; gap: 16px; min-width: 0; }
+/* One column no wider than the dialog: a long line of a diff scrolls inside its own box. */
+.preset-form, .preset-result { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; min-width: 0; }
 .preset-form label { display: grid; gap: 7px; font-size: 13px; }
 .preset-switch { display: flex; gap: 8px; border: 0; padding: 0; margin: 0; min-width: 0; }
 .preset-switch legend { font-size: 13px; margin-bottom: 7px; }
