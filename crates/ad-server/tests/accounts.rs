@@ -496,8 +496,7 @@ async fn the_chatgpt_sign_in_opens_one_page_that_no_window_sees() {
     let signed_out = window.ok("chatgpt.logout", json!({})).await;
     assert_eq!(signed_out["accounts"]["chatgpt"]["signedIn"], false);
     let usage = window.ok("chatgpt.usage", json!({})).await;
-    // The allowance is the Codex account's (GP), which was never signed in here.
-    assert_eq!(usage["usage"]["status"], "signed-out", "{usage}");
+    assert_eq!(usage, json!({ "usage": { "status": "signed-out" } }));
     // Signing in again works after a cancelled attempt.
     window.ok("chatgpt.login", json!({})).await;
     window.ok("chatgpt.logout", json!({})).await;

@@ -126,7 +126,8 @@ impl Tracker {
             }
             Ok(None) => {
                 self.snapshot = None;
-                json!({ "status": "signed-out", "message": SIGN_IN_HINT })
+                // The UI has its own wording, and its type has no message.
+                json!({ "status": "signed-out" })
             }
             Err(error) => {
                 tracing::warn!("cannot read the Codex usage limits: {error}");

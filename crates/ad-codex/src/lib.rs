@@ -230,9 +230,7 @@ impl Gp {
                 gp.refresh_usage().await;
             });
         } else {
-            self.shared().usage = serde_json::json!({
-                "status": "signed-out", "message": limits::SIGN_IN_HINT,
-            });
+            self.shared().usage = serde_json::json!({ "status": "signed-out" });
         }
     }
 
