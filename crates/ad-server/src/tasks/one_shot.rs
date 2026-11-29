@@ -1,20 +1,22 @@
 //! One run of the app's own agent with no task of its own: the subagent of a Claude Code or
 //! Codex task sent to an ordinary agent (the old app's headless dsh, subagent-dsh.js). It
 //! works in the folder with the parent's permission mode, never asks, gets no MCP tools and no
-//! way to delegate, and its conversation is not kept.
+//! way to delegate, and its conversation is not kept. Its requests still count in the usage
+//! history, as the old app's did through dsh's session logs.
 
 use std::path::PathBuf;
 use std::sync::{Arc, PoisonError};
 
 use ad_agent::{Agent, Event, RunOutcome, RunStatus};
 use ad_core::{
-    AgentEvent, CancellationToken, ContentBlock, Message, PermissionMode, StreamOptions, Tool,
-    ToolContext, Usage, UserMessage,
+    AgentEvent, CancellationToken, ContentBlock, Message, PermissionMode, StopReason,
+    StreamOptions, Tool, ToolContext, Usage, UserMessage,
 };
 use anyhow::{anyhow, bail};
 
 use super::subagents::{self, ChildHooks, record::ChildUsage};
 use super::{Tasks, errors, prompt, run};
+use crate::ops::usage::Response;
 use crate::skills;
 
 const STOPPED: &str = "The subagent was stopped.";
@@ -100,12 +102,25 @@ impl Tasks {
         let handle = handle.map_err(|error| anyhow!(error.to_string()))?;
         let mut total = ChildUsage::default();
         let price = selection.price;
-        let mut count = |usage: &Usage, served: Option<(&str, &str)>| {
-            let (provider, id) = served.unwrap_or((&model.provider, &model.id));
+        let history = self.usage.get().cloned();
+        let mut count = |one: Counted<'_>| {
+            let (provider, id) = one.served.unwrap_or((&model.provider, &model.id));
             let price = price
                 .as_ref()
                 .filter(|_| provider == model.provider && id == model.id);
-            subagents::count(&mut total, usage, price);
+            subagents::count(&mut total, one.usage, price);
+            if let Some(history) = &history {
+                let at = ad_core::now_ms();
+                let metered = price.filter(|price| price.metered);
+                history.record(&Response {
+                    provider: provider.to_string(),
+                    model: id.to_string(),
+                    usage: one.usage.clone(),
+                    at,
+                    interrupted: one.interrupted,
+                    cost: metered.and_then(|price| price.pricing.cost_usd(one.usage, Some(at))),
+                });
+            }
             spent(&total);
         };
         let outcome = {
@@ -154,22 +169,41 @@ impl Tasks {
     }
 }
 
-/// Every request is counted: replies, summaries and the ones sent again. `count` is told
-/// who served it, or None for the run's own model.
-fn counted(event: &Event, count: &mut impl FnMut(&Usage, Option<(&str, &str)>)) {
-    match event {
+/// One request to a model, as it is counted.
+struct Counted<'a> {
+    usage: &'a Usage,
+    /// None for the run's own model.
+    served: Option<(&'a str, &'a str)>,
+    /// Stopped before it ended.
+    interrupted: bool,
+}
+
+/// Every request is counted: replies, summaries and the ones sent again.
+fn counted(event: &Event, count: &mut impl FnMut(Counted<'_>)) {
+    let (usage, served, interrupted) = match event {
         Event::Agent(AgentEvent::MessageEnd {
             message: Message::Assistant(reply),
-        }) => count(&reply.usage, Some((&reply.provider, &reply.model))),
-        Event::Compacted(record) => {
-            count(&record.usage, Some((&record.provider, &record.model)));
-        }
-        Event::Retrying { message, .. } => {
-            count(&message.usage, Some((&message.provider, &message.model)));
-        }
-        Event::CompactionFailed { usage, .. } if *usage != Usage::default() => {
-            count(usage, None);
-        }
-        _ => {}
-    }
+        }) => (
+            &reply.usage,
+            Some((reply.provider.as_str(), reply.model.as_str())),
+            reply.stop_reason == StopReason::Aborted,
+        ),
+        Event::Compacted(record) => (
+            &record.usage,
+            Some((record.provider.as_str(), record.model.as_str())),
+            false,
+        ),
+        Event::Retrying { message, .. } => (
+            &message.usage,
+            Some((message.provider.as_str(), message.model.as_str())),
+            false,
+        ),
+        Event::CompactionFailed { usage, .. } if *usage != Usage::default() => (usage, None, false),
+        _ => return,
+    };
+    count(Counted {
+        usage,
+        served,
+        interrupted,
+    });
 }

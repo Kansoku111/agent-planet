@@ -643,3 +643,47 @@ async fn a_codex_task_gets_the_tool_and_its_child_runs_on_the_tasks_own_model() 
     client.shutdown().await;
     running.stop().await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_ordinary_child_of_a_codex_task_counts_in_the_usage_history() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let script = Arc::new(Script::default());
+    let setup = Some(Arc::new(ScriptSetup(script.clone())) as Arc<dyn Setup>);
+    let running = start_server(&folder, "s", TOKEN, scripted_codex(&folder), setup).await;
+    running.app.gp.account.read().await.unwrap();
+    let mut window = Window::open(&running).await;
+    let patch = json!({ "patch": { "subagentRoutes": { "gp":
+        { "target": "dsh", "model": MODEL, "effort": "medium" } } } });
+    window.ok("settings.update", patch).await;
+    let created = window
+        .ok(
+            "codex.task.create",
+            json!({ "workspace": work, "model": "gpt-6-luna", "effort": "low",
+                "permissionMode": "danger-full-access" }),
+        )
+        .await;
+    let task = created["task"]["id"].as_str().unwrap().to_string();
+    codex_send(&mut window, &task, "hello").await;
+    let thread = sent(&folder, "thread/start")[0].clone();
+    let client = connect(&thread["config"]["mcp_servers"][SERVER]).await;
+
+    script
+        .steps
+        .lock()
+        .unwrap()
+        .push_back(Step::Text("子の答え"));
+    let (text, failed) = delegate(&client, "調べて").await;
+    assert!(!failed && text.ends_with("\n\n子の答え"), "{text}");
+    let child = subagents(&mut window, &task).await.remove(0);
+    assert_eq!(child["usage"]["input"], 100, "{child}");
+
+    // A Codex task's own turns are not counted, so this is the child's request alone.
+    let history = &running.app.ops.usage.state()["local"];
+    assert_eq!(history["all"]["requests"], 1, "{history}");
+    assert_eq!(history["all"]["input"], 100);
+    assert_eq!(history["models"][0]["model"], "local-llm/scripted");
+
+    client.shutdown().await;
+    running.stop().await.unwrap();
+}
