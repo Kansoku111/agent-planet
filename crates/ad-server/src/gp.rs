@@ -107,10 +107,10 @@ fn forward(app: &App, event: Event) {
             app.hub
                 .broadcast("accounts", json!({ "accounts": accounts }));
         }
-        // Every window is on this PC; a phone must not get the device code.
+        // A phone must not get the device code.
         Event::Login(state) => app
             .hub
-            .broadcast("codexLogin", json!({ "codexLogin": state.to_json() })),
+            .broadcast_local("codexLogin", json!({ "codexLogin": state.to_json() })),
         Event::Usage(usage) => app.hub.broadcast("chatgptUsage", json!({ "usage": usage })),
     }
 }

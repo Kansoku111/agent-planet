@@ -18,9 +18,12 @@ use crate::server::Site;
 use crate::ws;
 
 pub fn routes(site: Arc<Site>) -> axum::Router {
-    axum::Router::new()
-        .route("/ws", any(ws::upgrade))
-        .route("/mcp/{id}", any(mcp_endpoint))
+    let mut router = axum::Router::new().route("/ws", any(ws::upgrade));
+    // Agents on this PC only.
+    if !site.remote {
+        router = router.route("/mcp/{id}", any(mcp_endpoint));
+    }
+    router
         .fallback(handle)
         .layer(middleware::from_fn(security_headers))
         .with_state(site)
@@ -41,9 +44,13 @@ async fn security_headers(request: Request, next: Next) -> Response {
     response
 }
 
-/// Only the loopback names are answered, so a page cannot reach the app through a DNS name it
-/// points at 127.0.0.1.
+/// Only the listener's own names are answered, so a page cannot reach the app through a DNS
+/// name it points at this PC: the loopback names, or for phones the tailnet address and this
+/// PC's MagicDNS names.
 pub fn host_ok(site: &Site, host: &str) -> bool {
+    if site.remote {
+        return site.app.ops.remote.host_ok(host);
+    }
     host == format!("127.0.0.1:{}", site.port) || host == format!("localhost:{}", site.port)
 }
 
@@ -59,6 +66,9 @@ fn query(uri: &Uri, name: &str) -> Option<String> {
 /// Whether the request carries the token, compared without stopping at the first difference.
 pub fn authorized(site: &Site, uri: &Uri) -> bool {
     let given = query(uri, "t").unwrap_or_default();
+    if site.remote {
+        return site.app.ops.remote.token_matches(&given);
+    }
     let token = site.app.token.as_bytes();
     given.len() == token.len()
         && given
@@ -123,16 +133,16 @@ async fn handle(State(site): State<Arc<Site>>, request: Request) -> Response {
     let path = uri.path();
     let app = &site.app;
     match path {
-        "/api/ping" => {
-            // `clients` counts this PC's windows; there are no phones yet.
+        "/api/ping" if !site.remote => {
             let status = json!({
                 "app": APP_NAME, "version": env!("CARGO_PKG_VERSION"), "codeStamp": app.code_stamp,
-                "busy": app.busy(), "clients": app.hub.count(), "remoteClients": 0,
+                "busy": app.busy(), "clients": app.hub.count(),
+                "remoteClients": app.hub.remote_count(),
             });
             reply(StatusCode::OK, "application/json", None, status.to_string())
         }
         // A newer launch asks this instance to make way; never while agents work.
-        "/api/quit" => {
+        "/api/quit" if !site.remote => {
             if request.method() != Method::POST || !authorized(&site, uri) {
                 text(StatusCode::FORBIDDEN, "forbidden")
             } else if app.busy() {

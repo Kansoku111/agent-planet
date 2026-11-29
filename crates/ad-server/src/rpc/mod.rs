@@ -9,6 +9,7 @@ mod accounts;
 mod codex;
 mod files;
 mod models;
+mod remote;
 mod settings;
 mod skills;
 mod state;
@@ -75,6 +76,10 @@ impl Router {
         }
     }
 
+    pub fn has(&self, method: &str) -> bool {
+        self.handlers.contains_key(method)
+    }
+
     pub fn methods(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.handlers.keys().copied()
     }
@@ -92,6 +97,7 @@ pub fn router() -> Router {
     codex::register(&mut router);
     files::register(&mut router);
     models::register(&mut router);
+    remote::register(&mut router);
     settings::register(&mut router);
     skills::register(&mut router);
     state::register(&mut router);

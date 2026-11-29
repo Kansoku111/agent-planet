@@ -1,8 +1,6 @@
-//! The WebSocket behind the window (the old server/websocket.js): the origin and token checks on
-//! the upgrade, the `hello` frame, and requests answered through the RPC table.
-//!
-//! Only the PC's own window can connect. A listener for phones must also refuse the old app's
-//! PC-only methods (dialogs, windows, sign-in, remote access settings).
+//! The WebSocket behind the window and the phones (the old server/websocket.js): the origin and
+//! token checks on the upgrade, the `hello` frame, and requests answered through the RPC table.
+//! A phone (remote access) is refused what happens on the PC itself.
 
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
@@ -24,6 +22,35 @@ use crate::server::Site;
 const MAX_MESSAGE: usize = 16 * 1024 * 1024;
 const DEV_HOSTS: [&str; 2] = ["127.0.0.1:5173", "localhost:5173"];
 
+/// Actions that happen on the PC (dialogs, windows, the PC's browser, sign-in) or change remote
+/// access or the installed app; a phone gets an explanation instead (docs/spec/protocol.md §1.4).
+/// Build-and-restart is allowed on both.
+pub const PC_ONLY: [&str; 16] = [
+    "workspace.pick",
+    "folder.pick",
+    "workspace.open",
+    "file.open",
+    "system.openUrl",
+    "chatgpt.login",
+    "codex.login",
+    "codex.cancel",
+    "codex.logout",
+    "chatgpt.logout",
+    "remote.set",
+    "remote.rotate",
+    "remote.recheck",
+    "remote.allowFirewall",
+    "updates.installApp",
+    "chatgpt.cancel",
+];
+const PC_ONLY_REFUSAL: &str = "この操作は PC の Agent Desk で行ってください";
+
+/// Whether a phone is refused `method`: [`PC_ONLY`], and everything that takes over the old
+/// app's data (it reads any folder of this PC).
+fn pc_only(method: &str) -> bool {
+    PC_ONLY.contains(&method) || method.starts_with("import.")
+}
+
 /// Browsers let any page open a WebSocket to 127.0.0.1, so the page's origin must be the app's.
 fn same_site(site: &Site, headers: &HeaderMap) -> bool {
     let text = |name| {
@@ -34,6 +61,9 @@ fn same_site(site: &Site, headers: &HeaderMap) -> bool {
             .to_ascii_lowercase()
     };
     let (origin, host) = (text(header::ORIGIN), text(header::HOST));
+    if site.remote {
+        return host_ok(site, &host) && origin == format!("http://{host}");
+    }
     let own = [
         format!("http://127.0.0.1:{}", site.port),
         format!("http://localhost:{}", site.port),
@@ -62,17 +92,34 @@ pub async fn upgrade(
     upgrade
         .max_message_size(MAX_MESSAGE)
         .max_frame_size(MAX_MESSAGE)
-        .on_upgrade(move |socket| connection(site, socket))
+        .on_upgrade(move |socket| connection(site, uri, socket))
 }
 
-async fn connection(site: Arc<Site>, socket: WebSocket) {
+async fn connection(site: Arc<Site>, uri: Uri, socket: WebSocket) {
     let (mut sink, mut stream) = socket.split();
     let app = site.app.clone();
-    let (client, mut frames) = app
-        .hub
-        .connect(|| json!({ "event": "hello", "state": hello::full_state(&app) }));
+    let remote = site.remote;
+    let (client, mut frames) = app.hub.connect(
+        remote,
+        || json!({ "event": "hello", "state": hello::state_for(&app, remote) }),
+    );
+    if remote {
+        // The link may have been replaced while this connection was being set up: nothing
+        // else would disconnect it.
+        if !authorized(&site, &uri) {
+            client.kicked.cancel();
+        }
+        app.ops.remote.publish();
+    }
     loop {
         tokio::select! {
+            // First, so that a revoked phone's next message is never handled.
+            biased;
+            _ = client.kicked.cancelled() => {
+                let close = CloseFrame { code: 4001, reason: "remote access ended".into() };
+                let _ = sink.send(Message::Close(Some(close))).await;
+                break;
+            }
             _ = site.app.shutdown.cancelled() => {
                 let close = CloseFrame { code: 1001, reason: "shutting down".into() };
                 let _ = sink.send(Message::Close(Some(close))).await;
@@ -93,6 +140,9 @@ async fn connection(site: Arc<Site>, socket: WebSocket) {
         }
     }
     site.app.hub.disconnect(client.id);
+    if remote {
+        site.app.ops.remote.publish();
+    }
 }
 
 /// JavaScript's safe integers: the UI numbers its requests with them.
@@ -121,6 +171,11 @@ async fn receive(site: &Arc<Site>, client: &Client, raw: &[u8]) {
         client: client.clone(),
     };
     let (site, client) = (site.clone(), client.clone());
+    // An unknown name is reported as such, to a phone too: the UI recognizes it.
+    if client.remote && pc_only(&method) && site.rpc.has(&method) {
+        client.send(&json!({ "id": id, "ok": false, "error": PC_ONLY_REFUSAL }));
+        return;
+    }
     let mut reply = Box::pin(async move {
         // A panicking handler must still answer, or the window waits forever.
         let call =
@@ -137,5 +192,20 @@ async fn receive(site: &Arc<Site>, client: &Client, raw: &[u8]) {
     });
     if futures::poll!(&mut reply).is_pending() {
         tokio::spawn(reply);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn taking_over_old_data_is_for_the_pc() {
+        for method in ["import.preview", "import.run", "remote.set", "folder.pick"] {
+            assert!(pc_only(method), "{method}");
+        }
+        for method in ["thread.send", "app.restart", "usage.get"] {
+            assert!(!pc_only(method), "{method}");
+        }
     }
 }

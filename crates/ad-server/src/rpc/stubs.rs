@@ -102,14 +102,6 @@ pub const STUBS: &[(&str, Stub)] = &[
     ("sideChat.send", Nothing),
     ("sideChat.stop", Nothing),
     ("sideChat.reset", Nothing),
-    // Phones (remote access).
-    ("remote.set", Nothing),
-    ("remote.rotate", Nothing),
-    (
-        "remote.recheck",
-        Empty(|| json!({ "remoteAccess": hello::remote_access() })),
-    ),
-    ("remote.allowFirewall", Nothing),
 ];
 
 fn no_skills() -> Value {
