@@ -20,29 +20,35 @@ pub fn user_instructions(body: &str) -> Option<String> {
     })
 }
 
-/// `shell` names what the shell tool runs, e.g. "Windows PowerShell 5.1".
+/// `shell` names what the shell tool runs, e.g. "Windows PowerShell 5.1". `can_ask`: the
+/// agent may ask the user for a wider mode (a subagent cannot).
 pub fn system_prompt(
     cwd: &Path,
     mode: PermissionMode,
     shell: &str,
     tools: &[Arc<dyn Tool>],
+    can_ask: bool,
 ) -> String {
     let platform = match std::env::consts::OS {
         "windows" => "Windows",
         "macos" => "macOS",
         other => other,
     };
-    let permissions = match mode {
-        PermissionMode::ReadOnly => {
-            "read-only: files cannot be changed and commands cannot write anything. When the task needs a change, retry that exact call once with `sandbox_permissions` (the narrowest wider mode that suffices) and `justification`; the user is asked to approve it."
-        }
-        PermissionMode::WorkspaceWrite => {
-            "workspace-write: files can be changed only inside the working directory (and temporary folders); commands are sandboxed the same way. When the task needs more, retry that exact call once with `sandbox_permissions` and `justification`; the user is asked to approve it."
-        }
-        PermissionMode::FullAccess => {
-            "danger-full-access: files and commands are not sandboxed. Be careful with anything destructive or irreversible."
-        }
+    let (permissions, asking) = match mode {
+        PermissionMode::ReadOnly => (
+            "read-only: files cannot be changed and commands cannot write anything.",
+            " When the task needs a change, retry that exact call once with `sandbox_permissions` (the narrowest wider mode that suffices) and `justification`; the user is asked to approve it.",
+        ),
+        PermissionMode::WorkspaceWrite => (
+            "workspace-write: files can be changed only inside the working directory (and temporary folders); commands are sandboxed the same way.",
+            " When the task needs more, retry that exact call once with `sandbox_permissions` and `justification`; the user is asked to approve it.",
+        ),
+        PermissionMode::FullAccess => (
+            "danger-full-access: files and commands are not sandboxed. Be careful with anything destructive or irreversible.",
+            "",
+        ),
     };
+    let asking = if can_ask { asking } else { "" };
     let date = chrono::Local::now().format("%Y-%m-%d");
     let mut prompt = format!(
         "You are a coding agent in Agent Desk, a desktop app. You work in the user's workspace with the tools provided.\n\
@@ -57,7 +63,7 @@ pub fn system_prompt(
          - Shell: {shell}\n\
          - Today's date: {date}\n\
          \n\
-         Permission mode: {permissions}",
+         Permission mode: {permissions}{asking}",
         cwd.display()
     );
     let guidance: Vec<&str> = tools

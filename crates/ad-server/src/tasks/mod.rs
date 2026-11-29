@@ -20,11 +20,12 @@ mod prompt;
 mod run;
 mod speed;
 pub mod store;
+pub mod subagents;
 mod transcript;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
 use ad_agent::{Agent, InstructionSettings, ProjectInstructions};
@@ -136,6 +137,9 @@ struct LiveTask {
     /// Held while a steer is delivered, and while the turn closes.
     steering: tokio::sync::Mutex<()>,
     done: watch::Sender<bool>,
+    /// What `wait_agent` of the task's agent waits for.
+    input: Arc<subagents::Mailbox>,
+    team: OnceLock<Weak<subagents::Team>>,
 }
 
 impl LiveTask {
@@ -189,6 +193,7 @@ pub struct Tasks {
     mcp: mcp::McpCache,
     extensions: OnceLock<Arc<dyn Extensions>>,
     builtin_mcp: OnceLock<Arc<BuiltinMcp>>,
+    bridge: OnceLock<Arc<dyn subagents::SubagentBridge>>,
     closing: CancellationToken,
     recovery: Option<String>,
 }
@@ -223,6 +228,7 @@ impl Tasks {
             mcp: mcp::McpCache::default(),
             extensions: OnceLock::new(),
             builtin_mcp: OnceLock::new(),
+            bridge: OnceLock::new(),
             closing: CancellationToken::new(),
             recovery,
         }))
@@ -236,6 +242,37 @@ impl Tasks {
     /// Lets turns use the built-in MCP servers.
     pub fn offer_builtin_mcp(&self, builtin: Arc<BuiltinMcp>) {
         let _ = self.builtin_mcp.set(builtin);
+    }
+
+    /// Lets tasks send their subagents to another kind of task. Once, before the first turn.
+    pub fn bridge_subagents(&self, bridge: Arc<dyn subagents::SubagentBridge>) {
+        let _ = self.bridge.set(bridge);
+    }
+
+    fn bridged(&self, context: subagents::BridgeContext) -> anyhow::Result<subagents::BridgeTools> {
+        let bridge = self.bridge.get().context(
+            "設定の「サブエージェント」の送り先（Codex / Claude Code）はまだ使えないため、このタスクではサブエージェントを使えません。",
+        )?;
+        bridge.tools(context)
+    }
+
+    /// `subagents.list`: what the panel shows. Quietly empty for other kinds of task.
+    pub async fn subagents(&self, id: &str) -> anyhow::Result<Vec<Value>> {
+        if self.thread(id).is_none() {
+            return Ok(Vec::new());
+        }
+        let team = self
+            .live_task(id)
+            .and_then(|live| live.team.get().and_then(Weak::upgrade));
+        if let Some(team) = team {
+            return Ok(team.views());
+        }
+        let (store, id) = (self.store.clone(), id.to_string());
+        let records = blocking(move || subagents::record::load(&store, &id)).await?;
+        Ok(records
+            .iter()
+            .map(|record| record.view(&record.items))
+            .collect())
     }
 
     /// Whether a turn is running.
@@ -449,6 +486,16 @@ impl Tasks {
         if let Some(found) = lock(&self.instructions).get(id) {
             return Ok(found.clone());
         }
+        let loaded = self.load_instructions(workspace).await?;
+        lock(&self.instructions).insert(id.to_string(), loaded.clone());
+        Ok(loaded)
+    }
+
+    /// The instruction files of a folder, not yet added to any conversation.
+    async fn load_instructions(
+        &self,
+        workspace: &Path,
+    ) -> anyhow::Result<Arc<Mutex<ProjectInstructions>>> {
         // The old app's user files: AGENTS.md in the data folder and in the agents folder.
         let mut user_files = vec![self.paths.home.join("AGENTS.md")];
         if let Some(agents) = &self.user.agents {
@@ -460,9 +507,7 @@ impl Tasks {
         };
         let workspace = workspace.to_path_buf();
         let loaded = blocking(move || Ok(ProjectInstructions::load(&workspace, settings)?)).await?;
-        let loaded = Arc::new(Mutex::new(loaded));
-        lock(&self.instructions).insert(id.to_string(), loaded.clone());
-        Ok(loaded)
+        Ok(Arc::new(Mutex::new(loaded)))
     }
 
     /// The skills a task in `workspace` sees, read anew.
@@ -715,6 +760,8 @@ impl Tasks {
             saving: tokio::sync::Mutex::new(()),
             steering: tokio::sync::Mutex::new(()),
             done: watch::Sender::new(false),
+            input: Arc::default(),
+            team: OnceLock::new(),
         });
         lock(&self.live).insert(id.to_string(), live.clone());
         if self.closing.is_cancelled() {
@@ -839,6 +886,7 @@ impl Tasks {
             }
             return Ok(not_steered);
         }
+        live.input.arrive();
         set_receipt_status(&live, &message_id, ReceiptStatus::Accepted);
         let reply = match self.save_conversation(&live).await {
             Ok(()) => json!({
@@ -990,6 +1038,7 @@ impl Tasks {
         let (store, dir) = (self.store.clone(), self.paths.attachments.clone());
         let (id_owned, session) = (id.clone(), thread.session_id.clone());
         blocking(move || {
+            subagents::record::delete(&store, &id_owned)?;
             store.delete(&id_owned, session.as_deref())?;
             attachments::remove(&dir, &files);
             Ok(())

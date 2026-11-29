@@ -12,8 +12,8 @@ use ad_agent::{
     ToolCallInfo, ToolDecision, touched_file,
 };
 use ad_core::{
-    AgentEvent, AssistantMessage, CancellationToken, ContentBlock, Message, ModelRef, StreamEvent,
-    StreamOptions, Tool, ToolContext, ToolOutput, Usage, UserMessage,
+    AgentEvent, AssistantMessage, CancellationToken, ContentBlock, Message, ModelRef,
+    PermissionMode, StreamEvent, StreamOptions, Tool, ToolContext, ToolOutput, Usage, UserMessage,
 };
 use ad_tools::{EditTool, GlobTool, GrepTool, LsTool, ReadTool, ShellKind, ShellTool, WriteTool};
 use anyhow::{Context as _, bail};
@@ -26,6 +26,8 @@ use super::command::Command;
 use super::goal::{self, GoalRun};
 use super::model::{Item, Thread, TurnStatus};
 use super::speed::{self, Speed, SpeedMeter};
+use super::store::Store;
+use super::subagents::{self, BridgeContext, Lead, Mailbox, Plan, Team};
 use super::{AgentSlot, LiveTask, Tasks, errors, prompt};
 use crate::skills;
 
@@ -95,6 +97,10 @@ pub(super) async fn run(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) {
         Ok(Err(error)) => Ending::error(format!("{error:#}")),
         Err(error) => Ending::error(format!("実行中に内部エラーが起きました: {error}")),
     };
+    // A turn that broke off before ending its subagents must not leave them running.
+    if let Some(team) = live.team.get().and_then(std::sync::Weak::upgrade) {
+        team.close(true).await;
+    }
     tasks.finish(&live, ending).await;
 }
 
@@ -114,6 +120,69 @@ struct Turnkeeper {
     meter: SpeedMeter,
     /// The live rate the windows were last told.
     sent_speed: Option<Speed>,
+    /// The turn's subagents.
+    team: Option<Arc<Team>>,
+}
+
+/// The shell a mode's commands run in.
+pub(super) struct Shell {
+    kind: ShellKind,
+    /// Windows PowerShell 5.1, which takes other syntax than PowerShell 7.
+    legacy: bool,
+    pub name: &'static str,
+}
+
+pub(super) fn shell_of(tasks: &Tasks, mode: PermissionMode) -> Shell {
+    let shell = tasks.sandbox.shell(mode).ok();
+    let kind = match shell.as_ref().map(|shell| shell.kind) {
+        Some(ad_sandbox::ShellKind::PowerShell) => ShellKind::Pwsh,
+        Some(_) => ShellKind::Bash,
+        None => ShellKind::platform(),
+    };
+    let legacy = shell.as_ref().is_some_and(|shell| shell.windows_powershell);
+    let name = match (kind, legacy) {
+        (ShellKind::Pwsh, true) => "Windows PowerShell 5.1",
+        (ShellKind::Pwsh, false) => "PowerShell 7",
+        (ShellKind::Bash, _) => "bash",
+    };
+    Shell { kind, legacy, name }
+}
+
+pub(super) fn builtin_tools(shell: &Shell) -> Vec<Arc<dyn Tool>> {
+    vec![
+        Arc::new(ReadTool),
+        Arc::new(WriteTool),
+        Arc::new(EditTool),
+        Arc::new(LsTool),
+        Arc::new(GlobTool),
+        Arc::new(GrepTool),
+        Arc::new(ShellTool::new(shell.kind).windows_powershell(shell.legacy)),
+    ]
+}
+
+/// How the agents of ordinary tasks run, whichever of them calls `provider`.
+pub(super) fn agent_settings(provider: &str) -> AgentSettings {
+    let mut settings = AgentSettings::default();
+    if provider == CHATGPT {
+        // The old app's retries for ChatGPT (ad-provider-openai/README.md).
+        settings.retry = RetryPolicy {
+            max_retries: 8,
+            initial_delay: Duration::from_secs(1),
+            max_delay: Duration::from_secs(30),
+            jitter: 0.2,
+        };
+    }
+    settings
+}
+
+pub(super) fn classify(message: &AssistantMessage) -> ad_agent::ErrorKind {
+    let long_wait = ad_provider_openai::error_info(message)
+        .and_then(|info| info.retry_after_ms)
+        .is_some_and(|wait| wait > LONGEST_RETRY_WAIT_MS);
+    if long_wait {
+        return ad_agent::ErrorKind::Permanent;
+    }
+    ad_agent::classify_error(message)
 }
 
 async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Result<Ending> {
@@ -150,30 +219,9 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
         None => (tasks.start_session(&thread.id).await?, Vec::new()),
     };
 
-    let shell = tasks.sandbox.shell(mode).ok();
-    let kind = match shell.as_ref().map(|shell| shell.kind) {
-        Some(ad_sandbox::ShellKind::PowerShell) => ShellKind::Pwsh,
-        Some(_) => ShellKind::Bash,
-        None => ShellKind::platform(),
-    };
-    let legacy = shell.as_ref().is_some_and(|shell| shell.windows_powershell);
-    let shell_name = match (kind, legacy) {
-        (ShellKind::Pwsh, true) => "Windows PowerShell 5.1",
-        (ShellKind::Pwsh, false) => "PowerShell 7",
-        (ShellKind::Bash, _) => "bash",
-    };
-
+    let shell = shell_of(&tasks, mode);
     let grants = Arc::new(Grants::default());
-    let builtins: Vec<Arc<dyn Tool>> = vec![
-        Arc::new(ReadTool),
-        Arc::new(WriteTool),
-        Arc::new(EditTool),
-        Arc::new(LsTool),
-        Arc::new(GlobTool),
-        Arc::new(GrepTool),
-        Arc::new(ShellTool::new(kind).windows_powershell(legacy)),
-    ];
-    let mut tools: Vec<Arc<dyn Tool>> = builtins
+    let mut tools: Vec<Arc<dyn Tool>> = builtin_tools(&shell)
         .into_iter()
         .map(|tool| Escalatable::wrap(tool, mode, &grants))
         .collect();
@@ -215,11 +263,59 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
             None
         }
     };
-    let mut system = prompt::system_prompt(&workspace, mode, shell_name, &tools);
+    let mut system = prompt::system_prompt(&workspace, mode, shell.name, &tools, true);
     tools.push(Arc::new(tasks.skill_tool()));
     let goals = GoalRun::new(tasks.clone(), &thread.id);
     tools.extend(goals.tools());
     system = format!("{system}\n\n{}", goal::guidance());
+    // A command runs no conversation that could delegate.
+    let delegating = match job.command {
+        Some(_) => Plan::Off,
+        None => subagents::plan(&tasks.setup.subagents()),
+    };
+    let mut team = None;
+    match delegating {
+        Plan::Off => {}
+        Plan::Unusable(reason) => live.notice("warning", &reason),
+        Plan::Bridge(route) => {
+            let context = BridgeContext {
+                thread_id: thread.id.clone(),
+                workspace: workspace.clone(),
+                mode,
+                route,
+            };
+            match tasks.bridged(context) {
+                Ok(bridged) => {
+                    tools.extend(bridged.tools);
+                    if let Some(text) = bridged.guidance {
+                        system = format!("{system}\n\n{text}");
+                    }
+                }
+                Err(error) => live.notice("warning", &format!("{error:#}")),
+            }
+        }
+        Plan::Native(pinned) => {
+            let lead = Lead {
+                thread_id: thread.id.clone(),
+                workspace: workspace.clone(),
+                mode,
+                model_value: model_value.clone(),
+                selection: selection.clone(),
+                completed: history.clone(),
+            };
+            match Team::open(tasks.clone(), &live, lead).await {
+                Ok(opened) => {
+                    tools.extend(opened.lead_tools(pinned.as_ref(), live.input.clone()));
+                    system = format!("{system}\n\n{}", opened.guidance(pinned.as_ref()));
+                    team = Some(opened);
+                }
+                Err(error) => live.notice(
+                    "warning",
+                    &format!("サブエージェントを使えません: {error:#}"),
+                ),
+            }
+        }
+    }
     tools.extend(builtin.wrap(mcp.tools));
     if let Some(extensions) = tasks.extensions.get() {
         for tool in extensions.tools() {
@@ -257,22 +353,15 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
         );
     }
 
-    let mut settings = AgentSettings::default();
-    if selection.model.provider == CHATGPT {
-        // The old app's retries for ChatGPT (ad-provider-openai/README.md).
-        settings.retry = RetryPolicy {
-            max_retries: 8,
-            initial_delay: Duration::from_secs(1),
-            max_delay: Duration::from_secs(30),
-            jitter: 0.2,
-        };
-    }
+    let settings = agent_settings(&selection.model.provider);
     let (asks, mut questions) = mpsc::unbounded_channel();
     let hooks = Arc::new(TaskHooks {
         grants,
         asks,
         instructions: instructions.clone(),
         goals,
+        inbox: live.input.clone(),
+        team: team.clone(),
     });
     let model = selection.model.clone();
     let context = ToolContext {
@@ -304,6 +393,7 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
         instructions,
         meter: SpeedMeter::default(),
         sent_speed: None,
+        team,
     };
 
     if let Some(Command::Compact { instructions }) = job.command {
@@ -336,11 +426,32 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
             live.disconnect();
             continue;
         }
-        let undelivered = outcome.undelivered_steering.len();
+        // Only the user's own instructions: the subagents' notices go to the history below.
+        let undelivered = outcome
+            .undelivered_steering
+            .iter()
+            .filter(|message| {
+                !keeper
+                    .team
+                    .as_ref()
+                    .is_some_and(|team| team.is_own(message))
+            })
+            .count();
         let mut ending = ending_of(outcome, &live.cancel, &agent);
         ending.undelivered = undelivered;
         break ending;
     };
+    if let Some(team) = keeper.team.clone() {
+        // A turn that did not end normally takes its subagents with it.
+        let stop = ending.status != TurnStatus::Done;
+        let missed = keeper
+            .pump(&agent, team.close(stop), &mut events, &mut questions)
+            .await;
+        // So that the next turn's model learns what became of them.
+        for message in missed {
+            keeper.append(Message::User(message)).await;
+        }
+    }
     keeper.settle_speed();
     keeper.finish_session(&agent).await;
     Ok(ending)
@@ -534,14 +645,7 @@ impl Turnkeeper {
                 }
                 self.forget_instructions();
                 let (store, id) = (self.tasks.store.clone(), self.session.id.clone());
-                let (replaced, summary) = (record.replaced, record.summary);
-                let result = super::blocking(move || {
-                    let mut saved = store.load_session(&id)?.unwrap_or_default();
-                    let replaced = replaced.min(saved.len());
-                    saved.splice(..replaced, [summary]);
-                    store.rewrite_session(&id, &saved)
-                })
-                .await;
+                let result = save_compacted(store, id, record.replaced, record.summary).await;
                 self.check_saved(result);
             }
             Event::ToolResultsPruned {
@@ -562,12 +666,7 @@ impl Turnkeeper {
                 }
                 self.forget_instructions();
                 let (store, id) = (self.tasks.store.clone(), self.session.id.clone());
-                let result = super::blocking(move || {
-                    let mut saved = store.load_session(&id)?.unwrap_or_default();
-                    apply_pruned(&mut saved, replaced)?;
-                    store.rewrite_session(&id, &saved)
-                })
-                .await;
+                let result = save_pruned(store, id, replaced).await;
                 self.check_saved(result);
             }
             Event::CompactionFailed { error, usage, .. } => {
@@ -613,10 +712,40 @@ impl Turnkeeper {
     }
 
     async fn apply_agent(&mut self, event: AgentEvent) {
-        // The lock is not held while the history is written.
-        let Some(message) = self.record(event) else {
-            return;
+        let delegating = match &event {
+            AgentEvent::ToolExecutionStart { call_id, name, .. }
+                if name.starts_with("subagent") =>
+            {
+                Some(call_id.clone())
+            }
+            _ => None,
         };
+        // The lock is not held while the history is written.
+        let message = self.record(event);
+        if let Some(team) = &self.team {
+            if let Some(call_id) = delegating {
+                // The child is linked to the item of the call that started it.
+                let item = {
+                    let mut state = self.live.lock();
+                    let (recorder, turn) = state.parts();
+                    recorder
+                        .open_call(turn, &call_id)
+                        .map(|tool| tool.id.clone())
+                };
+                if let Some(item) = item {
+                    team.call_started(&call_id, item);
+                }
+            }
+            if let Some(Message::User(user)) = &message {
+                team.arrived(user);
+            }
+        }
+        if let Some(message) = message {
+            self.append(message).await;
+        }
+    }
+
+    async fn append(&mut self, message: Message) {
         let (store, id) = (self.tasks.store.clone(), self.session.id.clone());
         let result = super::blocking(move || store.append_session(&id, &message)).await;
         self.check_saved(result);
@@ -703,6 +832,35 @@ impl Turnkeeper {
     }
 }
 
+/// Puts the summary in place of the messages it replaced in a saved history.
+pub(super) async fn save_compacted(
+    store: Store,
+    session: String,
+    replaced: usize,
+    summary: Message,
+) -> anyhow::Result<()> {
+    super::blocking(move || {
+        let mut saved = store.load_session(&session)?.unwrap_or_default();
+        let replaced = replaced.min(saved.len());
+        saved.splice(..replaced, [summary]);
+        store.rewrite_session(&session, &saved)
+    })
+    .await
+}
+
+pub(super) async fn save_pruned(
+    store: Store,
+    session: String,
+    replaced: Vec<PrunedResult>,
+) -> anyhow::Result<()> {
+    super::blocking(move || {
+        let mut saved = store.load_session(&session)?.unwrap_or_default();
+        apply_pruned(&mut saved, replaced)?;
+        store.rewrite_session(&session, &saved)
+    })
+    .await
+}
+
 /// Replaces the pruned results in the saved history. A history that does not match is left for
 /// the full rewrite at the end of the turn.
 fn apply_pruned(saved: &mut [Message], replaced: Vec<PrunedResult>) -> anyhow::Result<()> {
@@ -726,6 +884,8 @@ struct TaskHooks {
     asks: mpsc::UnboundedSender<Ask>,
     instructions: Option<Arc<Mutex<ProjectInstructions>>>,
     goals: Arc<GoalRun>,
+    inbox: Arc<Mailbox>,
+    team: Option<Arc<Team>>,
 }
 
 #[async_trait]
@@ -738,12 +898,17 @@ impl Hooks for TaskHooks {
         _cancel: &CancellationToken,
     ) -> anyhow::Result<Vec<Message>> {
         if purpose == ContextPurpose::Turn {
+            self.inbox.mark_seen();
             self.goals.observe(&messages);
         }
         Ok(messages)
     }
 
     async fn on_agent_end(&self, end: &EndInfo, cancel: &CancellationToken) -> EndDecision {
+        // The turn lasts while subagents work; their messages interrupt this wait.
+        if let Some(team) = &self.team {
+            team.wait_idle().await;
+        }
         self.goals.next_round(end.last_message.stop_reason, cancel)
     }
 
@@ -803,13 +968,7 @@ impl Hooks for TaskHooks {
     }
 
     fn classify_error(&self, message: &AssistantMessage) -> ad_agent::ErrorKind {
-        let long_wait = ad_provider_openai::error_info(message)
-            .and_then(|info| info.retry_after_ms)
-            .is_some_and(|wait| wait > LONGEST_RETRY_WAIT_MS);
-        if long_wait {
-            return ad_agent::ErrorKind::Permanent;
-        }
-        ad_agent::classify_error(message)
+        classify(message)
     }
 }
 

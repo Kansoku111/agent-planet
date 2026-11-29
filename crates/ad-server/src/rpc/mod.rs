@@ -13,6 +13,7 @@ mod settings;
 mod skills;
 mod state;
 pub mod stubs;
+mod subagents;
 mod system;
 mod threads;
 
@@ -94,6 +95,7 @@ pub fn router() -> Router {
     settings::register(&mut router);
     skills::register(&mut router);
     state::register(&mut router);
+    subagents::register(&mut router);
     system::register(&mut router);
     threads::register(&mut router);
     stubs::register(&mut router);
