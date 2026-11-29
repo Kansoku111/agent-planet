@@ -11,6 +11,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::app::App;
+use crate::backend::{Backend, BackendOptions, LIST_MAX_AGE, Lists};
 use crate::config::AppPaths;
 use crate::hub::Hub;
 use crate::setup::Setup;
@@ -19,6 +20,9 @@ use crate::{code_stamp, http, rpc};
 
 /// How long the app stays up after its last window closed (the old app's value).
 pub const IDLE_EXIT_AFTER: Duration = Duration::from_secs(30);
+
+/// How often the model lists are checked for age ([`LIST_MAX_AGE`]).
+const LIST_CHECK_EVERY: Duration = Duration::from_secs(10 * 60);
 
 /// How long a stopping server waits for requests still being answered.
 const DRAIN_FOR: Duration = Duration::from_secs(3);
@@ -38,7 +42,9 @@ pub struct ServerConfig {
     pub dev: bool,
     pub code_stamp: String,
     pub token: String,
-    pub setup: Arc<dyn Setup>,
+    pub backend: BackendOptions,
+    /// What tasks run on instead of the data folder's models: a scripted model in tests.
+    pub setup: Option<Arc<dyn Setup>>,
 }
 
 pub struct Running {
@@ -119,16 +125,22 @@ pub fn start(config: ServerConfig, listener: TcpListener) -> anyhow::Result<Runn
     std::fs::create_dir_all(&config.paths.my_pc).context("cannot create the data folder")?;
     std::fs::create_dir_all(&config.paths.attachments).context("cannot create the data folder")?;
     let hub = Arc::new(Hub::default());
-    let tasks = Tasks::load(config.paths.clone(), hub.clone(), config.setup.clone())?;
+    let backend = Backend::open(&config.paths, config.backend)?;
+    let setup = config
+        .setup
+        .unwrap_or_else(|| backend.clone() as Arc<dyn Setup>);
+    let tasks = Tasks::load(config.paths.clone(), hub.clone(), setup.clone())?;
     let app = Arc::new(App {
         ui_build: code_stamp::ui_build(&config.web_dist),
         paths: config.paths,
         code_stamp: config.code_stamp,
         token: config.token,
         hub,
-        setup: config.setup,
+        backend,
+        setup,
         tasks,
         shutdown: CancellationToken::new(),
+        publishing: Default::default(),
     });
     let site = Arc::new(Site {
         app: app.clone(),
@@ -142,6 +154,24 @@ pub fn start(config: ServerConfig, listener: TcpListener) -> anyhow::Result<Runn
         .with_graceful_shutdown(shutdown.cancelled_owned());
     let task = tokio::spawn(async move { service.await });
     Ok(Running { app, port, task })
+}
+
+/// Keeps the model lists of the connected services current while the app runs.
+pub async fn keep_lists_current(app: Arc<App>) {
+    loop {
+        let before = app.config_view();
+        let changed = tokio::select! {
+            changed = app.backend.refresh_lists(Lists::OlderThan(LIST_MAX_AGE)) => changed,
+            _ = app.shutdown.cancelled() => return,
+        };
+        if changed {
+            app.publish_config(&before);
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(LIST_CHECK_EVERY) => {}
+            _ = app.shutdown.cancelled() => return,
+        }
+    }
 }
 
 /// The window owns the app's lifetime: once no window has been connected for `after` and no agent

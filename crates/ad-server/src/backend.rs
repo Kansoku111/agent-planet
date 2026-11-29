@@ -1,0 +1,328 @@
+//! The data folder's settings, accounts, model list and providers (ad-config), and what keeps
+//! them current. Tasks reach it through [`Setup`].
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use ad_config::catalog::{Billing, Endpoints};
+use ad_config::factory::ProviderEndpoints;
+use ad_config::model_value::parse_model_value;
+use ad_config::{
+    Accounts, ApiKeyKind, BuildError, Catalog, CredentialFile, ProviderFactory, Settings,
+    SettingsStore, Snapshot, accounts_view,
+};
+use ad_core::{CancellationToken, PermissionMode};
+use ad_mcp::McpServerConfig;
+use anyhow::{Context as _, bail};
+use serde_json::{Value, json};
+
+use crate::config::AppPaths;
+use crate::setup::{Price, Selection, Setup};
+
+/// The old app read the service model lists again after six hours.
+pub const LIST_MAX_AGE: Duration = Duration::from_secs(6 * 60 * 60);
+/// `{"mcpServers": {...}}` in the data folder: MCP servers every task gets.
+const MCP_FILE: &str = "mcp.json";
+
+/// Opens a sign-in page. Its URL can carry an ID token hint, so it is never logged or sent to
+/// the windows.
+pub type OpenUrl = Arc<dyn Fn(&str) -> anyhow::Result<()> + Send + Sync>;
+
+/// Where the services are and how pages are opened. Tests point everything at this PC.
+pub struct BackendOptions {
+    /// None: the official model lists.
+    pub lists: Option<Endpoints>,
+    pub providers: ProviderEndpoints,
+    pub open_url: OpenUrl,
+}
+
+impl Default for BackendOptions {
+    fn default() -> Self {
+        BackendOptions {
+            lists: None,
+            providers: ProviderEndpoints::default(),
+            open_url: Arc::new(crate::browser::open_external),
+        }
+    }
+}
+
+/// The Codex sign-in belongs to the GP runtime, which is not ported yet.
+pub fn codex_account() -> Value {
+    json!({ "signedIn": false, "email": null, "plan": null })
+}
+
+/// The ChatGPT sign-in as the windows see it (`LoginState` in web/src/types.ts).
+#[derive(Default)]
+pub struct Login {
+    pub state: Option<Value>,
+    /// Set while a sign-in is waiting.
+    pub running: Option<Attempt>,
+}
+
+/// One sign-in attempt.
+#[derive(Clone, Default)]
+pub struct Attempt {
+    /// Cancelling ends the attempt.
+    pub cancel: CancellationToken,
+    /// Cancelled once the attempt is over and saves nothing anymore.
+    pub finished: CancellationToken,
+}
+
+/// Which service model lists to read now.
+#[derive(Clone, Copy, Debug)]
+pub enum Lists {
+    /// Every list older than this.
+    OlderThan(Duration),
+    /// This provider's list, whatever its age (after its key changed).
+    Of(&'static str),
+}
+
+pub struct Backend {
+    home: PathBuf,
+    my_pc: PathBuf,
+    pub settings: SettingsStore,
+    pub credentials: Arc<CredentialFile>,
+    pub catalog: Arc<Catalog>,
+    pub factory: ProviderFactory,
+    pub open_url: OpenUrl,
+    login: Mutex<Login>,
+    /// A damaged settings file was moved aside at startup.
+    pub recovery: Option<String>,
+}
+
+impl Backend {
+    pub fn open(paths: &AppPaths, options: BackendOptions) -> anyhow::Result<Arc<Self>> {
+        let (settings, recovery) =
+            SettingsStore::open(&paths.home, Settings::for_new_install(&paths.my_pc))?;
+        let credentials = Arc::new(CredentialFile::new(&paths.home));
+        let mut catalog = Catalog::new(&paths.home);
+        if let Some(lists) = options.lists {
+            catalog = catalog.with_endpoints(lists);
+        }
+        let catalog = Arc::new(catalog);
+        let factory = ProviderFactory::with_endpoints(
+            credentials.clone(),
+            catalog.clone(),
+            options.providers,
+        )?;
+        Ok(Arc::new(Backend {
+            home: paths.home.clone(),
+            my_pc: paths.my_pc.clone(),
+            settings,
+            credentials,
+            catalog,
+            factory,
+            open_url: options.open_url,
+            login: Mutex::default(),
+            recovery: recovery.map(|recovery| recovery.message()),
+        }))
+    }
+
+    pub fn login(&self) -> MutexGuard<'_, Login> {
+        self.login.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn login_state(&self) -> Value {
+        self.login()
+            .state
+            .clone()
+            .unwrap_or_else(|| json!({ "phase": "idle" }))
+    }
+
+    pub fn settings_json(&self) -> Value {
+        // Settings holds only JSON-compatible values.
+        serde_json::to_value(&*self.settings.get()).unwrap_or_else(|error| {
+            tracing::error!("cannot encode the settings: {error}");
+            Value::Null
+        })
+    }
+
+    /// The hello frame's `accounts`.
+    pub fn accounts_json(&self) -> Value {
+        let mut accounts = accounts_view(&self.credentials, &self.settings.get(), &self.catalog);
+        accounts["codex"] = codex_account();
+        accounts
+    }
+
+    /// With a damaged credential file, only the models that need no key are listed; `accounts`
+    /// says why.
+    fn snapshot(&self) -> Snapshot {
+        let accounts = Accounts::read(&self.credentials).unwrap_or_default();
+        self.catalog.snapshot(&self.settings.get(), &accounts)
+    }
+
+    /// Reads the wanted service model lists of the accounts that are set up; true when one
+    /// changed. A failed read keeps the previous list.
+    pub async fn refresh_lists(&self, wanted: Lists) -> bool {
+        let accounts = match Accounts::read(&self.credentials) {
+            Ok(accounts) => accounts,
+            Err(error) => {
+                tracing::warn!("cannot refresh the model lists: {error}");
+                return false;
+            }
+        };
+        let due = |provider: &str| match wanted {
+            Lists::Of(one) => one == provider,
+            Lists::OlderThan(max_age) => {
+                let max_age = i64::try_from(max_age.as_millis()).unwrap_or(i64::MAX);
+                self.catalog
+                    .fetched_at(provider)
+                    .is_none_or(|at| ad_core::now_ms().saturating_sub(at) >= max_age)
+            }
+        };
+        let mut changed = false;
+        let mut note = |result: Result<bool, ad_config::catalog::ListError>| match result {
+            Ok(list_changed) => changed |= list_changed,
+            Err(error) => tracing::warn!("{error}"),
+        };
+        let signed_in = self
+            .credentials
+            .chatgpt_account()
+            .is_ok_and(|account| account.signed_in);
+        if let Some(identity) = &accounts.chatgpt_identity
+            && signed_in
+            && due("openai-codex")
+        {
+            match self.factory.chatgpt_provider() {
+                Ok(codex) => note(self.catalog.refresh_chatgpt(&codex, identity).await),
+                Err(error) => tracing::warn!("{error}"),
+            }
+        }
+        if accounts.keys.contains(&ApiKeyKind::OpencodeGo)
+            && self.settings.get().model_auto_update
+            && due("opencode-go")
+            && let Ok(Some(key)) = self.credentials.api_key(ApiKeyKind::OpencodeGo)
+        {
+            note(self.catalog.refresh_opencode_go(&key).await);
+        }
+        if accounts.keys.contains(&ApiKeyKind::CommandCode) && due("command-code") {
+            note(self.catalog.refresh_command_code().await);
+        }
+        changed
+    }
+
+    /// What the old app saved after creating a task, so the next one starts the same way.
+    pub fn remember_task(
+        &self,
+        workspace: &str,
+        model: Option<&str>,
+        effort: Option<&str>,
+        mode: Option<PermissionMode>,
+    ) -> anyhow::Result<()> {
+        let my_pc = self.my_pc.to_string_lossy();
+        self.settings.mutate(|settings| {
+            settings.last_workspace = Some(workspace.to_string());
+            if let Some(model) = model.filter(|model| !model.is_empty()) {
+                settings.default_model = Some(model.to_string());
+            }
+            if let Some(effort) = effort.filter(|effort| !effort.is_empty()) {
+                settings.default_effort = effort.to_string();
+            }
+            if let Some(mode) = mode {
+                settings.default_permission_mode = mode;
+            }
+            if workspace != my_pc && !settings.workspaces.iter().any(|entry| entry == workspace) {
+                settings.workspaces.insert(0, workspace.to_string());
+            }
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    /// What the old app saved after a task's model, effort or permission mode changed.
+    pub fn remember_choices(
+        &self,
+        model: Option<&str>,
+        effort: Option<&str>,
+        mode: Option<PermissionMode>,
+    ) -> anyhow::Result<()> {
+        self.settings.mutate(|settings| {
+            if let Some(model) = model.filter(|model| !model.is_empty()) {
+                settings.default_model = Some(model.to_string());
+            }
+            if let Some(effort) = effort {
+                settings.default_effort = effort.to_string();
+            }
+            if let Some(mode) = mode {
+                settings.default_permission_mode = mode;
+            }
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    /// A project known only through its tasks stays listed when one of them is deleted.
+    pub fn keep_project(&self, workspace: &str) -> anyhow::Result<()> {
+        let my_pc = self.my_pc.to_string_lossy();
+        self.settings.mutate(|settings| {
+            if workspace != my_pc && !settings.workspaces.iter().any(|entry| entry == workspace) {
+                settings.workspaces.push(workspace.to_string());
+            }
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    pub fn my_pc(&self) -> &Path {
+        &self.my_pc
+    }
+}
+
+impl Setup for Backend {
+    fn catalog(&self) -> Value {
+        self.snapshot().to_json()
+    }
+
+    fn select(&self, model: &str, effort: &str) -> anyhow::Result<Selection> {
+        let settings = self.settings.get();
+        let accounts = Accounts::read(&self.credentials)?;
+        let snapshot = self.catalog.snapshot(&settings, &accounts);
+        let Some(info) = snapshot.find_value(model) else {
+            // A route whose models are listed only with its key: say that the key is missing.
+            if let Some((provider, _)) = parse_model_value(model)
+                && provider != "local-llm"
+                && let Some(kind) = ApiKeyKind::for_provider(&provider)
+                && !accounts.keys.contains(&kind)
+            {
+                bail!(BuildError::MissingKey(kind));
+            }
+            bail!("このモデルは利用できません: {model}。モデルの一覧から選び直してください。");
+        };
+        let model = info.model_ref(Some(effort).filter(|effort| !effort.is_empty()), &settings);
+        let provider = self.factory.build(&model, &settings)?;
+        let price = info.pricing.clone().map(|pricing| Price {
+            pricing,
+            metered: info.billing() == Billing::PerToken,
+        });
+        Ok(Selection {
+            provider,
+            model,
+            price,
+        })
+    }
+
+    /// Read every turn, so that an edit applies without a restart.
+    fn mcp_servers(&self) -> anyhow::Result<Vec<McpServerConfig>> {
+        let path = self.home.join(MCP_FILE);
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => {
+                return Err(error).with_context(|| format!("{} を読めません", path.display()));
+            }
+        };
+        // The parse error is left out: it can quote a value, which may be a secret.
+        let value: Value = serde_json::from_str(&text)
+            .map_err(|_| anyhow::anyhow!("{} は JSON ではありません", path.display()))?;
+        Ok(ad_mcp::parse_mcp_servers(&value)?)
+    }
+
+    fn close_session(&self, session_id: &str) {
+        self.factory.close_session(session_id);
+    }
+
+    fn shutdown(&self) {
+        self.factory.close_connections();
+    }
+}

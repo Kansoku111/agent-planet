@@ -1,9 +1,11 @@
 //! What every request handler can reach. Features add their managers here.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
+use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
+use crate::backend::Backend;
 use crate::config::AppPaths;
 use crate::hub::Hub;
 use crate::setup::Setup;
@@ -16,17 +18,68 @@ pub struct App {
     /// The secret the window's URL carries.
     pub token: String,
     pub hub: Arc<Hub>,
-    /// Models and their providers.
+    /// Settings, accounts and models of the data folder.
+    pub backend: Arc<Backend>,
+    /// What tasks run on: the backend, or a scripted model in tests.
     pub setup: Arc<dyn Setup>,
     /// Ordinary tasks.
     pub tasks: Arc<Tasks>,
     /// Cancelled once: connections close and the server stops.
     pub shutdown: CancellationToken,
+    /// Orders the frames about the configuration, so that an older state never arrives last.
+    pub publishing: Mutex<()>,
+}
+
+/// What the windows know of the configuration, to send only what a change altered.
+#[derive(PartialEq)]
+pub struct ConfigView {
+    settings: Value,
+    accounts: Value,
+    catalog: Value,
 }
 
 impl App {
     /// Whether an agent is working: the app must not exit or be replaced then.
     pub fn busy(&self) -> bool {
         self.tasks.busy()
+    }
+
+    pub fn config_view(&self) -> ConfigView {
+        ConfigView {
+            settings: self.backend.settings_json(),
+            accounts: self.backend.accounts_json(),
+            catalog: self.setup.catalog(),
+        }
+    }
+
+    /// Tells every window what differs from `before`, taken before a change.
+    pub fn publish_config(&self, before: &ConfigView) {
+        let _order = self
+            .publishing
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let now = self.config_view();
+        if now.settings != before.settings {
+            self.hub
+                .broadcast("settings", json!({ "settings": now.settings }));
+        }
+        if now.accounts != before.accounts {
+            self.hub
+                .broadcast("accounts", json!({ "accounts": now.accounts }));
+        }
+        if now.catalog != before.catalog {
+            self.hub
+                .broadcast("catalog", json!({ "catalog": now.catalog }));
+        }
+    }
+
+    /// Damaged files moved aside at startup, which the user should hear of.
+    pub fn notices(&self) -> Vec<String> {
+        let recovered = [self.backend.recovery.as_deref(), self.tasks.recovery()];
+        recovered
+            .into_iter()
+            .flatten()
+            .map(str::to_string)
+            .collect()
     }
 }

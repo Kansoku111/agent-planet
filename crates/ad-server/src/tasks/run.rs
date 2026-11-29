@@ -114,6 +114,9 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
         bail!("フォルダが見つかりません: {}", thread.workspace);
     }
     let selection = tasks.setup.select(&model_value, &thread.effort)?;
+    live.lock()
+        .recorder
+        .set_price(&selection.model, selection.price.clone());
     let mode = thread.permission_mode;
 
     // A task without a session has never reached a model, so there is nothing to lose.
@@ -161,10 +164,11 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
         .collect();
 
     // The MCP tool list is taken anew every turn.
-    let mcp = tasks
-        .mcp
-        .tools(&workspace, tasks.setup.mcp_servers(), &live.cancel)
-        .await;
+    let servers = tasks.setup.mcp_servers().unwrap_or_else(|error| {
+        live.notice("warning", &format!("MCP サーバーを使えません: {error:#}"));
+        Vec::new()
+    });
+    let mcp = tasks.mcp.tools(&workspace, servers, &live.cancel).await;
     if live.cancel.is_cancelled() {
         return Ok(Ending::cancelled());
     }

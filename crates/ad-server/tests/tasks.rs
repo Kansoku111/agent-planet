@@ -6,12 +6,13 @@ use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
+use ad_config::model_value::model_value;
 use ad_core::{
     AssistantMessage, CancellationToken, ContentBlock, Context, Message, ModelRef, Provider,
     StopReason, StreamEvent, StreamOptions, Usage,
 };
 use ad_server::server::Running;
-use ad_server::setup::{Selection, Setup, empty_catalog, model_value};
+use ad_server::setup::{Selection, Setup};
 use async_trait::async_trait;
 use common::{Folder, TOKEN, Window, serve_with};
 use futures::StreamExt;
@@ -192,18 +193,18 @@ struct ScriptSetup(Arc<Script>);
 
 impl Setup for ScriptSetup {
     fn catalog(&self) -> Value {
-        let mut catalog = empty_catalog();
-        catalog["models"] = json!([{ "value": MODEL, "provider": "local-llm", "id": "scripted",
-            "name": "scripted", "description": null }]);
-        catalog
+        json!({ "providers": { "local-llm": "ローカル LLM" }, "effortsByModel": {},
+            "fallbackEfforts": [], "models": [{ "value": MODEL, "provider": "local-llm",
+            "id": "scripted", "name": "scripted", "description": null }] })
     }
 
-    fn mcp_servers(&self) -> Vec<ad_mcp::McpServerConfig> {
+    fn mcp_servers(&self) -> anyhow::Result<Vec<ad_mcp::McpServerConfig>> {
         let configured = self.0.mcp.lock().unwrap();
-        configured
+        Ok(configured
             .as_ref()
-            .map(|value| ad_mcp::parse_mcp_servers(value).unwrap())
-            .unwrap_or_default()
+            .map(ad_mcp::parse_mcp_servers)
+            .transpose()?
+            .unwrap_or_default())
     }
 
     fn select(&self, model: &str, _effort: &str) -> anyhow::Result<Selection> {
@@ -218,6 +219,7 @@ impl Setup for ScriptSetup {
                 max_output: 0,
                 supports_images: false,
             },
+            price: None,
         })
     }
 }

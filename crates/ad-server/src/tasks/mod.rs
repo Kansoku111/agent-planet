@@ -173,6 +173,7 @@ pub struct Tasks {
     instructions: Mutex<HashMap<String, Arc<Mutex<ProjectInstructions>>>>,
     mcp: mcp::McpCache,
     closing: CancellationToken,
+    recovery: Option<String>,
 }
 
 impl Tasks {
@@ -182,7 +183,7 @@ impl Tasks {
         setup: Arc<dyn Setup>,
     ) -> anyhow::Result<Arc<Self>> {
         let store = Store::new(&paths.home);
-        let index = store.load_index()?;
+        let (index, recovery) = store.load_index()?;
         let sandbox = Arc::new(SandboxRunner::new(SandboxOptions::new(
             paths.home.join("sandbox"),
         )));
@@ -202,6 +203,7 @@ impl Tasks {
             instructions: Mutex::default(),
             mcp: mcp::McpCache::default(),
             closing: CancellationToken::new(),
+            recovery,
         }))
     }
 
@@ -216,6 +218,10 @@ impl Tasks {
             .iter()
             .find(|thread| thread.id == id)
             .cloned()
+    }
+
+    pub fn workspace_of(&self, id: &str) -> Option<String> {
+        Some(self.thread(id)?.workspace)
     }
 
     /// Changes one task in the list (not yet saved).
@@ -825,6 +831,9 @@ impl Tasks {
         })
         .await
         .unwrap_or_else(|error| tracing::warn!("cannot delete the task files: {error:#}"));
+        if let Some(session) = &thread.session_id {
+            self.setup.close_session(session);
+        }
         lock(&self.instructions).remove(id);
         lock(&self.operations).remove(id);
         let _order = lock(&self.publishing);
@@ -920,7 +929,7 @@ impl Tasks {
         let provider = self
             .thread(&live.thread_id)
             .and_then(|thread| thread.model)
-            .and_then(|model| crate::setup::parse_model_value(&model))
+            .and_then(|model| ad_config::model_value::parse_model_value(&model))
             .map(|(provider, _)| provider)
             .unwrap_or_default();
         let (status, context) = {
@@ -1014,6 +1023,12 @@ impl Tasks {
             tracing::warn!("some turns did not stop in time");
         }
         self.mcp.shutdown().await;
+        self.setup.shutdown();
+    }
+
+    /// A damaged task list was moved aside when the app started.
+    pub fn recovery(&self) -> Option<&str> {
+        self.recovery.as_deref()
     }
 }
 
@@ -1079,12 +1094,15 @@ fn title_of(payload: &Payload) -> String {
     format!("{cut}…")
 }
 
-async fn resolve_workspace(text: &str) -> anyhow::Result<PathBuf> {
+pub(crate) async fn resolve_workspace(text: &str) -> anyhow::Result<PathBuf> {
     if text.trim().is_empty() {
         bail!("ワークスペースを選択してください");
     }
-    let path =
-        std::path::absolute(text).with_context(|| format!("フォルダが見つかりません: {text}"))?;
+    // As the old path.resolve: without a trailing separator.
+    let path: PathBuf = std::path::absolute(text)
+        .with_context(|| format!("フォルダが見つかりません: {text}"))?
+        .components()
+        .collect();
     let check = path.clone();
     blocking(move || match std::fs::metadata(&check) {
         Ok(meta) if meta.is_dir() => Ok(()),

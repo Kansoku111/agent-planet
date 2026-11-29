@@ -5,6 +5,8 @@
 //! To add a feature: write a module with `pub fn register(router: &mut Router)`, call it from
 //! [`router`], and delete the methods it now implements from [`stubs`].
 
+mod accounts;
+mod settings;
 mod state;
 pub mod stubs;
 mod system;
@@ -81,6 +83,8 @@ pub fn parse<T: DeserializeOwned>(params: Value) -> anyhow::Result<T> {
 
 pub fn router() -> Router {
     let mut router = Router::default();
+    accounts::register(&mut router);
+    settings::register(&mut router);
     state::register(&mut router);
     system::register(&mut router);
     threads::register(&mut router);

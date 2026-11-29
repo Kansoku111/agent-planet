@@ -134,16 +134,32 @@ pub fn register(router: &mut Router) {
     });
     router.add("thread.create", |ctx: Ctx, params| async move {
         let request: Create = parse(params)?;
+        let mode = request.permission_mode.as_deref().and_then(parse_mode);
         let new = NewTask {
             workspace: request.workspace.unwrap_or_default(),
-            model: request.model,
-            effort: request.effort,
+            model: request.model.clone(),
+            effort: request.effort.clone(),
             permission_mode: request.permission_mode,
             tool_mode: request.tool_mode,
             payload: request.message.payload()?,
             create_id: message_id(request.create_id.as_ref())?,
         };
-        ctx.app.tasks.create(new).await
+        let reply = ctx.app.tasks.create(new).await?;
+        // The next new task starts the same way (the old app saved the same).
+        if let Some(workspace) = reply["thread"]["workspace"].as_str() {
+            let before = ctx.app.config_view();
+            let remembered = ctx.app.backend.remember_task(
+                workspace,
+                request.model.as_deref(),
+                request.effort.as_deref(),
+                mode,
+            );
+            if let Err(error) = remembered {
+                tracing::warn!("cannot remember the new task's choices: {error:#}");
+            }
+            ctx.app.publish_config(&before);
+        }
+        Ok(reply)
     });
     router.add("thread.send", |ctx: Ctx, params| async move {
         let Send { thread_id, message } = parse(params)?;
@@ -179,14 +195,32 @@ pub fn register(router: &mut Router) {
             title: request.title,
             archived: request.archived,
             pinned: request.pinned,
-            model: request.model,
-            effort: request.effort,
+            model: request.model.clone(),
+            effort: request.effort.clone(),
             permission_mode,
         };
-        ctx.app.tasks.update(&request.thread_id, changes).await
+        let reply = ctx.app.tasks.update(&request.thread_id, changes).await?;
+        // New tasks start with the latest choices. As the old app did, without telling the
+        // windows now.
+        let remembered = ctx.app.backend.remember_choices(
+            request.model.as_deref(),
+            request.effort.as_deref(),
+            permission_mode,
+        );
+        if let Err(error) = remembered {
+            tracing::warn!("cannot remember the task's choices: {error:#}");
+        }
+        Ok(reply)
     });
     router.add("thread.remove", |ctx: Ctx, params| async move {
         let ThreadId { thread_id } = parse(params)?;
+        // The project stays listed after its last task is gone. If that cannot be saved,
+        // nothing is deleted.
+        if let Some(workspace) = ctx.app.tasks.workspace_of(&thread_id) {
+            let before = ctx.app.config_view();
+            ctx.app.backend.keep_project(&workspace)?;
+            ctx.app.publish_config(&before);
+        }
         ctx.app.tasks.remove(&thread_id).await?;
         Ok(Value::Null)
     });

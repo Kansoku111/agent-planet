@@ -1,22 +1,24 @@
 //! The state a window starts from (`AppState` in web/src/types.ts), sent as the `hello` frame.
 //!
-//! Everything here is the empty state of a new installation. As features arrive, each section
-//! should come from its manager. `npm run ui:smoke` type-checks this against the UI's types.
+//! Settings, accounts, models and tasks come from their managers. The sections of features that
+//! are not ported yet are the empty state of a new installation. `npm run ui:smoke` type-checks
+//! this against the UI's types.
 
 use serde_json::{Value, json};
 
 use crate::app::App;
 use crate::config::DEFAULT_PORT;
-use crate::settings;
 
 /// The UI's names (not ad-core's serde names: it calls full access "danger-full-access").
 pub const PERMISSION_MODES: [&str; 3] = ["read-only", "workspace-write", "danger-full-access"];
 
 pub fn full_state(app: &App) -> Value {
+    let accounts = app.backend.accounts_json();
+    let chatgpt_usage = chatgpt_usage(&accounts);
     json!({
         "app": app_info(app),
-        "settings": settings::defaults(&app.paths.my_pc),
-        "accounts": connected_accounts(app),
+        "settings": app.backend.settings_json(),
+        "accounts": accounts,
         "catalog": app.setup.catalog(),
         "taskPresets": [],
         "threads": app.tasks.summaries(),
@@ -26,9 +28,9 @@ pub fn full_state(app: &App) -> Value {
         "teams": [],
         // The old app ran one dsh process per mode; here the agent runs in this process.
         "runtime": PERMISSION_MODES.iter().map(|mode| (mode.to_string(), "ready".into())).collect::<serde_json::Map<_, _>>(),
-        "login": { "phase": "idle" },
+        "login": app.backend.login_state(),
         "codexLogin": { "phase": "idle" },
-        "chatgptUsage": chatgpt_usage(),
+        "chatgptUsage": chatgpt_usage,
         "claudeLimits": null,
         // No "open in terminal" until `workspace.open` is implemented.
         "openTargets": { "terminal": false },
@@ -64,38 +66,19 @@ fn app_info(app: &App) -> Value {
         // and the Browser Use choice stays disabled.
         "browserUse": { "status": "unsupported", "installCommand": "" },
         "codeModeConsented": false,
+        // Damaged files moved aside at startup (new in this app).
+        "notices": app.notices(),
     })
 }
 
-/// Not null, which the UI shows as "checking" forever.
-pub fn chatgpt_usage() -> Value {
-    json!({ "status": "signed-out" })
-}
-
-/// The accounts with what the setup has connected.
-pub fn connected_accounts(app: &App) -> Value {
-    let mut accounts = accounts();
-    app.setup.describe_accounts(&mut accounts);
-    accounts
-}
-
-pub fn accounts() -> Value {
-    let key = json!({ "configured": false, "masked": null });
-    json!({
-        // The old describeChatGpt() with no stored sign-in.
-        "chatgpt": {
-            "signedIn": false, "email": null, "plan": null, "official": true,
-            "planEnabled": false, "expiresAt": null, "needsOfficialLogin": false,
-        },
-        "codex": { "signedIn": false, "email": null, "plan": null },
-        "claude": { "configured": false, "masked": null, "workspaceId": null },
-        "claudeAdmin": key,
-        "deepseek": key,
-        "opencodeGo": key,
-        "commandCode": { "configured": false, "masked": null, "modelsCheckedAt": null, "modelsFailed": false, "modelsSkipped": 0 },
-        "localLlm": { "configured": false, "keyed": false, "masked": null },
-        "error": null,
-    })
+/// The ChatGPT usage limits are not read yet. Not null, which the UI shows as "checking"
+/// forever.
+pub fn chatgpt_usage(accounts: &Value) -> Value {
+    if accounts["chatgpt"]["signedIn"] == true {
+        json!({ "status": "error", "message": "ChatGPT の利用状況の表示はまだ対応していません" })
+    } else {
+        json!({ "status": "signed-out" })
+    }
 }
 
 pub fn updates() -> Value {

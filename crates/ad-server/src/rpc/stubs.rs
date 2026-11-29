@@ -34,40 +34,16 @@ pub const STUBS: &[(&str, Stub)] = &[
     ("skills.overview", Empty(no_skills)),
     ("skills.translate", Nothing),
     ("skills.delete", Unavailable),
-    // Projects and files.
+    // Folders and files. Without a dialog, the UI offers to type a folder's path.
     ("workspace.pick", Empty(|| json!({ "path": null }))),
-    ("workspace.add", Nothing),
-    ("workspace.remove", Nothing),
     ("workspace.open", Nothing),
     ("workspace.git", Empty(|| json!({ "git": null }))),
     ("folder.pick", Empty(|| json!({ "path": null }))),
-    ("project.create", Unavailable),
-    ("project.rename", Nothing),
-    ("project.color", Nothing),
-    ("project.hide", Nothing),
     ("file.stat", Empty(|| json!({ "files": {} }))),
     ("file.open", Empty(|| json!({ "revealed": false }))),
-    // Settings and the app.
-    ("settings.update", Unavailable),
+    // The app.
     ("app.restart", Unavailable),
-    // Accounts, keys and sign-in. Nothing is stored yet.
-    ("account.setKey", Unavailable),
-    ("account.verify", Empty(|| json!({ "check": null }))),
-    ("account.setWorkspace", Unavailable),
-    ("account.removeKey", Nothing),
-    ("localLlm.set", Unavailable),
-    ("localLlm.remove", Nothing),
-    ("chatgpt.login", Nothing),
-    ("chatgpt.cancel", Nothing),
-    ("chatgpt.logout", Nothing),
-    (
-        "chatgpt.usage",
-        Empty(|| json!({ "usage": hello::chatgpt_usage() })),
-    ),
-    (
-        "codex.account",
-        Empty(|| json!({ "account": hello::accounts()["codex"] })),
-    ),
+    // Codex (GP) sign-in.
     ("codex.login", Nothing),
     ("codex.cancel", Nothing),
     ("codex.logout", Nothing),

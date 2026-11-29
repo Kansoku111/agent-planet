@@ -141,12 +141,13 @@ impl Store {
 
     /// A damaged list is set aside (like the old app) so that the app still starts; a list from a
     /// newer format stops the start instead, so that it is never overwritten.
-    pub fn load_index(&self) -> anyhow::Result<Index> {
+    /// The second value tells the user about a list that was set aside.
+    pub fn load_index(&self) -> anyhow::Result<(Index, Option<String>)> {
         let path = self.index_path();
         let bytes = match std::fs::read(&path) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(Index::default());
+                return Ok((Index::default(), None));
             }
             Err(error) => {
                 return Err(error).with_context(|| format!("cannot read {}", path.display()));
@@ -170,10 +171,14 @@ impl Store {
             thread.extra.remove("status");
             thread.extra.remove("pendingApproval");
         }
-        Ok(index)
+        Ok((index, None))
     }
 
-    fn set_aside(&self, path: &Path, error: serde_json::Error) -> anyhow::Result<Index> {
+    fn set_aside(
+        &self,
+        path: &Path,
+        error: serde_json::Error,
+    ) -> anyhow::Result<(Index, Option<String>)> {
         let aside = path.with_file_name(format!("threads.json.corrupt-{}", now_ms()));
         std::fs::rename(path, &aside)
             .with_context(|| format!("cannot set aside the damaged {}", path.display()))?;
@@ -182,7 +187,11 @@ impl Store {
             path.display(),
             aside.display()
         );
-        Ok(Index::default())
+        let notice = format!(
+            "タスクの一覧が壊れていたため、{} に退避して空の一覧で起動しました。",
+            aside.display()
+        );
+        Ok((Index::default(), Some(notice)))
     }
 
     pub fn save_index(&self, index: &Index) -> anyhow::Result<()> {

@@ -3,6 +3,7 @@
 
 pub mod app;
 pub mod attachments;
+pub mod backend;
 pub mod browser;
 pub mod code_stamp;
 pub mod config;
@@ -12,7 +13,6 @@ pub mod hub;
 pub mod instance;
 pub mod rpc;
 pub mod server;
-pub mod settings;
 pub mod setup;
 pub mod tasks;
 pub mod ws;

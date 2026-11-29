@@ -11,8 +11,7 @@ ad-agent = { path = "../ad-agent" }
 ad-tools = { path = "../ad-tools" }
 ad-sandbox = { path = "../ad-sandbox" }
 ad-mcp = { path = "../ad-mcp" }
-# Only for the temporary setup (src/setup.rs) until ad-config takes it over.
-ad-provider-chat = { path = "../ad-provider-chat" }
+ad-config = { path = "../ad-config" }
 # `error_info`: how long a ChatGPT failure asks to wait (src/tasks/run.rs).
 ad-provider-openai = { path = "../ad-provider-openai" }
 anyhow.workspace = true

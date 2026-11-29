@@ -1,13 +1,12 @@
 //! The launcher (the old server/index.js): one instance per data folder, the app window, and
 //! shutting down.
 
-use std::sync::Arc;
 use std::time::Duration;
 
+use ad_server::backend::BackendOptions;
 use ad_server::config::{self, AppPaths, Command, Options};
 use ad_server::instance::{Claim, Launch, ServerInfo, write_json};
 use ad_server::server::{self, IDLE_EXIT_AFTER, ServerConfig};
-use ad_server::setup::EnvSetup;
 use ad_server::{browser, code_stamp};
 use anyhow::Context as _;
 
@@ -67,8 +66,6 @@ async fn serve(options: Options, stamp: String) -> anyhow::Result<()> {
             options.web_dist.display()
         );
     }
-    // Until ad-config: the models come from the environment (src/setup.rs).
-    let setup = EnvSetup::from_env(&|name: &str| std::env::var(name).ok())?;
     let running = server::start(
         ServerConfig {
             paths: paths.clone(),
@@ -76,7 +73,8 @@ async fn serve(options: Options, stamp: String) -> anyhow::Result<()> {
             dev: options.dev,
             code_stamp: stamp,
             token: token.clone(),
-            setup: Arc::new(setup),
+            backend: BackendOptions::default(),
+            setup: None,
         },
         listener,
     )?;
@@ -106,6 +104,7 @@ async fn serve(options: Options, stamp: String) -> anyhow::Result<()> {
         open(&running.url());
     }
 
+    tokio::spawn(server::keep_lists_current(running.app.clone()));
     if !options.keep_alive {
         tokio::spawn(server::exit_when_idle(running.app.clone(), IDLE_EXIT_AFTER));
     }

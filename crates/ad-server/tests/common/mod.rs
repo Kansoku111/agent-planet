@@ -4,13 +4,16 @@
 #![allow(dead_code)] // Each test binary uses its own part.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use ad_config::catalog::Endpoints;
+use ad_config::factory::ProviderEndpoints;
+use ad_server::backend::BackendOptions;
 use ad_server::config::AppPaths;
 use ad_server::server::{self, Running, ServerConfig};
-use ad_server::setup::{NoSetup, Setup};
+use ad_server::setup::Setup;
 use futures::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
@@ -55,11 +58,32 @@ impl Drop for Folder {
     }
 }
 
-pub async fn serve_with(
+/// Pages the app asked to open, instead of opening them.
+pub type Opened = Arc<Mutex<Vec<String>>>;
+
+/// Every service at `base`, which must be on this PC: no test reaches the internet.
+pub fn services_at(base: &str, opened: Opened) -> BackendOptions {
+    BackendOptions {
+        lists: Some(Endpoints::loopback(base).unwrap()),
+        providers: ProviderEndpoints::loopback(base).unwrap(),
+        open_url: Arc::new(move |url: &str| {
+            opened.lock().unwrap().push(url.to_string());
+            Ok(())
+        }),
+    }
+}
+
+/// No service at all: nothing listens on this port.
+pub fn offline() -> BackendOptions {
+    services_at("http://127.0.0.1:9", Opened::default())
+}
+
+pub async fn start_server(
     folder: &Folder,
     stamp: &str,
     token: &str,
-    setup: Arc<dyn Setup>,
+    backend: BackendOptions,
+    setup: Option<Arc<dyn Setup>>,
 ) -> Running {
     let config = ServerConfig {
         paths: folder.paths(),
@@ -67,13 +91,25 @@ pub async fn serve_with(
         dev: false,
         code_stamp: stamp.into(),
         token: token.into(),
+        backend,
         setup,
     };
     server::start(config, server::bind(0, 1).await.unwrap()).unwrap()
 }
 
+/// A server whose tasks run on `setup`.
+pub async fn serve_with(
+    folder: &Folder,
+    stamp: &str,
+    token: &str,
+    setup: Arc<dyn Setup>,
+) -> Running {
+    start_server(folder, stamp, token, offline(), Some(setup)).await
+}
+
+/// A server as the app starts it, with no service reachable.
 pub async fn serve(folder: &Folder, stamp: &str, token: &str) -> Running {
-    serve_with(folder, stamp, token, Arc::new(NoSetup)).await
+    start_server(folder, stamp, token, offline(), None).await
 }
 
 pub type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;

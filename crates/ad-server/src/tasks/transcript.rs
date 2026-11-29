@@ -9,6 +9,7 @@ use serde_json::{Map, Value, json};
 use super::model::{
     ContextUsage, Decision, Item, TextItem, ToolItem, ToolStatus, Turn, TurnStatus, now_ms,
 };
+use crate::setup::Price;
 
 /// Tool output beyond this is cut in the middle (the old app's limit).
 const MAX_OUTPUT_CHARS: usize = 24_000;
@@ -52,8 +53,10 @@ fn shorten(text: String) -> String {
     )
 }
 
-/// What the turn's model requests used (`TurnUsage` in web/src/types.ts). No price table is
-/// ported yet, so the cost is unknown.
+/// The API-equivalent score's unit (web/shared/usage-score.js).
+const USD_PER_POINT: f64 = 0.002;
+
+/// What the turn's model requests used (`TurnUsage` in web/src/types.ts).
 #[derive(Default)]
 struct Totals {
     requests: u64,
@@ -63,6 +66,12 @@ struct Totals {
     interrupted: u64,
     /// A request reported no usage, so the totals are a lower bound.
     incomplete: bool,
+    /// The bill of the requests on a per-token route; None when there is none.
+    cost: Option<f64>,
+    /// The API-equivalent price of the priced requests, and how many were not priced.
+    points: f64,
+    priced: u64,
+    unpriced: u64,
 }
 
 #[derive(Default)]
@@ -74,6 +83,8 @@ pub struct Recorder {
     /// One notice for the retries of a request, updated in place.
     retry_notice: Option<String>,
     totals: Totals,
+    /// The turn's model and its price.
+    price: Option<(ModelRef, Price)>,
     /// Context used by the last successful request.
     pub context: Option<ContextUsage>,
 }
@@ -102,6 +113,10 @@ fn text_item(id: String, text: String, thought: bool) -> Item {
 }
 
 impl Recorder {
+    pub fn set_price(&mut self, model: &ModelRef, price: Option<Price>) {
+        self.price = price.map(|price| (model.clone(), price));
+    }
+
     pub fn message_start(&mut self) {
         self.blocks.clear();
     }
@@ -152,7 +167,12 @@ impl Recorder {
         if message.stop_reason == StopReason::Aborted {
             self.totals.interrupted += 1;
         }
-        self.count(&message.usage, &message.provider, &message.model);
+        self.count(
+            &message.usage,
+            &message.provider,
+            &message.model,
+            message.timestamp,
+        );
         if !matches!(message.stop_reason, StopReason::Error | StopReason::Aborted) {
             let usage = &message.usage;
             let used = usage.input + usage.cache_read + usage.cache_write + usage.output;
@@ -168,14 +188,34 @@ impl Recorder {
 
     /// Usage of a request that is not a response of this turn (a retried one, a summary).
     pub fn extra_usage(&mut self, turn: &mut Turn, usage: &Usage, provider: &str, model: &str) {
-        self.count(usage, provider, model);
+        self.count(usage, provider, model, ad_core::now_ms());
         turn.usage = Some(self.usage_value());
     }
 
-    fn count(&mut self, usage: &Usage, provider: &str, model: &str) {
+    fn count(&mut self, usage: &Usage, provider: &str, model: &str, at: i64) {
+        let reported = usage.input + usage.output + usage.cache_read + usage.cache_write > 0;
+        // A request without usage is unknown, not free.
+        let priced = self
+            .price
+            .as_ref()
+            .filter(|(of, _)| reported && of.provider == provider && of.id == model)
+            .and_then(|(_, price)| {
+                let usd = price.pricing.cost_usd(usage, Some(at))?;
+                Some((usd, price.metered))
+            });
         let total = &mut self.totals;
+        match priced {
+            Some((usd, metered)) => {
+                total.points += usd / USD_PER_POINT;
+                total.priced += 1;
+                if metered {
+                    *total.cost.get_or_insert(0.0) += usd;
+                }
+            }
+            None => total.unpriced += 1,
+        }
         total.requests += 1;
-        total.incomplete |= usage.input + usage.output + usage.cache_read + usage.cache_write == 0;
+        total.incomplete |= !reported;
         total.usage.input += usage.input;
         total.usage.output += usage.output;
         total.usage.cache_read += usage.cache_read;
@@ -197,7 +237,12 @@ impl Recorder {
             "cacheRead": usage.cache_read,
             "cacheWrite": usage.cache_write,
             "reasoning": usage.reasoning,
-            "cost": null,
+            "cost": self.totals.cost,
+            "score": {
+                "points": self.totals.points,
+                "priced": self.totals.priced,
+                "unpriced": self.totals.unpriced,
+            },
             "models": self.totals.models,
         });
         if self.totals.interrupted > 0 {
@@ -352,6 +397,46 @@ mod tests {
         assert_eq!(
             outputs,
             [("call_0", Some("one")), ("call_0#2", Some("two"))]
+        );
+    }
+
+    #[test]
+    fn a_priced_model_counts_its_bill_and_equivalent_and_not_missing_usage() {
+        let model = ModelRef {
+            provider: "deepseek".into(),
+            id: "m".into(),
+            reasoning: None,
+            context_window: 0,
+            max_output: 0,
+            supports_images: false,
+        };
+        let rates = ad_config::pricing::Rates {
+            input: Some(2.0),
+            output: Some(10.0),
+            ..Default::default()
+        };
+        let price = Price {
+            pricing: ad_config::pricing::Pricing::PerToken(ad_config::pricing::CostTable {
+                base: rates,
+                tiers: Vec::new(),
+            }),
+            metered: true,
+        };
+        let (mut turn, mut recorder) = (turn(), Recorder::default());
+        recorder.set_price(&model, Some(price));
+        let usage = Usage {
+            input: 1_000_000,
+            output: 100_000,
+            ..Usage::default()
+        };
+        recorder.extra_usage(&mut turn, &usage, "deepseek", "m");
+        recorder.extra_usage(&mut turn, &Usage::default(), "deepseek", "m");
+        recorder.extra_usage(&mut turn, &usage, "deepseek", "other");
+        let value = turn.usage.unwrap();
+        assert_eq!(value["cost"], 3.0);
+        assert_eq!(
+            value["score"],
+            json!({ "points": 1500.0, "priced": 1, "unpriced": 2 })
         );
     }
 

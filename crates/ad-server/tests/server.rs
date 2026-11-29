@@ -277,25 +277,34 @@ async fn requests_get_replies_after_hello() {
     assert_eq!(state["app"]["remote"], false);
     assert!(folder.paths().my_pc.is_dir());
 
+    assert_eq!(state["app"]["notices"], json!([]));
+    assert_eq!(
+        state["settings"]["defaultPermissionMode"],
+        "workspace-write"
+    );
+    assert_eq!(state["accounts"]["codex"]["signedIn"], false);
+    assert_eq!(state["chatgptUsage"], json!({ "status": "signed-out" }));
+
     assert_eq!(
         call(&mut socket, 1, "state.get").await,
         json!({ "id": 1, "ok": true, "result": state })
     );
+    // A stub that does nothing, and one that says it cannot.
     assert_eq!(
-        call(&mut socket, 2, "workspace.add").await,
+        call(&mut socket, 2, "workspace.open").await,
         json!({ "id": 2, "ok": true, "result": null })
     );
     assert_eq!(
         call(&mut socket, 3, "skills.list").await["result"],
         json!({ "skills": [] })
     );
-    let refused = call(&mut socket, 4, "account.setKey").await;
+    let refused = call(&mut socket, 4, "usage.setAdminKey").await;
     assert_eq!(refused["ok"], false);
     assert!(
         refused["error"]
             .as_str()
             .unwrap()
-            .contains("account.setKey")
+            .contains("usage.setAdminKey")
     );
     // The UI looks for this prefix to say the server is older than the window.
     assert_eq!(
