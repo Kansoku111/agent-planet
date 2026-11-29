@@ -7,6 +7,8 @@ pub mod backend;
 pub mod browser;
 pub mod code_stamp;
 pub mod config;
+pub mod desktop;
+pub mod file_refs;
 pub mod hello;
 pub mod http;
 pub mod hub;

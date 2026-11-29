@@ -34,13 +34,6 @@ pub const STUBS: &[(&str, Stub)] = &[
     ("skills.overview", Empty(no_skills)),
     ("skills.translate", Nothing),
     ("skills.delete", Unavailable),
-    // Folders and files. Without a dialog, the UI offers to type a folder's path.
-    ("workspace.pick", Empty(|| json!({ "path": null }))),
-    ("workspace.open", Nothing),
-    ("workspace.git", Empty(|| json!({ "git": null }))),
-    ("folder.pick", Empty(|| json!({ "path": null }))),
-    ("file.stat", Empty(|| json!({ "files": {} }))),
-    ("file.open", Empty(|| json!({ "revealed": false }))),
     // The app.
     ("app.restart", Unavailable),
     // Codex (GP) sign-in.
