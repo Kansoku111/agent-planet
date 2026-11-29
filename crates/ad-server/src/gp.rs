@@ -19,7 +19,7 @@ use crate::app::App;
 use crate::backend::{Backend, OpenUrl};
 use crate::bridge;
 use crate::config::AppPaths;
-use crate::tasks::Extensions;
+use crate::tasks::{CODEX, Extensions};
 
 /// Names a replacement for the bundled Codex executable, by its full path.
 pub const CODEX_ENV: &str = "AGENT_DESK_PI_CODEX";
@@ -133,19 +133,27 @@ fn forward_task(app: &App, event: TaskEvent) {
         // shows them.
         TaskEvent::Task(task) => {
             let id = task["id"].as_str().unwrap_or_default();
-            if !meta(id).is_some_and(|meta| meta.is_subagent() || meta.is_side_chat()) {
-                app.hub.broadcast("codexTask", json!({ "task": task }));
+            match meta(id) {
+                Some(meta) if meta.is_side_chat() => app.tasks.side_copy_changed(CODEX, id),
+                Some(meta) if meta.is_subagent() => {}
+                _ => app.hub.broadcast("codexTask", json!({ "task": task })),
             }
         }
         TaskEvent::Turn { task_id, turn } => {
-            if !meta(&task_id).is_some_and(|meta| meta.is_side_chat()) {
+            if meta(&task_id).is_some_and(|meta| meta.is_side_chat()) {
+                app.tasks.side_copy_turn(CODEX, &task_id, &turn);
+            } else {
                 let fields = json!({ "taskId": task_id, "turn": turn });
                 app.hub.broadcast("codexTurn", fields);
             }
         }
-        TaskEvent::Removed(id) => app
-            .hub
-            .broadcast("codexTaskRemoved", json!({ "taskId": id })),
+        TaskEvent::Removed(id) => {
+            app.hub
+                .broadcast("codexTaskRemoved", json!({ "taskId": id }));
+            // A deleted task's side chat goes with it.
+            let tasks = app.tasks.clone();
+            tokio::spawn(async move { tasks.side_chat_source_removed(CODEX, &id).await });
+        }
         TaskEvent::Models(models) => {
             let _order = app
                 .publishing

@@ -21,6 +21,7 @@ use crate::gp;
 use crate::hub::Hub;
 use crate::ops::{Ops, OpsOptions};
 use crate::setup::Setup;
+use crate::side_copies::{self, SideCopies};
 use crate::skills::translate::Translator;
 use crate::tasks::Tasks;
 use crate::{claude, code_stamp, http, rpc};
@@ -80,7 +81,11 @@ impl Running {
     /// turns are closed and saved.
     pub async fn wait(mut self) -> anyhow::Result<()> {
         let served = self.serve().await;
-        tokio::join!(self.app.tasks.shutdown(), self.app.claude.shutdown());
+        tokio::join!(
+            self.app.tasks.shutdown(),
+            self.app.claude.shutdown(),
+            self.app.side_copies.shutdown()
+        );
         // After the tasks, which may be waiting for a subagent.
         self.app.bridge.shutdown().await;
         // After them all: one may be drawing a picture.
@@ -194,9 +199,18 @@ pub fn start(config: ServerConfig, listener: TcpListener) -> anyhow::Result<Runn
         tasks: Arc::downgrade(&tasks),
         claude: config.claude.clone(),
         claude_auth: claude_auth.clone(),
+        usage: ops.usage.clone(),
         builtin_mcp: builtin_mcp.clone(),
     })?;
     tasks.bridge_subagents(Arc::new(bridge::Ordinary(Arc::downgrade(&bridge))));
+    let side_copies = SideCopies::start(side_copies::Options {
+        home: config.paths.home.clone(),
+        backend: backend.clone(),
+        claude: config.claude.clone(),
+        claude_auth: claude_auth.clone(),
+        usage: ops.usage.clone(),
+        app: slot.clone(),
+    })?;
     let translator = Translator::new(&config.paths.home, config.claude.clone());
     let claude = claude::start(
         config.claude,
@@ -224,6 +238,7 @@ pub fn start(config: ServerConfig, listener: TcpListener) -> anyhow::Result<Runn
         claude_auth,
         gp,
         bridge,
+        side_copies: side_copies.clone(),
         builtin_mcp,
         import: Default::default(),
         translator,
@@ -235,6 +250,7 @@ pub fn start(config: ServerConfig, listener: TcpListener) -> anyhow::Result<Runn
     let _ = slot.set(Arc::downgrade(&app));
     app.tasks
         .claude_targets(Arc::new(claude::fallback::Targets(slot.clone())));
+    app.tasks.side_chat_engines(side_copies);
     app.gp.start();
     let site = Arc::new(Site {
         app: app.clone(),

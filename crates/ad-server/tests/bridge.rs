@@ -264,6 +264,7 @@ async fn an_ordinary_task_delegates_to_claude_code_once_its_sign_in_is_agreed_to
         backend: offline(),
         setup: Some(Arc::new(ScriptSetup(script.clone()))),
         desktop: Arc::new(common::FakeDesktop::default()),
+        ops: ad_server::ops::OpsOptions::offline(),
         user: ad_server::config::UserFolders {
             home: Some(folder.0.join("user")),
             agents: Some(folder.0.join("user").join(".agents")),
@@ -367,6 +368,12 @@ async fn an_ordinary_task_delegates_to_claude_code_once_its_sign_in_is_agreed_to
         .find(|item| item["type"] == "agent")
         .unwrap();
     assert_eq!(text["text"], "echo: 二つ目の仕事");
+    // The subscription's limits the child reported reach the windows.
+    window
+        .wait_for("the limits", |frame| {
+            frame["event"] == "claudeLimits" && frame["limits"]["windows"][0]["usedPercent"] == 25.0
+        })
+        .await;
     window
         .wait_for("the child's frame", |frame| {
             frame["event"] == "subagent"

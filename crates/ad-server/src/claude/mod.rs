@@ -29,6 +29,7 @@ use crate::builtin_mcp::BuiltinMcp;
 use crate::config::AppPaths;
 use crate::gp;
 use crate::hub::Hub;
+use crate::tasks::TERMINAL;
 
 /// The `claude` to run instead of the one on the PATH: for trying the app with a stand-in.
 pub const CLAUDE_ENV: &str = "AGENT_DESK_PI_CLAUDE";
@@ -277,6 +278,11 @@ pub fn start(
                 Report::Removed(task) => {
                     if let Some(app) = slot.get().and_then(Weak::upgrade) {
                         app.bridge.forget(&task);
+                        // Its side chat goes with it.
+                        let tasks = app.tasks.clone();
+                        tokio::spawn(async move {
+                            tasks.side_chat_source_removed(TERMINAL, &task).await;
+                        });
                     }
                 }
                 Report::TurnEnded => gp.ordinary_turn_ended(),

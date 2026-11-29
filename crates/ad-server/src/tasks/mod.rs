@@ -60,6 +60,7 @@ use model::{
     TurnStatus, UserInput, mode_name, now_ms,
 };
 use run::{Ending, Job};
+pub use side_chat::{CODEX, SideCopy, SideEngines, SideSeen, SideTarget, TERMINAL};
 use store::{CUT_OFF, Store};
 use transcript::Recorder;
 
@@ -1177,7 +1178,7 @@ impl Tasks {
         let result = self.delete(&thread).await;
         lock(&self.removing).remove(id);
         if result.is_ok() && thread.side_chat_of.is_none() {
-            self.side_chat_source_removed(id).await;
+            self.side_chat_source_removed(side_chat::THREAD, id).await;
         }
         result
     }

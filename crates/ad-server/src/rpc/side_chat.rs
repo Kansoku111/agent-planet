@@ -1,4 +1,4 @@
-//! Side chats beside an ordinary task, addressed by the task's kind and ID
+//! Side chats beside a task, addressed by the task's kind and ID
 //! (docs/spec/protocol.md §5.7). Changes arrive as `sideChat` and `sideChatTurn` frames.
 //!
 //! The requests name the task `taskId`. The old app named it `id`, which a frame uses for the
@@ -38,7 +38,7 @@ pub fn register(router: &mut Router) {
     });
     router.add("sideChat.stop", |ctx, params| async move {
         let Of { kind, task_id } = parse(params)?;
-        ctx.app.tasks.side_chat_stop(&kind, &task_id)
+        ctx.app.tasks.side_chat_stop(&kind, &task_id).await
     });
     router.add("sideChat.reset", |ctx, params| async move {
         let Of { kind, task_id } = parse(params)?;

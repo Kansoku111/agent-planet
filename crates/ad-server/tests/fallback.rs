@@ -562,6 +562,7 @@ mod claude_code {
             backend: offline(),
             setup: Some(setup.clone()),
             desktop: Arc::new(common::FakeDesktop::default()),
+            ops: ad_server::ops::OpsOptions::offline(),
             user: ad_server::config::UserFolders {
                 home: Some(folder.0.join("user")),
                 agents: Some(folder.0.join("user").join(".agents")),

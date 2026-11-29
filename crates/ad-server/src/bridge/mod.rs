@@ -40,6 +40,7 @@ use crate::builtin_mcp::BuiltinMcp;
 use crate::claude::ClaudeOptions;
 use crate::gp;
 use crate::hub::Hub;
+use crate::ops::usage::Usage;
 use crate::tasks::Tasks;
 use crate::tasks::model::parse_mode;
 use crate::tasks::subagents::{BridgeContext, BridgeTools, DISABLED, SubagentBridge};
@@ -90,6 +91,8 @@ pub struct Options {
     pub claude: ClaudeOptions,
     /// Claude Code children run only on a sign-in the user agreed to.
     pub claude_auth: Arc<Auth>,
+    /// Hears of the subscription's limits Claude Code reports.
+    pub usage: Arc<Usage>,
     pub builtin_mcp: Arc<BuiltinMcp>,
 }
 
@@ -173,6 +176,7 @@ impl Bridge {
             closing: CancellationToken::new(),
         });
         let reports = Arc::downgrade(&bridge);
+        let usage = options.usage;
         // Ends with the runner, which holds the sending side.
         tokio::spawn(async move {
             while let Some(event) = events.recv().await {
@@ -192,6 +196,7 @@ impl Bridge {
                             },
                         );
                     }
+                    RunnerEvent::RateLimits(limits) => usage.claude_limits_reading(&limits),
                     _ => {}
                 }
             }

@@ -1,14 +1,16 @@
 //! What a side chat tells its model about the task beside it (the old side-chat-log.js). The
-//! model gets an excerpt of the finished turns with the first question, and with every
-//! question the task's activity since then. A cursor records what was told, so that each
-//! question adds only what changed, such as a tool call that has ended since.
+//! model has the task's conversation up to some point (a copy of it, or an excerpt with the
+//! first question), and with every question the task's activity since then. A cursor records
+//! what was told, so that each question adds only what changed, such as a tool call that has
+//! ended since.
+//!
+//! Turns are read as JSON (`Turn` in web/src/types.ts): ordinary, GP and CL tasks share its
+//! shape, which also covers the items only the old app wrote (`plan`).
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-
-use crate::tasks::model::{Item, Turn, TurnStatus};
 
 /// The longest log one question carries; older lines go first when there is more.
 const LOG_BUDGET: usize = 40_000;
@@ -43,29 +45,57 @@ pub struct Cursor {
 }
 
 impl Cursor {
-    /// A cursor that counts the finished turns as told: the excerpt stands for them.
-    pub fn after_finished(turns: &[Turn]) -> Self {
+    /// A model that has seen the turns `seen` entirely: its copy of the conversation ends
+    /// with them, or the excerpt stands for them.
+    pub fn seeing<'a>(seen: impl IntoIterator<Item = &'a str>) -> Self {
         Cursor {
-            turns: finished(turns)
-                .map(|turn| (turn.id.clone(), Seen::Whole(Whole::All)))
+            turns: seen
+                .into_iter()
+                .map(|id| (id.to_string(), Seen::Whole(Whole::All)))
+                .collect(),
+        }
+    }
+
+    /// A model with a copy of the whole conversation as it is now, the running turn
+    /// included.
+    pub fn everything(turns: &[Value]) -> Self {
+        let seen = |turn: &Value| match is_running(turn) {
+            false => Seen::Whole(Whole::All),
+            true => Seen::Part {
+                user: true,
+                end: None,
+                items: items(turn)
+                    .iter()
+                    .map(|item| (field(item, "id").to_string(), signature(item)))
+                    .collect(),
+            },
+        };
+        Cursor {
+            turns: turns
+                .iter()
+                .map(|turn| (field(turn, "id").to_string(), seen(turn)))
                 .collect(),
         }
     }
 }
 
-fn finished(turns: &[Turn]) -> impl DoubleEndedIterator<Item = &Turn> {
-    turns
-        .iter()
-        .filter(|turn| turn.status != TurnStatus::Running)
+pub fn is_running(turn: &Value) -> bool {
+    turn["status"] == "running"
 }
 
-fn status_name(status: TurnStatus) -> &'static str {
-    match status {
-        TurnStatus::Running => "running",
-        TurnStatus::Done => "done",
-        TurnStatus::Cancelled => "cancelled",
-        TurnStatus::Error => "error",
-    }
+fn finished(turns: &[Value]) -> impl DoubleEndedIterator<Item = &Value> {
+    turns.iter().filter(|turn| !is_running(turn))
+}
+
+/// The IDs of the turns that ended.
+pub fn finished_ids(turns: &[Value]) -> Vec<String> {
+    finished(turns)
+        .map(|turn| field(turn, "id").to_string())
+        .collect()
+}
+
+fn items(turn: &Value) -> &[Value] {
+    turn["items"].as_array().map_or(&[], Vec::as_slice)
 }
 
 /// `text`, with how much was cut off when it is longer than `max` characters.
@@ -81,8 +111,8 @@ fn clip(text: &str, max: usize) -> String {
 }
 
 /// The text of a field, empty when it has none.
-fn field<'a>(item: &'a Value, name: &str) -> &'a str {
-    item[name].as_str().unwrap_or_default()
+fn field<'a>(value: &'a Value, name: &str) -> &'a str {
+    value[name].as_str().unwrap_or_default()
 }
 
 /// What an item looked like when it was told: a change in it is told again.
@@ -97,8 +127,7 @@ fn signature(item: &Value) -> String {
     )
 }
 
-/// One item as lines of the log. Items are read as JSON, which also covers the kinds only the
-/// old app wrote (`plan`).
+/// One item as lines of the log.
 fn item_lines(item: &Value) -> Vec<String> {
     let text = field(item, "text").trim();
     match field(item, "type") {
@@ -157,21 +186,16 @@ fn item_lines(item: &Value) -> Vec<String> {
     }
 }
 
-fn values(items: &[Item]) -> impl Iterator<Item = Value> + '_ {
-    items
-        .iter()
-        .filter_map(|item| serde_json::to_value(item).ok())
-}
-
 /// The activity the cursor has not told yet, oldest first, and the cursor that counts it as
 /// told. Turns no longer in `turns` drop out of the cursor.
-pub fn activity(turns: &[Turn], cursor: &Cursor) -> (String, Cursor) {
+pub fn activity(turns: &[Value], cursor: &Cursor) -> (String, Cursor) {
     let mut next = Cursor::default();
     let mut lines: Vec<String> = Vec::new();
     for turn in turns {
-        let (mut user, mut end, mut told) = match cursor.turns.get(&turn.id) {
+        let key = field(turn, "id").to_string();
+        let (mut user, mut end, mut told) = match cursor.turns.get(&key) {
             Some(Seen::Whole(_)) => {
-                next.turns.insert(turn.id.clone(), Seen::Whole(Whole::All));
+                next.turns.insert(key, Seen::Whole(Whole::All));
                 continue;
             }
             Some(Seen::Part { user, end, items }) => (*user, end.clone(), items.clone()),
@@ -179,25 +203,27 @@ pub fn activity(turns: &[Turn], cursor: &Cursor) -> (String, Cursor) {
         };
         if !user {
             lines.push(String::new());
-            lines.push(format!("User: {}", clip(&turn.user.text, 4000)));
+            lines.push(format!(
+                "User: {}",
+                clip(field(&turn["user"], "text"), 4000)
+            ));
             user = true;
         }
-        for item in values(&turn.items) {
-            let id = field(&item, "id").to_string();
-            let looks = signature(&item);
+        for item in items(turn) {
+            let id = field(item, "id").to_string();
+            let looks = signature(item);
             if told.get(&id) == Some(&looks) {
                 continue;
             }
             told.insert(id, looks);
-            lines.extend(item_lines(&item));
+            lines.extend(item_lines(item));
         }
-        let status = status_name(turn.status);
-        let running = turn.status == TurnStatus::Running;
+        let status = field(turn, "status");
+        let running = is_running(turn);
         if !running && end.as_deref() != Some(status) {
-            let why = turn
-                .error
-                .as_ref()
-                .map(|error| format!(" — {}", clip(&error.message, 300)))
+            let why = turn["error"]["message"]
+                .as_str()
+                .map(|message| format!(" — {}", clip(message, 300)))
                 .unwrap_or_default();
             lines.push(format!("(This turn ended: {status}{why})"));
             end = Some(status.to_string());
@@ -210,7 +236,7 @@ pub fn activity(turns: &[Turn], cursor: &Cursor) -> (String, Cursor) {
             },
             false => Seen::Whole(Whole::All),
         };
-        next.turns.insert(turn.id.clone(), seen);
+        next.turns.insert(key, seen);
     }
     let first = lines.iter().position(|line| !line.is_empty()).unwrap_or(0);
     (within(lines[first..].join("\n"), LOG_BUDGET), next)
@@ -238,44 +264,40 @@ fn clip_short(text: &str, max: usize) -> String {
     }
 }
 
-/// The finished turns as an excerpt: what a side chat starts from, as it cannot copy the
-/// conversation (the old `conversationExcerpt`).
-pub fn excerpt(turns: &[Turn]) -> String {
+/// The finished turns as an excerpt: what a side chat without a copy of the conversation
+/// starts from (the old `conversationExcerpt`).
+pub fn excerpt(turns: &[Value]) -> String {
     let mut parts = Vec::new();
     let mut used = 0;
     for turn in finished(turns).rev() {
+        let items = items(turn);
         // The reply is every message after the last tool call; earlier ones are narration.
-        let after_tools = turn
-            .items
+        let after_tools = items
             .iter()
-            .rposition(|item| matches!(item, Item::Tool(_)))
+            .rposition(|item| item["type"] == "tool")
             .map_or(0, |at| at + 1);
-        let answer: Vec<&str> = turn.items[after_tools..]
+        let answer: Vec<&str> = items[after_tools..]
             .iter()
-            .filter_map(|item| match item {
-                Item::Agent(text) if !text.text.is_empty() => Some(text.text.as_str()),
-                _ => None,
-            })
+            .filter(|item| item["type"] == "agent")
+            .map(|item| field(item, "text"))
+            .filter(|text| !text.is_empty())
             .collect();
-        let tools = turn
-            .items
+        let tools = items.iter().filter(|item| item["type"] == "tool").count();
+        let asked = clip_short(field(&turn["user"], "text"), 2000);
+        let mut entry = vec![format!("User: {asked}")];
+        let added = items
             .iter()
-            .filter(|item| matches!(item, Item::Tool(_)))
-            .count();
-        let mut entry = vec![format!("User: {}", clip_short(&turn.user.text, 2000))];
-        entry.extend(turn.items.iter().filter_map(|item| match item {
-            Item::Steer(steer) if !steer.text.is_empty() => Some(format!(
-                "User (while the assistant worked): {}",
-                clip_short(&steer.text, 1000)
-            )),
-            _ => None,
+            .filter(|item| item["type"] == "steer" && !field(item, "text").is_empty());
+        entry.extend(added.map(|item| {
+            let text = clip_short(field(item, "text"), 1000);
+            format!("User (while the assistant worked): {text}")
         }));
         entry.push(match answer.is_empty() {
             false => format!("Assistant: {}", clip_short(&answer.join("\n\n"), 3000)),
             true => {
-                let status = match turn.status {
-                    TurnStatus::Done => "no reply text",
-                    other => status_name(other),
+                let status = match field(turn, "status") {
+                    "done" => "no reply text",
+                    other => other,
                 };
                 format!("Assistant: ({status})")
             }
@@ -298,9 +320,20 @@ pub fn excerpt(turns: &[Turn]) -> String {
     parts.join("\n\n")
 }
 
-/// The context a question goes with. `excerpt` stands in for the conversation, with the first
-/// question only.
-pub fn context(title: &str, running: bool, log: &str, excerpt: Option<&str>) -> String {
+/// What the model has of the task's conversation when a question reaches it.
+#[derive(Clone, Copy, Debug)]
+pub enum Given<'a> {
+    /// The first question after a copy of it. `while_working`: copied while the task worked,
+    /// the unfinished turn included.
+    Copy { while_working: bool },
+    /// The first question: this excerpt of its finished turns stands in for it.
+    Excerpt(&'a str),
+    /// A later question: what the earlier ones brought.
+    Earlier,
+}
+
+/// The context a question goes with.
+pub fn context(title: &str, running: bool, log: &str, given: Given<'_>) -> String {
     let doing = if running {
         "is still working"
     } else {
@@ -313,12 +346,19 @@ pub fn context(title: &str, running: bool, log: &str, excerpt: Option<&str>) -> 
         ),
         "Answer the question below. This chat is read-only: do not change files and do not carry on, redo or take over the task's work.".to_string(),
     ];
-    if let Some(excerpt) = excerpt.filter(|excerpt| !excerpt.is_empty()) {
-        parts.extend([
+    match given {
+        Given::Copy { while_working } => {
+            parts.push("The conversation above is a copy of that task's conversation.".into());
+            if while_working {
+                parts.push("It was copied while the task was working: a tool call that looks interrupted or unanswered there may still be running in the task. The activity below is newer and tells how it went.".into());
+            }
+        }
+        Given::Excerpt(excerpt) if !excerpt.is_empty() => parts.extend([
             "<task_conversation>".into(),
             excerpt.to_string(),
             "</task_conversation>".into(),
-        ]);
+        ]),
+        Given::Excerpt(_) | Given::Earlier => {}
     }
     if !log.is_empty() {
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
@@ -327,7 +367,7 @@ pub fn context(title: &str, running: bool, log: &str, excerpt: Option<&str>) -> 
             log.to_string(),
             "</task_activity>".into(),
         ]);
-    } else if excerpt.is_none() {
+    } else if matches!(given, Given::Earlier) {
         parts.push("(No new activity in the task since your last answer.)".into());
     }
     parts.join("\n")
@@ -339,17 +379,20 @@ mod tests {
 
     use super::*;
 
-    fn turn(id: &str, status: &str, items: Value) -> Turn {
-        serde_json::from_value(json!({
+    fn turn(id: &str, status: &str, items: Value) -> Value {
+        json!({
             "id": id, "startedAt": 1, "status": status,
             "user": { "text": format!("依頼 {id}") }, "items": items,
-        }))
-        .unwrap()
+        })
     }
 
     fn tool(status: &str, output: Option<&str>) -> Value {
         json!({ "type": "tool", "id": "c1", "name": "read", "kind": "read",
                 "status": status, "input": { "file_path": "a.txt" }, "output": output })
+    }
+
+    fn told(turns: &[Value]) -> Cursor {
+        Cursor::seeing(finished_ids(turns).iter().map(String::as_str))
     }
 
     #[test]
@@ -363,7 +406,7 @@ mod tests {
         );
         let running = turn("t2", "running", json!([tool("in_progress", None)]));
         let turns = vec![done.clone(), running];
-        let (log, cursor) = activity(&turns, &Cursor::after_finished(&turns));
+        let (log, cursor) = activity(&turns, &told(&turns));
         assert_eq!(
             log,
             "User: 依頼 t2\nTool read (in_progress): {\"file_path\":\"a.txt\"}"
@@ -381,6 +424,19 @@ mod tests {
         );
         assert_eq!(cursor.turns["t2"], Seen::Whole(Whole::All));
         assert_eq!(activity(&turns, &cursor).0, "");
+    }
+
+    #[test]
+    fn a_whole_copy_has_seen_the_running_turn_as_it_was() {
+        let turns = vec![turn("t1", "running", json!([tool("in_progress", None)]))];
+        let cursor = Cursor::everything(&turns);
+        assert_eq!(activity(&turns, &cursor).0, "");
+        let ended = vec![turn("t1", "error", json!([tool("failed", Some("x"))]))];
+        let (log, _) = activity(&ended, &cursor);
+        assert_eq!(
+            log,
+            "Tool read (failed): {\"file_path\":\"a.txt\"}\n  result: x\n(This turn ended: error)"
+        );
     }
 
     #[test]
@@ -427,11 +483,30 @@ mod tests {
 
     #[test]
     fn only_the_first_question_carries_the_conversation() {
-        let first = context("題", true, "", Some("User: x"));
+        let first = context("題", true, "", Given::Excerpt("User: x"));
         assert!(first.contains("while it is still working"));
         assert!(first.contains("<task_conversation>\nUser: x\n</task_conversation>"));
         assert!(!first.contains("No new activity"));
-        let later = context("題", false, "", None);
+        let copy = context(
+            "題",
+            true,
+            "",
+            Given::Copy {
+                while_working: true,
+            },
+        );
+        assert!(copy.contains("a copy of that task's conversation."));
+        assert!(copy.ends_with("tells how it went."), "{copy}");
+        let finished = context(
+            "題",
+            false,
+            "",
+            Given::Copy {
+                while_working: false,
+            },
+        );
+        assert!(finished.ends_with("a copy of that task's conversation."));
+        let later = context("題", false, "", Given::Earlier);
         assert!(later.ends_with("(No new activity in the task since your last answer.)"));
     }
 }

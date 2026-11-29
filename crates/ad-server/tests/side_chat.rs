@@ -470,10 +470,11 @@ async fn only_ordinary_tasks_have_side_chats() {
     let (running, mut window) = start(&folder, &script).await;
     for (kind, text, expected) in [
         ("thread", "x", "サイドチャットは通常のタスクでだけ使えます"),
+        ("codex", "x", "サイドチャットは通常のタスクでだけ使えます"),
         (
-            "codex",
+            "terminal",
             "x",
-            "この種類のタスクのサイドチャットは、まだ使えません",
+            "サイドチャットは通常のタスクでだけ使えます",
         ),
         ("other", "x", "サイドチャットの対象が不正です"),
         ("thread", "  ", "メッセージが空です"),
@@ -486,9 +487,13 @@ async fn only_ordinary_tasks_have_side_chats() {
     let params = json!({ "kind": "thread", "taskId": "missing", "text": long });
     let error = window.request("sideChat.send", params).await.unwrap_err();
     assert_eq!(error, "メッセージが長すぎます");
-    // A panel beside another kind of task opens empty.
-    let params = json!({ "kind": "terminal", "taskId": "missing" });
-    let got = window.ok("sideChat.get", params).await;
-    assert_eq!(got, json!({ "chat": null, "turns": [] }));
+    for method in ["sideChat.get", "sideChat.stop", "sideChat.reset"] {
+        let params = json!({ "kind": "terminal", "taskId": "missing" });
+        let error = window.request(method, params).await.unwrap_err();
+        assert_eq!(
+            error, "サイドチャットは通常のタスクでだけ使えます",
+            "{method}"
+        );
+    }
     running.stop().await.unwrap();
 }

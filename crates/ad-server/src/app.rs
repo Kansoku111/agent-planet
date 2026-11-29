@@ -18,6 +18,7 @@ use crate::hub::Hub;
 use crate::importing::ImportJob;
 use crate::ops::Ops;
 use crate::setup::Setup;
+use crate::side_copies::SideCopies;
 use crate::skills::translate::Translator;
 use crate::tasks::Tasks;
 
@@ -44,6 +45,8 @@ pub struct App {
     pub gp: Arc<Gp>,
     /// Subagents that run as another kind of task.
     pub bridge: Arc<Bridge>,
+    /// What the side chats of GP and CL tasks run on.
+    pub side_copies: Arc<SideCopies>,
     /// The built-in MCP servers, and those the app serves itself.
     pub builtin_mcp: Arc<BuiltinMcp>,
     /// Bringing the old app's data over, when the user asks.
@@ -75,6 +78,7 @@ impl App {
             || self.claude.busy()
             || self.gp.busy()
             || self.bridge.busy()
+            || self.side_copies.busy()
             || self.import.running()
     }
 
