@@ -256,6 +256,20 @@ pub struct Summary {
     pub score: Option<Score>,
 }
 
+/// A task of its own, as a side chat beside it needs it.
+#[derive(Debug, Clone)]
+pub struct SideSource {
+    pub title: String,
+    pub workspace: String,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    /// Claude Code's session, which a side chat continues a copy of.
+    pub session_id: String,
+    /// Claude Code resumes such a session only in Code Mode, which `claude -p` refuses.
+    pub code_mode: bool,
+    pub working: bool,
+}
+
 /// The environment tasks start from.
 pub type Environment = Arc<dyn Fn() -> Env + Send + Sync>;
 /// Looks for the user's `claude` in an environment.
@@ -592,6 +606,27 @@ impl Manager {
         let state = self.state();
         let record = state.record(id).ok_or_else(not_found)?;
         Ok(self.summary_of(&state, record))
+    }
+
+    /// None for a task a side chat cannot stand beside: a team's, or a switch's new task
+    /// that is still hidden.
+    pub fn side_source(&self, id: &str) -> Option<SideSource> {
+        let state = self.state();
+        let record = state.record(id)?;
+        let team = record.extra.get("team").is_some_and(|team| !team.is_null());
+        if team || record.usage_fallback_pending {
+            return None;
+        }
+        let summary = self.summary_of(&state, record);
+        Some(SideSource {
+            title: summary.title,
+            workspace: record.workspace.clone(),
+            model: record.model.clone(),
+            effort: record.effort.clone(),
+            session_id: record.session_id.clone(),
+            code_mode: record.code_mode,
+            working: summary.activity == Activity::Running,
+        })
     }
 
     /// The tasks, the latest first.

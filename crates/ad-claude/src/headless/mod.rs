@@ -76,6 +76,22 @@ pub fn worker_args(writable: bool, instructions: &str) -> Vec<String> {
     args.into_iter().map(str::to_string).collect()
 }
 
+/// Claude Code's flags for a side chat: only the tools that read files and the web, and no
+/// MCP server (the old side-chat.js). Not `--permission-mode plan`, which ran a session
+/// pinned to Haiku on Sonnet.
+pub fn side_chat_args() -> Vec<String> {
+    [
+        "--tools",
+        "Read,Glob,Grep,WebSearch,WebFetch",
+        "--strict-mcp-config",
+        "--no-chrome",
+        "--permission-mode",
+        "bypassPermissions",
+    ]
+    .map(str::to_string)
+    .to_vec()
+}
+
 /// What the check before a turn is told.
 pub struct PreflightRequest {
     pub session: SessionSummary,
