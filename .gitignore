@@ -5,3 +5,6 @@ web/dist/
 /tmp/
 .env
 .env.*
+# Built packages, and the shortcut icon a source checkout makes.
+/release/
+/icons/
