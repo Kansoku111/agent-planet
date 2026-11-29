@@ -1,10 +1,13 @@
 //! GP (Codex tasks), the Codex sign-in and image generation. ad-codex does the work; this
 //! module gives it the data folder and the settings, turns what it reports into the protocol's
-//! frames (the old server/index.js), and offers `generate_image` to ordinary tasks.
+//! frames (the old server/index.js), and offers `generate_image`: a tool of ordinary tasks, and
+//! an MCP server for agents that run as programs of their own.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, PoisonError, Weak};
+use std::time::Duration;
 
+use ad_builtin_mcp::{HttpGrant, ServerSpec, ToolDef, ToolSet, Transport};
 use ad_codex::runner::Event as TaskEvent;
 use ad_codex::{Event, Gp, Model, Options, Price, ProgramSource, Timing, images};
 use ad_config::Accounts;
@@ -24,6 +27,8 @@ const CODEX_SETTING: &str = "codexPath";
 /// The name a dsh session gave the old app's tool (server `imagegen`): the UI shows the
 /// pictures of calls with this name, and an MCP server `imagegen` would be called the same.
 pub const IMAGE_TOOL: &str = "mcp__imagegen__generate_image";
+/// The name of the image MCP server, which gives its tool that same name.
+pub const IMAGE_SERVER: &str = "imagegen";
 
 /// The App, which is built after GP.
 pub type AppSlot = Arc<OnceLock<Weak<App>>>;
@@ -208,24 +213,64 @@ pub fn add_models(catalog: &mut Value, models: &[Model]) {
     }
 }
 
+/// What a call of `generate_image` needs, whichever way it comes.
+#[derive(Clone)]
+struct Painter {
+    gp: Arc<Gp>,
+    backend: Arc<Backend>,
+    /// The attachments, where the task view's copy of a picture goes.
+    previews: PathBuf,
+}
+
+impl Painter {
+    /// Settings → General.
+    fn enabled(&self) -> bool {
+        self.backend.settings.get().image_tool
+    }
+
+    /// Draws one picture into `workspace`.
+    async fn draw(
+        &self,
+        workspace: &Path,
+        arguments: Value,
+        cancel: CancellationToken,
+    ) -> ToolOutput {
+        let painter = self.clone();
+        let enabled: images::Enabled = Arc::new(move || painter.enabled());
+        let folders = images::Folders {
+            workspace,
+            previews: &self.previews,
+        };
+        let drawn = self
+            .gp
+            .images
+            .generate(&arguments, folders, &enabled, &cancel);
+        match drawn.await {
+            Ok(text) => ToolOutput::text(text),
+            Err(error) => ToolOutput::error(format!("{error:#}")),
+        }
+    }
+}
+
 /// What GP adds to ordinary tasks.
 pub struct Ordinary {
     pub gp: Arc<Gp>,
     pub backend: Arc<Backend>,
-    /// The attachments, where the task view's copy of a picture goes.
+    /// The attachments.
     pub previews: PathBuf,
 }
 
 impl Extensions for Ordinary {
     fn tools(&self) -> Vec<Arc<dyn Tool>> {
-        if !self.backend.settings.get().image_tool {
-            return Vec::new();
-        }
-        vec![Arc::new(ImageTool {
+        let painter = Painter {
             gp: self.gp.clone(),
             backend: self.backend.clone(),
             previews: self.previews.clone(),
-        })]
+        };
+        if !painter.enabled() {
+            return Vec::new();
+        }
+        vec![Arc::new(ImageTool(painter))]
     }
 
     /// A turn may have drawn pictures, which use the Codex account's allowance.
@@ -234,11 +279,7 @@ impl Extensions for Ordinary {
     }
 }
 
-struct ImageTool {
-    gp: Arc<Gp>,
-    backend: Arc<Backend>,
-    previews: PathBuf,
-}
+struct ImageTool(Painter);
 
 #[async_trait]
 impl Tool for ImageTool {
@@ -264,21 +305,58 @@ impl Tool for ImageTool {
         cancel: CancellationToken,
         _on_update: Option<Box<dyn Fn(ToolOutput) + Send + Sync>>,
     ) -> ToolOutput {
-        let backend = self.backend.clone();
-        let enabled: images::Enabled = Arc::new(move || backend.settings.get().image_tool);
-        let folders = images::Folders {
-            workspace: &ctx.cwd,
-            previews: &self.previews,
-        };
-        let drawn = self
-            .gp
-            .images
-            .generate(&arguments, folders, &enabled, &cancel);
-        match drawn.await {
-            Ok(text) => ToolOutput::text(text),
-            Err(error) => ToolOutput::error(format!("{error:#}")),
-        }
+        self.0.draw(&ctx.cwd, arguments, cancel).await
     }
+}
+
+/// `generate_image` as an MCP server for one agent that runs as a program of its own (the old
+/// app gave it to Claude Code tasks too), whose pictures go to `workspace`. None while the
+/// setting is off.
+///
+/// When that agent ends, revoke the grant (`app.builtin_mcp.http.revoke(&grant.id)`). When one
+/// of its turns ends, `app.gp.ordinary_turn_ended()` reads the allowance anew.
+pub fn grant_image_server(
+    app: &App,
+    workspace: PathBuf,
+) -> anyhow::Result<Option<(HttpGrant, ServerSpec)>> {
+    let painter = Painter {
+        gp: app.gp.clone(),
+        backend: app.backend.clone(),
+        previews: app.paths.attachments.clone(),
+    };
+    if !painter.enabled() {
+        return Ok(None);
+    }
+    let tool = ToolDef::new(
+        images::TOOL_NAME,
+        images::TOOL_DESCRIPTION,
+        images::TOOL_PARAMETERS.clone(),
+    );
+    let server = ToolSet::new("agent-desk-imagegen").tool(tool, move |arguments, context| {
+        let (painter, workspace) = (painter.clone(), workspace.clone());
+        async move { painter.draw(&workspace, arguments, context.cancel).await }
+    });
+    let (grant, spec) = app.builtin_mcp.grant(IMAGE_SERVER, Arc::new(server))?;
+    // Longer than the drawing, which has its own limit (the old app's margin).
+    let limit = images::TURN_TIMEOUT + Duration::from_secs(60);
+    Ok(Some((grant, spec.with_tool_timeout(limit))))
+}
+
+/// `spec` as one entry of Codex's `mcp_servers` config, which a GP task's `mcp_servers` holds
+/// under the server's name. Codex asks before its tools run unless the name is also in
+/// `trusted_mcp` (see [`open`]). The task's record keeps no request header, so an HTTP server has
+/// to be set anew after the app restarts, as its grant is new then.
+pub fn codex_mcp_entry(spec: &ServerSpec) -> Value {
+    let mut entry = match &spec.transport {
+        Transport::Stdio { command, args, env } => {
+            json!({ "command": command, "args": args, "env": env })
+        }
+        Transport::Http { url, headers } => json!({ "url": url, "http_headers": headers }),
+    };
+    if let Some(timeout) = spec.tool_timeout {
+        entry["tool_timeout_sec"] = timeout.as_secs().into();
+    }
+    entry
 }
 
 #[cfg(test)]
@@ -304,5 +382,32 @@ mod tests {
             json!([{ "value": "low", "name": "low" }])
         );
         assert!(catalog["effortsByModel"]["x"].is_array());
+    }
+
+    #[test]
+    fn mcp_servers_take_the_form_of_codex_config() {
+        let program = Transport::Stdio {
+            command: "ad-server".into(),
+            args: vec!["mcp".into(), "history".into()],
+            env: [("A".to_string(), "1".to_string())].into(),
+        };
+        assert_eq!(
+            codex_mcp_entry(&ServerSpec::new("history", program)),
+            json!({ "command": "ad-server", "args": ["mcp", "history"], "env": { "A": "1" } })
+        );
+        let address = Transport::Http {
+            url: "http://127.0.0.1:1/mcp/x".into(),
+            headers: [("authorization".to_string(), "Bearer t".to_string())].into(),
+        };
+        let spec =
+            ServerSpec::new(IMAGE_SERVER, address).with_tool_timeout(Duration::from_secs(360));
+        assert_eq!(
+            codex_mcp_entry(&spec),
+            json!({
+                "url": "http://127.0.0.1:1/mcp/x",
+                "http_headers": { "authorization": "Bearer t" },
+                "tool_timeout_sec": 360,
+            })
+        );
     }
 }

@@ -36,7 +36,9 @@ pub struct Meta {
     pub permission_mode: String,
     #[serde(default)]
     pub instructions: String,
-    #[serde(default)]
+    /// The `mcp_servers` of the task's Codex config. Request headers are not saved: they carry
+    /// the token of a server the app grants anew each time it runs.
+    #[serde(default, serialize_with = "without_headers")]
     pub mcp_servers: Map<String, Value>,
     /// `ask`, or `deny` for a task nobody watches.
     #[serde(default = "ask")]
@@ -78,6 +80,17 @@ pub struct Meta {
 
 fn ask() -> String {
     "ask".into()
+}
+
+fn without_headers<S: serde::Serializer>(
+    servers: &Map<String, Value>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    let mut saved = servers.clone();
+    for server in saved.values_mut().filter_map(Value::as_object_mut) {
+        server.remove("http_headers");
+    }
+    saved.serialize(serializer)
 }
 
 /// A truthy JavaScript value, as the old app tested these markers.
@@ -328,6 +341,30 @@ mod tests {
         assert_eq!(summary["state"], "idle");
         assert_eq!(summary["pendingApproval"], true);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_headers_of_mcp_servers_are_not_saved() {
+        let meta: Meta = serde_json::from_value(json!({
+            "id": "t1", "workspace": "w", "permissionMode": "read-only",
+            "mcpServers": {
+                "app": { "url": "http://127.0.0.1:1/mcp/x",
+                         "http_headers": { "authorization": "Bearer secret" } },
+                "local": { "command": "c", "args": [] },
+            },
+        }))
+        .unwrap();
+        let saved: Value = serde_json::from_slice(&encode(&meta, &[]).unwrap()).unwrap();
+        assert_eq!(
+            saved["mcpServers"],
+            json!({ "app": { "url": "http://127.0.0.1:1/mcp/x" },
+                    "local": { "command": "c", "args": [] } })
+        );
+        // The task in memory keeps them for its Codex config.
+        assert_eq!(
+            meta.mcp_servers["app"]["http_headers"]["authorization"],
+            "Bearer secret"
+        );
     }
 
     #[test]

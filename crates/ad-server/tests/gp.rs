@@ -15,6 +15,8 @@ use ad_core::{
     StopReason, StreamEvent, StreamOptions, Usage,
 };
 use ad_server::backend::BackendOptions;
+use ad_server::builtin_mcp::mcp_config;
+use ad_server::gp::grant_image_server;
 use ad_server::server::Running;
 use ad_server::setup::{Selection, Setup};
 use async_trait::async_trait;
@@ -736,5 +738,67 @@ async fn ordinary_tasks_draw_pictures_with_the_codex_account() {
         "{turn}"
     );
     assert_eq!(fake.sent("thread/start").len(), 1);
+    running.stop().await.unwrap();
+}
+
+// ------------------------------------------- generate_image for agents of their own
+
+#[tokio::test]
+async fn agents_with_their_own_programs_draw_over_mcp() {
+    let folder = Folder::new();
+    let fake = Fake::new(&folder);
+    let work = workspace(&folder);
+    let (running, mut window) = start(&folder, &fake, None).await;
+    let app = running.app.clone();
+
+    let (grant, spec) = grant_image_server(&app, work.clone()).unwrap().unwrap();
+    assert_eq!(spec.name, "imagegen");
+    assert!(spec.tool_timeout.unwrap() > ad_codex::images::TURN_TIMEOUT);
+    let cancel = CancellationToken::new();
+    let client = ad_mcp::McpServer::start(mcp_config(spec), &cancel)
+        .await
+        .unwrap();
+    let listed: Vec<String> = client
+        .tools()
+        .iter()
+        .map(|tool| tool.public_name.clone())
+        .collect();
+    assert_eq!(listed, [IMAGE_TOOL]);
+    let result = client
+        .call_tool(
+            "generate_image",
+            json!({ "prompt": "a blue bird" }),
+            &cancel,
+        )
+        .await
+        .unwrap();
+    let said = result["content"][0]["text"].as_str().unwrap();
+    assert!(
+        said.starts_with("Saved the image to generated-images/a-blue-bird.png ("),
+        "{result}"
+    );
+    assert!(work.join("generated-images/a-blue-bird.png").is_file());
+
+    // Switched off, a call says so and the next agent gets no server.
+    window
+        .ok(
+            "settings.update",
+            json!({ "patch": { "imageTool": false } }),
+        )
+        .await;
+    let refused = client
+        .call_tool(
+            "generate_image",
+            json!({ "prompt": "another bird" }),
+            &cancel,
+        )
+        .await
+        .unwrap();
+    assert_eq!(refused["isError"], true, "{refused}");
+    assert!(!work.join("generated-images/another-bird.png").exists());
+    assert!(grant_image_server(&app, work.clone()).unwrap().is_none());
+
+    assert!(app.builtin_mcp.http.revoke(&grant.id));
+    client.shutdown().await;
     running.stop().await.unwrap();
 }
