@@ -8,6 +8,7 @@ use std::time::Duration;
 use ad_config::catalog::{Billing, Endpoints};
 use ad_config::factory::ProviderEndpoints;
 use ad_config::model_value::parse_model_value;
+use ad_config::settings::FallbackRoute;
 use ad_config::{
     Accounts, ApiKeyKind, BuildError, Catalog, CredentialFile, ProviderFactory, Settings,
     SettingsStore, Snapshot, accounts_view,
@@ -340,6 +341,23 @@ impl Setup for Backend {
             enabled: settings.subagents_enabled,
             route: settings.subagent_routes.dsh.clone(),
         }
+    }
+
+    fn fallback_routes(&self) -> Vec<FallbackRoute> {
+        self.settings
+            .get()
+            .usage_fallback_routes
+            .clone()
+            .unwrap_or_default()
+    }
+
+    /// A model hidden in 設定 → モデル is not offered either.
+    fn offers(&self, model: &str) -> bool {
+        self.settings.get().model_visibility.get(model) != Some(&false)
+            && self
+                .snapshot()
+                .find_value(model)
+                .is_some_and(|info| info.listed)
     }
 
     fn close_session(&self, session_id: &str) {
