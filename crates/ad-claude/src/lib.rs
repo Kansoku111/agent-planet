@@ -9,6 +9,9 @@ pub mod pty;
 pub mod questions;
 pub mod screen;
 pub mod skills;
+pub mod transcript;
+pub mod usage;
+pub mod watch;
 
 /// The reasoning levels `claude --effort` takes.
 pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
