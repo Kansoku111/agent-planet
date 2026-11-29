@@ -4,9 +4,11 @@
 pub mod dialog;
 pub mod hook_client;
 pub mod hooks;
+pub mod launch;
 pub mod pty;
 pub mod questions;
 pub mod screen;
+pub mod skills;
 
 /// The reasoning levels `claude --effort` takes.
 pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
