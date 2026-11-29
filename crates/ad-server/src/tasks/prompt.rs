@@ -7,6 +7,19 @@ use std::sync::Arc;
 
 use ad_core::{PermissionMode, Tool};
 
+/// The user's standing instructions, which come last so that nothing later restates over
+/// them. The wording is the old app's (instructions-plugin.js).
+pub fn user_instructions(body: &str) -> Option<String> {
+    let body = body.trim();
+    (!body.is_empty()).then(|| {
+        format!(
+            "# User instructions\n\n\
+             The user wrote these standing instructions in Agent Desk's settings. Read them before you start any task and follow them in every reply and action. A request the user makes in the conversation takes precedence when the two conflict.\n\n\
+             <user_instructions>\n{body}\n</user_instructions>"
+        )
+    })
+}
+
 /// `shell` names what the shell tool runs, e.g. "Windows PowerShell 5.1".
 pub fn system_prompt(
     cwd: &Path,

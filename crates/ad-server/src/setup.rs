@@ -37,6 +37,12 @@ pub trait Setup: Send + Sync + 'static {
         Ok(Vec::new())
     }
 
+    /// The standing instructions of 設定 → パーソナライズ for this app's own agent; empty when
+    /// there are none. Read every turn.
+    fn custom_instructions(&self) -> String {
+        String::new()
+    }
+
     /// A task is gone: what is kept for its model session can go.
     fn close_session(&self, _session_id: &str) {}
 

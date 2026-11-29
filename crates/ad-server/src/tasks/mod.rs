@@ -361,10 +361,10 @@ impl Tasks {
         if let Some(found) = lock(&self.instructions).get(id) {
             return Ok(found.clone());
         }
-        // The old app's user files: AGENTS.md in the data folder and ~/.agents/AGENTS.md.
+        // The old app's user files: AGENTS.md in the data folder and in the agents folder.
         let mut user_files = vec![self.paths.home.join("AGENTS.md")];
-        if let Some(home) = user_home() {
-            user_files.push(home.join(".agents").join("AGENTS.md"));
+        if let Some(agents) = agents_home() {
+            user_files.push(agents.join("AGENTS.md"));
         }
         let settings = InstructionSettings {
             user_files,
@@ -1175,6 +1175,15 @@ fn attachment_files(transcript: &Transcript) -> Vec<String> {
         }
     }
     files.into_iter().collect()
+}
+
+/// The folder for what all agents share: `~/.agents`, or `DSH_AGENTS_HOME` as in the old
+/// app.
+pub(crate) fn agents_home() -> Option<PathBuf> {
+    match std::env::var_os("DSH_AGENTS_HOME").filter(|value| !value.is_empty()) {
+        Some(path) => Some(PathBuf::from(path)),
+        None => Some(user_home()?.join(".agents")),
+    }
 }
 
 pub(crate) fn user_home() -> Option<PathBuf> {

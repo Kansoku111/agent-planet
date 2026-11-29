@@ -200,6 +200,9 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
             .unwrap_or_else(PoisonError::into_inner)
             .system_prompt(&system);
     }
+    if let Some(text) = prompt::user_instructions(&tasks.setup.custom_instructions()) {
+        system = format!("{system}\n\n{text}");
+    }
 
     let has_image = job
         .content

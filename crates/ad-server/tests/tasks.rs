@@ -42,6 +42,10 @@ struct Script {
     seen: Mutex<Vec<Vec<Message>>>,
     /// The names of the tools offered with each request.
     offered: Mutex<Vec<Vec<String>>>,
+    /// The system prompt of each request.
+    systems: Mutex<Vec<String>>,
+    /// The user's standing instructions in the settings.
+    custom: Mutex<String>,
     /// An `{"mcpServers": …}` object for the setup to hand to the tasks.
     mcp: Mutex<Option<Value>>,
 }
@@ -157,6 +161,10 @@ impl Provider for Script {
         _options: &StreamOptions,
         cancel: CancellationToken,
     ) -> anyhow::Result<BoxStream<'static, StreamEvent>> {
+        self.systems
+            .lock()
+            .unwrap()
+            .push(context.system_prompt.clone());
         self.offered
             .lock()
             .unwrap()
@@ -212,6 +220,10 @@ impl Setup for ScriptSetup {
             .map(ad_mcp::parse_mcp_servers)
             .transpose()?
             .unwrap_or_default())
+    }
+
+    fn custom_instructions(&self) -> String {
+        self.0.custom.lock().unwrap().clone()
     }
 
     fn select(&self, model: &str, _effort: &str) -> anyhow::Result<Selection> {
@@ -979,5 +991,33 @@ async fn compact_summarizes_on_request_without_sending_the_command() {
             .contains("要約できる古い会話はまだありません")
     );
     assert_eq!(script.requests(), before);
+    running.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn standing_instructions_end_the_system_prompt_and_follow_the_settings() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let script = Script::new([Step::Text("はい"), Step::Text("はい")]);
+    *script.custom.lock().unwrap() = "  常に敬語で答える。\n".into();
+    let (running, mut window) = start(&folder, &script).await;
+    let thread = create(&mut window, &work, "read-only", "挨拶して").await;
+    window.turn_ended(&thread).await;
+    script.custom.lock().unwrap().clear();
+    window
+        .ok(
+            "thread.send",
+            json!({ "threadId": thread, "messageId": new_id(), "text": "もう一度", "images": [] }),
+        )
+        .await;
+    window.turn_ended(&thread).await;
+    let systems = script.systems.lock().unwrap().clone();
+    assert!(
+        systems[0].ends_with("<user_instructions>\n常に敬語で答える。\n</user_instructions>"),
+        "{}",
+        systems[0]
+    );
+    assert!(systems[0].contains("# User instructions\n\nThe user wrote these"));
+    assert!(!systems[1].contains("User instructions"), "{}", systems[1]);
     running.stop().await.unwrap();
 }
