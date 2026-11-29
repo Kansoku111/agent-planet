@@ -82,3 +82,12 @@
 ## テスト
 
 `cargo test -p ad-provider-openai`。127.0.0.1 の偽サーバー（SSE・WebSocket・認証）だけを使い、OpenAI には接続しない。**実際の OpenAI・ChatGPT に対する確認はまだしていない。**
+
+## Web 検索（`CodexProvider::web_search`）
+
+旧版（`server/web-search.js`、`web-search-plugin.js`）と同じく、1 回の検索を ChatGPT サブスクへの 1 回の要求で行う。
+
+- 検索するモデル: アカウントの一覧（`list_models`、毎回読む）で表示される `gpt-6-luna`。なければ表示される最初のモデル。どちらもなければ送らずに失敗する。
+- 要求: hosted ツール `{"type":"web_search"}`、`include: ["web_search_call.action.sources"]`、推論 `low`、`store: false`。セッションを付けないので HTTP の SSE で送り、このクレートの再送もしない。
+- 結果: 回答の本文を要約に、`url_citation` の出典（題名つき）を先に、`web_search_call` が読んだページを後に並べる（重複は除く）。OpenAI が付ける `utm_source=openai` は外す。`web_search_call` のない応答は「検索しなかった」失敗にする。
+- hosted ツールはタスク自身の要求には載せない。タスクのモデルは呼び出し側が用意する関数ツール（`ad-server` の `web_search`）を使う。こうすると、どの経路のモデルでも検索でき、`store: false` の再送で検索の項目を送り直す必要もない。

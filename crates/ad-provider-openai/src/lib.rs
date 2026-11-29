@@ -18,6 +18,7 @@ mod request;
 mod state;
 mod transport;
 mod url_policy;
+mod web_search;
 
 pub use error::{ErrorInfo, ErrorKind, ProviderError, classify_text, error_info};
 pub use models::CodexModel;
@@ -28,3 +29,7 @@ pub use provider::{
 pub use request::TOOL_NAMESPACE;
 pub use transport::{IDLE_TIMEOUT, SocketTimings};
 pub use url_policy::OFFICIAL_RESOURCE;
+pub use web_search::{
+    SEARCH_MODEL, WebSearchResult, WebSource, clean_url, search_from_items, search_model,
+    search_request,
+};
