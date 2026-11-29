@@ -135,7 +135,8 @@ fn normalize(item: &Value, completed: bool, previous: Option<&Value>, now: i64) 
         }
         "webSearch" => {
             kind = "search";
-            input = json!({ "query": field_or(item, "query", json!("")), "action": item["action"] });
+            input =
+                json!({ "query": field_or(item, "query", json!("")), "action": item["action"] });
             output = text(&item["results"]);
             "web_search".into()
         }
@@ -188,8 +189,11 @@ fn normalize(item: &Value, completed: bool, previous: Option<&Value>, now: i64) 
 
 /// Applies one notification to a turn's items; whether it changed anything.
 pub fn apply(items: &mut Vec<Value>, method: &str, params: &Value, now: i64) -> bool {
-    let position =
-        |items: &[Value], id: &str| items.iter().position(|entry| entry["id"].as_str() == Some(id));
+    let position = |items: &[Value], id: &str| {
+        items
+            .iter()
+            .position(|entry| entry["id"].as_str() == Some(id))
+    };
     if method == "item/started" || method == "item/completed" {
         let item = &params["item"];
         let Some(id) = item["id"].as_str().filter(|id| !id.is_empty()) else {
@@ -271,7 +275,10 @@ mod tests {
             &json!({ "itemId": "a", "delta": "llo" }),
             2
         ));
-        assert_eq!(items[0], json!({ "type": "agent", "id": "a", "text": "Hello" }));
+        assert_eq!(
+            items[0],
+            json!({ "type": "agent", "id": "a", "text": "Hello" })
+        );
         // A delta of another kind for the same item is ignored.
         assert!(!apply(
             &mut items,
@@ -338,7 +345,12 @@ mod tests {
             &json!({ "item": { "type": "userMessage", "id": "u" } }),
             50
         ));
-        assert!(!apply(&mut items, "item/completed", &json!({ "item": {} }), 50));
+        assert!(!apply(
+            &mut items,
+            "item/completed",
+            &json!({ "item": {} }),
+            50
+        ));
         assert!(!apply(&mut items, "thread/started", &json!({}), 50));
     }
 }

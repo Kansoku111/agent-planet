@@ -196,8 +196,7 @@ fn parse(arguments: &Value, workspace: &Path) -> anyhow::Result<Request> {
 /// several calls save at once.
 fn save_new(dir: &Path, stem: &str, extension: &str, bytes: &[u8]) -> anyhow::Result<PathBuf> {
     use std::io::Write as _;
-    std::fs::create_dir_all(dir)
-        .with_context(|| format!("cannot create {}", dir.display()))?;
+    std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
     for index in 1.. {
         let suffix = if index == 1 {
             String::new()
@@ -271,8 +270,7 @@ fn store(
     if drawn.token_usage["total"].is_object() {
         lines.push(format!(
             "Codex token usage: {} input, {} output.",
-            drawn.token_usage["total"]["inputTokens"],
-            drawn.token_usage["total"]["outputTokens"]
+            drawn.token_usage["total"]["inputTokens"], drawn.token_usage["total"]["outputTokens"]
         ));
     }
     // A name the attachments accept.
@@ -328,7 +326,9 @@ fn read_generated(root: &Path, file: &Path) -> anyhow::Result<Vec<u8>> {
 /// file in the thread's folder.
 fn image_of(codex_home: &Path, thread: &str, items: &[Value]) -> anyhow::Result<Drawn> {
     let last = items.iter().rfind(|item| {
-        item["type"] == "imageGeneration" && item["failure"].is_null() && item["status"] == "completed"
+        item["type"] == "imageGeneration"
+            && item["failure"].is_null()
+            && item["status"] == "completed"
     });
     let root = codex_home.join("generated_images").join(thread);
     let mut bytes = None;
@@ -520,9 +520,12 @@ impl Images {
             request.prompt, request.size, request.quality, request.background, request.format
         );
         let mut input = vec![json!({ "type": "text", "text": text, "text_elements": [] })];
-        input.extend(request.references.iter().map(|path| {
-            json!({ "type": "localImage", "path": path.to_string_lossy() })
-        }));
+        input.extend(
+            request
+                .references
+                .iter()
+                .map(|path| json!({ "type": "localImage", "path": path.to_string_lossy() })),
+        );
         let mut turn_id = None;
         let mut items = Vec::new();
         let mut token_usage = Value::Null;
@@ -543,7 +546,10 @@ impl Images {
         if let Err(error) = outcome {
             if let Some(turn) = turn_id
                 && let Err(failed) = server
-                    .request("turn/interrupt", json!({ "threadId": thread, "turnId": turn }))
+                    .request(
+                        "turn/interrupt",
+                        json!({ "threadId": thread, "turnId": turn }),
+                    )
                     .await
             {
                 tracing::debug!("cannot interrupt the image turn: {failed}");
@@ -565,7 +571,10 @@ mod tests {
         let at = chrono::TimeZone::with_ymd_and_hms(&chrono::Local, 2026, 1, 2, 3, 4, 5).unwrap();
         assert_eq!(file_stem("Cat Water.PNG", "x", at), "cat-water");
         assert_eq!(file_stem("..\\..\\etc/passwd", "x", at), "passwd");
-        assert_eq!(file_stem("", "A red fox, jumping!", at), "a-red-fox-jumping");
+        assert_eq!(
+            file_stem("", "A red fox, jumping!", at),
+            "a-red-fox-jumping"
+        );
         assert_eq!(file_stem("", "猫の絵", at), "image-20260102-030405");
         let long = file_stem("", &"ab ".repeat(40), at);
         assert!(long.len() <= 48 && !long.ends_with('-'), "{long}");
@@ -580,12 +589,18 @@ mod tests {
             error(json!({ "prompt": "p", "format": "jpeg", "background": "transparent" })),
             "a transparent background needs png or webp"
         );
-        assert!(error(json!({ "prompt": "p", "reference_images": ["a.txt"] })).contains("only PNG"));
+        assert!(
+            error(json!({ "prompt": "p", "reference_images": ["a.txt"] })).contains("only PNG")
+        );
         assert!(
             error(json!({ "prompt": "p", "reference_images": ["missing-7f3a.png"] }))
                 .ends_with("file not found")
         );
-        let request = parse(&json!({ "prompt": " p ", "size": "9x9", "format": "gif" }), &dir).unwrap();
+        let request = parse(
+            &json!({ "prompt": " p ", "size": "9x9", "format": "gif" }),
+            &dir,
+        )
+        .unwrap();
         assert_eq!(
             (request.prompt.as_str(), request.size, request.format),
             ("p", "auto", "png")
@@ -594,10 +609,8 @@ mod tests {
 
     #[test]
     fn images_are_found_only_in_the_threads_folder() {
-        let home = std::env::temp_dir().join(format!(
-            "ad-codex-image-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
+        let home =
+            std::env::temp_dir().join(format!("ad-codex-image-{}", uuid::Uuid::new_v4().simple()));
         let root = home.join("generated_images").join("th");
         std::fs::create_dir_all(&root).unwrap();
         let png = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3];
@@ -614,7 +627,10 @@ mod tests {
         let inline = json!({ "type": "imageGeneration", "status": "completed", "revisedPrompt": "r",
             "result": STANDARD.encode([&png[..], &[0u8; 80]].concat()) });
         let drawn = image_of(&home, "th", &[inline]).unwrap();
-        assert_eq!((drawn.format, drawn.revised_prompt.as_deref()), ("png", Some("r")));
+        assert_eq!(
+            (drawn.format, drawn.revised_prompt.as_deref()),
+            ("png", Some("r"))
+        );
         std::fs::write(root.join("b.jpg"), [0xff, 0xd8, 0xff]).unwrap();
         std::fs::write(root.join("a.png"), png).unwrap();
         let failed = json!({ "type": "imageGeneration", "status": "completed", "failure": { "kind": "x" }, "result": "no" });

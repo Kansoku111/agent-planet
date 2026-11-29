@@ -46,9 +46,8 @@ pub fn skill_names(text: &str) -> HashSet<String> {
         let mut name = String::new();
         let mut next = at + 1;
         while let Some(&c) = chars.get(next) {
-            let joins = c == '.'
-                && !name.is_empty()
-                && chars.get(next + 1).copied().is_some_and(name_char);
+            let joins =
+                c == '.' && !name.is_empty() && chars.get(next + 1).copied().is_some_and(name_char);
             if !name_char(c) && !joins {
                 break;
             }
@@ -93,7 +92,12 @@ pub async fn list_skills(server: &AppServer, workspace: &str) -> anyhow::Result<
                 .is_some_and(|cwd| same_folder(cwd, workspace))
         })
         .or_else(|| data.first());
-    let text = |value: &Value| value.as_str().filter(|text| !text.is_empty()).map(str::to_string);
+    let text = |value: &Value| {
+        value
+            .as_str()
+            .filter(|text| !text.is_empty())
+            .map(str::to_string)
+    };
     let mut skills: Vec<Skill> = entry
         .and_then(|entry| entry["skills"].as_array())
         .into_iter()
@@ -167,7 +171,10 @@ mod tests {
             names
         };
         assert_eq!(found("$a ($b) c$d \u{3000}$e:f-g_1"), ["a", "b", "e:f-g_1"]);
-        assert_eq!(found("use $plugin:skill.v2. Then $x."), ["plugin:skill.v2", "x"]);
+        assert_eq!(
+            found("use $plugin:skill.v2. Then $x."),
+            ["plugin:skill.v2", "x"]
+        );
         assert_eq!(found("$ $. $$y cost: 5$"), Vec::<String>::new());
         assert_eq!(found("$名前"), Vec::<String>::new());
     }

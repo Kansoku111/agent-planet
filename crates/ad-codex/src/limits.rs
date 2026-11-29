@@ -4,8 +4,7 @@
 use serde_json::{Map, Value, json};
 
 /// Shown where the Codex sign-in is missing.
-pub const SIGN_IN_HINT: &str =
-    "画像生成と利用上限を使うには、設定 → アカウント → Codex（GP・画像生成）でサインインしてください。";
+pub const SIGN_IN_HINT: &str = "画像生成と利用上限を使うには、設定 → アカウント → Codex（GP・画像生成）でサインインしてください。";
 
 const FAILED: &str =
     "Codex の利用上限を取得できませんでした。設定 → アカウントの Codex 接続を確認してください。";

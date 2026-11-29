@@ -236,7 +236,10 @@ impl Files {
             return Ok(None);
         };
         let invalid = || anyhow::anyhow!("Codex タスクの形式が不正です");
-        let turns = match value.as_object_mut().and_then(|object| object.remove("turns")) {
+        let turns = match value
+            .as_object_mut()
+            .and_then(|object| object.remove("turns"))
+        {
             Some(Value::Array(turns)) => turns,
             _ => return Err(invalid()),
         };
@@ -249,7 +252,10 @@ impl Files {
 
     /// The turns on disk; empty when the record is gone.
     pub fn load_turns(&self, id: &str) -> anyhow::Result<Vec<Value>> {
-        Ok(self.load_record(id)?.map(|(_, turns)| turns).unwrap_or_default())
+        Ok(self
+            .load_record(id)?
+            .map(|(_, turns)| turns)
+            .unwrap_or_default())
     }
 
     pub fn save_record(&self, id: &str, bytes: &[u8]) -> anyhow::Result<()> {
@@ -270,10 +276,8 @@ mod tests {
     use serde_json::json;
 
     fn folder() -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "ad-codex-store-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("ad-codex-store-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -328,11 +332,17 @@ mod tests {
         std::fs::write(dir.join("codex-tasks.json"), r#"["../x"]"#).unwrap();
         assert!(files.load_index().is_err());
         files
-            .save_record("t2", br#"{"id":"other","workspace":"w","permissionMode":"read-only","turns":[]}"#)
+            .save_record(
+                "t2",
+                br#"{"id":"other","workspace":"w","permissionMode":"read-only","turns":[]}"#,
+            )
             .unwrap();
         assert!(files.load_record("t2").is_err());
         files
-            .save_record("t2", br#"{"id":"t2","workspace":"w","permissionMode":"anything","turns":[]}"#)
+            .save_record(
+                "t2",
+                br#"{"id":"t2","workspace":"w","permissionMode":"anything","turns":[]}"#,
+            )
             .unwrap();
         assert!(files.load_record("t2").is_err());
         assert!(files.record("a/b").is_err());

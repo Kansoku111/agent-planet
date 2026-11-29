@@ -50,7 +50,9 @@ impl LoginState {
             LoginState::Device {
                 user_code,
                 verification_uri,
-            } => json!({ "phase": "device", "userCode": user_code, "verificationUri": verification_uri }),
+            } => {
+                json!({ "phase": "device", "userCode": user_code, "verificationUri": verification_uri })
+            }
             LoginState::Done => json!({ "phase": "done" }),
             LoginState::Error(message) => json!({ "phase": "error", "message": message }),
         }
@@ -232,7 +234,11 @@ impl AccountService {
             data.attempt
         };
         self.set_login(LoginState::Starting);
-        let kind = if device { "chatgptDeviceCode" } else { "chatgpt" };
+        let kind = if device {
+            "chatgptDeviceCode"
+        } else {
+            "chatgpt"
+        };
         let result = self
             .server
             .request("account/login/start", json!({ "type": kind }))

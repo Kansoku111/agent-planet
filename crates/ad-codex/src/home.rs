@@ -127,8 +127,7 @@ pub fn empty_cwd(home: &Path) -> PathBuf {
 
 /// Writes the files an app-server needs before it starts.
 pub fn prepare(runtime: Runtime, home: &Path) -> anyhow::Result<()> {
-    std::fs::create_dir_all(home)
-        .with_context(|| format!("cannot create {}", home.display()))?;
+    std::fs::create_dir_all(home).with_context(|| format!("cannot create {}", home.display()))?;
     write_atomic(&home.join("config.toml"), CONFIG.as_bytes())?;
     if runtime == Runtime::Account {
         std::fs::create_dir_all(empty_cwd(home))?;

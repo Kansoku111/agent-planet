@@ -185,10 +185,7 @@ impl Accumulator {
             let doubtful = match last {
                 None => true,
                 Some(last) => {
-                    last.empty()
-                        || self
-                            .last_for_total
-                            .is_some_and(|earlier| earlier != last)
+                    last.empty() || self.last_for_total.is_some_and(|earlier| earlier != last)
                 }
             };
             if doubtful {
@@ -250,9 +247,11 @@ impl Accumulator {
 pub fn is_legacy(usage: &Value) -> bool {
     usage.get("requestsExact").is_none()
         && usage["models"].as_array().is_some_and(|models| {
-            models
-                .iter()
-                .any(|model| model.as_str().is_some_and(|name| name.starts_with("codex/")))
+            models.iter().any(|model| {
+                model
+                    .as_str()
+                    .is_some_and(|name| name.starts_with("codex/"))
+            })
         })
 }
 
@@ -263,9 +262,9 @@ mod tests {
     /// $1 per input token, $2 per output token, $0.5 per cached one.
     fn price() -> Price {
         Arc::new(|model, usage, _| {
-            (model == "m").then(|| {
-                usage.input as f64 + 2.0 * usage.output as f64 + 0.5 * usage.cache_read as f64
-            })
+            (model == "m").then_some(
+                usage.input as f64 + 2.0 * usage.output as f64 + 0.5 * usage.cache_read as f64,
+            )
         })
     }
 
@@ -333,7 +332,9 @@ mod tests {
     #[test]
     fn old_estimates_are_recognised() {
         assert!(is_legacy(&json!({ "models": ["codex/m"] })));
-        assert!(!is_legacy(&json!({ "models": ["codex/m"], "requestsExact": false })));
+        assert!(!is_legacy(
+            &json!({ "models": ["codex/m"], "requestsExact": false })
+        ));
         assert!(!is_legacy(&json!({ "models": ["deepseek/x"] })));
         assert!(!is_legacy(&Value::Null));
     }

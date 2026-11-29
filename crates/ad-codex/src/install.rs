@@ -115,10 +115,8 @@ mod tests {
     use super::*;
 
     fn folder(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "ad-codex-install-{name}-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("ad-codex-install-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -133,7 +131,11 @@ mod tests {
             format!(r#"{{"name":"@openai/codex","version":"{version}"}}"#),
         )
         .unwrap();
-        let bin = modules.join(package).join("vendor").join(triple).join("bin");
+        let bin = modules
+            .join(package)
+            .join("vendor")
+            .join(triple)
+            .join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         let exe = bin.join(if cfg!(windows) { "codex.exe" } else { "codex" });
         std::fs::write(&exe, "").unwrap();
@@ -154,7 +156,9 @@ mod tests {
             found
         );
         assert_eq!(
-            resolve(Some("  "), std::slice::from_ref(&root)).unwrap().path,
+            resolve(Some("  "), std::slice::from_ref(&root))
+                .unwrap()
+                .path,
             found
         );
 

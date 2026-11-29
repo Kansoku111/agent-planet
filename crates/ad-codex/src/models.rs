@@ -64,7 +64,9 @@ fn parse(model: &Value) -> Option<Model> {
 /// Which ChatGPT account (and workspace) a conversation belongs to, without keeping the
 /// address. The same hash as the old app's, so that its tasks can be continued.
 pub fn account_key(account: &Value) -> Option<String> {
-    let email = account["email"].as_str().filter(|email| !email.is_empty())?;
+    let email = account["email"]
+        .as_str()
+        .filter(|email| !email.is_empty())?;
     let text = json!([email, account["workspaceName"]]).to_string();
     Some(
         Sha256::digest(text.as_bytes())

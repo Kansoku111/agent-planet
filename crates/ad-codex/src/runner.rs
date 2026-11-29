@@ -440,7 +440,9 @@ impl Runner {
     }
 
     fn arc(&self) -> Arc<Self> {
-        self.this.upgrade().expect("the runner is alive while it runs")
+        self.this
+            .upgrade()
+            .expect("the runner is alive while it runs")
     }
 
     /// Changes the state and sends what that produced, in order.
@@ -605,9 +607,9 @@ impl Runner {
         tokio::spawn(async move {
             tokio::time::sleep(PUBLISH_DELAY).await;
             runner.publish(|state, events| {
-                let due = state.live_run(&id, run).is_some_and(|live| {
-                    std::mem::take(&mut live.publish_scheduled) && !live.ended
-                });
+                let due = state
+                    .live_run(&id, run)
+                    .is_some_and(|live| std::mem::take(&mut live.publish_scheduled) && !live.ended);
                 if due {
                     state.turn_event(&id, events);
                 }
@@ -1100,7 +1102,10 @@ impl Runner {
             return Ok(());
         }
         let (_, ready) = self.start_run(id, text, images, "")?;
-        wait_ready(ready).await.map(|_| ()).map_err(|error| anyhow!(error))
+        wait_ready(ready)
+            .await
+            .map(|_| ())
+            .map_err(|error| anyhow!(error))
     }
 
     fn phase(&self, id: &str, run: u64) -> Phase {
@@ -1214,7 +1219,11 @@ impl Runner {
             .filter(|thread| !thread.is_empty())
             .context("Codex の会話IDを取得できませんでした")?
             .to_string();
-        if meta.session_id.as_ref().is_some_and(|known| *known != thread) {
+        if meta
+            .session_id
+            .as_ref()
+            .is_some_and(|known| *known != thread)
+        {
             bail!("Codex の会話IDが一致しません。新規会話へ切り替えず停止しました。");
         }
         {
@@ -1248,7 +1257,11 @@ impl Runner {
                 return Ok(());
             };
             let turn_id = turn_id.context("Codex のターンIDを取得できませんでした")?;
-            if live.codex_turn.as_ref().is_some_and(|known| *known != turn_id) {
+            if live
+                .codex_turn
+                .as_ref()
+                .is_some_and(|known| *known != turn_id)
+            {
                 bail!("Codex のターンIDが一致しません");
             }
             live.codex_turn = Some(turn_id.clone());
@@ -1327,7 +1340,10 @@ impl Runner {
             if live.ended || live.stopping {
                 return Ok(false);
             }
-            let entry = state.entries.get(id).context("Codex タスクが見つかりません")?;
+            let entry = state
+                .entries
+                .get(id)
+                .context("Codex タスクが見つかりません")?;
             (
                 live.run,
                 live.ready.subscribe(),
@@ -1365,7 +1381,8 @@ impl Runner {
                 }),
             )
             .await?;
-        let item = json!({ "type": "steer", "id": message, "text": text, "images": images, "at": now() });
+        let item =
+            json!({ "type": "steer", "id": message, "text": text, "images": images, "at": now() });
         self.add_item(id, &turn_key, item)?;
         self.save(id).await?;
         Ok(true)
@@ -1390,12 +1407,11 @@ impl Runner {
             if entry.turns.is_none() {
                 entry.turns = from_disk;
             }
-            let Some(turn) = entry.turns.as_mut().and_then(|turns| {
-                turns
-                    .iter_mut()
-                    .rev()
-                    .find(|turn| turn["id"] == turn_key)
-            }) else {
+            let Some(turn) = entry
+                .turns
+                .as_mut()
+                .and_then(|turns| turns.iter_mut().rev().find(|turn| turn["id"] == turn_key))
+            else {
                 return;
             };
             if let Some(items) = turn["items"].as_array_mut() {
@@ -1563,7 +1579,8 @@ impl Runner {
             After::Complete(completion) => self.spawn_completion(completion),
             After::Interrupt { id, run, refusal } => {
                 let runner = self.arc();
-                let interrupt = json!({ "threadId": params["threadId"], "turnId": params["turnId"] });
+                let interrupt =
+                    json!({ "threadId": params["threadId"], "turnId": params["turnId"] });
                 tokio::spawn(async move {
                     if let Err(error) = runner.server.request("turn/interrupt", interrupt).await {
                         runner.finish(&id, run, Status::Error, Some(format!("{refusal} {error}")));
@@ -1750,7 +1767,9 @@ impl Runner {
                 .unwrap_or_default();
             if !answers.is_empty()
                 && (answers.len() != questions.len()
-                    || !questions.iter().all(|question| valid_answer(question, answers)))
+                    || !questions
+                        .iter()
+                        .all(|question| valid_answer(question, answers)))
             {
                 bail!("すべての質問に有効な回答を入力してください");
             }
@@ -1786,9 +1805,10 @@ impl Runner {
         live.ready.send_if_modified(|ready| {
             let first = ready.is_none();
             if first {
-                *ready = Some(Err(failure.unwrap_or_else(|| {
-                    "Codex への送信を確認できませんでした".into()
-                })));
+                *ready =
+                    Some(Err(failure.unwrap_or_else(|| {
+                        "Codex への送信を確認できませんでした".into()
+                    })));
             }
             first
         });
@@ -1829,7 +1849,11 @@ impl Runner {
             turn["previousLegacyEstimate"] = true.into();
         }
         let mut score = Score::UNKNOWN;
-        if priced && usage.as_ref().is_some_and(|usage| !usage["total"].is_null()) {
+        if priced
+            && usage
+                .as_ref()
+                .is_some_and(|usage| !usage["total"].is_null())
+        {
             let started = turn["startedAt"].as_i64().unwrap_or(ended);
             if let Some((summary, counted)) = accounting.summarize(&self.price, &model, started) {
                 turn["usage"] = summary;

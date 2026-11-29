@@ -306,9 +306,9 @@ impl AppServer {
         #[cfg(unix)]
         command.wrap(process_wrap::tokio::ProcessGroup::leader());
 
-        let mut child = command.spawn().map_err(|error| {
-            anyhow!("Bundled Codex could not start: {:?}", error.kind())
-        })?;
+        let mut child = command
+            .spawn()
+            .map_err(|error| anyhow!("Bundled Codex could not start: {:?}", error.kind()))?;
         let stdin = child.stdin().take().context("stdin is not piped")?;
         let stdout = child.stdout().take().context("stdout is not piped")?;
         // stderr may include service diagnostics; it is read (a full pipe would block the
@@ -469,7 +469,10 @@ impl AppServer {
                             None => error["code"].to_string(),
                         }
                     )),
-                    None => Ok(message.get_mut("result").map(Value::take).unwrap_or(Value::Null)),
+                    None => Ok(message
+                        .get_mut("result")
+                        .map(Value::take)
+                        .unwrap_or(Value::Null)),
                 };
                 let _ = pending.reply.send(result);
             }
@@ -527,7 +530,12 @@ impl AppServer {
             state.generation += 1;
             state.idle_epoch += 1;
             match state.stopping.clone() {
-                Some(earlier) => (None, HashMap::new(), CancellationToken::new(), Some(earlier)),
+                Some(earlier) => (
+                    None,
+                    HashMap::new(),
+                    CancellationToken::new(),
+                    Some(earlier),
+                ),
                 None => {
                     let done = CancellationToken::new();
                     state.stopping = Some(done.clone());
@@ -584,14 +592,11 @@ impl AppServer {
 
 async fn read_lines(stdout: ChildStdout, server: Weak<AppServer>, connection: u64) {
     let mut lines = BufReader::new(stdout).lines();
-    loop {
-        match lines.next_line().await {
-            Ok(Some(line)) => match server.upgrade() {
-                Some(server) => server.received(connection, &line),
-                None => return,
-            },
-            Ok(None) | Err(_) => break,
-        }
+    while let Ok(Some(line)) = lines.next_line().await {
+        let Some(server) = server.upgrade() else {
+            return;
+        };
+        server.received(connection, &line);
     }
     if let Some(server) = server.upgrade() {
         server.lost(connection, "Codex app-server stopped");
