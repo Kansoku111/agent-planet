@@ -257,9 +257,25 @@ impl Store {
         remove_if_present(&self.live_path(id)?)?;
         remove_if_present(&self.transcript_path(id)?)?;
         if let Some(session) = session {
-            remove_if_present(&self.session_path(session)?)?;
+            self.delete_session(session)?;
         }
         Ok(())
+    }
+
+    pub fn delete_session(&self, session: &str) -> anyhow::Result<()> {
+        remove_if_present(&self.session_path(session)?)
+    }
+
+    pub fn delete_file(&self, file: &Path) -> anyhow::Result<()> {
+        remove_if_present(file)
+    }
+
+    /// `subagents/<threadId>.json` (see `subagents::record`).
+    pub fn subagents_path(&self, id: &str) -> anyhow::Result<PathBuf> {
+        Ok(self
+            .home
+            .join("subagents")
+            .join(format!("{}.json", safe_name(id)?)))
     }
 
     /// The saved model history; `None` when there is none. A last line cut off by a crash is

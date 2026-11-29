@@ -24,11 +24,6 @@ pub enum Stub {
 use Stub::{Empty, Nothing, Unavailable};
 
 pub const STUBS: &[(&str, Stub)] = &[
-    // Subagents of a task (ordinary tasks do not start any yet).
-    // For whoever implements the team methods: the UI still sends toolMode "ptc" in drafts.
-    // PTC is not part of this app, so accept it, run as "native" and report "native", as
-    // ordinary tasks do (docs/spec/protocol.md).
-    ("subagents.list", Empty(|| json!({ "subagents": [] }))),
     // Skills (listing and deleting are in rpc/skills.rs).
     ("skills.translate", Unavailable),
     // The app.
@@ -54,6 +49,9 @@ pub const STUBS: &[(&str, Stub)] = &[
         Empty(|| json!({ "modelUpdate": hello::model_update(), "busy": false })),
     ),
     // Teams.
+    // For whoever implements them: the UI still sends toolMode "ptc" in drafts. PTC is not
+    // part of this app, so accept it, run as "native" and report "native", as ordinary tasks
+    // do (docs/spec/protocol.md).
     ("team.create", Nothing),
     ("team.update", Nothing),
     ("team.changeLeader", Nothing),

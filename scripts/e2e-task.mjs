@@ -1,8 +1,8 @@
 // An ordinary task through the built UI in a headless browser, against a fake OpenAI-compatible
 // server on 127.0.0.1: connect it as the local LLM in the settings → create → send → streamed
 // reply → approve a tool call → stop → restart the server → continue the same conversation →
-// steer a running turn and queue a follow-up → run a /goal → load a /skill. No real model is
-// called.
+// steer a running turn and queue a follow-up → run a /goal → load a /skill → delegate to a
+// subagent and watch it in the panel. No real model is called.
 //
 //   npm run build && cargo build -p ad-server && node scripts/e2e-task.mjs
 //
@@ -33,6 +33,12 @@ const textOf = (message) => typeof message?.content === 'string'
 /** What the fake model answers, from the last message it was sent. */
 function plan(messages) {
   const last = messages.at(-1)
+  // A subagent's requests: it reads the file, then reports slowly.
+  if (textOf(messages[0]).includes('You are a subagent delegated')) {
+    if (last.role === 'tool') return { text: '子の調査が終わりました。ファイルには一行だけ書かれていました。', slow: true }
+    return { tool: { name: 'read', arguments: { file_path: 'e2e.txt' } } }
+  }
+  if (last.role === 'tool' && textOf(last).startsWith('started subagent')) return { text: '子の結果を待ちます。' }
   if (last.role === 'tool') {
     return { text: textOf(last).includes('<goal_complete>') ? '目標を達成しました。' : 'ファイルを作成しました。' }
   }
@@ -45,6 +51,10 @@ function plan(messages) {
   }
   if (asked.includes('[Agent Desk /goal]')) return { text: '目標に取りかかります。' }
   if (asked.includes('<skill_content')) return { text: 'スキルを読みました。' }
+  if (asked.includes('Background subagent')) return { text: '調査結果をまとめました。' }
+  if (asked.includes('サブエージェントで調べて')) {
+    return { tool: { name: 'subagent', arguments: { description: 'e2e の調査', prompt: 'e2e の子の依頼です' } } }
+  }
   if (asked.includes('ゆっくり返事')) return { text: 'ゆっくりと少しずつ返事をします。しばらくお待ちください。', slow: true }
   if (asked.includes('割り込みの指示')) return { text: '割り込みを受け取りました。' }
   if (asked.includes('予約の依頼')) return { text: '予約を受け取りました。' }
@@ -290,6 +300,21 @@ try {
   await idle()
   await shot('12-skill')
   check(textOf(requests.at(-1).messages.at(-1)).includes('このスキルの本文です。'), 'the model did not get the skill')
+
+  // A subagent works while the task waits, and the panel shows what it does.
+  await say('サブエージェントで調べて')
+  await see('子の結果を待ちます。')
+  await press('.subagent-link')
+  await see('依頼内容')
+  await see('読み込み')
+  await shot('13-subagent')
+  check(await exists('button[aria-label="停止"]'), 'the turn ended although its subagent was still working')
+  await see('調査結果をまとめました。')
+  await idle()
+  await shot('14-subagent-done')
+  await until('the finished subagent', () => exists('.subagent-badge.status-done'))
+  const notice = textOf(requests.at(-1).messages.at(-1))
+  check(notice.includes('Background subagent agent-1 finished') && notice.includes('ファイルには一行だけ'), `unexpected notice: ${notice}`)
   for (const failure of rpc.refused) problems.push(`request refused: ${failure}`)
 
   console.log(`requests answered: ${[...rpc.called].sort().join(', ')}`)
@@ -314,4 +339,4 @@ if (problems.length) {
   console.error(`FAILED (${problems.length})\n- ${problems.join('\n- ')}`)
   process.exit(1)
 }
-console.log('ok: connect, create, stream, approve, stop, restart, continue, steer, queue, goal and skill all worked')
+console.log('ok: connect, create, stream, approve, stop, restart, continue, steer, queue, goal, skill and subagent all worked')
