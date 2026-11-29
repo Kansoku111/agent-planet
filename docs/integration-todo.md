@@ -26,3 +26,7 @@
 - 使用量: 数えるのは通常タスクと、橋渡しで動く通常タスクの子。旧版は TM の dsh 担当の分も数えたので、チームの実行を通常タスクの記録を通さずに足す場合は `app.ops.usage.record()` を呼ぶ。
 - 配布 zip: Rust の依存クレートの帰属表示（上の NOTICES の項目。qrcode と if-addrs を足した）。更新の取得元は、公開先が決まったら既定値を決める。
 - 窓の AppUserModelID が旧版と同じ（プロファイルのフォルダ名が同じ）。分けるなら `AppPaths.browser_profile` の名前と scripts/install-shortcut.ps1 の値を一緒に変える。
+
+## 計画から外したもの・後回し（2026-11-30、利用者が判断。docs/plan.md）
+- 外した: Browser Use、GPT のキャッシュ調査、旧版の GP・CL・チームのタスクと使用量の履歴の取り込み。上の項目のうちこれに当たるものは対応しない。
+- 後回し: Linux・macOS（ad-sandbox の Unix 側の未コンパイルを含む）、MCP のリソース用ツール、配布用の依存の帰属表示。
