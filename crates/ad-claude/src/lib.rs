@@ -1,9 +1,11 @@
 //! The user's own `claude` CLI, run by Agent Desk: in a terminal (CL tasks) and
 //! headless (`claude -p`).
 
+pub mod auth;
 pub mod dialog;
 #[cfg(feature = "fake")]
 pub mod fake;
+pub mod headless;
 pub mod hook_client;
 pub mod hooks;
 pub mod launch;

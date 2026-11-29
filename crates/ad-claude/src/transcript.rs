@@ -65,6 +65,8 @@ pub enum TurnStatus {
     Running,
     Done,
     Cancelled,
+    /// Only runs without a terminal end like this (src/headless).
+    Error,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -124,6 +126,12 @@ pub struct Prompt {
     pub images: Vec<Value>,
 }
 
+/// Why a turn ended in an error.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TurnError {
+    pub message: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Turn {
@@ -132,7 +140,7 @@ pub struct Turn {
     pub ended_at: Option<i64>,
     pub status: TurnStatus,
     pub stop_reason: Option<String>,
-    pub error: Option<String>,
+    pub error: Option<TurnError>,
     pub user: Prompt,
     pub items: Vec<Item>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -141,7 +149,7 @@ pub struct Turn {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub total_score: Option<Score>,
     #[serde(skip)]
-    rev: u64,
+    pub(crate) rev: u64,
 }
 
 /// What a viewer gets: everything on its first read, then the turns changed
@@ -210,6 +218,11 @@ pub fn user_text(content: &Value) -> String {
         }
     }
     shown.join("\n\n")
+}
+
+/// Whether a tool of this name spends tokens that its caller's replies do not report.
+pub(crate) fn spends_elsewhere(name: &str) -> bool {
+    UNTRACKED.is_match(name)
 }
 
 /// Keeps the head and tail of very long text.
@@ -467,10 +480,7 @@ impl Conversation {
 
     fn count_untracked(&mut self, blocks: &[Value]) {
         for block in blocks {
-            if block["type"] != "tool_use"
-                || !block["name"]
-                    .as_str()
-                    .is_some_and(|name| UNTRACKED.is_match(name))
+            if block["type"] != "tool_use" || !block["name"].as_str().is_some_and(spends_elsewhere)
             {
                 continue;
             }
