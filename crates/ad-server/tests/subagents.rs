@@ -537,6 +537,10 @@ async fn stopping_the_turn_stops_its_subagents_and_the_next_turn_hears_of_it() {
     let (running, mut window) = start(&folder, &script).await;
     let thread = create(&mut window, &work, "workspace-write", "始めて").await;
     said(&mut window, &thread, "待ちます").await;
+    // The child may still be on its way to its first request: stopped only once it works.
+    while script.requests("agent-1").is_empty() {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
     window
         .ok("thread.cancel", json!({ "threadId": thread }))
         .await;

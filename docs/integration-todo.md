@@ -12,7 +12,6 @@
 - MCP resources tools (list_mcp_resources etc) for Agent Desk own server
 - NOTICES: dsh mcp-client MIT behaviour reuse
 - openai gaps: hosted web_search, usage remaining display, image downscale, additional_tools, cache diagnostics
-- flaky: tests/subagents.rs の stopping_the_turn_stops_its_subagents_and_the_next_turn_hears_of_it は、子が最初のモデル要求を出す前に停止することがあり、そのとき `requests("agent-1")` が 0 件で落ちる（同じファイルを並列に実行すると起きやすい。単独では通る）。停止の前に子の要求を待てば直る。
 
 ## 段 5 の残り（通常タスク側は実装済み）
 - サブエージェントの橋渡し（`ad-server` の `bridge/` に実装済み）: 別の種類の子の使用量は、旧版と同じく子のカードにだけ出し、親のターンには足さない。親にも足すかは未決定。通常タスクの子の要求は、旧版（dsh のログを集計）と同じく使用量の履歴に数える。
@@ -26,7 +25,7 @@
 - リーダーの変更と利用上限の切り替えは、通常タスクのリーダー同士だけ。Codex のリーダーは変更も切り替えもできない。
 - ad-codex の NewTask に team・権限の方針・指示の抑制がない。そのため Codex の子の承認は自動で拒否し、利用者への入力要求は取り消す。利用者の Codex 全体の指示も効く。
 - プリセット: 旧版の、検証中の一時的な変更を見張るファイル監視は移していない（検証の前後のフォルダーの指紋を比べるだけ）。端末の親は、UserPromptSubmit の hook ではなく、会話の記録に依頼文がそのまま残っていることだけで依頼を確かめる。
-- 画面の確認は `node scripts/e2e-team.mjs`（偽のモデル。委託→検証→差分→親へ返す、チーム開始→子の報告）。package.json に `e2e:team` を足すかは統合担当に任せる。
+- 画面の確認は `node scripts/e2e-team.mjs`（偽のモデル。委託→検証→差分→親へ返す、チーム開始→子の報告）。`npm run e2e:team` でも動く。
 
 ## 段 7 の残り（運用。使い方と旧版との違いは docs/operations.md）
 - 旧版の使用量の履歴: ad-import は `usage-history.json` を対象外にしていて、説明の「使用量の画面は別に作成中です」も古い。受け口は `app.ops.usage.import_old(label, &Value)`。
