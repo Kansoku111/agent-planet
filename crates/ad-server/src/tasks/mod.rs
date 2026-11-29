@@ -12,6 +12,7 @@
 pub mod approval;
 mod command;
 mod errors;
+mod goal;
 mod mcp;
 pub mod model;
 mod prompt;
@@ -26,7 +27,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use ad_agent::{Agent, InstructionSettings, ProjectInstructions};
-use ad_core::{CancellationToken, ContentBlock, PermissionMode, UserMessage};
+use ad_core::{CancellationToken, ContentBlock, PermissionMode, ToolContext, UserMessage};
 use ad_sandbox::{SandboxOptions, SandboxRunner};
 use anyhow::{Context as _, anyhow, bail};
 use serde::Serialize;
@@ -234,6 +235,37 @@ impl Tasks {
             .cloned()
     }
 
+    fn goal_of(&self, id: &str) -> Option<goal::Goal> {
+        self.thread(id)?.goal
+    }
+
+    /// The app no longer continues the task's goal on its own.
+    fn disarm_goal(&self, id: &str) {
+        self.edit(id, |thread| {
+            if let Some(goal) = &mut thread.goal {
+                goal.armed = false;
+            }
+        });
+    }
+
+    /// A goal changed: saved with the task list, in the background.
+    fn goal_changed(self: &Arc<Self>, id: &str) {
+        let (tasks, id) = (self.clone(), id.to_string());
+        tokio::spawn(async move {
+            if let Err(error) = tasks.save_index().await {
+                tracing::warn!("cannot save the goal: {error:#}");
+            }
+            tasks.publish_thread(&id);
+        });
+    }
+
+    /// A line in the running turn of a task.
+    fn notice(&self, id: &str, level: &str, text: &str) {
+        if let Some(live) = self.live_task(id) {
+            live.notice(level, text);
+        }
+    }
+
     pub fn workspace_of(&self, id: &str) -> Option<String> {
         Some(self.thread(id)?.workspace)
     }
@@ -423,16 +455,28 @@ impl Tasks {
         let (dir, payload) = (self.paths.attachments.clone(), payload.clone());
         let (home, user) = (self.paths.home.clone(), self.user.clone());
         let workspace = PathBuf::from(workspace);
-        blocking(move || {
-            let mut content = attachments::message_content(&dir, &payload.text, &payload.images)?;
+        let (mut content, pictures, invoked) = blocking(move || {
+            let (content, pictures) =
+                attachments::message_content(&dir, &payload.text, &payload.images)?;
             let names = skills::named_in(&payload.text);
-            if !names.is_empty() {
-                let found = skills::discover(&home, &user, &workspace);
-                content.extend(skills::invoked(&found, &names));
-            }
-            Ok(content)
+            let invoked = if names.is_empty() {
+                Vec::new()
+            } else {
+                skills::invoked(&skills::discover(&home, &user, &workspace), &names)
+            };
+            Ok((content, pictures, invoked))
         })
-        .await
+        .await?;
+        let reading = ToolContext {
+            cwd: self.paths.attachments.clone(),
+            mode: PermissionMode::ReadOnly,
+            runner: self.sandbox.clone(),
+        };
+        for picture in &pictures {
+            content.push(attachments::picture(picture, &reading).await?);
+        }
+        content.extend(invoked);
+        Ok(content)
     }
 
     /// `thread.create`: makes a task and sends its first message. With a creation key, a
@@ -448,6 +492,9 @@ impl Tasks {
             None => PermissionMode::WorkspaceWrite,
         };
         check_not_empty(&new.payload)?;
+        if let Some(objective) = goal::command(&new.payload.text) {
+            objective?;
+        }
         let hash = creation_hash(&workspace, &new)?;
         if let Some(create_id) = &new.create_id {
             let receipt = lock(&self.index)
@@ -487,6 +534,7 @@ impl Tasks {
             archived: false,
             pinned: None,
             usage: None,
+            goal: None,
             failed: false,
             extra: Map::new(),
         };
@@ -562,14 +610,27 @@ impl Tasks {
         }
         check_not_empty(&payload)?;
         let command = command::parse(&payload);
+        // Only the window sends messages, so this is always the user's own `/goal`. A
+        // message the app writes itself (a report, a delegated task) must not come here.
+        let started = match goal::command(&payload.text) {
+            Some(objective) => {
+                let objective = objective?;
+                goal::check_replaceable(thread.goal.as_ref())?;
+                Some(goal::Goal::new(objective))
+            }
+            None => None,
+        };
         if thread.model.is_none() {
             bail!("モデルを選択してください");
         }
         // A command is not sent to the model.
-        let content = match command {
+        let mut content = match command {
             Some(_) => Vec::new(),
             None => self.user_content(&thread.workspace, &payload).await?,
         };
+        if let Some(goal) = &started {
+            content.push(ContentBlock::text(goal.instruction()));
+        }
 
         let turn_id = format!("turn-{}", uuid::Uuid::new_v4());
         let turn = Turn {
@@ -629,6 +690,9 @@ impl Tasks {
         self.edit(id, |thread| {
             thread.updated_at = now_ms();
             thread.failed = false;
+            if let Some(goal) = started {
+                thread.goal = Some(goal);
+            }
             if !earlier_turns {
                 thread.title = title_of(&payload);
             }
@@ -674,7 +738,7 @@ impl Tasks {
         self.check_open(id)?;
         let not_steered = json!({ "steered": false });
         // A command waits for the turn to end and then goes as a message of its own.
-        if command::parse(&payload).is_some() {
+        if command::parse(&payload).is_some() || goal::command(&payload.text).is_some() {
             return Ok(not_steered);
         }
         let Some(live) = self.live_task(id) else {
@@ -922,10 +986,7 @@ impl Tasks {
             tool.status = ToolStatus::Pending;
             tool.permission = Some(Permission {
                 request_id: request_id.clone(),
-                options: json!([
-                    { "optionId": "allow-once", "name": "Allow once", "kind": "allow_once" },
-                    { "optionId": "reject-once", "name": "Reject", "kind": "reject_once" },
-                ]),
+                options: approval::options(),
             });
             let name = tool.name.clone();
             state.approvals.insert(
@@ -954,12 +1015,7 @@ impl Tasks {
 
     /// `permission.respond`. `None` cancels the call.
     pub fn respond(&self, request_id: &str, option_id: Option<&str>) -> anyhow::Result<()> {
-        let answer = match option_id {
-            Some("allow-once") => Answer::Allowed,
-            Some("reject-once") => Answer::Rejected,
-            None => Answer::Cancelled,
-            Some(_) => bail!("不明な選択肢です"),
-        };
+        let answer = approval::answer_of(option_id).context("不明な選択肢です")?;
         let tasks: Vec<Arc<LiveTask>> = lock(&self.live).values().cloned().collect();
         for live in tasks {
             {
@@ -1037,6 +1093,10 @@ impl Tasks {
             turn.drop_unsettled_speed();
             (status, state.recorder.context)
         };
+        // A stop, a failure or a cut-off answer ends the goal's own continuation.
+        if status != TurnStatus::Done || ending.stop_reason == Some("max_tokens") {
+            self.disarm_goal(&live.thread_id);
+        }
         if let Err(error) = self.save_conversation(live).await {
             tracing::warn!("cannot save the conversation, trying again: {error:#}");
             tokio::time::sleep(Duration::from_millis(500)).await;

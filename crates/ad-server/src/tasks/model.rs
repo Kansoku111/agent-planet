@@ -6,6 +6,8 @@ use ad_core::PermissionMode;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value, json};
 
+use super::goal::Goal;
+
 pub const NEW_TITLE: &str = "新しいタスク";
 
 /// PTC is not part of this app: it is accepted and reported as `native` (protocol.md).
@@ -79,12 +81,25 @@ pub struct Thread {
     pub pinned: Option<bool>,
     #[serde(default)]
     pub usage: Option<ContextUsage>,
+    /// The goal started with `/goal`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "saved_goal"
+    )]
+    pub goal: Option<Goal>,
     /// The last turn ended with an error (the task shows it until the next turn). Not saved:
     /// like the old app, a restarted server shows every task as idle.
     #[serde(skip)]
     pub failed: bool,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+}
+
+/// A goal this version cannot read is dropped rather than losing the whole task list.
+fn saved_goal<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Goal>, D::Error> {
+    let value = Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).ok())
 }
 
 impl Thread {
@@ -285,7 +300,28 @@ pub enum ToolStatus {
 #[serde(rename_all = "camelCase")]
 pub struct Permission {
     pub request_id: String,
-    pub options: Value,
+    pub options: Vec<PermissionOption>,
+}
+
+/// What a choice on the approval card does (`PermissionOption.kind` in web/src/types.ts).
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionKind {
+    AllowOnce,
+    AllowAlways,
+    RejectOnce,
+    RejectAlways,
+}
+
+/// `PermissionOption` in web/src/types.ts: one choice on the approval card.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PermissionOption {
+    /// What `permission.respond` names.
+    pub option_id: String,
+    /// The card's own button labels come from `kind`; this is for other readers.
+    pub name: String,
+    pub kind: PermissionKind,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
