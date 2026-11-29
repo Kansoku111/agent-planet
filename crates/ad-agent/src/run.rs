@@ -443,6 +443,8 @@ impl Run {
                     return match decision {
                         EndDecision::Continue(messages) if !messages.is_empty() => {
                             self.continuations += 1;
+                            // New instructions: a call repeated across them is not a loop.
+                            self.repetition.reset();
                             Next::Continue(messages)
                         }
                         _ => Next::Finish,

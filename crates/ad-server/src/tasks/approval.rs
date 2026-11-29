@@ -15,7 +15,7 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
-use super::model::{mode_name, parse_mode};
+use super::model::{PermissionKind, PermissionOption, mode_name, parse_mode};
 
 pub const PERMISSIONS_ARG: &str = "sandbox_permissions";
 pub const JUSTIFICATION_ARG: &str = "justification";
@@ -107,6 +107,33 @@ pub enum Answer {
     Allowed,
     Rejected,
     Cancelled,
+}
+
+const ALLOW_ONCE: &str = "allow-once";
+const REJECT_ONCE: &str = "reject-once";
+
+/// The choices on the card. An approval holds for its one call, so there is no "always".
+pub fn options() -> Vec<PermissionOption> {
+    let option = |id: &str, name: &str, kind| PermissionOption {
+        option_id: id.into(),
+        name: name.into(),
+        kind,
+    };
+    vec![
+        option(ALLOW_ONCE, "Allow once", PermissionKind::AllowOnce),
+        option(REJECT_ONCE, "Reject", PermissionKind::RejectOnce),
+    ]
+}
+
+/// The answer behind the card's `optionId`; none is a question closed without one.
+/// `None` for a choice the card did not offer.
+pub fn answer_of(option_id: Option<&str>) -> Option<Answer> {
+    match option_id {
+        Some(ALLOW_ONCE) => Some(Answer::Allowed),
+        Some(REJECT_ONCE) => Some(Answer::Rejected),
+        None => Some(Answer::Cancelled),
+        Some(_) => None,
+    }
 }
 
 /// A question for the user, sent to the task's run.
