@@ -43,7 +43,14 @@ app-server は 2 つ。作業用（GP タスク。`work-state/` は残す）と�
 - 通常タスクには、設定の画像生成がオンのとき `mcp__imagegen__generate_image` を出す。名前は
   旧版の dsh と同じ（画面はこの名前の呼び出しの画像を表示する）。旧版の MCP ツールと同じく、
   権限モードでは制限しない。利用者の MCP サーバーに同じ名前があれば、そちらを使う。
-  Claude Code 向けの MCP としての公開はまだない。
+- 自分でプログラムを起動するエージェント（Claude Code のタスク）には、`gp::grant_image_server` で
+  同じツールを MCP サーバー `imagegen` としてアプリの HTTP で出す（設定がオフなら None）。
+  エージェントが終わったら grant を revoke し、ターンが終わったら `gp.ordinary_turn_ended()` を
+  呼ぶ。
+- Codex に MCP サーバーを渡すときは、`gp::codex_mcp_entry` で `ServerSpec` を `mcp_servers` の
+  1 項目にする。GP タスクの記録には `http_headers`（grant のトークン）を保存しないので、HTTP の
+  サーバーはアプリを起動し直したら設定し直す。いまの GP タスクには Agent Desk の MCP サーバーを
+  渡していない（旧版が渡したのはサブエージェントの橋渡しとチームだけで、どちらもまだない）。
 
 ## 旧版との違い
 
@@ -72,6 +79,8 @@ app-server は 2 つ。作業用（GP タスク。`work-state/` は残す）と�
    失敗する）。
 4. `cargo test -p ad-codex --test real_codex -- --ignored --nocapture` で、本物の実行ファイルとの
    ハンドシェイク・モデル一覧・スキル一覧を確かめる（ログインしない。モデルへの要求は送らない）。
+5. `cargo test -p ad-server --test gp_real_codex -- --ignored --nocapture` で、本物の Codex が
+   `codex_mcp_entry` の形（HTTP と stdio）で MCP サーバーに届くことを確かめる（同じ条件）。
 
 ## テスト
 
