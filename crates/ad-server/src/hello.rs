@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 use crate::app::App;
 use crate::config::DEFAULT_PORT;
+use crate::desktop;
 
 /// The UI's names (not ad-core's serde names: it calls full access "danger-full-access").
 pub const PERMISSION_MODES: [&str; 3] = ["read-only", "workspace-write", "danger-full-access"];
@@ -32,8 +33,7 @@ pub fn full_state(app: &App) -> Value {
         "codexLogin": { "phase": "idle" },
         "chatgptUsage": chatgpt_usage,
         "claudeLimits": null,
-        // No "open in terminal" until `workspace.open` is implemented.
-        "openTargets": { "terminal": false },
+        "openTargets": { "terminal": desktop::has_terminal() },
         "permissionModes": PERMISSION_MODES,
         "updates": updates(),
         "modelUpdate": model_update(),
@@ -75,7 +75,7 @@ fn app_info(app: &App) -> Value {
 /// forever.
 pub fn chatgpt_usage(accounts: &Value) -> Value {
     if accounts["chatgpt"]["signedIn"] == true {
-        json!({ "status": "error", "message": "ChatGPT の利用状況の表示はまだ対応していません" })
+        json!({ "status": "error", "message": "ChatGPT の利用状況の表示はまだ移していません" })
     } else {
         json!({ "status": "signed-out" })
     }

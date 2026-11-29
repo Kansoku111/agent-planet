@@ -1166,7 +1166,7 @@ fn attachment_files(transcript: &Transcript) -> Vec<String> {
     files.into_iter().collect()
 }
 
-fn user_home() -> Option<PathBuf> {
+pub(crate) fn user_home() -> Option<PathBuf> {
     let name = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
     std::env::var_os(name).map(PathBuf::from)
 }

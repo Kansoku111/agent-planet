@@ -289,14 +289,14 @@ async fn requests_get_replies_after_hello() {
         call(&mut socket, 1, "state.get").await,
         json!({ "id": 1, "ok": true, "result": state })
     );
-    // A stub that does nothing, and one that says it cannot.
+    // A stub that does nothing, an empty answer, and one that says it cannot.
     assert_eq!(
-        call(&mut socket, 2, "workspace.open").await,
+        call(&mut socket, 2, "remote.set").await,
         json!({ "id": 2, "ok": true, "result": null })
     );
     assert_eq!(
-        call(&mut socket, 3, "skills.list").await["result"],
-        json!({ "skills": [] })
+        call(&mut socket, 3, "subagents.list").await["result"],
+        json!({ "subagents": [] })
     );
     let refused = call(&mut socket, 4, "usage.setAdminKey").await;
     assert_eq!(refused["ok"], false);
