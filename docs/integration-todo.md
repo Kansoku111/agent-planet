@@ -7,8 +7,6 @@
 - serde_json preserve_order at workspace
 - shell: Git Bash を選ぶ設定はない（ad-sandbox は対応済み。旧版にも設定はなく、Windows は PowerShell）
 - NOTICES: dsh (MIT) texts reused by ad-tools; distributed deps attribution (similar, encoding_rs, unicode-ident)
-- NOTICES: crates/ad-server/NOTICE.md の 3 行（skills、goal）を THIRD_PARTY_NOTICES の DeepSeek Harness の表に足す
-- ad-core: document Usage.input excludes cache; openai/chat must subtract cached
 - ad-core optional: error kind + retry_after structured; compaction marker; retry/compaction AgentEvents
 - flaky: ad-sandbox windows endless_output_does_not_starve_the_timeout failed once under heavy parallel build load
 - MCP resources tools (list_mcp_resources etc) for Agent Desk own server
