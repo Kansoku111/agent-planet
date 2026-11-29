@@ -46,6 +46,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "ad-codex"
+version = "0.1.0"
+dependencies = [
+ "ad-core",
+ "anyhow",
+ "base64 0.22.1",
+ "chrono",
+ "process-wrap",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "uuid",
+ "windows",
+]
+
+[[package]]
 name = "ad-config"
 version = "0.1.0"
 dependencies = [
@@ -188,6 +207,7 @@ version = "0.1.0"
 dependencies = [
  "ad-agent",
  "ad-builtin-mcp",
+ "ad-codex",
  "ad-config",
  "ad-core",
  "ad-mcp",
