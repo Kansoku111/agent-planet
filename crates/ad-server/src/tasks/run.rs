@@ -224,6 +224,9 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
     // The hidden task of a side chat only reads: it is offered no way to ask for more, no MCP
     // server, no goal and none of the extensions.
     let side = thread.side_chat_of.is_some();
+    // How an agent team runs the turns of its tasks.
+    let policy = tasks.owner().and_then(|owner| owner.policy(&thread));
+    let builtin_tools_on = policy.as_ref().is_none_or(|policy| policy.builtin_tools);
     let mut tools: Vec<Arc<dyn Tool>> = builtin_tools(&shell)
         .into_iter()
         .map(|tool| match side {
@@ -241,7 +244,7 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
         live.notice("warning", &format!("MCP サーバーを使えません: {error:#}"));
         Vec::new()
     });
-    let builtin = match tasks.builtin_mcp.get().filter(|_| !side) {
+    let builtin = match tasks.builtin_mcp.get().filter(|_| !side && builtin_tools_on) {
         Some(host) => host.add_to(&workspace, &mut servers).await,
         None => Default::default(),
     };
@@ -276,13 +279,16 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
     let mut system = prompt::system_prompt(&workspace, mode, shell.name, &tools, !side);
     tools.push(Arc::new(tasks.skill_tool()));
     let goals = GoalRun::new(tasks.clone(), &thread.id);
-    if !side {
+    if !side && policy.as_ref().is_none_or(|policy| policy.goals) {
         tools.extend(goals.tools());
         system = format!("{system}\n\n{}", goal::guidance());
     }
-    // A command runs no conversation that could delegate.
+    // A command runs no conversation that could delegate. A team's tasks have no
+    // subagents: a leader hands work to children, which the team panel shows, and a
+    // child does its own.
     let delegating = match job.command {
         Some(_) => Plan::Off,
+        None if policy.is_some() => Plan::Off,
         None => subagents::plan(&tasks.setup.subagents()),
     };
     let mut team = None;
@@ -329,7 +335,15 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
         }
     }
     tools.extend(builtin.wrap(mcp.tools));
-    if let Some(extensions) = tasks.extensions.get().filter(|_| !side) {
+    if let Some(policy) = &policy {
+        // Before the user's own servers of the same name could take their place.
+        tools.retain(|tool| {
+            let name = tool.spec().name;
+            !policy.tools.iter().any(|own| own.spec().name == name)
+        });
+        tools.extend(policy.tools.iter().cloned());
+    }
+    if let Some(extensions) = tasks.extensions.get().filter(|_| !side && builtin_tools_on) {
         for tool in extensions.tools() {
             let name = tool.spec().name;
             // A server of the user's with the same name wins: two tools cannot share one.
@@ -341,6 +355,9 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
     if let Some(text) = &mcp.instructions {
         system = format!("{system}\n\n{text}");
     }
+    if let Some(text) = policy.as_ref().and_then(|policy| policy.prompt.as_ref()) {
+        system = format!("{system}\n\n{text}");
+    }
     if let Some(instructions) = &instructions {
         system = instructions
             .lock()
@@ -350,7 +367,9 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
     if let Some(catalog) = skills {
         system = format!("{system}\n\n{catalog}");
     }
-    if let Some(text) = prompt::user_instructions(&tasks.setup.custom_instructions()) {
+    if policy.as_ref().is_none_or(|policy| policy.personalize)
+        && let Some(text) = prompt::user_instructions(&tasks.setup.custom_instructions())
+    {
         system = format!("{system}\n\n{text}");
     }
 
@@ -365,7 +384,10 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
         );
     }
 
-    let settings = agent_settings(&selection.model.provider);
+    let mut settings = agent_settings(&selection.model.provider);
+    if let Some(cap) = policy.as_ref().and_then(|policy| policy.compaction_cap) {
+        settings.compaction.threshold_cap = Some(cap);
+    }
     let (asks, mut questions) = mpsc::unbounded_channel();
     let hooks = Arc::new(TaskHooks {
         grants,

@@ -22,6 +22,7 @@ use crate::ops::{Ops, OpsOptions};
 use crate::setup::Setup;
 use crate::skills::translate::Translator;
 use crate::tasks::Tasks;
+use crate::teams::Teams;
 use crate::{claude, code_stamp, http, rpc};
 
 /// How long the app stays up after its last window closed (the old app's value).
@@ -79,7 +80,13 @@ impl Running {
     /// turns are closed and saved.
     pub async fn wait(mut self) -> anyhow::Result<()> {
         let served = self.serve().await;
-        tokio::join!(self.app.tasks.shutdown(), self.app.claude.shutdown());
+        // The teams first: a turn the app's end cuts off must stay awaited, not reported.
+        self.app.teams.stop_hearing();
+        tokio::join!(
+            self.app.tasks.shutdown(),
+            self.app.claude.shutdown(),
+            self.app.teams.shutdown()
+        );
         // After the tasks: one may be drawing a picture.
         self.app.gp.shutdown().await;
         self.app.ops.shutdown();
@@ -183,6 +190,14 @@ pub fn start(config: ServerConfig, listener: TcpListener) -> anyhow::Result<Runn
     ops.start(shutdown.child_token());
     let claude_auth = claude::auth(&config.claude, &config.paths);
     let translator = Translator::new(&config.paths.home, config.claude.clone());
+    let teams = Teams::load(
+        &config.paths,
+        slot.clone(),
+        &config.claude,
+        backend.clone(),
+        &claude_auth,
+    )?;
+    tasks.owned_by(teams.clone());
     let claude = claude::start(
         config.claude,
         &config.paths,
@@ -204,6 +219,7 @@ pub fn start(config: ServerConfig, listener: TcpListener) -> anyhow::Result<Runn
         backend,
         setup,
         tasks,
+        teams,
         ops,
         claude,
         claude_auth,
@@ -218,6 +234,8 @@ pub fn start(config: ServerConfig, listener: TcpListener) -> anyhow::Result<Runn
     // Filled before anything of GP runs, so that no report is lost.
     let _ = slot.set(Arc::downgrade(&app));
     app.gp.start();
+    // After Codex: a team may report to a Codex leader as it picks up.
+    app.teams.start();
     let site = Arc::new(Site {
         app: app.clone(),
         rpc: Arc::new(rpc::router()),

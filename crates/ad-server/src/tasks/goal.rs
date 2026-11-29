@@ -289,6 +289,14 @@ impl GoalRun {
             self.tasks.disarm_goal(&self.thread_id);
             return EndDecision::Finish;
         }
+        // A team's leader waiting for reports takes no round; the goal stays armed.
+        if self
+            .tasks
+            .owner()
+            .is_some_and(|owner| owner.goal_parked(&self.thread_id))
+        {
+            return EndDecision::Finish;
+        }
         enum Next {
             Round(Round),
             Limit(u32),

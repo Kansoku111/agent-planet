@@ -19,6 +19,7 @@ use crate::ops::Ops;
 use crate::setup::Setup;
 use crate::skills::translate::Translator;
 use crate::tasks::Tasks;
+use crate::teams::Teams;
 
 pub struct App {
     pub paths: AppPaths,
@@ -33,6 +34,8 @@ pub struct App {
     pub setup: Arc<dyn Setup>,
     /// Ordinary tasks.
     pub tasks: Arc<Tasks>,
+    /// Agent teams, whose leaders and children are tasks of the kinds above.
+    pub teams: Arc<Teams>,
     /// Usage and costs.
     pub ops: Arc<Ops>,
     /// Claude Code tasks.
@@ -68,7 +71,11 @@ impl App {
     /// Whether an agent is working or an import runs: the app must not exit or be replaced
     /// then.
     pub fn busy(&self) -> bool {
-        self.tasks.busy() || self.claude.busy() || self.gp.busy() || self.import.running()
+        self.tasks.busy()
+            || self.teams.busy()
+            || self.claude.busy()
+            || self.gp.busy()
+            || self.import.running()
     }
 
     /// The hello frame's `accounts`.

@@ -1,0 +1,981 @@
+//! The leader's team tools (`agent-team`, ad-builtin-mcp): what each does and answers (the
+//! old teams.js `#callTool` and below). The texts the leader reads are the old app's.
+
+use std::sync::{Arc, Weak};
+
+use ad_builtin_mcp::{CallContext, ToolServer};
+use ad_config::settings::{TEAM_PROVIDERS, TeamSettings};
+use ad_core::{CancellationToken, Tool, ToolContext, ToolOutput, ToolSpec};
+use anyhow::{Context as _, anyhow, bail};
+use async_trait::async_trait;
+use serde_json::{Value, json};
+
+use super::children::{Guard, resume_key};
+use super::model::{Ask, Child, ChildKind, Team};
+use super::{RETIRED, Teams, now_ms, prompts, report, retired_message};
+
+/// The last questions to the user a team keeps.
+const ASKS_KEPT: usize = 20;
+const ASK_LENGTH: usize = 2000;
+const NAME_LENGTH: usize = 24;
+const TITLE_LENGTH: usize = 80;
+const TIERS: [&str; 2] = ["low", "mid"];
+
+pub(super) fn tier_label(tier: &str) -> &str {
+    match tier {
+        "low" => "低",
+        "mid" => "中",
+        other => other,
+    }
+}
+
+fn state_label(state: &str) -> &str {
+    match state {
+        "running" => "作業中",
+        "idle" => "待機中",
+        "approval" => "承認待ち",
+        "error" => "エラー",
+        "stopped" => "停止中",
+        "closed" => "終了",
+        "removed" => "削除済み",
+        "resuming" => "再開待ち",
+        other => other,
+    }
+}
+
+/// A model list's value for a provider's model. A model the list does not offer is named
+/// anyway: using it fails instead of running another one.
+pub(super) fn model_value_in(catalog: &Value, provider: &str, model: &str) -> String {
+    catalog["models"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|entry| entry["provider"] == provider && entry["id"] == model)
+        .and_then(|entry| entry["value"].as_str())
+        .map_or_else(
+            || ad_config::model_value::model_value(provider, model),
+            str::to_string,
+        )
+}
+
+/// A model's reasoning levels; None when the list does not say.
+pub(super) fn levels_in(catalog: &Value, value: &str) -> Option<Vec<String>> {
+    let levels = catalog["effortsByModel"].get(value)?.as_array()?;
+    Some(
+        levels
+            .iter()
+            .filter_map(|level| level["value"].as_str())
+            .filter(|level| !level.is_empty())
+            .map(str::to_string)
+            .collect(),
+    )
+}
+
+pub(super) fn effort_supported(effort: &str, levels: Option<&[String]>) -> bool {
+    match levels {
+        None => true,
+        Some(levels) if effort.is_empty() => levels.is_empty(),
+        Some(levels) => levels.iter().any(|level| level == effort),
+    }
+}
+
+// ------------------------------------------------------------- how a leader gets the tools
+
+struct TeamLeader {
+    teams: Weak<Teams>,
+    team_id: String,
+}
+
+#[async_trait]
+impl ad_builtin_mcp::team::Leader for TeamLeader {
+    async fn call(
+        &self,
+        tool: &str,
+        arguments: Value,
+        _cancel: CancellationToken,
+    ) -> Result<String, String> {
+        // A call goes on when its caller stops waiting: a child half started is not left.
+        let teams = self.teams.upgrade().ok_or("アプリを終了しています")?;
+        let (team_id, tool) = (self.team_id.clone(), tool.to_string());
+        let call = tokio::spawn(async move { teams.lead_call(&team_id, &tool, arguments).await });
+        match call.await {
+            Ok(result) => result.map_err(|error| format!("{error:#}")),
+            Err(error) => Err(format!("チームの操作が中断しました: {error}")),
+        }
+    }
+}
+
+/// The tool server of one leader.
+pub(super) fn server(teams: Weak<Teams>, team_id: &str, instructions: Option<String>) -> Arc<dyn ToolServer> {
+    let leader = Arc::new(TeamLeader {
+        teams,
+        team_id: team_id.to_string(),
+    });
+    Arc::new(ad_builtin_mcp::team::server(leader, instructions))
+}
+
+/// One team tool inside the app's own agent, under the name an MCP client would give it.
+struct NativeTool {
+    server: Arc<dyn ToolServer>,
+    spec: ToolSpec,
+    name: String,
+}
+
+#[async_trait]
+impl Tool for NativeTool {
+    fn spec(&self) -> ToolSpec {
+        self.spec.clone()
+    }
+
+    async fn execute(
+        &self,
+        _call_id: &str,
+        arguments: Value,
+        _ctx: &ToolContext,
+        cancel: CancellationToken,
+        _on_update: Option<Box<dyn Fn(ToolOutput) + Send + Sync>>,
+    ) -> ToolOutput {
+        let context = CallContext { cancel };
+        match self
+            .server
+            .call_tool(&self.name, arguments, context)
+            .await
+        {
+            Some(output) => output,
+            None => ToolOutput::error("unknown tool"),
+        }
+    }
+}
+
+/// The team tools for a leader that is an ordinary task.
+pub(super) fn native(teams: Weak<Teams>, team_id: &str) -> Vec<Arc<dyn Tool>> {
+    let server = server(teams, team_id, None);
+    ad_builtin_mcp::team::tool_defs()
+        .into_iter()
+        .map(|def| {
+            let name = def.spec.name.clone();
+            let mut spec = def.spec;
+            spec.name = format!("mcp__{}__{name}", ad_builtin_mcp::team::SERVER_NAME);
+            Arc::new(NativeTool {
+                server: server.clone(),
+                spec,
+                name,
+            }) as Arc<dyn Tool>
+        })
+        .collect()
+}
+
+// ------------------------------------------------------------- the calls
+
+/// A model and reasoning level a child may start on.
+#[derive(Clone, Debug)]
+struct Choice {
+    provider: String,
+    tier: Option<String>,
+    model: String,
+    effort: Option<String>,
+}
+
+fn text_of(args: &Value, key: &str) -> String {
+    match &args[key] {
+        Value::String(text) => text.trim().to_string(),
+        Value::Null => String::new(),
+        other => other.to_string(),
+    }
+}
+
+fn provider_list(providers: &[&str]) -> String {
+    providers
+        .iter()
+        .map(|provider| format!("\"{provider}\""))
+        .collect::<Vec<_>>()
+        .join(" / ")
+}
+
+/// Which model the next child runs on: the one asked for, or the least used of those the
+/// team allows.
+fn choose(config: &TeamSettings, children: &[Child], args: &Value) -> anyhow::Result<Choice> {
+    let tier = match &args["tier"] {
+        Value::Null => None,
+        Value::String(tier) if TIERS.contains(&tier.as_str()) => Some(tier.as_str()),
+        _ => bail!("tier は \"low\" か \"mid\" で指定してください"),
+    };
+    // Omitting effort balances choices; explicit null selects a configured default.
+    let effort_asked: Option<Option<&str>> = match args.get("effort") {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(Value::String(effort)) if !effort.is_empty() => Some(Some(effort)),
+        Some(_) => bail!("effort の値が不正です"),
+    };
+    let model_asked = match &args["model"] {
+        Value::Null => None,
+        Value::String(model) if !model.is_empty() => Some(model.as_str()),
+        _ => bail!("model の値が不正です"),
+    };
+    let enabled: Vec<&str> = TEAM_PROVIDERS
+        .into_iter()
+        .filter(|name| config.provider(name).is_some_and(|block| block.enabled))
+        .collect();
+    let provider = args["provider"]
+        .as_str()
+        .filter(|name| !name.is_empty() && *name != "auto");
+    if let Some(name) = provider
+        && !TEAM_PROVIDERS.contains(&name)
+    {
+        bail!(
+            "provider は {} のどれかで指定してください",
+            provider_list(&TEAM_PROVIDERS)
+        );
+    }
+    let free = config.model_mode == "free";
+    if free && tier.is_some() {
+        bail!("自由モードでは tier を指定せず、model を選んでください");
+    }
+    if !free
+        && let Some(name) = provider
+        && !enabled.contains(&name)
+    {
+        bail!(
+            "{} の子はユーザーが設定でオフにしています。{} を使ってください。",
+            prompts::provider_name(name),
+            provider_list(&enabled)
+        );
+    }
+    if !free && let (Some(name), Some(tier)) = (provider, tier) {
+        let slot = config
+            .provider(name)
+            .and_then(|block| block.tier(tier))
+            .context("この枠はありません")?;
+        let label = format!("{}の{}枠", prompts::provider_name(name), tier_label(tier));
+        if !slot.enabled {
+            bail!("{label}はユーザーがオフにしています。使える枠は status で確かめてください。");
+        }
+        let Some(model) = slot.model.clone() else {
+            bail!(
+                "{label}のモデルが設定されていません。別の枠を使うか、ask_user でユーザーにチームパネルの「このチームの設定」で選んでもらってください。"
+            );
+        };
+        if model_asked.is_some_and(|asked| asked != model) {
+            bail!("指定したモデルはこの枠にありません");
+        }
+        if effort_asked.is_some_and(|asked| asked != slot.effort.as_deref()) {
+            bail!("指定した推論レベルはこの枠にありません。status で確認してください。");
+        }
+        return Ok(Choice {
+            provider: name.to_string(),
+            tier: Some(tier.to_string()),
+            model,
+            effort: slot.effort.clone(),
+        });
+    }
+    let choices: Vec<Choice> = if free {
+        config
+            .free_models
+            .iter()
+            .map(|entry| Choice {
+                provider: entry.provider.clone(),
+                tier: None,
+                model: entry.model.clone(),
+                effort: entry.effort.clone(),
+            })
+            .collect()
+    } else {
+        let mut choices = Vec::new();
+        for name in &enabled {
+            for slot_name in TIERS {
+                let Some(slot) = config.provider(name).and_then(|block| block.tier(slot_name)) else {
+                    continue;
+                };
+                if slot.enabled && let Some(model) = &slot.model {
+                    choices.push(Choice {
+                        provider: name.to_string(),
+                        tier: Some(slot_name.to_string()),
+                        model: model.clone(),
+                        effort: slot.effort.clone(),
+                    });
+                }
+            }
+        }
+        choices
+    };
+    let candidates: Vec<Choice> = choices
+        .into_iter()
+        .filter(|entry| {
+            provider.is_none_or(|name| entry.provider == name)
+                && tier.is_none_or(|tier| entry.tier.as_deref() == Some(tier))
+                && model_asked.is_none_or(|model| entry.model == model)
+                && effort_asked.is_none_or(|effort| entry.effort.as_deref() == effort)
+        })
+        .collect();
+    if candidates.is_empty() {
+        bail!(
+            "指定されたモデルや推論レベルはチームで使えません。status で利用可能なモデルを確認してください。"
+        );
+    }
+    if model_asked.is_some()
+        && provider.is_none()
+        && candidates
+            .iter()
+            .any(|entry| entry.provider != candidates[0].provider)
+    {
+        bail!("同じモデル名が複数のプロバイダーにあります。provider も指定してください");
+    }
+    // Closed children still count.
+    let used = |entry: &Choice, with_tier: bool| {
+        children
+            .iter()
+            .filter(|child| {
+                child.provider == entry.provider
+                    && child.model == entry.model
+                    && (!with_tier || child.tier == entry.tier)
+                    && (!free || child.effort == entry.effort)
+            })
+            .count()
+    };
+    candidates
+        .into_iter()
+        .min_by_key(|entry| (used(entry, false), used(entry, true)))
+        .context("使えるモデルがありません")
+}
+
+/// A child starts, or starts again, only where a place is free: closed children do not
+/// count.
+fn check_room(team: &Team) -> anyhow::Result<()> {
+    let max = team.settings().max_children;
+    let open = team.children.iter().filter(|child| !child.closed).count();
+    if open >= max as usize {
+        bail!("開いている子が上限（{max} 人）です。合格した子を close するか、空きを待ってください。");
+    }
+    Ok(())
+}
+
+fn child_name(team: &mut Team, wanted: &str) -> anyhow::Result<String> {
+    let taken = |team: &Team, name: &str| {
+        let lower = name.to_lowercase();
+        team.children
+            .iter()
+            .any(|child| child.name.to_lowercase() == lower)
+    };
+    if !wanted.trim().is_empty() {
+        let name: String = prompts::one_line(wanted).chars().take(NAME_LENGTH).collect();
+        if taken(team, &name) {
+            bail!("「{name}」という名前の子はもういます。別の名前にするか、その子に send してください。");
+        }
+        return Ok(name);
+    }
+    loop {
+        team.seq += 1;
+        let name = format!("子{}", team.seq);
+        if !taken(team, &name) {
+            return Ok(name);
+        }
+    }
+}
+
+fn when(at: u64) -> String {
+    chrono::DateTime::from_timestamp_millis(at as i64)
+        .map(|time| {
+            time.with_timezone(&chrono::Local)
+                .format("%Y/%-m/%-d %-H:%M:%S")
+                .to_string()
+        })
+        .unwrap_or_default()
+}
+
+impl Teams {
+    /// One call of a leader's tool.
+    pub(crate) async fn lead_call(
+        self: &Arc<Self>,
+        team_id: &str,
+        tool: &str,
+        arguments: Value,
+    ) -> anyhow::Result<String> {
+        let team = self.require(team_id)?;
+        if team.is_retired_eco() {
+            bail!(super::RETIRED_ECO);
+        }
+        let args = if arguments.is_object() {
+            arguments
+        } else {
+            json!({})
+        };
+        let guard = self.guard_of(&team);
+        let result = match tool {
+            "spawn" => self.spawn_child(team_id, &args, &guard).await,
+            "send" => self.send_child(team_id, &args, &guard).await,
+            "wait" => self.wait_tool(team_id, &args),
+            "status" => self.status_tool(team_id),
+            "read_report" => self.read_report(team_id, &args).await,
+            "approve" => self.approve_tool(team_id, &args).await,
+            "ask_user" => self.ask_user(team_id, &args).await,
+            "close" => self.close_child(team_id, &args).await,
+            _ => Err(anyhow!("unknown tool: {tool}")),
+        }?;
+        // New work the leader hands out after the user's stop lets goal rounds go on again.
+        let resumed = matches!(tool, "spawn" | "send")
+            && self
+                .lock()
+                .team_mut(team_id)
+                .filter(|team| team.stopped && team.stop_version == guard.version)
+                .map(|team| team.stopped = false)
+                .is_some();
+        if resumed {
+            self.save().await;
+        }
+        Ok(result)
+    }
+
+    /// The child a call names.
+    fn named(&self, team_id: &str, reference: &Value) -> anyhow::Result<Child> {
+        let said = reference.as_str().unwrap_or_default().trim().to_string();
+        if said.is_empty() {
+            bail!("child（子の名前）を指定してください");
+        }
+        let key = said.to_lowercase();
+        let state = self.lock();
+        let team = state.team(team_id).context(super::NOT_FOUND)?;
+        let Some(child) = team
+            .children
+            .iter()
+            .find(|child| child.name.to_lowercase() == key || child.id == key)
+        else {
+            let names: Vec<String> = team
+                .children
+                .iter()
+                .map(|child| format!("「{}」", child.name))
+                .collect();
+            let known = if names.is_empty() {
+                "まだ子はいません。".to_string()
+            } else {
+                format!("いる子: {}", names.join("、"))
+            };
+            bail!("子「{said}」はいません。{known}");
+        };
+        if state.removing_children.contains(&child.id) {
+            bail!("子「{}」は削除中です", child.name);
+        }
+        Ok(child.clone())
+    }
+
+    async fn spawn_child(
+        self: &Arc<Self>,
+        team_id: &str,
+        args: &Value,
+        guard: &Guard,
+    ) -> anyhow::Result<String> {
+        let team = self.require(team_id)?;
+        // A team saved with a retired provider is not handed its work under another one.
+        if let Some(retired) = team.settings().retired_in_use().first() {
+            bail!(retired_message(retired));
+        }
+        let title: String = prompts::one_line(&text_of(args, "title"))
+            .chars()
+            .take(TITLE_LENGTH)
+            .collect();
+        let task = text_of(args, "task");
+        if title.is_empty() {
+            bail!("title（業務のタイトル）を指定してください");
+        }
+        if task.is_empty() {
+            bail!("task（依頼の本文）を指定してください");
+        }
+        let app = self.app()?;
+        if app.gp.runner.cached_models().is_empty() && team.settings().codex.enabled {
+            // Failing here only leaves the list empty, which the check below reports.
+            let _ = app.gp.runner.models(false).await;
+        }
+        let catalog = app.catalog();
+        let hidden = app.backend.settings.get().model_visibility.clone();
+        guard.check(self)?;
+        let now = now_ms();
+        // The child takes its place in one step, so that spawns side by side see each other.
+        let child = {
+            let mut state = self.lock();
+            let team = state.team_mut(team_id).context(super::NOT_FOUND)?;
+            let config = team.settings();
+            let choice = choose(&config, &team.children, args)?;
+            if choice.provider == "codex" {
+                let value = format!("codex:{}", choice.model);
+                let listed = catalog["models"]
+                    .as_array()
+                    .is_some_and(|models| models.iter().any(|entry| entry["value"] == value.as_str()));
+                if !listed {
+                    bail!(
+                        "選択したモデルは現在のCodexアカウントで利用できません。Codexの子モデルを選び直してください"
+                    );
+                }
+                if hidden.get(&value) == Some(&false) {
+                    bail!("Codexの子モデルが非表示です。設定で表示するか、選び直してください");
+                }
+                if let Some(effort) = &choice.effort
+                    && !effort_supported(effort, levels_in(&catalog, &value).as_deref())
+                {
+                    bail!("Codexの子の推論レベルを選び直してください");
+                }
+            }
+            check_room(team)?;
+            let name = child_name(team, &text_of(args, "name"))?;
+            let kind = match choice.provider.as_str() {
+                "claude" => ChildKind::Agent,
+                "codex" => ChildKind::Codex,
+                _ => ChildKind::Thread,
+            };
+            let child = Child {
+                id: uuid::Uuid::new_v4().to_string(),
+                name,
+                title,
+                provider: choice.provider,
+                tier: choice.tier,
+                model: choice.model,
+                effort: choice.effort,
+                kind,
+                task_id: None,
+                created_at: now,
+                updated_at: now,
+                closed: false,
+                awaiting: true,
+                pending: Vec::new(),
+                followups: Vec::new(),
+                reports: Vec::new(),
+                tools: args["tools"] == json!(true),
+                resumed: false,
+                extra: Default::default(),
+            };
+            team.children.push(child.clone());
+            child
+        };
+        self.emit(team_id);
+        if let Err(error) = self.start_task(team_id, &child.id, &task, guard).await {
+            if let Some(team) = self.lock().team_mut(team_id) {
+                team.children.retain(|entry| entry.id != child.id);
+                team.queue.retain(|item| item.child_id.as_deref() != Some(&child.id));
+            }
+            // Another call may have saved this unfinished child already.
+            self.changed(team_id).await;
+            return Err(error);
+        }
+        if let Some(team) = self.lock().team_mut(team_id) {
+            team.updated_at = now;
+        }
+        self.changed(team_id).await;
+        let label = self.label(&child, &catalog);
+        Ok(format!(
+            "子「{}」を起動しました（{label}）。終わると報告がこの会話に届きます。ほかに任せる作業がなければ、ターンを終えて待ってください。",
+            child.name
+        ))
+    }
+
+    pub(super) async fn send_child(
+        self: &Arc<Self>,
+        team_id: &str,
+        args: &Value,
+        guard: &Guard,
+    ) -> anyhow::Result<String> {
+        let child = self.named(team_id, &args["child"])?;
+        // A retired child's saved task would still run on its retired provider.
+        if RETIRED.contains(&child.provider.as_str()) {
+            bail!(retired_message(&child.provider));
+        }
+        let text = text_of(args, "message");
+        if text.is_empty() {
+            bail!("message（子に送る内容）を指定してください");
+        }
+        if args["fresh"] == json!(true) {
+            return self.send_fresh(team_id, &child, &text, guard).await;
+        }
+        {
+            let mut state = self.lock();
+            let team = state.team_mut(team_id).context(super::NOT_FOUND)?;
+            // A closed child takes a place again.
+            if child.closed {
+                check_room(team)?;
+            }
+            let entry = team.child_mut(&child.id).context("この子は見つかりません")?;
+            entry.closed = false;
+            entry.awaiting = true;
+            entry.resumed = false;
+            entry.updated_at = now_ms();
+        }
+        let body = format!("[リーダーから]\n{text}");
+        let how = match self.hand(team_id, &child.id, &body, guard).await {
+            Ok(how) => how,
+            Err(error) => {
+                if let Some(entry) = self.lock().child_mut(team_id, &child.id) {
+                    entry.awaiting = false;
+                    entry.closed = child.closed;
+                }
+                self.changed(team_id).await;
+                return Err(error);
+            }
+        };
+        // The turn may have ended while the message was handed over, with nothing left to
+        // send it then.
+        self.flush_child(team_id, &child.id).await;
+        self.changed(team_id).await;
+        Ok(format!(
+            "子「{}」に{how}。報告が届くまで、ターンを終えて待ってください。",
+            child.name
+        ))
+    }
+
+    /// The child starts over in a new conversation on the message: what it carried is
+    /// dropped.
+    async fn send_fresh(
+        self: &Arc<Self>,
+        team_id: &str,
+        child: &Child,
+        text: &str,
+        guard: &Guard,
+    ) -> anyhow::Result<String> {
+        if self.child_state(child) == "approval" {
+            bail!(
+                "子「{}」は承認待ちです。approve で答えてから fresh で送ってください。",
+                child.name
+            );
+        }
+        if self.child_busy(child) {
+            bail!(
+                "子「{}」は作業中です。fresh で送るのは、作業が終わってからにしてください。",
+                child.name
+            );
+        }
+        {
+            let mut state = self.lock();
+            let team = state.team_mut(team_id).context(super::NOT_FOUND)?;
+            if child.closed {
+                check_room(team)?;
+            }
+            // Set before the new turn starts: it reports as the leader's work however soon
+            // it ends.
+            let entry = team.child_mut(&child.id).context("この子は見つかりません")?;
+            entry.closed = false;
+            entry.awaiting = true;
+        }
+        if let Err(error) = self.start_task(team_id, &child.id, text, guard).await {
+            if let Some(entry) = self.lock().child_mut(team_id, &child.id) {
+                entry.closed = child.closed;
+                entry.awaiting = child.awaiting;
+            }
+            self.changed(team_id).await;
+            return Err(error);
+        }
+        self.cancel_timer(&resume_key(&child.id));
+        if let Some(entry) = self.lock().child_mut(team_id, &child.id) {
+            entry.resumed = false;
+            entry.pending.clear();
+            entry.followups.clear();
+            entry.updated_at = now_ms();
+        }
+        self.changed(team_id).await;
+        Ok(format!(
+            "子「{}」を新しい会話で始めました。報告が届くまで、ターンを終えて待ってください。",
+            child.name
+        ))
+    }
+
+    /// Whether the leader's goal waits: reports and the user's decisions come first.
+    pub(super) fn goal_waiting(&self, team: &Team) -> bool {
+        if team.stopped || team.asks.iter().any(|ask| !ask.done) {
+            return true;
+        }
+        // Reports and approvals must not starve behind independent goal rounds.
+        if !team.queue.is_empty() {
+            return true;
+        }
+        if self.lock().working_leaders.contains(&team.id) {
+            return false;
+        }
+        team.children
+            .iter()
+            .any(|child| !child.closed && (child.awaiting || self.child_busy(child)))
+    }
+
+    fn wait_tool(&self, team_id: &str, args: &Value) -> anyhow::Result<String> {
+        if !matches!(args.get("waiting"), None | Some(Value::Bool(_))) {
+            bail!("waiting は真偽値で指定してください");
+        }
+        let work_on = args["waiting"] == json!(false);
+        {
+            let mut state = self.lock();
+            if work_on {
+                state.working_leaders.insert(team_id.to_string());
+            } else {
+                state.working_leaders.remove(team_id);
+            }
+        }
+        let team = self.require(team_id)?;
+        let reply = if team.stopped {
+            "ユーザーの停止後です。自動継続は再開しません。新たな依頼があるまで待ってください。"
+        } else if team.asks.iter().any(|ask| !ask.done) {
+            "ユーザーの回答待ちです。ターンを終えてください。報告の受信だけでは回答済みにしません。"
+        } else if !team.queue.is_empty() {
+            "未配送の報告があります。ターンを終えて受け取るか read_report で確認してください。"
+        } else if self.goal_waiting(&team) {
+            "報告待ちに入りました。ターンを終えてください。目標は保持し、自動goal roundは起こしません。"
+        } else if work_on {
+            "独立した作業の自動継続を許可しました。報告・承認要求が届くか、wait() で待機に戻るまで有効です。"
+        } else {
+            "待つ対象はありません。必要な作業や最終確認を進めてください。ユーザーの判断が要る場合は ask_user を使ってください。"
+        };
+        Ok(reply.to_string())
+    }
+
+    fn status_tool(&self, team_id: &str) -> anyhow::Result<String> {
+        let team = self.require(team_id)?;
+        let config = team.settings();
+        let catalog = self.app()?.catalog();
+        let open = team.children.iter().filter(|child| !child.closed).count();
+        let mut lines = vec![
+            format!(
+                "開いている子: {open} / {} 人。リーダーへの報告待ち: {} 件。",
+                config.max_children,
+                team.queue.len()
+            ),
+            if config.model_mode == "free" {
+                "使えるモデル:".to_string()
+            } else {
+                "使える枠:".to_string()
+            },
+        ];
+        lines.extend(prompts::tier_lines(&config, &catalog));
+        if team.children.is_empty() {
+            lines.push("子はまだいません。".into());
+        }
+        for child in &team.children {
+            let unsent = match child.pending.len() {
+                0 => String::new(),
+                count => format!("・未送信の指示 {count} 件"),
+            };
+            lines.push(format!(
+                "- {} [{}] {} — {}（報告 {} 件{unsent}）",
+                child.name,
+                state_label(self.child_state(child)),
+                self.label(child, &catalog),
+                child.title,
+                child.reports.len()
+            ));
+        }
+        Ok(lines.join("\n"))
+    }
+
+    /// A child's latest retained report, with its earlier ones still waiting for the
+    /// leader: those read here are not handed to it again.
+    async fn read_report(self: &Arc<Self>, team_id: &str, args: &Value) -> anyhow::Result<String> {
+        let child = self.named(team_id, &args["child"])?;
+        let Some(latest) = child.reports.last() else {
+            return Ok(format!("子「{}」からの報告はまだありません。", child.name));
+        };
+        let waiting: Vec<_> = {
+            let mut state = self.lock();
+            let team = state.team_mut(team_id).context(super::NOT_FOUND)?;
+            let theirs = |item: &super::model::QueueItem| {
+                item.child_id.as_deref() == Some(child.id.as_str()) && item.kind != "approval"
+            };
+            let waiting = team.queue.iter().filter(|item| theirs(item)).cloned().collect();
+            team.queue.retain(|item| !theirs(item));
+            waiting
+        };
+        // An evicted report has only its queued text left; its recovery is not promised.
+        let mut used = vec![false; child.reports.len()];
+        let mut shown: Vec<(u64, String)> = Vec::new();
+        for item in &waiting {
+            let kept = (0..child.reports.len())
+                .find(|&at| !used[at] && child.reports[at].at == item.at);
+            match kept {
+                Some(at) => {
+                    used[at] = true;
+                    shown.push((item.at, report::kept_text(&child.reports[at])));
+                }
+                None => shown.push((item.at, report::queued_text(item))),
+            }
+        }
+        if !used[child.reports.len() - 1] {
+            shown.push((latest.at, report::kept_text(latest)));
+        }
+        shown.sort_by_key(|(at, _)| *at);
+        if !waiting.is_empty() {
+            self.changed(team_id).await;
+        }
+        let total = child.reports.len();
+        if shown.len() == 1 {
+            return Ok(format!(
+                "子「{}」の最新の報告（{}・全 {total} 件）\n---\n{}",
+                child.name,
+                when(latest.at),
+                shown[0].1
+            ));
+        }
+        let mut lines = vec![format!(
+            "子「{}」の、まだ届いていなかった報告 {} 件（古い順・全 {total} 件）。ここで読んだものは、あとから届きません。",
+            child.name,
+            shown.len()
+        )];
+        for (index, (at, text)) in shown.iter().enumerate() {
+            lines.push(format!(
+                "--- {}/{}（{}）\n{text}",
+                index + 1,
+                shown.len(),
+                when(*at)
+            ));
+        }
+        Ok(lines.join("\n"))
+    }
+
+    async fn approve_tool(self: &Arc<Self>, team_id: &str, args: &Value) -> anyhow::Result<String> {
+        let child = self.named(team_id, &args["child"])?;
+        let Some(allow) = args["allow"].as_bool() else {
+            bail!("allow（許可するなら true、拒否するなら false）を指定してください");
+        };
+        // The reason of a denial goes to the child as its next message: an answer to an
+        // approval has no room for it.
+        let reason = text_of(args, "message");
+        let approval = self
+            .lock()
+            .approvals
+            .iter()
+            .filter(|approval| approval.child_id == child.id)
+            .min_by_key(|approval| approval.at)
+            .cloned();
+        let name = &child.name;
+        let team = self.require(team_id)?;
+        let guard = self.guard_of(&team);
+        let Some(approval) = approval else {
+            // A Claude child is never asked (what it could not do is in its report): its
+            // denial's reason still goes to it.
+            if allow || reason.is_empty() || child.closed || child.kind == ChildKind::Thread {
+                return Ok(format!(
+                    "子「{name}」が待っている承認はありません（すでに解決済みです）。"
+                ));
+            }
+            let message = format!("承認が要る操作は許可しません。理由: {reason}");
+            self.send_child(team_id, &json!({ "child": name, "message": message }), &guard)
+                .await?;
+            return Ok(format!(
+                "子「{name}」が待っている承認はありません。拒否の理由は子に送りました。"
+            ));
+        };
+        self.settle(&approval.id, allow).await;
+        let tool = &approval.tool;
+        if allow || reason.is_empty() {
+            let did = if allow { "許可" } else { "拒否" };
+            return Ok(format!("子「{name}」の「{tool}」を{did}しました。"));
+        }
+        let message = format!("「{tool}」の承認を拒否しました。理由: {reason}");
+        self.send_child(team_id, &json!({ "child": name, "message": message }), &guard)
+            .await?;
+        Ok(format!(
+            "子「{name}」の「{tool}」を拒否しました。理由は子に送りました。"
+        ))
+    }
+
+    async fn ask_user(self: &Arc<Self>, team_id: &str, args: &Value) -> anyhow::Result<String> {
+        let text = text_of(args, "message");
+        if text.is_empty() {
+            bail!("message（ユーザーに確認したいこと）を指定してください");
+        }
+        let about = match &args["child"] {
+            Value::Null => None,
+            Value::String(name) if name.trim().is_empty() => None,
+            reference => Some(self.named(team_id, reference)?.id),
+        };
+        let text = prompts::clip(&text, ASK_LENGTH);
+        {
+            let mut state = self.lock();
+            let team = state.team_mut(team_id).context(super::NOT_FOUND)?;
+            team.asks.push(Ask {
+                id: uuid::Uuid::new_v4().to_string(),
+                at: now_ms(),
+                text: text.clone(),
+                child_id: about,
+                done: false,
+            });
+            let extra = team.asks.len().saturating_sub(ASKS_KEPT);
+            team.asks.drain(..extra);
+        }
+        self.changed(team_id).await;
+        self.tell_user(team_id, "team-ask", &text);
+        Ok("ユーザーに知らせました。返事はこの会話に届きます。ターンを終えて待ってください。".into())
+    }
+
+    async fn close_child(self: &Arc<Self>, team_id: &str, args: &Value) -> anyhow::Result<String> {
+        let child = self.named(team_id, &args["child"])?;
+        self.cancel_timer(&resume_key(&child.id));
+        let approvals: Vec<String> = {
+            let mut state = self.lock();
+            if let Some(entry) = state.child_mut(team_id, &child.id) {
+                entry.closed = true;
+                entry.awaiting = false;
+                // Nothing waiting starts it again once its turn ends.
+                entry.pending.clear();
+                entry.followups.clear();
+                entry.updated_at = now_ms();
+            }
+            state
+                .approvals
+                .iter()
+                .filter(|approval| approval.child_id == child.id)
+                .map(|approval| approval.id.clone())
+                .collect()
+        };
+        for approval in approvals {
+            self.settle(&approval, false).await;
+        }
+        // A child still starting is stopped by its start, which sees it closed.
+        if let Some(task) = &child.task_id
+            && self.task_running(child.kind, task)
+        {
+            self.stop_task(child.kind, task).await?;
+        }
+        self.changed(team_id).await;
+        Ok(format!(
+            "子「{}」を終了しました。同じ範囲の作業は、あとから send で頼めます（会話を引き継いで再開します）。",
+            child.name
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn child(provider: &str, model: &str, tier: Option<&str>) -> Child {
+        serde_json::from_value(json!({
+            "id": uuid::Uuid::new_v4().to_string(), "name": "x", "provider": provider,
+            "model": model, "tier": tier, "kind": "thread",
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn spawn_balances_the_choices_unless_one_is_named() {
+        let config = TeamSettings::from_saved(&json!({
+            "gpt": { "enabled": true,
+                "low": { "enabled": true, "model": "gpt-6-luna", "effort": "low" },
+                "mid": { "enabled": true, "model": "gpt-6.1-sol", "effort": "high" } },
+            "claude": { "enabled": true, "mid": { "enabled": false } },
+        }));
+        let mut children = Vec::new();
+        let mut picked = Vec::new();
+        for _ in 0..4 {
+            let choice = choose(&config, &children, &json!({})).unwrap();
+            picked.push(choice.model.clone());
+            children.push(child(&choice.provider, &choice.model, choice.tier.as_deref()));
+        }
+        assert_eq!(
+            picked,
+            ["gpt-6-luna", "gpt-6.1-sol", "haiku", "gpt-6-luna"]
+        );
+        let named = choose(&config, &children, &json!({ "provider": "gpt", "tier": "mid" })).unwrap();
+        assert_eq!(named.model, "gpt-6.1-sol");
+        assert_eq!(named.effort.as_deref(), Some("high"));
+        for wrong in [
+            json!({ "tier": "high" }),
+            json!({ "provider": "deepseek" }),
+            json!({ "provider": "claude", "tier": "mid" }),
+            json!({ "model": "gpt-5" }),
+            json!({ "effort": 3 }),
+        ] {
+            assert!(choose(&config, &children, &wrong).is_err(), "{wrong}");
+        }
+    }
+}

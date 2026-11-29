@@ -24,4 +24,5 @@ pub mod server;
 pub mod setup;
 pub mod skills;
 pub mod tasks;
+pub mod teams;
 pub mod ws;
