@@ -692,3 +692,85 @@ async fn an_unattended_subagent_never_asks_and_new_mcp_servers_reload_its_conver
     assert_eq!(folder.sent("thread/unsubscribe").len(), 1);
     assert_conforms(&folder);
 }
+
+#[tokio::test]
+async fn a_side_chat_starts_from_a_read_only_copy_of_the_conversation() {
+    let folder = Folder::new();
+    let mut setup = open(&folder);
+    let source = setup.create(&folder).await;
+    let side = || json!({ "kind": "codex", "id": "source" });
+
+    // Nothing has run: there is no conversation to copy.
+    let empty = setup.gp.runner.fork(&source, side()).await.unwrap();
+    assert!(!empty.copied && !empty.running);
+    assert!(folder.sent("thread/fork").is_empty());
+
+    setup.send(&source, "hello").await;
+    assert_eq!(setup.finished(&source).await, "done");
+    let copy = setup.gp.runner.fork(&source, side()).await.unwrap();
+    assert!(copy.copied && !copy.running);
+    assert_eq!(copy.task["permissionMode"], "read-only");
+    assert_eq!(copy.task["title"], "サイドチャット");
+    let id = copy.task["id"].as_str().unwrap().to_string();
+    let meta = setup.gp.runner.meta(&id).unwrap();
+    assert!(meta.is_side_chat());
+    assert_eq!(meta.permission_policy, "deny");
+    assert!(meta.mcp_servers.is_empty());
+    let thread = setup.gp.runner.meta(&source).unwrap().session_id.unwrap();
+    let forked = folder.sent("thread/fork").remove(0);
+    assert_eq!(forked["threadId"], thread.as_str());
+    assert_eq!(forked["sandbox"], "read-only");
+    assert_eq!(forked["approvalPolicy"], "never");
+    assert_eq!(forked["excludeTurns"], true);
+    assert_eq!(forked["config"]["model_reasoning_effort"], "low");
+    assert!(forked["lastTurnId"].is_null(), "{forked}");
+    assert!(folder.sent("thread/turns/list").is_empty());
+
+    // Its first turn unloads the copy, so that the settings of every conversation apply.
+    setup
+        .gp
+        .runner
+        .run_to_start(&id, "what happened", Vec::new(), "context for this answer")
+        .await
+        .unwrap();
+    assert_eq!(setup.finished(&id).await, "done");
+    let copy_thread = setup.gp.runner.meta(&id).unwrap().session_id.unwrap();
+    assert_ne!(copy_thread, thread);
+    let unloaded = folder.sent("thread/unsubscribe").remove(0);
+    assert_eq!(unloaded["threadId"], copy_thread.as_str());
+    let resumed = folder.sent("thread/resume").pop().unwrap();
+    assert_eq!(resumed["config"]["features.multi_agent"], false);
+    assert_eq!(resumed["approvalPolicy"], "never");
+    let asked = folder.sent("turn/start").pop().unwrap();
+    assert!(
+        asked["input"][0]
+            .to_string()
+            .contains("context for this answer"),
+        "{asked}"
+    );
+    assert_eq!(setup.last_turn(&id)["user"]["text"], "what happened");
+
+    // A working task is copied up to its last finished turn.
+    setup.send(&source, "wait here").await;
+    setup.said(&source, "waiting").await;
+    let busy = setup.gp.runner.fork(&source, side()).await.unwrap();
+    assert!(busy.copied && busy.running);
+    assert_eq!(folder.sent("thread/fork")[1]["lastTurnId"], "turn-finished");
+    assert_eq!(folder.sent("thread/turns/list")[0]["sortDirection"], "desc");
+    // Its first turn has not finished: nothing to copy.
+    folder.control(json!({ "listedTurns": [{ "id": "t", "items": [], "status": "inProgress" }] }));
+    let early = setup.gp.runner.fork(&source, side()).await.unwrap();
+    assert!(!early.copied && early.running);
+    assert_eq!(folder.sent("thread/fork").len(), 2);
+    setup.gp.runner.stop(&source).await.unwrap();
+
+    // The conversation never moves to another account.
+    folder.control(json!({ "email": "other@example.com" }));
+    let refused = setup.gp.runner.fork(&source, side()).await.unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "Codex のサインイン先が変わったため、このタスクの会話を写せません"
+    );
+    assert_eq!(folder.sent("thread/fork").len(), 2);
+    assert_conforms(&folder);
+}

@@ -471,6 +471,8 @@ fn params_schema(method: &str) -> Option<Option<&'static str>> {
         "thread/start" => Some("v2/ThreadStartParams.json"),
         "thread/resume" => Some("v2/ThreadResumeParams.json"),
         "thread/unsubscribe" => Some("v2/ThreadUnsubscribeParams.json"),
+        "thread/fork" => Some("v2/ThreadForkParams.json"),
+        "thread/turns/list" => Some("v2/ThreadTurnsListParams.json"),
         "turn/start" => Some("v2/TurnStartParams.json"),
         "turn/steer" => Some("v2/TurnSteerParams.json"),
         "turn/interrupt" => Some("v2/TurnInterruptParams.json"),

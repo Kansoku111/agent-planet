@@ -87,6 +87,17 @@ pub struct NewTask {
     pub subagent: Option<Value>,
 }
 
+/// A copy of a task's conversation, made for a side chat beside it.
+#[derive(Clone, Debug)]
+pub struct Forked {
+    /// The new task's summary.
+    pub task: Value,
+    /// It holds the task's conversation. Not when there was nothing to copy yet.
+    pub copied: bool,
+    /// The task was working when it was copied.
+    pub running: bool,
+}
+
 /// What `update` changes; `None` leaves a field as it is.
 #[derive(Clone, Debug, Default)]
 pub struct Patch {
@@ -775,8 +786,18 @@ impl Runner {
             ab: None,
             extra: Map::new(),
         };
+        self.add_task(meta, false).await
+    }
+
+    /// Stores a new task and announces it; nothing stays of one that cannot be stored.
+    /// `reload`: see `Entry::reload`.
+    async fn add_task(&self, meta: Meta, reload: bool) -> anyhow::Result<Value> {
+        let id = meta.id.clone();
         {
             let mut state = self.state();
+            if let Some(session) = &meta.session_id {
+                state.sessions.insert(session.clone(), id.clone());
+            }
             state.order.push(id.clone());
             state.entries.insert(
                 id.clone(),
@@ -786,7 +807,7 @@ impl Runner {
                     dirty: true,
                     version: 1,
                     save_scheduled: false,
-                    reload: false,
+                    reload,
                 },
             );
         }
@@ -798,6 +819,7 @@ impl Runner {
             {
                 let mut state = self.state();
                 state.entries.remove(&id);
+                state.sessions.retain(|_, task| *task != id);
                 state.order.retain(|other| *other != id);
             }
             let _ = self.save_index().await;
@@ -809,6 +831,111 @@ impl Runner {
             state.summary(&id)
         })
         .context("Codex タスクが見つかりません")
+    }
+
+    /// A read-only task that starts from a copy of `source`'s conversation, for a side chat
+    /// beside it. It never asks, and mounts no MCP server. A working task is copied up to its
+    /// last finished turn, since Codex cannot copy one in progress.
+    pub async fn fork(&self, source: &str, side_chat: Value) -> anyhow::Result<Forked> {
+        if self.state().closing {
+            bail!("アプリを終了しています");
+        }
+        let from = self.meta(source).context("Codex タスクが見つかりません")?;
+        let choice = self
+            .selection(from.model.as_deref(), from.effort.as_deref())
+            .await?;
+        // The rule of a turn (`execute`): a conversation never moves to another account.
+        if from.session_id.is_some()
+            && (from.account_key.is_none() || choice.account_key != from.account_key)
+        {
+            bail!("Codex のサインイン先が変わったため、このタスクの会話を写せません");
+        }
+        let running = self.running(source);
+        let session_id = match &from.session_id {
+            Some(thread) => {
+                self.copy_conversation(thread, running, &from.workspace, &choice)
+                    .await?
+            }
+            None => None,
+        };
+        let copied = session_id.is_some();
+        let created = now();
+        let meta = Meta {
+            id: Uuid::new_v4().to_string(),
+            title: "サイドチャット".into(),
+            workspace: from.workspace,
+            model: Some(choice.model),
+            effort: Some(choice.effort),
+            account_key: choice.account_key,
+            permission_mode: "read-only".into(),
+            instructions: String::new(),
+            mcp_servers: Map::new(),
+            permission_policy: "deny".into(),
+            session_id,
+            status: "idle".into(),
+            created_at: created,
+            updated_at: created,
+            archived: false,
+            pinned: false,
+            score: Some(Score::default()),
+            token_total: Value::Null,
+            usage: None,
+            team: None,
+            subagent: None,
+            side_chat: Some(side_chat),
+            ab: None,
+            extra: Map::new(),
+        };
+        // The copy is loaded with the fork's few settings, and a loaded conversation ignores
+        // the ones a resume passes: the first turn unloads it, so that it runs with the
+        // settings of every other conversation (`thread_params`).
+        let task = self.add_task(meta, copied).await?;
+        Ok(Forked {
+            task,
+            copied,
+            running,
+        })
+    }
+
+    /// Codex's copy of a conversation; `None` when it has no finished turn to copy yet.
+    async fn copy_conversation(
+        &self,
+        thread: &str,
+        running: bool,
+        workspace: &str,
+        choice: &Choice,
+    ) -> anyhow::Result<Option<String>> {
+        let _lease = self.server.lease().await?;
+        let mut params = json!({
+            "threadId": thread, "model": choice.model, "cwd": workspace,
+            "sandbox": "read-only", "approvalPolicy": "never", "ephemeral": false,
+            "excludeTurns": true, "config": { "model_reasoning_effort": choice.effort },
+        });
+        if running {
+            let listed = self
+                .server
+                .request(
+                    "thread/turns/list",
+                    json!({ "threadId": thread, "limit": 20, "sortDirection": "desc" }),
+                )
+                .await?;
+            let finished = listed["data"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|turn| turn["status"] != "inProgress")
+                .and_then(|turn| turn["id"].as_str());
+            let Some(last) = finished else {
+                return Ok(None);
+            };
+            params["lastTurnId"] = last.into();
+        }
+        let result = self.server.request("thread/fork", params).await?;
+        let copy = result["thread"]["id"]
+            .as_str()
+            .filter(|copy| !copy.is_empty() && *copy != thread)
+            .context("Codex の会話を写せませんでした")?;
+        Ok(Some(copy.to_string()))
     }
 
     pub async fn update(&self, id: &str, patch: Patch) -> anyhow::Result<Value> {
@@ -1002,6 +1129,21 @@ impl Runner {
             .map(|(summary, _)| summary)
     }
 
+    /// Like `run`, and returns once Codex has taken the turn.
+    pub async fn run_to_start(
+        &self,
+        id: &str,
+        text: &str,
+        images: Vec<Image>,
+        context: &str,
+    ) -> anyhow::Result<()> {
+        let (_, ready) = self.start_run(id, text, images, context)?;
+        wait_ready(ready)
+            .await
+            .map(|_| ())
+            .map_err(|error| anyhow!(error))
+    }
+
     fn start_run(
         &self,
         id: &str,
@@ -1116,11 +1258,7 @@ impl Runner {
             }
             return Ok(());
         }
-        let (_, ready) = self.start_run(id, text, images, "")?;
-        wait_ready(ready)
-            .await
-            .map(|_| ())
-            .map_err(|error| anyhow!(error))
+        self.run_to_start(id, text, images, "").await
     }
 
     fn phase(&self, id: &str, run: u64) -> Phase {
