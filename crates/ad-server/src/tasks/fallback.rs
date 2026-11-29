@@ -43,12 +43,16 @@ const TAKE_PICTURES: [&str; 2] = ["openai-codex", "anthropic"];
 
 /// Whether an error says that a subscription's or a plan's usage is used up.
 fn is_usage_limit(error: &TurnError) -> bool {
-    let text = format!(
+    is_limit_text(&format!(
         "{}\n{}",
         error.message,
         error.detail.as_deref().unwrap_or_default()
-    )
-    .to_lowercase();
+    ))
+}
+
+/// The same of an error's text. Teams judge their leader's failure with it too.
+pub(crate) fn is_limit_text(text: &str) -> bool {
+    let text = text.to_lowercase();
     [
         "subscription_sharing_usage_limit_exceeded",
         "subscription sharing usage limit",

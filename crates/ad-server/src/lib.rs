@@ -26,4 +26,5 @@ pub mod setup;
 pub mod side_copies;
 pub mod skills;
 pub mod tasks;
+pub mod teams;
 pub mod ws;

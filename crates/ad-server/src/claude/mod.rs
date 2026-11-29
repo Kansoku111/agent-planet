@@ -102,7 +102,7 @@ impl Drop for Grant {
 /// milliseconds. Without one Claude Code gives up on an HTTP server's call after five idle
 /// minutes, as long as a drawing may take. `MCP_TOOL_TIMEOUT` in its environment would not:
 /// it would only replace the day-long default of every server, the user's own too.
-fn claude_entry(spec: &ServerSpec) -> Value {
+pub(crate) fn claude_entry(spec: &ServerSpec) -> Value {
     let mut entry = spec.claude_entry();
     if let Some(limit) = spec.tool_timeout {
         entry["timeout"] = u64::try_from(limit.as_millis()).unwrap_or(u64::MAX).into();
@@ -187,14 +187,6 @@ impl Host for ServerHost {
     }
 }
 
-/// The catalog's prices of Claude models, for every runner of Claude Code.
-pub(crate) fn prices(backend: Arc<Backend>) -> Arc<dyn Pricer> {
-    Arc::new(CatalogPrices {
-        backend,
-        list: Mutex::default(),
-    })
-}
-
 struct CatalogPrices {
     backend: Arc<Backend>,
     list: Mutex<Option<(Instant, Arc<Snapshot>)>>,
@@ -231,6 +223,14 @@ impl Pricer for CatalogPrices {
             Pricing::DeepSeek { .. } => None,
         }
     }
+}
+
+/// The catalog's prices, for whatever else runs Claude Code (a team's children).
+pub(crate) fn prices(backend: Arc<Backend>) -> Arc<dyn Pricer> {
+    Arc::new(CatalogPrices {
+        backend,
+        list: Mutex::default(),
+    })
 }
 
 /// The consent to how runs without a terminal are paid (the old app's file name).

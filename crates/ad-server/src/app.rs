@@ -21,6 +21,7 @@ use crate::setup::Setup;
 use crate::side_copies::SideCopies;
 use crate::skills::translate::Translator;
 use crate::tasks::Tasks;
+use crate::teams::Teams;
 
 pub struct App {
     pub paths: AppPaths,
@@ -35,6 +36,8 @@ pub struct App {
     pub setup: Arc<dyn Setup>,
     /// Ordinary tasks.
     pub tasks: Arc<Tasks>,
+    /// Agent teams, whose leaders and children are tasks of the kinds above.
+    pub teams: Arc<Teams>,
     /// Usage and costs.
     pub ops: Arc<Ops>,
     /// Claude Code tasks.
@@ -75,6 +78,7 @@ impl App {
     /// then.
     pub fn busy(&self) -> bool {
         self.tasks.busy()
+            || self.teams.busy()
             || self.claude.busy()
             || self.gp.busy()
             || self.bridge.busy()

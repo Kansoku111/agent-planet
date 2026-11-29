@@ -24,6 +24,7 @@ use crate::setup::Setup;
 use crate::side_copies::{self, SideCopies};
 use crate::skills::translate::Translator;
 use crate::tasks::Tasks;
+use crate::teams::Teams;
 use crate::{claude, code_stamp, http, rpc};
 
 /// How long the app stays up after its last window closed (the old app's value).
@@ -81,10 +82,13 @@ impl Running {
     /// turns are closed and saved.
     pub async fn wait(mut self) -> anyhow::Result<()> {
         let served = self.serve().await;
+        // The teams first: a turn the app's end cuts off must stay awaited, not reported.
+        self.app.teams.stop_hearing();
         tokio::join!(
             self.app.tasks.shutdown(),
             self.app.claude.shutdown(),
-            self.app.side_copies.shutdown()
+            self.app.side_copies.shutdown(),
+            self.app.teams.shutdown()
         );
         // After the tasks, which may be waiting for a subagent.
         self.app.bridge.shutdown().await;
@@ -212,6 +216,14 @@ pub fn start(config: ServerConfig, listener: TcpListener) -> anyhow::Result<Runn
         app: slot.clone(),
     })?;
     let translator = Translator::new(&config.paths.home, config.claude.clone());
+    let teams = Teams::load(
+        &config.paths,
+        slot.clone(),
+        &config.claude,
+        backend.clone(),
+        &claude_auth,
+    )?;
+    tasks.owned_by(teams.clone());
     let claude = claude::start(
         config.claude,
         &config.paths,
@@ -233,6 +245,7 @@ pub fn start(config: ServerConfig, listener: TcpListener) -> anyhow::Result<Runn
         backend,
         setup,
         tasks,
+        teams,
         ops,
         claude,
         claude_auth,
@@ -252,6 +265,8 @@ pub fn start(config: ServerConfig, listener: TcpListener) -> anyhow::Result<Runn
         .claude_targets(Arc::new(claude::fallback::Targets(slot.clone())));
     app.tasks.side_chat_engines(side_copies);
     app.gp.start();
+    // After Codex: a team may report to a Codex leader as it picks up.
+    app.teams.start();
     let site = Arc::new(Site {
         app: app.clone(),
         rpc: Arc::new(rpc::router()),

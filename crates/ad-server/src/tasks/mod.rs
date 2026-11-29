@@ -12,13 +12,14 @@
 pub mod approval;
 mod command;
 mod errors;
-mod fallback;
+pub(crate) mod fallback;
 mod goal;
 mod handoff;
 mod import;
 mod mcp;
 pub mod model;
 pub mod one_shot;
+pub mod owner;
 mod prompt;
 mod run;
 mod side_chat;
@@ -107,6 +108,8 @@ enum Origin {
     /// The app, carrying a Claude Code task's work over after a usage limit; `from` says
     /// where it came from.
     Takeover { from: Value },
+    /// The app, writing to a task an agent team owns.
+    App,
 }
 
 /// The parameters of `thread.update`.
@@ -236,6 +239,7 @@ pub struct Tasks {
     usage: OnceLock<Arc<Usage>>,
     bridge: OnceLock<Arc<dyn subagents::SubagentBridge>>,
     claude_targets: OnceLock<Arc<dyn ClaudeTargets>>,
+    owner: OnceLock<Arc<dyn owner::Owner>>,
     side: side_chat::SideChats,
     closing: CancellationToken,
     recovery: Option<String>,
@@ -280,6 +284,7 @@ impl Tasks {
             usage: OnceLock::new(),
             bridge: OnceLock::new(),
             claude_targets: OnceLock::new(),
+            owner: OnceLock::new(),
             side: Default::default(),
             closing: CancellationToken::new(),
             recovery,
@@ -813,6 +818,9 @@ impl Tasks {
         if from_user && handed_over(&thread) {
             bail!(HANDED_OVER);
         }
+        if let Some(owner) = self.owner() {
+            owner.guard(&thread)?;
+        }
         // A side chat takes no commands: its questions go to the model as they are. Nor
         // does a message the app writes, which must never start a goal.
         let side = thread.side_chat_of.is_some();
@@ -820,6 +828,9 @@ impl Tasks {
         let started = match goal::command(&payload.text).filter(|_| from_user && !side) {
             Some(objective) => {
                 let objective = objective?;
+                if owner::is_team_child(&thread) {
+                    bail!("/goalは通常のタスクとTMのリーダーで使えます。子では使えません。");
+                }
                 goal::check_replaceable(thread.goal.as_ref())?;
                 Some(goal::Goal::new(objective))
             }
@@ -861,7 +872,8 @@ impl Tasks {
         };
         match &origin {
             // As they are now: a change made while the turn runs applies from the next one.
-            Origin::User if side_chat::ordinary(&thread) => {
+            // A team's tasks follow the team's own fallback (teams/fallback.rs).
+            Origin::User if side_chat::ordinary(&thread) && owner::team_of(&thread).is_none() => {
                 let routes = self.setup.fallback_routes();
                 if !routes.is_empty() {
                     turn.extra.insert(fallback::ROUTES.into(), json!(routes));
@@ -872,7 +884,7 @@ impl Tasks {
             Origin::Takeover { from } => {
                 turn.extra.insert(fallback::STATE.into(), from.clone());
             }
-            Origin::User | Origin::SideChat { .. } => {}
+            Origin::User | Origin::SideChat { .. } | Origin::App => {}
         }
         let receipt = Receipt {
             message_id,
@@ -887,7 +899,7 @@ impl Tasks {
         // Saved together with the new turn, so that one switch makes at most one.
         let switched = match &origin {
             Origin::Switch { from, to } => fallback::mark_started(&mut transcript.turns, from, to),
-            Origin::User | Origin::SideChat { .. } | Origin::Takeover { .. } => None,
+            Origin::User | Origin::SideChat { .. } | Origin::Takeover { .. } | Origin::App => None,
         };
         transcript.turns.push(turn);
         transcript.receipts.push(receipt);
@@ -958,6 +970,11 @@ impl Tasks {
             command,
         };
         tokio::spawn(run::run(self.clone(), live, job));
+        if from_user {
+            self.tell_owner(owner::Heard::UserWrote {
+                thread_id: id.to_string(),
+            });
+        }
         Ok(reply)
     }
 
@@ -969,9 +986,23 @@ impl Tasks {
         payload: Payload,
         message_id: String,
     ) -> anyhow::Result<Value> {
+        self.steer_with(id, payload, message_id, true).await
+    }
+
+    /// `from_user`: written in a window, rather than by the app.
+    async fn steer_with(
+        &self,
+        id: &str,
+        payload: Payload,
+        message_id: String,
+        from_user: bool,
+    ) -> anyhow::Result<Value> {
         let operation = self.operation(id);
         let _operation = operation.lock().await;
-        self.check_open(id)?;
+        let thread = self.check_open(id)?;
+        if let Some(owner) = self.owner() {
+            owner.guard(&thread)?;
+        }
         let not_steered = json!({ "steered": false });
         // A command waits for the turn to end and then goes as a message of its own.
         if command::parse(&payload).is_some() || goal::command(&payload.text).is_some() {
@@ -1063,6 +1094,11 @@ impl Tasks {
         };
         self.publish_turn(&live);
         live.changed.notify_one();
+        if from_user {
+            self.tell_owner(owner::Heard::UserWrote {
+                thread_id: id.to_string(),
+            });
+        }
         Ok(reply)
     }
 
@@ -1259,6 +1295,9 @@ impl Tasks {
             let _order = lock(&self.publishing);
             self.hub.broadcast("removed", json!({ "threadId": id }));
         }
+        self.tell_owner(owner::Heard::Removed {
+            thread_id: id.to_string(),
+        });
         Ok(())
     }
 
@@ -1270,7 +1309,7 @@ impl Tasks {
             let _ = ask.reply.send(Answer::Cancelled);
             return;
         }
-        let tool_name = {
+        let (tool_name, input, request_id) = {
             let mut state = live.lock();
             let request_id = format!("permission-{}", uuid::Uuid::new_v4());
             let (recorder, turn) = state.parts();
@@ -1284,25 +1323,31 @@ impl Tasks {
                 request_id: request_id.clone(),
                 options: approval::options(),
             });
-            let name = tool.name.clone();
+            let (name, input) = (tool.name.clone(), tool.input.clone());
             state.approvals.insert(
-                request_id,
+                request_id.clone(),
                 Pending {
                     call_id: ask.call_id,
                     reply: ask.reply,
                 },
             );
-            name
+            (name, input, request_id)
         };
         self.publish_turn(live);
         self.publish_thread(&live.thread_id);
-        if self.is_pending(&live.thread_id) {
+        let thread = self.thread(&live.thread_id);
+        let child = thread.as_ref().is_some_and(owner::is_team_child);
+        self.tell_owner(owner::Heard::ApprovalOpened {
+            thread_id: live.thread_id.clone(),
+            request_id,
+            tool: tool_name.clone(),
+            input,
+        });
+        // A team's child asks its leader, and a takeover not yet in place stays unseen.
+        if child || self.is_pending(&live.thread_id) {
             return;
         }
-        let title = self
-            .thread(&live.thread_id)
-            .map(|thread| thread.title)
-            .unwrap_or_default();
+        let title = thread.map(|thread| thread.title).unwrap_or_default();
         self.hub.broadcast(
             "notify",
             json!({
@@ -1310,6 +1355,15 @@ impl Tasks {
                 "title": title, "tool": tool_name,
             }),
         );
+    }
+
+    /// Tells the owner which approvals of a running task still wait.
+    fn approvals_changed(&self, live: &LiveTask) {
+        let open = live.lock().approvals.keys().cloned().collect();
+        self.tell_owner(owner::Heard::ApprovalsChanged {
+            thread_id: live.thread_id.clone(),
+            open,
+        });
     }
 
     /// `permission.respond`. `None` cancels the call.
@@ -1338,6 +1392,7 @@ impl Tasks {
             }
             self.publish_turn(&live);
             self.publish_thread(&live.thread_id);
+            self.approvals_changed(&live);
             live.changed.notify_one();
             return Ok(());
         }
@@ -1377,7 +1432,7 @@ impl Tasks {
             } else {
                 let error = ending
                     .error
-                    .as_deref()
+                    .as_ref()
                     .map(|raw| errors::describe(raw, &provider));
                 (ending.status, error)
             };
@@ -1430,15 +1485,18 @@ impl Tasks {
             lock(&self.switching).insert(live.thread_id.clone(), cancel.clone());
             (planned, cancel)
         });
+        let ended = self.owner().is_some().then(|| ended_turn(live, status, ending.error, closing));
         // Removed before the windows hear of the ending, so they can send the next message.
         lock(&self.live).remove(&live.thread_id);
         self.publish_turn(live);
         self.publish_thread(&live.thread_id);
-        if live.side_chat.is_none() && !self.is_pending(&live.thread_id) {
-            let title = self
-                .thread(&live.thread_id)
-                .map(|thread| thread.title)
-                .unwrap_or_default();
+        let thread = self.thread(&live.thread_id);
+        // A team's child reports to its leader.
+        if live.side_chat.is_none()
+            && !self.is_pending(&live.thread_id)
+            && !thread.as_ref().is_some_and(owner::is_team_child)
+        {
+            let title = thread.map(|thread| thread.title).unwrap_or_default();
             self.hub.broadcast(
                 "notify",
                 json!({
@@ -1449,6 +1507,13 @@ impl Tasks {
         }
         if let Some(extensions) = self.extensions.get() {
             extensions.turn_ended();
+        }
+        if let Some(ended) = ended {
+            self.tell_owner(owner::Heard::ApprovalsChanged {
+                thread_id: live.thread_id.clone(),
+                open: Vec::new(),
+            });
+            self.tell_owner(owner::Heard::Finished(Box::new(ended)));
         }
         live.done.send_replace(true);
         if let Some((planned, cancel)) = switch {
@@ -1477,6 +1542,38 @@ impl Tasks {
     /// A damaged task list was moved aside when the app started.
     pub fn recovery(&self) -> Option<&str> {
         self.recovery.as_deref()
+    }
+}
+
+/// What the owner hears of the turn that closes.
+fn ended_turn(
+    live: &LiveTask,
+    status: TurnStatus,
+    raw_error: Option<String>,
+    closing: bool,
+) -> owner::TurnEnded {
+    let mut state = live.lock();
+    let turn = state.turn();
+    let answer = turn.items.iter().rev().find_map(|item| match item {
+        Item::Agent(text) => Some(text.text.clone()),
+        _ => None,
+    });
+    owner::TurnEnded {
+        thread_id: live.thread_id.clone(),
+        status,
+        error: turn.error.as_ref().map(|error| error.message.clone()),
+        raw_error,
+        answer: answer.unwrap_or_default(),
+        user_text: turn.user.text.clone(),
+        user_images: turn.user.images.clone(),
+        model: live.model.clone(),
+        reselected: live.reselected(),
+        score: turn
+            .usage
+            .as_ref()
+            .map(|usage| usage["score"].clone())
+            .filter(Value::is_object),
+        closing,
     }
 }
 

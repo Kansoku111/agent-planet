@@ -1,0 +1,206 @@
+//! What owns some ordinary tasks: agent teams, whose leader and children are tasks too.
+//! Tasks asks the owner how such a task's turn runs and tells it what happens; the owner
+//! never calls Tasks back from inside these calls ([`Owner::heard`] only queues).
+//!
+//! A team's task carries `team` in its saved record (`{id, childId}` of a child,
+//! `{id, role: "leader"}` of a leader), which the windows read to place it.
+
+use std::sync::Arc;
+
+use ad_core::Tool;
+use serde_json::{Map, Value, json};
+
+use super::Tasks;
+use super::model::{self, FileRef, Payload, Thread, TurnStatus};
+
+/// How a turn of an owned task runs, besides what every task gets.
+pub struct TurnPolicy {
+    /// The leader's team tools.
+    pub tools: Vec<Arc<dyn Tool>>,
+    /// Added to the system prompt where MCP servers' instructions go.
+    pub prompt: Option<String>,
+    /// The user's custom instructions apply.
+    pub personalize: bool,
+    /// Goals: a leader may have one, a child never.
+    pub goals: bool,
+    /// The built-in MCP servers and image generation; a lean child goes without them.
+    pub builtin_tools: bool,
+    /// Compaction starts no later than at this many tokens.
+    pub compaction_cap: Option<u64>,
+}
+
+/// A turn that closed.
+#[derive(Clone, Debug)]
+pub struct TurnEnded {
+    pub thread_id: String,
+    pub status: TurnStatus,
+    /// Why it failed, as shown.
+    pub error: Option<String>,
+    /// The raw failure text, for telling passing failures from lasting ones.
+    pub raw_error: Option<String>,
+    /// The last reply of the turn.
+    pub answer: String,
+    pub user_text: String,
+    pub user_images: Vec<FileRef>,
+    /// The model the turn started with, and whether another was chosen while it ran.
+    pub model: String,
+    pub reselected: bool,
+    /// The turn's usage score, if it was priced.
+    pub score: Option<Value>,
+    /// The app is stopping, which cut the turn off.
+    pub closing: bool,
+}
+
+#[derive(Clone, Debug)]
+pub enum Heard {
+    /// The user sent a message or an instruction to the task.
+    UserWrote { thread_id: String },
+    Finished(Box<TurnEnded>),
+    /// A call waits for the user's approval.
+    ApprovalOpened {
+        thread_id: String,
+        request_id: String,
+        tool: String,
+        input: Option<Value>,
+    },
+    /// The approvals still waiting after one was answered or the turn ended.
+    ApprovalsChanged {
+        thread_id: String,
+        open: Vec<String>,
+    },
+    Removed { thread_id: String },
+}
+
+pub trait Owner: Send + Sync + 'static {
+    /// Refuses a message to a task that must not run (a switched-away leader).
+    fn guard(&self, thread: &Thread) -> anyhow::Result<()>;
+    /// None for a task of its own.
+    fn policy(&self, thread: &Thread) -> Option<TurnPolicy>;
+    /// A leader waiting for reports takes no automatic goal round.
+    fn goal_parked(&self, thread_id: &str) -> bool;
+    /// Must not block and must not call back into Tasks.
+    fn heard(&self, heard: Heard);
+}
+
+/// `{id, childId?, role?}` of a task an agent team owns.
+pub fn team_of(thread: &Thread) -> Option<&Value> {
+    thread.extra.get("team").filter(|team| team.is_object())
+}
+
+/// A team's child: its endings and questions go to its leader, not to the user.
+pub fn is_team_child(thread: &Thread) -> bool {
+    team_of(thread).is_some_and(|team| team["childId"].is_string())
+}
+
+/// A task the app makes for an owner, which gets its first message later.
+pub struct OwnedTask {
+    pub workspace: String,
+    pub model: String,
+    pub effort: String,
+    pub mode: ad_core::PermissionMode,
+    /// The record's `team`.
+    pub team: Value,
+}
+
+impl Tasks {
+    /// Once, before the first turn.
+    pub fn owned_by(&self, owner: Arc<dyn Owner>) {
+        let _ = self.owner.set(owner);
+    }
+
+    pub(super) fn owner(&self) -> Option<&Arc<dyn Owner>> {
+        self.owner.get()
+    }
+
+    pub(super) fn tell_owner(&self, heard: Heard) {
+        if let Some(owner) = self.owner() {
+            owner.heard(heard);
+        }
+    }
+
+    /// Whether a turn runs, or the task is being switched to another model.
+    pub fn running(&self, id: &str) -> bool {
+        super::lock(&self.live).contains_key(id) || super::lock(&self.switching).contains_key(id)
+    }
+
+    pub fn exists(&self, id: &str) -> bool {
+        self.thread(id).is_some()
+    }
+
+    /// `ThreadSummary` of one task.
+    pub fn summary_of(&self, id: &str) -> Option<Value> {
+        self.summary(id)
+    }
+
+    /// The saved model value of a task.
+    pub fn model_of(&self, id: &str) -> Option<String> {
+        self.thread(id)?.model
+    }
+
+    pub fn closing(&self) -> bool {
+        self.closing.is_cancelled()
+    }
+
+    /// Makes a task without a message; returns its ID.
+    pub async fn create_owned(self: &Arc<Self>, new: OwnedTask, title: &str) -> anyhow::Result<String> {
+        let _creating = self.creating.lock().await;
+        if self.closing.is_cancelled() {
+            anyhow::bail!(super::CLOSING);
+        }
+        let workspace = super::resolve_workspace(&new.workspace).await?;
+        let now = model::now_ms();
+        let id = uuid::Uuid::new_v4().to_string();
+        let mut extra = Map::new();
+        extra.insert("team".into(), new.team);
+        let thread = Thread {
+            id: id.clone(),
+            title: title.to_string(),
+            workspace: workspace.to_string_lossy().into_owned(),
+            model: Some(new.model),
+            effort: new.effort,
+            permission_mode: new.mode,
+            tool_mode: model::TOOL_MODE.into(),
+            session_id: None,
+            created_at: now,
+            updated_at: now,
+            archived: false,
+            pinned: None,
+            usage: None,
+            goal: None,
+            failed: false,
+            side_chat_of: None,
+            extra,
+        };
+        super::lock(&self.index).threads.push(thread);
+        if let Err(error) = self.save_index().await {
+            self.forget_creation(&id);
+            return Err(error.context("タスクを保存できませんでした"));
+        }
+        self.publish_thread(&id);
+        Ok(id)
+    }
+
+    /// A message the app writes to a task: it takes no command, starts no goal and is not
+    /// the user's.
+    pub async fn send_from_app(
+        self: &Arc<Self>,
+        id: &str,
+        text: String,
+        images: Vec<FileRef>,
+    ) -> anyhow::Result<Value> {
+        let payload = Payload { text, images };
+        let message_id = uuid::Uuid::new_v4().to_string();
+        self.send_with(id, payload, message_id, super::Origin::App).await
+    }
+
+    /// An instruction the app adds to a running turn; false when there is none to add it to.
+    pub async fn steer_from_app(&self, id: &str, text: String) -> anyhow::Result<bool> {
+        let payload = Payload {
+            text,
+            ..Payload::default()
+        };
+        let message_id = uuid::Uuid::new_v4().to_string();
+        let reply = self.steer_with(id, payload, message_id, false).await?;
+        Ok(reply != json!({ "steered": false }))
+    }
+}
