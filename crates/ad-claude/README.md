@@ -1,0 +1,86 @@
+# ad-claude
+
+利用者の `claude`（Claude Code の CLI）を Agent Desk から動かす。使い方は 2 つある。
+端末で動かす CL タスクと、画面を持たない `claude -p`。旧版の `server/terminals.js`、
+`claude-*.js`、`conversation-watch.js` を移したもの。ad-server は `Manager` を持ち、RPC と
+通知、hook の受け口をつなぐだけにする。
+
+## 構成
+
+| 場所 | 内容 |
+|---|---|
+| `manager/` | CL タスク。起動・再開・設定変更・停止・削除、端末の出力と入力、hook の報告、質問と承認、文章の送信 |
+| `pty/` | Windows の擬似コンソール（ConPTY） |
+| `screen.rs` | サーバー側の画面の写し（alacritty_terminal、Apache-2.0）。開いた画面には `@xterm/addon-serialize` と同じ種類の出力を渡す |
+| `hooks.rs` / `hook_client.rs` | `--settings` に書く hook と、サーバーの実行ファイルがその hook として動くときの処理（`claude-hook` などのサブコマンド） |
+| `dialog.rs` / `questions.rs` | 画面の承認ダイアログの読み取りと、`AskUserQuestion` の質問フォーム |
+| `transcript.rs` / `watch.rs` / `usage.rs` | 会話ファイルの読み取り（読むだけ）と使用量・料金 |
+| `launch.rs` / `skills.rs` | `claude` の場所、環境変数、起動引数、スキルの一覧 |
+| `store.rs` | `terminals.json`（旧版と同じキー。会話履歴の検索 MCP もこれを読む） |
+| `headless/` | `claude -p`（stream-json）。ターンの順番待ち、追加指示、背景コマンドの待ち（2 時間）、停止、旧版と同じ形のセッション保存 |
+| `auth.rs` | `claude auth status` で支払い方法を調べ、利用者の同意を記録する |
+| `fake/` | テスト用の偽の `claude`（端末と画面なしの両方） |
+
+`headless` は、いまはライブラリだけで、サーバーはまだ使っていない。サーバーが使っているのは
+`auth` だけ（`team.claudeAuth` と `fallback.confirmClaude`）。
+
+## 守っていること
+
+- 本物の `claude` はテストでも確認でも動かさない（利用者のアカウントを使うため）。
+- 利用者の Claude Code のフォルダは読むだけ。アプリが書くファイルはデータフォルダに置く。
+- Agent Desk を起動した側の Claude Code が持つセッション用の環境変数は、起動する
+  `claude` に引き継がない。
+- 支払い方法を確かめて同意されるまで、画面なしの実行は始めない。
+- 非 Windows では端末を開けない（未対応であることをエラーで伝える）。
+- 画面なしの料金は、旧版と同じく返答ごとの使用量から出す（返答に使用量がないときだけ
+  `result` の合計を使う）。値段の分からないモデルは「無料」にしない。
+
+## 理由のある動き
+
+- **Stop が来ないターン。** 応答が返る前に切れたターンは、どの hook も呼ばない。
+  そのため、働いているタスクを 15 秒ごとに調べる。会話ファイルが 30 秒動いておらず終わりを
+  示しているか、`sessions/<pid>.json` がそのターンより後の idle を示していれば、idle にする。
+  Esc の後も同じ方法で終わりを探す。旧版には定期的な確認がなく、Esc を押すまで「作業中」の
+  ままだった。
+- **端末の終わり。** 出力の終わり（EOF）を待たずに `exited` を通知する。Windows は
+  コンソールを作る間、その側のパイプのハンドルを継承できる状態にする。そのため、同時に
+  パイプ付きで起動した別のプログラム（Codex、MCP サーバー、シェルコマンド）がそのハンドルを
+  受け継ぎ、EOF がいつまでも来ないことがある。
+- **終了を待つ。** アプリの終了は、削除したタスクのプロセスが終わるのも待つ。起動中の
+  プログラムのコンソールを閉じた直後にアプリが抜けると、Windows がそのプログラムを残すことが
+  ある。
+- **attach の順番。** `terminal.attach` の返事（画面の写し）は、それより後の `termData` より
+  先に届ける（ad-server の `AfterReply`）。
+
+## CL タスクに渡す MCP サーバー
+
+起動するたびに、`--mcp-config` で `<データフォルダ>/claude-task-mcp/<タスク>.json` を渡す
+（`Host::task_mcp`）。このファイルはアドレスの鍵を含むことがある。そのため、プロセスが
+終わるか起動に失敗したら消し、その起動だけに許可したもの（`TaskMcp::lease`）も返す。
+
+ad-server が渡すのは次の 2 つで、どちらも設定がオンのときだけ（旧版と同じく、ブラウザーと
+会話の検索は渡さない）。
+
+- `desktop`: 組み込みのデスクトップ操作（stdio）。
+- `imagegen`: `gp::grant_image_server`。アプリの HTTP で出し、鍵は起動ごとに新しくする。
+  項目には `timeout`（ミリ秒、描画の上限 5 分より長い値）を付ける。これがないと、Claude
+  Code は返事のない HTTP の呼び出しを 5 分で打ち切る
+  （<https://code.claude.com/docs/en/mcp> の「MCP tool execution timeouts」）。
+  `MCP_TOOL_TIMEOUT` は設定しない。設定すると、利用者の MCP サーバーを含むすべての呼び出しの
+  上限が、未設定なら約 28 時間のところから縮むため。
+
+ターンが終わるたび（Stop、Esc や定期確認で見つけた終わり、作業中のプロセスの終了、
+作業中のタスクの削除）に `Host::turn_ended` を呼ぶ。ad-server はそこで
+`gp.ordinary_turn_ended()` を呼び、画像に使った Codex アカウントの利用量を読み直す。
+
+旧版のサブエージェントの橋渡し（MCP）はまだ移していない。サブエージェントを Claude Code
+以外の種類のタスクに向ける設定では、旧版と同じく Claude Code 自身の `Agent` / `Task` を
+使えなくする。
+
+## 試し方
+
+- `cargo test -p ad-claude`（偽の `claude` を本物の ConPTY と pipe で動かす）と、
+  `cargo test -p ad-server`（`tests/claude.rs`）。
+- 画面で試すときは、環境変数 `AGENT_DESK_PI_CLAUDE` に偽の `claude` を指定する
+  （`cargo build -p ad-server --examples` でできる `fake-claude-server.exe`）。指定がなければ、
+  PATH の `claude` を使う。
