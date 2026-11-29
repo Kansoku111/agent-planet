@@ -106,7 +106,11 @@ impl ad_builtin_mcp::team::Leader for TeamLeader {
 }
 
 /// The tool server of one leader.
-pub(super) fn server(teams: Weak<Teams>, team_id: &str, instructions: Option<String>) -> Arc<dyn ToolServer> {
+pub(super) fn server(
+    teams: Weak<Teams>,
+    team_id: &str,
+    instructions: Option<String>,
+) -> Arc<dyn ToolServer> {
     let leader = Arc::new(TeamLeader {
         teams,
         team_id: team_id.to_string(),
@@ -136,11 +140,7 @@ impl Tool for NativeTool {
         _on_update: Option<Box<dyn Fn(ToolOutput) + Send + Sync>>,
     ) -> ToolOutput {
         let context = CallContext { cancel };
-        match self
-            .server
-            .call_tool(&self.name, arguments, context)
-            .await
-        {
+        match self.server.call_tool(&self.name, arguments, context).await {
             Some(output) => output,
             None => ToolOutput::error("unknown tool"),
         }
@@ -283,10 +283,15 @@ fn choose(config: &TeamSettings, children: &[Child], args: &Value) -> anyhow::Re
         let mut choices = Vec::new();
         for name in &enabled {
             for slot_name in TIERS {
-                let Some(slot) = config.provider(name).and_then(|block| block.tier(slot_name)) else {
+                let Some(slot) = config
+                    .provider(name)
+                    .and_then(|block| block.tier(slot_name))
+                else {
                     continue;
                 };
-                if slot.enabled && let Some(model) = &slot.model {
+                if slot.enabled
+                    && let Some(model) = &slot.model
+                {
                     choices.push(Choice {
                         provider: name.to_string(),
                         tier: Some(slot_name.to_string()),
@@ -344,7 +349,9 @@ fn check_room(team: &Team) -> anyhow::Result<()> {
     let max = team.settings().max_children;
     let open = team.children.iter().filter(|child| !child.closed).count();
     if open >= max as usize {
-        bail!("開いている子が上限（{max} 人）です。合格した子を close するか、空きを待ってください。");
+        bail!(
+            "開いている子が上限（{max} 人）です。合格した子を close するか、空きを待ってください。"
+        );
     }
     Ok(())
 }
@@ -357,9 +364,14 @@ fn child_name(team: &mut Team, wanted: &str) -> anyhow::Result<String> {
             .any(|child| child.name.to_lowercase() == lower)
     };
     if !wanted.trim().is_empty() {
-        let name: String = prompts::one_line(wanted).chars().take(NAME_LENGTH).collect();
+        let name: String = prompts::one_line(wanted)
+            .chars()
+            .take(NAME_LENGTH)
+            .collect();
         if taken(team, &name) {
-            bail!("「{name}」という名前の子はもういます。別の名前にするか、その子に send してください。");
+            bail!(
+                "「{name}」という名前の子はもういます。別の名前にするか、その子に send してください。"
+            );
         }
         return Ok(name);
     }
@@ -496,9 +508,9 @@ impl Teams {
             let choice = choose(&config, &team.children, args)?;
             if choice.provider == "codex" {
                 let value = format!("codex:{}", choice.model);
-                let listed = catalog["models"]
-                    .as_array()
-                    .is_some_and(|models| models.iter().any(|entry| entry["value"] == value.as_str()));
+                let listed = catalog["models"].as_array().is_some_and(|models| {
+                    models.iter().any(|entry| entry["value"] == value.as_str())
+                });
                 if !listed {
                     bail!(
                         "選択したモデルは現在のCodexアカウントで利用できません。Codexの子モデルを選び直してください"
@@ -548,7 +560,8 @@ impl Teams {
         if let Err(error) = self.start_task(team_id, &child.id, &task, guard).await {
             if let Some(team) = self.lock().team_mut(team_id) {
                 team.children.retain(|entry| entry.id != child.id);
-                team.queue.retain(|item| item.child_id.as_deref() != Some(&child.id));
+                team.queue
+                    .retain(|item| item.child_id.as_deref() != Some(&child.id));
             }
             // Another call may have saved this unfinished child already.
             self.changed(team_id).await;
@@ -590,7 +603,9 @@ impl Teams {
             if child.closed {
                 check_room(team)?;
             }
-            let entry = team.child_mut(&child.id).context("この子は見つかりません")?;
+            let entry = team
+                .child_mut(&child.id)
+                .context("この子は見つかりません")?;
             entry.closed = false;
             entry.awaiting = true;
             entry.resumed = false;
@@ -647,7 +662,9 @@ impl Teams {
             }
             // Set before the new turn starts: it reports as the leader's work however soon
             // it ends.
-            let entry = team.child_mut(&child.id).context("この子は見つかりません")?;
+            let entry = team
+                .child_mut(&child.id)
+                .context("この子は見つかりません")?;
             entry.closed = false;
             entry.awaiting = true;
         }
@@ -771,7 +788,12 @@ impl Teams {
             let theirs = |item: &super::model::QueueItem| {
                 item.child_id.as_deref() == Some(child.id.as_str()) && item.kind != "approval"
             };
-            let waiting = team.queue.iter().filter(|item| theirs(item)).cloned().collect();
+            let waiting = team
+                .queue
+                .iter()
+                .filter(|item| theirs(item))
+                .cloned()
+                .collect();
             team.queue.retain(|item| !theirs(item));
             waiting
         };
@@ -779,8 +801,8 @@ impl Teams {
         let mut used = vec![false; child.reports.len()];
         let mut shown: Vec<(u64, String)> = Vec::new();
         for item in &waiting {
-            let kept = (0..child.reports.len())
-                .find(|&at| !used[at] && child.reports[at].at == item.at);
+            let kept =
+                (0..child.reports.len()).find(|&at| !used[at] && child.reports[at].at == item.at);
             match kept {
                 Some(at) => {
                     used[at] = true;
@@ -848,8 +870,12 @@ impl Teams {
                 ));
             }
             let message = format!("承認が要る操作は許可しません。理由: {reason}");
-            self.send_child(team_id, &json!({ "child": name, "message": message }), &guard)
-                .await?;
+            self.send_child(
+                team_id,
+                &json!({ "child": name, "message": message }),
+                &guard,
+            )
+            .await?;
             return Ok(format!(
                 "子「{name}」が待っている承認はありません。拒否の理由は子に送りました。"
             ));
@@ -861,8 +887,12 @@ impl Teams {
             return Ok(format!("子「{name}」の「{tool}」を{did}しました。"));
         }
         let message = format!("「{tool}」の承認を拒否しました。理由: {reason}");
-        self.send_child(team_id, &json!({ "child": name, "message": message }), &guard)
-            .await?;
+        self.send_child(
+            team_id,
+            &json!({ "child": name, "message": message }),
+            &guard,
+        )
+        .await?;
         Ok(format!(
             "子「{name}」の「{tool}」を拒否しました。理由は子に送りました。"
         ))
@@ -894,7 +924,10 @@ impl Teams {
         }
         self.changed(team_id).await;
         self.tell_user(team_id, "team-ask", &text);
-        Ok("ユーザーに知らせました。返事はこの会話に届きます。ターンを終えて待ってください。".into())
+        Ok(
+            "ユーザーに知らせました。返事はこの会話に届きます。ターンを終えて待ってください。"
+                .into(),
+        )
     }
 
     async fn close_child(self: &Arc<Self>, team_id: &str, args: &Value) -> anyhow::Result<String> {
@@ -959,13 +992,19 @@ mod tests {
         for _ in 0..4 {
             let choice = choose(&config, &children, &json!({})).unwrap();
             picked.push(choice.model.clone());
-            children.push(child(&choice.provider, &choice.model, choice.tier.as_deref()));
+            children.push(child(
+                &choice.provider,
+                &choice.model,
+                choice.tier.as_deref(),
+            ));
         }
-        assert_eq!(
-            picked,
-            ["gpt-6-luna", "gpt-6.1-sol", "haiku", "gpt-6-luna"]
-        );
-        let named = choose(&config, &children, &json!({ "provider": "gpt", "tier": "mid" })).unwrap();
+        assert_eq!(picked, ["gpt-6-luna", "gpt-6.1-sol", "haiku", "gpt-6-luna"]);
+        let named = choose(
+            &config,
+            &children,
+            &json!({ "provider": "gpt", "tier": "mid" }),
+        )
+        .unwrap();
         assert_eq!(named.model, "gpt-6.1-sol");
         assert_eq!(named.effort.as_deref(), Some("high"));
         for wrong in [

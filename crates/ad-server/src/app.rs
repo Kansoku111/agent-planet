@@ -134,6 +134,7 @@ impl App {
             self.tasks.recovery(),
             self.ops.usage.notice.as_deref(),
             self.claude.recovery(),
+            self.teams.recovery(),
         ];
         recovered
             .into_iter()

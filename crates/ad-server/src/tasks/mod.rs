@@ -1448,7 +1448,10 @@ impl Tasks {
             lock(&self.switching).insert(live.thread_id.clone(), cancel.clone());
             (planned, cancel)
         });
-        let ended = self.owner().is_some().then(|| ended_turn(live, status, ending.error, closing));
+        let ended = self
+            .owner()
+            .is_some()
+            .then(|| ended_turn(live, status, ending.error, closing));
         // Removed before the windows hear of the ending, so they can send the next message.
         lock(&self.live).remove(&live.thread_id);
         self.publish_turn(live);

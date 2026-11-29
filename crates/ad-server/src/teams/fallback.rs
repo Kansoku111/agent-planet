@@ -310,6 +310,9 @@ mod tests {
         assert_eq!(workflow_effort("", None), "medium");
         assert_eq!(workflow_effort("", Some(&[])), "");
         assert_eq!(workflow_effort("", Some(&levels(&["low", "high"]))), "low");
-        assert_eq!(workflow_effort("", Some(&levels(&["xhigh", "high"]))), "high");
+        assert_eq!(
+            workflow_effort("", Some(&levels(&["xhigh", "high"]))),
+            "high"
+        );
     }
 }

@@ -244,7 +244,11 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
         live.notice("warning", &format!("MCP サーバーを使えません: {error:#}"));
         Vec::new()
     });
-    let builtin = match tasks.builtin_mcp.get().filter(|_| !side && builtin_tools_on) {
+    let builtin = match tasks
+        .builtin_mcp
+        .get()
+        .filter(|_| !side && builtin_tools_on)
+    {
         Some(host) => host.add_to(&workspace, &mut servers).await,
         None => Default::default(),
     };

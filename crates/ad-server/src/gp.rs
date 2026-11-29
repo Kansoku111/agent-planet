@@ -81,8 +81,8 @@ pub fn open(
         // The old app gave GP the instructions meant for dsh.
         instructions: Arc::new(move || instructions.settings.get().custom_instructions(false)),
         price: price(backend.clone()),
-        // Agent Desk mounts no MCP server of its own in a GP task yet (subagents, teams).
-        trusted_mcp: Vec::new(),
+        // The team tools of a Codex leader: the user chose them by starting a team.
+        trusted_mcp: vec![ad_builtin_mcp::team::SERVER_NAME.to_string()],
         mcp_guidance: Vec::new(),
         sink: Arc::new(move |event| {
             if let Some(app) = app.get().and_then(Weak::upgrade) {
@@ -117,12 +117,15 @@ fn forward(app: &App, event: Event) {
 
 fn forward_task(app: &App, event: TaskEvent) {
     let meta = |id: &str| app.gp.runner.meta(id);
+    // Only queued: the team handles it after ad-codex is done with it.
+    app.teams.codex_event(&event);
     match event {
         // A bridged subagent's session and a side chat are their owner's: the task list never
         // shows them.
-        TaskEvent::Task(task) => {
+        TaskEvent::Task(mut task) => {
             let id = task["id"].as_str().unwrap_or_default();
             if !meta(id).is_some_and(|meta| meta.is_subagent() || meta.is_side_chat()) {
+                app.teams.decorate_codex(&mut task);
                 app.hub.broadcast("codexTask", json!({ "task": task }));
             }
         }
@@ -161,7 +164,11 @@ fn notify(app: &App, id: &str, status: &str) {
         return;
     };
     // Their owner hears of them.
-    if meta.is_subagent() || meta.is_side_chat() || meta.is_team_child() {
+    if meta.is_subagent()
+        || meta.is_side_chat()
+        || meta.is_team_child()
+        || app.teams.is_codex_child(id)
+    {
         return;
     }
     app.hub.broadcast(

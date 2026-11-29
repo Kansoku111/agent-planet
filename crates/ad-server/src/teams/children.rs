@@ -150,11 +150,7 @@ impl Teams {
                 None => (false, false, false),
             },
             ChildKind::Agent => match self.claude.get(task) {
-                Some(session) => (
-                    true,
-                    false,
-                    session.last_status.as_deref() == Some("error"),
-                ),
+                Some(session) => (true, false, session.last_status.as_deref() == Some("error")),
                 None => (false, false, false),
             },
         };
@@ -166,7 +162,12 @@ impl Teams {
             "running"
         } else if child.closed {
             "closed"
-        } else if failed || child.reports.last().is_some_and(|report| report.kind == "error") {
+        } else if failed
+            || child
+                .reports
+                .last()
+                .is_some_and(|report| report.kind == "error")
+        {
             "error"
         } else {
             "idle"
@@ -230,8 +231,14 @@ impl Teams {
         };
         let settings = app.backend.settings.get();
         let (chosen, enabled) = match side {
-            Side::Parent => (&settings.tm_parent_harness, settings.tm_parent_harness_enabled),
-            Side::Child => (&settings.tm_child_harness, settings.tm_child_harness_enabled),
+            Side::Parent => (
+                &settings.tm_parent_harness,
+                settings.tm_parent_harness_enabled,
+            ),
+            Side::Child => (
+                &settings.tm_child_harness,
+                settings.tm_child_harness_enabled,
+            ),
         };
         if enabled {
             chosen.clone()
@@ -298,11 +305,7 @@ impl Teams {
     /// The file a Claude child reads its instructions from, rewritten before each turn so
     /// that a resumed conversation reads the current ones.
     fn write_child_prompt(&self, team: &Team, child: &Child) -> anyhow::Result<PathBuf> {
-        let mut text = prompts::child_prompt(
-            Some(&child.name),
-            true,
-            &self.harness(Side::Child),
-        );
+        let mut text = prompts::child_prompt(Some(&child.name), true, &self.harness(Side::Child));
         if self.personalizes(team, false) {
             let own = self.app()?.backend.settings.get().custom_instructions(true);
             let section = ad_claude::launch::instructions_section(&own);
@@ -560,10 +563,7 @@ impl Teams {
                     .await?;
                 self.start_check(guard, child_id)?;
                 let message = prompts::cli_task(&child.title, task);
-                app.gp
-                    .runner
-                    .send(&id, &message, Vec::new())
-                    .await?;
+                app.gp.runner.send(&id, &message, Vec::new()).await?;
             }
             ChildKind::Agent => {
                 let args = self.agent_args(&team, &child)?;
@@ -597,10 +597,12 @@ impl Teams {
         guard.check(self)?;
         let team = self.require(team_id)?;
         let child = team.child(child_id).context("この子は見つかりません")?;
-        let task = child
-            .task_id
-            .clone()
-            .with_context(|| format!("子「{}」は起動中です。少し待ってから送ってください", child.name))?;
+        let task = child.task_id.clone().with_context(|| {
+            format!(
+                "子「{}」は起動中です。少し待ってから送ってください",
+                child.name
+            )
+        })?;
         if !self.task_exists(child.kind, &task) {
             bail!("子「{}」のタスクは削除されています", child.name);
         }

@@ -118,7 +118,10 @@ impl Teams {
         if shown_for.flatten().as_deref() != team {
             bail!(AUTH_REQUIRED);
         }
-        self.app()?.claude_auth.confirm(workspace, confirmation).await
+        self.app()?
+            .claude_auth
+            .confirm(workspace, confirmation)
+            .await
     }
 
     // ------------------------------------------------------------- starting a team
@@ -218,7 +221,10 @@ impl Teams {
         team.config = serde_json::to_value(&config)?;
         let id = team.id.clone();
         let reply = match kind {
-            LeaderKind::Codex => self.lead_with_codex(team, &config, &current, effort).await?,
+            LeaderKind::Codex => {
+                self.lead_with_codex(team, &config, &current, effort)
+                    .await?
+            }
             _ => self.lead_with_task(team, &config, current, effort).await?,
         };
         self.remember(&config, &workspace, !app.setup.fallback_routes().is_empty())?;
@@ -619,7 +625,9 @@ impl Teams {
         };
         if steered {
             if let Some(child) = self.lock().child_mut(team_id, child_id) {
-                child.followups.retain(|followup| followup.id != followup_id);
+                child
+                    .followups
+                    .retain(|followup| followup.id != followup_id);
             }
             self.changed(team_id).await;
         }
@@ -637,7 +645,9 @@ impl Teams {
     ) -> anyhow::Result<Value> {
         self.agent_child(team_id, child_id)?;
         if let Some(child) = self.lock().child_mut(team_id, child_id) {
-            child.followups.retain(|followup| followup.id != followup_id);
+            child
+                .followups
+                .retain(|followup| followup.id != followup_id);
         }
         self.changed(team_id).await;
         self.reply(team_id)
@@ -796,7 +806,9 @@ fn leader_choice(config: &TeamSettings) -> anyhow::Result<(String, Option<String
             .or_else(|| config.gpt.mid.model.clone())
             .or_else(|| config.gpt.low.model.clone())
             .or(free)
-            .context("GPT のリーダーのモデルが決まっていません。チームを始める画面で選んでください")?;
+            .context(
+                "GPT のリーダーのモデルが決まっていません。チームを始める画面で選んでください",
+            )?;
         return Ok((model, config.gpt_leader.effort.clone()));
     }
     let chosen = config
