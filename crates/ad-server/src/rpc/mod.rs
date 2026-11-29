@@ -6,6 +6,7 @@
 //! [`router`], and delete the methods it now implements from [`stubs`].
 
 mod accounts;
+mod files;
 mod settings;
 mod state;
 pub mod stubs;
@@ -84,6 +85,7 @@ pub fn parse<T: DeserializeOwned>(params: Value) -> anyhow::Result<T> {
 pub fn router() -> Router {
     let mut router = Router::default();
     accounts::register(&mut router);
+    files::register(&mut router);
     settings::register(&mut router);
     state::register(&mut router);
     system::register(&mut router);

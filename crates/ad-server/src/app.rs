@@ -7,6 +7,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::backend::Backend;
 use crate::config::AppPaths;
+use crate::desktop::Desktop;
 use crate::hub::Hub;
 use crate::setup::Setup;
 use crate::tasks::Tasks;
@@ -24,6 +25,8 @@ pub struct App {
     pub setup: Arc<dyn Setup>,
     /// Ordinary tasks.
     pub tasks: Arc<Tasks>,
+    /// The PC's dialogs and programs behind the file actions.
+    pub desktop: Arc<dyn Desktop>,
     /// Cancelled once: connections close and the server stops.
     pub shutdown: CancellationToken,
     /// Orders the frames about the configuration, so that an older state never arrives last.

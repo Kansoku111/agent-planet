@@ -13,6 +13,7 @@ use tokio_util::sync::CancellationToken;
 use crate::app::App;
 use crate::backend::{Backend, BackendOptions, LIST_MAX_AGE, Lists};
 use crate::config::AppPaths;
+use crate::desktop::Desktop;
 use crate::hub::Hub;
 use crate::setup::Setup;
 use crate::tasks::Tasks;
@@ -45,6 +46,8 @@ pub struct ServerConfig {
     pub backend: BackendOptions,
     /// What tasks run on instead of the data folder's models: a scripted model in tests.
     pub setup: Option<Arc<dyn Setup>>,
+    /// The PC's dialogs and programs; tests record what they are asked.
+    pub desktop: Arc<dyn Desktop>,
 }
 
 pub struct Running {
@@ -139,6 +142,7 @@ pub fn start(config: ServerConfig, listener: TcpListener) -> anyhow::Result<Runn
         backend,
         setup,
         tasks,
+        desktop: config.desktop,
         shutdown: CancellationToken::new(),
         publishing: Default::default(),
     });
