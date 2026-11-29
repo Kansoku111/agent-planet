@@ -1208,7 +1208,7 @@ async fn skills_are_listed_loaded_by_the_model_or_a_slash_word_and_deleted() {
     assert_eq!(row["scope"], "user");
     assert_eq!(row["root"], ".agents/skills");
     assert_eq!(row["modelInvocable"], false);
-    assert_eq!(row["translatable"], false);
+    assert_eq!(row["translatable"], true);
     let delete =
         |target: &str| json!({ "threadId": thread, "file": row["file"], "target": target });
     let moved = window

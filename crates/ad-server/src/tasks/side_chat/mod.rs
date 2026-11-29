@@ -24,7 +24,7 @@ use serde_json::{Map, Value, json};
 
 use self::log::Cursor;
 use super::model::{Payload, SideChatOf, Thread, Turn, now_ms};
-use super::{LiveTask, Tasks, blocking, lock, model};
+use super::{LiveTask, Origin, Tasks, blocking, lock, model};
 
 const MAX_QUESTION: usize = 20_000;
 /// The kind of an ordinary task, the only one with side chats so far.
@@ -81,7 +81,7 @@ fn check_kind(kind: &str) -> anyhow::Result<()> {
 }
 
 /// Whether a task can have a side chat: not one that is part of something else.
-fn ordinary(thread: &Thread) -> bool {
+pub(super) fn ordinary(thread: &Thread) -> bool {
     thread.side_chat_of.is_none()
         && ["team", "ab", "preset"]
             .iter()
@@ -290,7 +290,12 @@ impl Tasks {
         };
         let message_id = uuid::Uuid::new_v4().to_string();
         let sent = self
-            .send_with(&entry.target_id, question, message_id, Some(context))
+            .send_with(
+                &entry.target_id,
+                question,
+                message_id,
+                Origin::SideChat { context },
+            )
             .await;
         if let Err(error) = sent {
             if created && let Err(error) = self.drop_side_chat(&key).await {

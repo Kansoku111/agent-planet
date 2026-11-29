@@ -12,6 +12,7 @@
 pub mod approval;
 mod command;
 mod errors;
+mod fallback;
 mod goal;
 mod import;
 mod mcp;
@@ -27,10 +28,12 @@ mod transcript;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
 use ad_agent::{Agent, InstructionSettings, ProjectInstructions};
+use ad_config::settings::FallbackRoute;
 use ad_core::{CancellationToken, ContentBlock, PermissionMode, Tool, ToolContext, UserMessage};
 use ad_sandbox::{SandboxOptions, SandboxRunner};
 use anyhow::{Context as _, anyhow, bail};
@@ -59,6 +62,8 @@ const NOT_FOUND: &str = "タスクが見つかりません";
 const CLOSING: &str = "アプリを終了しています";
 const REMOVING: &str = "タスクを削除しています";
 const MISMATCH: &str = "同じ messageId に異なるメッセージは送信できません";
+/// A task the old app handed over to a CL task goes on there.
+const HANDED_OVER: &str = "このタスクは切り替え済みです。切り替え先で続けてください";
 const MAX_TITLE_CHARS: usize = 48;
 const MAX_RENAME_CHARS: usize = 120;
 /// How long a stopping server waits for running turns to close.
@@ -81,6 +86,18 @@ pub struct NewTask {
     pub tool_mode: Option<String>,
     pub payload: Payload,
     pub create_id: Option<String>,
+}
+
+/// Who wrote the message that starts a turn.
+enum Origin {
+    /// The user, in a window.
+    User,
+    /// A side chat's question. `context` is what it goes with: the model reads it before
+    /// the message, and the conversation does not show it.
+    SideChat { context: String },
+    /// The app, after switching the model because of a usage limit; `from` is the turn the
+    /// limit stopped.
+    Switch { from: String, to: FallbackRoute },
 }
 
 /// The parameters of `thread.update`.
@@ -132,6 +149,10 @@ struct LiveTask {
     /// Set for the hidden task of a side chat: the windows hear of it as that.
     side_chat: Option<SideChatOf>,
     turn_id: String,
+    /// The model the turn started with.
+    model: String,
+    /// The user chose another model or reasoning level while it ran.
+    reselected: AtomicBool,
     cancel: CancellationToken,
     state: Mutex<LiveState>,
     /// Wakes the run to publish and save what a request changed.
@@ -149,6 +170,10 @@ struct LiveTask {
 impl LiveTask {
     fn lock(&self) -> MutexGuard<'_, LiveState> {
         lock(&self.state)
+    }
+
+    fn reselected(&self) -> bool {
+        self.reselected.load(Ordering::SeqCst)
     }
 
     /// Adds a line to the running turn.
@@ -187,6 +212,8 @@ pub struct Tasks {
     /// Orders the writes of `threads.json`.
     writing_index: Mutex<()>,
     live: Mutex<HashMap<String, Arc<LiveTask>>>,
+    /// Tasks whose model is being switched after a usage limit; cancelling calls it off.
+    switching: Mutex<HashMap<String, CancellationToken>>,
     operations: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Creations are serialized, so that one creation key makes one task.
     creating: tokio::sync::Mutex<()>,
@@ -225,6 +252,7 @@ impl Tasks {
             index: Mutex::new(index),
             writing_index: Mutex::new(()),
             live: Mutex::default(),
+            switching: Mutex::default(),
             operations: Mutex::default(),
             creating: tokio::sync::Mutex::new(()),
             removing: Mutex::default(),
@@ -283,9 +311,9 @@ impl Tasks {
             .collect())
     }
 
-    /// Whether a turn is running.
+    /// Whether a turn is running, or about to.
     pub fn busy(&self) -> bool {
-        !lock(&self.live).is_empty()
+        !lock(&self.live).is_empty() || !lock(&self.switching).is_empty()
     }
 
     fn thread(&self, id: &str) -> Option<Thread> {
@@ -412,6 +440,13 @@ impl Tasks {
         }
     }
 
+    /// A turn of an ordinary task that is not the running one.
+    fn publish_other_turn(&self, id: &str, turn: &Turn) {
+        let _order = lock(&self.publishing);
+        self.hub
+            .broadcast("turn", json!({ "threadId": id, "turn": turn }));
+    }
+
     /// The live rate goes on its own, without the whole turn.
     fn publish_speed(&self, live: &LiveTask, speed: Option<&speed::Speed>) {
         // A side chat has no frame for it; its turns carry the rate.
@@ -475,9 +510,19 @@ impl Tasks {
         self.thread(id).context(NOT_FOUND)
     }
 
+    /// The saved conversation.
     async fn transcript_of(&self, id: &str) -> anyhow::Result<Transcript> {
-        let (store, id) = (self.store.clone(), id.to_string());
-        blocking(move || store.load_transcript(&id)).await
+        let switching = |id: &str| lock(&self.switching).contains_key(id);
+        // Asked before and after the read: a switch may start or end meanwhile.
+        let before = switching(id);
+        let (store, owner) = (self.store.clone(), id.to_string());
+        let mut transcript = blocking(move || store.load_transcript(&owner)).await?;
+        if !before && !switching(id) {
+            for turn in &mut transcript.turns {
+                fallback::close_interrupted(turn);
+            }
+        }
+        Ok(transcript)
     }
 
     /// `thread.get`.
@@ -697,20 +742,29 @@ impl Tasks {
         payload: Payload,
         message_id: String,
     ) -> anyhow::Result<Value> {
-        self.send_with(id, payload, message_id, None).await
+        self.send_with(id, payload, message_id, Origin::User).await
     }
 
-    /// `context` is what a side chat's question goes with: the model reads it before the
-    /// message, and the conversation does not show it.
     async fn send_with(
         self: &Arc<Self>,
         id: &str,
         payload: Payload,
         message_id: String,
-        context: Option<String>,
+        origin: Origin,
     ) -> anyhow::Result<Value> {
         let operation = self.operation(id);
         let _operation = operation.lock().await;
+        self.send_locked(id, payload, message_id, origin).await
+    }
+
+    /// The caller holds the task's operation lock.
+    async fn send_locked(
+        self: &Arc<Self>,
+        id: &str,
+        payload: Payload,
+        message_id: String,
+        origin: Origin,
+    ) -> anyhow::Result<Value> {
         let thread = self.check_open(id)?;
         if let Some(live) = self.live_task(id) {
             if let Some(receipt) = live.lock().transcript.receipt(&message_id) {
@@ -723,12 +777,15 @@ impl Tasks {
             return replay(receipt, &payload);
         }
         check_not_empty(&payload)?;
-        // A side chat takes no commands: its questions go to the model as they are.
+        let from_user = matches!(origin, Origin::User);
+        if from_user && handed_over(&thread) {
+            bail!(HANDED_OVER);
+        }
+        // A side chat takes no commands: its questions go to the model as they are. Nor
+        // does a message the app writes, which must never start a goal.
         let side = thread.side_chat_of.is_some();
-        let command = command::parse(&payload).filter(|_| !side);
-        // Only the window sends messages, so this is always the user's own `/goal`. A
-        // message the app writes itself (a report, a delegated task) must not come here.
-        let started = match goal::command(&payload.text).filter(|_| !side) {
+        let command = command::parse(&payload).filter(|_| from_user && !side);
+        let started = match goal::command(&payload.text).filter(|_| from_user && !side) {
             Some(objective) => {
                 let objective = objective?;
                 goal::check_replaceable(thread.goal.as_ref())?;
@@ -747,12 +804,12 @@ impl Tasks {
         if let Some(goal) = &started {
             content.push(ContentBlock::text(goal.instruction()));
         }
-        if let Some(context) = context {
-            content.insert(0, ContentBlock::text(context));
+        if let Origin::SideChat { context } = &origin {
+            content.insert(0, ContentBlock::text(context.clone()));
         }
 
         let turn_id = format!("turn-{}", uuid::Uuid::new_v4());
-        let turn = Turn {
+        let mut turn = Turn {
             id: turn_id.clone(),
             started_at: now_ms(),
             ended_at: None,
@@ -770,6 +827,17 @@ impl Tasks {
             output_speed: None,
             extra: Map::new(),
         };
+        match &origin {
+            // As they are now: a change made while the turn runs applies from the next one.
+            Origin::User if side_chat::ordinary(&thread) => {
+                let routes = self.setup.fallback_routes();
+                if !routes.is_empty() {
+                    turn.extra.insert(fallback::ROUTES.into(), json!(routes));
+                }
+            }
+            Origin::Switch { from, to } => fallback::mark_continuation(&mut turn, from, to),
+            Origin::User | Origin::SideChat { .. } => {}
+        }
         let receipt = Receipt {
             message_id,
             payload: payload.clone(),
@@ -780,12 +848,19 @@ impl Tasks {
         let reply = receipt.reply();
         let mut transcript = previous.clone();
         let earlier_turns = !transcript.turns.is_empty();
+        // Saved together with the new turn, so that one switch makes at most one.
+        let switched = match &origin {
+            Origin::Switch { from, to } => fallback::mark_started(&mut transcript.turns, from, to),
+            Origin::User | Origin::SideChat { .. } => None,
+        };
         transcript.turns.push(turn);
         transcript.receipts.push(receipt);
         let live = Arc::new(LiveTask {
             thread_id: id.to_string(),
             side_chat: thread.side_chat_of.clone(),
             turn_id,
+            model: thread.model.clone().unwrap_or_default(),
+            reselected: AtomicBool::new(false),
             cancel: CancellationToken::new(),
             state: Mutex::new(LiveState {
                 transcript,
@@ -836,6 +911,9 @@ impl Tasks {
             return Err(error.context("送信内容を保存できませんでした"));
         }
         self.publish_thread(id);
+        if let Some(turn) = &switched {
+            self.publish_other_turn(id, turn);
+        }
         self.publish_turn(&live);
         let job = Job {
             thread: self.thread(id).context(NOT_FOUND)?,
@@ -976,6 +1054,9 @@ impl Tasks {
 
     /// `thread.cancel`.
     pub fn cancel(&self, id: &str) {
+        if let Some(switch) = lock(&self.switching).get(id) {
+            switch.cancel();
+        }
         if let Some(live) = self.live_task(id) {
             live.cancel.cancel();
         }
@@ -991,6 +1072,23 @@ impl Tasks {
             && self.live_task(id).is_some()
         {
             bail!("実行中は権限モードを変更できません");
+        }
+        let other_choice = changes
+            .model
+            .as_ref()
+            .is_some_and(|model| !model.is_empty() && thread.model.as_ref() != Some(model))
+            || changes
+                .effort
+                .as_ref()
+                .is_some_and(|effort| *effort != thread.effort);
+        let other_mode = changes
+            .permission_mode
+            .is_some_and(|mode| mode != thread.permission_mode);
+        if (other_choice || other_mode) && handed_over(&thread) {
+            bail!(HANDED_OVER);
+        }
+        if other_choice && let Some(live) = self.live_task(id) {
+            live.reselected.store(true, Ordering::SeqCst);
         }
         self.edit(id, |thread| {
             if let Some(title) = changes.title {
@@ -1209,7 +1307,10 @@ impl Tasks {
             .and_then(|model| ad_config::model_value::parse_model_value(&model))
             .map(|(provider, _)| provider)
             .unwrap_or_default();
-        let (status, context) = {
+        let selected = self
+            .thread(&live.thread_id)
+            .map(|thread| (thread.model, thread.effort));
+        let (status, context, planned) = {
             let mut state = live.lock();
             let waiting = match std::mem::replace(&mut state.agent, AgentSlot::Closing) {
                 AgentSlot::Preparing(waiting) => waiting.len(),
@@ -1245,7 +1346,10 @@ impl Tasks {
             turn.stop_reason = ending.stop_reason.map(str::to_string);
             turn.error = error;
             turn.drop_unsettled_speed();
-            (status, state.recorder.context)
+            let planned = (status == TurnStatus::Error && live.side_chat.is_none() && !closing)
+                .then(|| fallback::plan(turn, live, selected))
+                .flatten();
+            (status, state.recorder.context, planned)
         };
         // A stop, a failure or a cut-off answer ends the goal's own continuation.
         if status != TurnStatus::Done || ending.stop_reason == Some("max_tokens") {
@@ -1272,6 +1376,13 @@ impl Tasks {
         if let Err(error) = self.save_index().await {
             tracing::warn!("cannot save the task list: {error:#}");
         }
+        // Marked before the turn leaves `live`, so that the app never looks idle between
+        // the two.
+        let switch = planned.map(|planned| {
+            let cancel = CancellationToken::new();
+            lock(&self.switching).insert(live.thread_id.clone(), cancel.clone());
+            (planned, cancel)
+        });
         // Removed before the windows hear of the ending, so they can send the next message.
         lock(&self.live).remove(&live.thread_id);
         self.publish_turn(live);
@@ -1293,6 +1404,9 @@ impl Tasks {
             extensions.turn_ended();
         }
         live.done.send_replace(true);
+        if let Some((planned, cancel)) = switch {
+            self.spawn_switch(live.thread_id.clone(), planned, cancel);
+        }
     }
 
     /// Stops every turn and the MCP servers; called as the server stops.
@@ -1344,6 +1458,13 @@ fn steer_replay(receipt: &Receipt, payload: &Payload) -> anyhow::Result<Value> {
         reply["steered"] = true.into();
     }
     Ok(reply)
+}
+
+fn handed_over(thread: &Thread) -> bool {
+    thread
+        .extra
+        .get("fallbackTo")
+        .is_some_and(|to| !to.is_null())
 }
 
 fn check_not_empty(payload: &Payload) -> anyhow::Result<()> {

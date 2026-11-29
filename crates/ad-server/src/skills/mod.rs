@@ -8,6 +8,7 @@
 //! with dsh and are not part of this app.
 
 mod tool;
+pub mod translate;
 
 use std::path::{Path, PathBuf};
 
@@ -280,8 +281,6 @@ pub fn overview(skills: &[Skill]) -> Value {
                 "active": seen.insert(skill.name.as_str()),
                 "userInvocable": skill.user_invocable,
                 "modelInvocable": skill.model_invocable,
-                // Translating descriptions is not part of this app yet.
-                "translatable": false,
             })
         })
         .collect()

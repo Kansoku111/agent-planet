@@ -8,15 +8,18 @@ mod token;
 use std::ffi::{OsStr, c_void};
 use std::io::PipeReader;
 use std::os::windows::ffi::OsStrExt;
-use std::os::windows::io::OwnedHandle;
+use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::ptr;
+use std::thread::JoinHandle;
 
 use ad_core::CancellationToken;
 use anyhow::{Result, anyhow};
 use sha2::{Digest, Sha256};
-use windows_sys::Win32::Foundation::LocalFree;
+use windows_sys::Win32::Foundation::{ERROR_OPERATION_ABORTED, LocalFree};
 use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
+use windows_sys::Win32::System::IO::CancelSynchronousIo;
+use windows_sys::Win32::System::Pipes::PeekNamedPipe;
 
 use crate::grants::{Grant, GrantStore, RevokeReport};
 use crate::launch::{Confinement, LaunchSpec};
@@ -128,6 +131,41 @@ impl Process {
     pub(crate) fn release(&self) {
         self.0.release();
     }
+
+    /// Whether nothing the command started is running any more.
+    pub(crate) fn tree_exited(&self) -> bool {
+        self.0.tree_exited()
+    }
+}
+
+/// How much of the pipe's content can be read without waiting. Only for the thread that
+/// reads it: while another thread waits in a read, this waits too.
+pub(crate) fn bytes_waiting(pipe: &PipeReader) -> usize {
+    let mut waiting = 0;
+    // SAFETY: only asks about our own pipe; nothing is read.
+    let ok = unsafe {
+        PeekNamedPipe(
+            pipe.as_raw_handle(),
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            &mut waiting,
+            std::ptr::null_mut(),
+        )
+    };
+    // It fails at the pipe's end.
+    if ok == 0 { 0 } else { waiting as usize }
+}
+
+/// Makes the read that `thread` waits in fail with an interruption. Does nothing when it is
+/// not waiting in one.
+pub(crate) fn interrupt_read(thread: &JoinHandle<()>) {
+    // SAFETY: a thread of ours that has not been joined; its only synchronous I/O is the read.
+    unsafe { CancelSynchronousIo(thread.as_raw_handle()) };
+}
+
+pub(crate) fn was_interrupted(error: &std::io::Error) -> bool {
+    error.raw_os_error() == Some(ERROR_OPERATION_ABORTED as i32)
 }
 
 /// Starts the command, unless `cancel` fired first. Blocking.
@@ -156,7 +194,49 @@ pub(crate) fn revoke_all(store: &GrantStore) -> Result<RevokeReport> {
 
 #[cfg(test)]
 mod tests {
+    use std::io::Write as _;
+    use std::time::{Duration, Instant};
+
     use super::*;
+    use crate::env::Environment;
+
+    /// A process unrelated to the command can get the pipe's writing end (see `Reader` in
+    /// run.rs). Here the test holds one itself, which nothing in the command's tree has.
+    #[tokio::test]
+    async fn the_output_ends_with_the_command_even_while_the_pipe_is_held_open() {
+        let cmd = std::env::var("ComSpec").unwrap();
+        let env = Environment::for_command(std::env::vars_os(), &[]);
+        for (command, kill_leftovers) in [
+            ("exit 0", false),
+            // A process left behind is stopped after the grace, then the pipe is read out.
+            ("start /b ping -n 30 127.0.0.1", true),
+        ] {
+            let argv = [cmd.as_str(), "/d", "/c", command].map(String::from);
+            let (child, _) =
+                process::spawn(None, Path::new(&cmd), &argv, &std::env::temp_dir(), &env).unwrap();
+            let (output, mut held) = std::io::pipe().unwrap();
+            held.write_all(b"written in time").unwrap();
+            let limits = crate::run::Limits {
+                timeout: Duration::from_secs(30),
+                max_output_bytes: 1000,
+                kill_leftovers,
+            };
+            let started = Instant::now();
+            let cancel = CancellationToken::new();
+            let result = crate::run::follow(Process(child), output, limits, cancel, None)
+                .await
+                .unwrap();
+            let took = started.elapsed();
+            assert_eq!(result.output, "written in time", "{command}");
+            assert_eq!(result.exit_code, Some(0), "{command}");
+            if !kill_leftovers {
+                // Not after the grace for a process that may still write.
+                assert!(took < Duration::from_millis(900), "{took:?}");
+            }
+            // No reader is left waiting: the pipe's reading end is closed.
+            assert!(held.write_all(b"x").is_err(), "{command}");
+        }
+    }
 
     #[test]
     fn nothing_starts_once_cancelled() {
