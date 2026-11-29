@@ -62,7 +62,7 @@ impl PtySpawner for NativePty {
         command: PtyCommand,
         sink: Box<dyn PtySink>,
     ) -> io::Result<Arc<dyn PtyProcess>> {
-        Ok(conpty::spawn(command, sink)?)
+        conpty::spawn(command, sink)
     }
 
     #[cfg(not(windows))]

@@ -55,7 +55,11 @@ impl Shared {
     }
 
     fn close_console(&self) {
-        let console = self.console.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let console = self
+            .console
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
         if let Some(console) = console {
             // SAFETY: the handle came from CreatePseudoConsole and `take` lets
             // only one caller close it. The reader thread keeps draining the
@@ -92,7 +96,11 @@ impl PtyProcess for ConPty {
     }
 
     fn resize(&self, cols: u16, rows: u16) -> io::Result<()> {
-        let console = self.shared.console.lock().unwrap_or_else(|e| e.into_inner());
+        let console = self
+            .shared
+            .console
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let Some(console) = *console else {
             return Ok(());
         };
@@ -373,7 +381,11 @@ pub(super) fn spawn(
         .spawn(move || {
             let mut writer = File::from(input_write);
             for bytes in queued {
-                if writer.write_all(&bytes).and_then(|()| writer.flush()).is_err() {
+                if writer
+                    .write_all(&bytes)
+                    .and_then(|()| writer.flush())
+                    .is_err()
+                {
                     failed.store(true, Ordering::SeqCst);
                     break;
                 }

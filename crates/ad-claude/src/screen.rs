@@ -93,8 +93,7 @@ impl Mirror {
         // A synchronized update holds its output back until it ends. The copy
         // has no frames to show, so it applies everything at once, as the old
         // headless terminal did.
-        if self.parser.sync_bytes_count() > 0
-            || self.parser.sync_timeout().sync_timeout().is_some()
+        if self.parser.sync_bytes_count() > 0 || self.parser.sync_timeout().sync_timeout().is_some()
         {
             self.parser.stop_sync(&mut self.term);
         }
@@ -130,8 +129,8 @@ impl Mirror {
                     push_cell_text(&mut text, cell);
                 }
                 let last = &row[Column(columns - 1)];
-                let filled = last.flags.contains(Flags::WIDE_CHAR_SPACER)
-                    || !last.c.is_whitespace();
+                let filled =
+                    last.flags.contains(Flags::WIDE_CHAR_SPACER) || !last.c.is_whitespace();
                 text.truncate(text.trim_end().len());
                 ScreenRow {
                     text,
@@ -326,8 +325,7 @@ impl Writer<'_> {
 
     fn cell(&mut self, cell: &Cell) {
         self.set(Style::of(cell));
-        self.out
-            .push(if cell.c == '\t' { ' ' } else { cell.c });
+        self.out.push(if cell.c == '\t' { ' ' } else { cell.c });
         self.out.extend(cell.zerowidth().into_iter().flatten());
     }
 }
@@ -387,10 +385,20 @@ fn write_grid(out: &mut String, grid: &Grid<Cell>) {
         if row[Column(column)].flags.contains(Flags::WIDE_CHAR_SPACER) {
             column = column.saturating_sub(1);
         }
-        let _ = write!(writer.out, "\x1b[{};{}H", cursor.point.line.0 + 1, column + 1);
+        let _ = write!(
+            writer.out,
+            "\x1b[{};{}H",
+            cursor.point.line.0 + 1,
+            column + 1
+        );
         writer.cell(&row[Column(column)]);
     } else {
-        let _ = write!(writer.out, "\x1b[{};{}H", cursor.point.line.0 + 1, column + 1);
+        let _ = write!(
+            writer.out,
+            "\x1b[{};{}H",
+            cursor.point.line.0 + 1,
+            column + 1
+        );
     }
     writer.set(Style::of(&cursor.template));
 }
@@ -478,13 +486,19 @@ mod tests {
         let (mut original, mut copy) = (original, copy);
         original.feed(b"+next\r\nline");
         copy.feed(b"+next\r\nline");
-        assert_eq!(picture(&copy), picture(&original), "continued from {serialized:?}");
+        assert_eq!(
+            picture(&copy),
+            picture(&original),
+            "continued from {serialized:?}"
+        );
         mirror(output)
     }
 
     #[test]
     fn text_colors_and_japanese_replay() {
-        replays("plain \x1b[1;31mbold red\x1b[0m\r\n\x1b[38;5;208;48;2;1;2;3m色つき\x1b[0m 全角ａｂｃ");
+        replays(
+            "plain \x1b[1;31mbold red\x1b[0m\r\n\x1b[38;5;208;48;2;1;2;3m色つき\x1b[0m 全角ａｂｃ",
+        );
         replays("\x1b[4:3;58;5;9mcurl\x1b[0m \x1b[2;3;7;9mmix\x1b[0m\x1b[92;104m bright \x1b[0m");
         replays("a\r\n\r\n\r\nb\x1b[2;7H");
         replays("e\u{301}gg\r\n");
@@ -539,7 +553,10 @@ mod tests {
     #[test]
     fn titles_and_rows_are_read() {
         let mut mirror = Mirror::new(SIZE);
-        assert_eq!(mirror.feed(b"\x1b]0;first\x07\x1b]2;second\x1b\\"), ["first", "second"]);
+        assert_eq!(
+            mirror.feed(b"\x1b]0;first\x07\x1b]2;second\x1b\\"),
+            ["first", "second"]
+        );
         mirror.feed("ab\x1b[31m 漢字 \r\n12345678901234567890wrap".as_bytes());
         let rows = mirror.screen_rows();
         assert_eq!(rows[0].text, "ab 漢字");
@@ -555,6 +572,9 @@ mod tests {
         let mut mirror = mirror("a line that is longer than twenty columns");
         mirror.resize(Size { cols: 50, rows: 5 });
         assert_eq!(mirror.size(), Size { cols: 50, rows: 5 });
-        assert_eq!(mirror.screen_rows()[0].text, "a line that is longer than twenty columns");
+        assert_eq!(
+            mirror.screen_rows()[0].text,
+            "a line that is longer than twenty columns"
+        );
     }
 }

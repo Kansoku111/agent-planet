@@ -169,7 +169,10 @@ pub fn code_mode_consented(config: &Path) -> bool {
     let Ok(stat) = std::fs::metadata(config) else {
         return false;
     };
-    let stamp = (stat.modified().unwrap_or(SystemTime::UNIX_EPOCH), stat.len());
+    let stamp = (
+        stat.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+        stat.len(),
+    );
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((seen, value)) = cache.get(config)
         && *seen == stamp
@@ -327,9 +330,8 @@ pub fn clamp_size(size: Option<&serde_json::Value>) -> Size {
 /// login"); empty for its default, and for the program's path Windows sets
 /// first.
 pub fn clean_title(raw: &str) -> String {
-    static PATH_LIKE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)^([a-z]:)?[\\/]|\.(exe|cmd)$").expect("a valid pattern")
-    });
+    static PATH_LIKE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)^([a-z]:)?[\\/]|\.(exe|cmd)$").expect("a valid pattern"));
     static LEADING: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"^[^\p{L}\p{N}]+").expect("a valid pattern"));
     let text = raw.trim();
@@ -371,9 +373,8 @@ pub fn instructions_section(text: &str) -> String {
 /// model never reaches the proxy: Claude Code runs the agent on whatever model
 /// the call names (often Haiku) while its description promises another.
 pub fn unrouted_agents(claude_home: &Path, env: &Env) -> Vec<String> {
-    static FRONT: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"^---\r?\n((?s:.*?))\r?\n---").expect("a valid pattern")
-    });
+    static FRONT: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^---\r?\n((?s:.*?))\r?\n---").expect("a valid pattern"));
     static NAME: LazyLock<Regex> = LazyLock::new(|| field("name"));
     static MODEL: LazyLock<Regex> = LazyLock::new(|| field("model"));
     fn field(key: &str) -> Regex {
@@ -439,10 +440,16 @@ mod tests {
         let mut terminal = env(&[("CLAUDE_STREAM_FIRST_BYTE_TIMEOUT_MS", "5")]);
         terminal.set_terminal();
         assert_eq!(terminal.get("TERM"), Some("xterm-256color"));
-        assert_eq!(terminal.get("CLAUDE_STREAM_FIRST_BYTE_TIMEOUT_MS"), Some("5"));
+        assert_eq!(
+            terminal.get("CLAUDE_STREAM_FIRST_BYTE_TIMEOUT_MS"),
+            Some("5")
+        );
         let mut fresh = Env::default();
         fresh.set_terminal();
-        assert_eq!(fresh.get("CLAUDE_STREAM_FIRST_BYTE_TIMEOUT_MS"), Some("30000"));
+        assert_eq!(
+            fresh.get("CLAUDE_STREAM_FIRST_BYTE_TIMEOUT_MS"),
+            Some("30000")
+        );
     }
 
     #[cfg(windows)]
@@ -458,7 +465,10 @@ mod tests {
             find_claude(&env, &|file| present.iter().any(|p| p == file))
         };
         assert_eq!(
-            find(&[r"C:\quoted dir\claude.cmd", r"C:\Users\u\.local\bin\claude.exe"]),
+            find(&[
+                r"C:\quoted dir\claude.cmd",
+                r"C:\Users\u\.local\bin\claude.exe"
+            ]),
             Some(PathBuf::from(r"C:\quoted dir\claude.cmd"))
         );
         assert_eq!(
@@ -488,10 +498,16 @@ mod tests {
         assert_eq!(node.args, [script, "a&b"]);
         let native = r"C:\npm\node_modules\@anthropic-ai\claude-code\bin\claude.exe";
         let direct = run(&["x"], &[native, script]).unwrap();
-        assert_eq!((direct.program, direct.args), (native.into(), vec!["x".to_string()]));
+        assert_eq!(
+            (direct.program, direct.args),
+            (native.into(), vec!["x".to_string()])
+        );
         let cmd = run(&["--settings", r"C:\s.json"], &[]).unwrap();
         assert_eq!(cmd.program, PathBuf::from(r"C:\cmd.exe"));
-        assert_eq!(cmd.args, ["/d", "/c", r"C:\npm\claude.cmd", "--settings", r"C:\s.json"]);
+        assert_eq!(
+            cmd.args,
+            ["/d", "/c", r"C:\npm\claude.cmd", "--settings", r"C:\s.json"]
+        );
         assert!(run(&["say & run"], &[]).is_err());
         let exe = command_for(Path::new(r"C:\x\claude.exe"), vec![], &env, &|_| false).unwrap();
         assert_eq!(exe.program, PathBuf::from(r"C:\x\claude.exe"));
@@ -501,7 +517,14 @@ mod tests {
     fn titles_and_sizes_are_cleaned() {
         assert_eq!(clean_title("✳ Fix the login "), "Fix the login");
         assert_eq!(clean_title("⠐ 日本語の題"), "日本語の題");
-        for none in [r"C:\WINDOWS\system32\cmd.exe", "/usr/bin/x", "claude.cmd", "✳ Claude Code", "Claude", "✳ "] {
+        for none in [
+            r"C:\WINDOWS\system32\cmd.exe",
+            "/usr/bin/x",
+            "claude.cmd",
+            "✳ Claude Code",
+            "Claude",
+            "✳ ",
+        ] {
             assert_eq!(clean_title(none), "", "{none}");
         }
         assert_eq!(clean_title(&"あ".repeat(200)).chars().count(), 120);
@@ -514,7 +537,13 @@ mod tests {
         assert_eq!(size(json!({ "cols": 80.9, "rows": 24 })), (80, 24));
         assert_eq!(size(json!({ "cols": 3, "rows": 1000 })), (10, 200));
         assert_eq!(size(json!({ "cols": 0, "rows": "x" })), (100, 30));
-        assert_eq!(clamp_size(None), Size { cols: 100, rows: 30 });
+        assert_eq!(
+            clamp_size(None),
+            Size {
+                cols: 100,
+                rows: 30
+            }
+        );
         for good in ["opus", "claude-opus-5-5", "sonnet[1m]", "Haiku"] {
             assert!(valid_model(good), "{good}");
         }
@@ -540,19 +569,40 @@ mod tests {
             "---\r\nname: ocx-gpt\r\ndescription: d\r\nmodel: \"claude-ocx-gpt-6\"\r\n---\r\nbody",
         )
         .unwrap();
-        std::fs::write(agents.join("b.md"), "---\nname: 'b-agent'\nmodel: CLAUDE-OCX-x\n---\n").unwrap();
-        std::fs::write(agents.join("real.md"), "---\nname: real\nmodel: opus\n---\n").unwrap();
+        std::fs::write(
+            agents.join("b.md"),
+            "---\nname: 'b-agent'\nmodel: CLAUDE-OCX-x\n---\n",
+        )
+        .unwrap();
+        std::fs::write(
+            agents.join("real.md"),
+            "---\nname: real\nmodel: opus\n---\n",
+        )
+        .unwrap();
         std::fs::write(agents.join("none.md"), "name: x\nmodel: claude-ocx-y\n").unwrap();
-        assert_eq!(unrouted_agents(dir.path(), &Env::default()), ["b-agent", "ocx-gpt"]);
+        assert_eq!(
+            unrouted_agents(dir.path(), &Env::default()),
+            ["b-agent", "ocx-gpt"]
+        );
         let proxied = env(&[("ANTHROPIC_BASE_URL", "http://127.0.0.1:1")]);
         assert!(unrouted_agents(dir.path(), &proxied).is_empty());
 
-        let home = env(&[("CLAUDE_CONFIG_DIR", "cfg"), ("HOME", "h"), ("USERPROFILE", "h")]);
+        let home = env(&[
+            ("CLAUDE_CONFIG_DIR", "cfg"),
+            ("HOME", "h"),
+            ("USERPROFILE", "h"),
+        ]);
         assert_eq!(claude_home(&home), Some(PathBuf::from("cfg")));
-        assert_eq!(claude_config_file(&home), Some(Path::new("cfg").join(".claude.json")));
+        assert_eq!(
+            claude_config_file(&home),
+            Some(Path::new("cfg").join(".claude.json"))
+        );
         let plain = env(&[("HOME", "h"), ("USERPROFILE", "h")]);
         assert_eq!(claude_home(&plain), Some(Path::new("h").join(".claude")));
-        assert_eq!(claude_config_file(&plain), Some(Path::new("h").join(".claude.json")));
+        assert_eq!(
+            claude_config_file(&plain),
+            Some(Path::new("h").join(".claude.json"))
+        );
     }
 
     #[test]

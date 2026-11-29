@@ -105,8 +105,16 @@ mod tests {
         let project = tempfile::tempdir().unwrap();
         let personal = home.path().join("skills");
         let local = project.path().join(".claude").join("skills");
-        write(&personal, "b", "---\nname: beta\ndescription: personal\n---\nbody");
-        write(&local, "other", "---\r\nname: beta\r\ndescription: project\r\n---\r\n");
+        write(
+            &personal,
+            "b",
+            "---\nname: beta\ndescription: personal\n---\nbody",
+        );
+        write(
+            &local,
+            "other",
+            "---\r\nname: beta\r\ndescription: project\r\n---\r\n",
+        );
         write(&local, "Alpha", "no frontmatter");
         write(&local, "hidden", "---\nuser-invocable: false\n---\n");
         write(&local, ".system", "---\nname: dot\n---\n");

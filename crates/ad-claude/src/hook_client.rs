@@ -28,6 +28,9 @@ const REPORT_TIMEOUT: Duration = Duration::from_secs(5);
 /// Larger than any reply the server sends.
 const REPLY_MAX: u64 = 1024 * 1024;
 
+/// One hook: what it is told, how it reads variables, and what it prints.
+type Hook = fn(Value, &dyn Fn(&str) -> Option<String>) -> Option<Value>;
+
 /// Runs `command` if it names a hook, with the process's own input, output and
 /// environment. `false` when it is not a hook.
 pub fn run(command: &str) -> bool {
@@ -47,7 +50,7 @@ pub fn run_with(
     output: &mut dyn Write,
     env: &dyn Fn(&str) -> Option<String>,
 ) -> bool {
-    let work: fn(Value, &dyn Fn(&str) -> Option<String>) -> Option<Value> = match command {
+    let work: Hook = match command {
         HOOK_COMMAND => forward,
         QUESTION_COMMAND => ask,
         EFFORT_COMMAND => effort,
@@ -169,13 +172,22 @@ fn post(
 
 fn parse_reply(reply: &[u8]) -> Option<(u16, Vec<u8>)> {
     let end = reply.windows(4).position(|window| window == b"\r\n\r\n")?;
-    let head = std::str::from_utf8(&reply[..end]).ok()?.to_ascii_lowercase();
+    let head = std::str::from_utf8(&reply[..end])
+        .ok()?
+        .to_ascii_lowercase();
     let status = head.split_whitespace().nth(1)?.parse().ok()?;
     let body = &reply[end + 4..];
-    let chunked = head.lines().any(|line| {
-        line.starts_with("transfer-encoding:") && line.contains("chunked")
-    });
-    Some((status, if chunked { dechunk(body)? } else { body.to_vec() }))
+    let chunked = head
+        .lines()
+        .any(|line| line.starts_with("transfer-encoding:") && line.contains("chunked"));
+    Some((
+        status,
+        if chunked {
+            dechunk(body)?
+        } else {
+            body.to_vec()
+        },
+    ))
 }
 
 fn dechunk(mut body: &[u8]) -> Option<Vec<u8>> {
@@ -243,7 +255,12 @@ mod tests {
 
     fn call(command: &str, input: &Value, env: &dyn Fn(&str) -> Option<String>) -> String {
         let mut output = Vec::new();
-        assert!(run_with(command, &mut input.to_string().as_bytes(), &mut output, env));
+        assert!(run_with(
+            command,
+            &mut input.to_string().as_bytes(),
+            &mut output,
+            env
+        ));
         String::from_utf8(output).unwrap()
     }
 
@@ -274,7 +291,8 @@ mod tests {
         );
         let event = json!({ "hook_event_name": "PermissionRequest", "tool_name": "AskUserQuestion",
             "tool_input": { "questions": [] } });
-        let reply: Value = serde_json::from_str(&call(QUESTION_COMMAND, &event, &env_for(port))).unwrap();
+        let reply: Value =
+            serde_json::from_str(&call(QUESTION_COMMAND, &event, &env_for(port))).unwrap();
         assert_eq!(
             reply,
             json!({ "hookSpecificOutput": { "hookEventName": "PermissionRequest",
@@ -306,13 +324,20 @@ mod tests {
         };
         assert!(target(&elsewhere).is_none());
         assert!(target(&|_| None).is_none());
-        assert!(!run_with("serve", &mut io::empty(), &mut Vec::new(), &env_for(1)));
+        assert!(!run_with(
+            "serve",
+            &mut io::empty(),
+            &mut Vec::new(),
+            &env_for(1)
+        ));
     }
 
     #[test]
     fn the_effort_hook_adds_the_level_to_the_agent_call() {
-        let event = json!({ "tool_name": "Agent", "tool_input": { "prompt": "p", "effort": "max" } });
-        let reply: Value = serde_json::from_str(&call(EFFORT_COMMAND, &event, &env_for(1))).unwrap();
+        let event =
+            json!({ "tool_name": "Agent", "tool_input": { "prompt": "p", "effort": "max" } });
+        let reply: Value =
+            serde_json::from_str(&call(EFFORT_COMMAND, &event, &env_for(1))).unwrap();
         assert_eq!(
             reply["hookSpecificOutput"]["updatedInput"],
             json!({ "prompt": "p", "effort": "low" })

@@ -54,7 +54,10 @@ pattern!(
 );
 // Calls that spend tokens in logs of their own; their absence here is not
 // evidence of no use.
-pattern!(UNTRACKED, r"^(Agent|Task|Workflow)$|(?:^|__)subagent(?:_|$)");
+pattern!(
+    UNTRACKED,
+    r"^(Agent|Task|Workflow)$|(?:^|__)subagent(?:_|$)"
+);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -73,7 +76,11 @@ pub enum ToolStatus {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(tag = "type", rename_all = "lowercase", rename_all_fields = "camelCase")]
+#[serde(
+    tag = "type",
+    rename_all = "lowercase",
+    rename_all_fields = "camelCase"
+)]
 pub enum Item {
     Agent {
         id: String,
@@ -225,7 +232,7 @@ fn grouped(number: usize) -> String {
     let digits = number.to_string();
     let mut out = String::new();
     for (index, digit) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index) % 3 == 0 {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
             out.push(',');
         }
         out.push(digit);
@@ -354,7 +361,7 @@ impl Conversation {
         turn.ended_at = Some(at);
         if turn.usage.is_none() {
             let id = turn.id.clone();
-            self.total = self.total.add(Score::UNKNOWN);
+            self.total = self.total.plus(Score::UNKNOWN);
             turn.total_score = Some(self.total);
             self.book().insert(
                 format!("turn:{id}"),
@@ -413,7 +420,9 @@ impl Conversation {
         };
         let previous = self.responses.get(&id);
         if let Some(previous) = previous
-            && saved.as_ref().is_some_and(|s| s.signature == scored.signature)
+            && saved
+                .as_ref()
+                .is_some_and(|s| s.signature == scored.signature)
             && previous.usage.score == usage.score
         {
             return;
@@ -440,14 +449,14 @@ impl Conversation {
                 total.remove(old);
             }
         }
-        self.total = self.total.add(delta);
+        self.total = self.total.plus(delta);
         let last = self.turns.len() - 1;
         for later in index.unwrap_or(0)..=last {
             let turn = &mut self.turns[later];
             turn.total_score = Some(if later == last {
                 self.total
             } else {
-                turn.total_score.unwrap_or_default().add(delta)
+                turn.total_score.unwrap_or_default().plus(delta)
             });
             self.touch(later);
         }
@@ -459,7 +468,9 @@ impl Conversation {
     fn count_untracked(&mut self, blocks: &[Value]) {
         for block in blocks {
             if block["type"] != "tool_use"
-                || !block["name"].as_str().is_some_and(|name| UNTRACKED.is_match(name))
+                || !block["name"]
+                    .as_str()
+                    .is_some_and(|name| UNTRACKED.is_match(name))
             {
                 continue;
             }
@@ -476,7 +487,7 @@ impl Conversation {
                     ..SavedScore::default()
                 },
             );
-            self.total = self.total.add(Score::UNKNOWN);
+            self.total = self.total.plus(Score::UNKNOWN);
             if let Some(turn) = self.turns.back_mut() {
                 turn.total_score = Some(self.total);
             }
@@ -625,21 +636,21 @@ impl Conversation {
                         claude_login_required,
                     }
                 }),
-                Some("thinking") => {
-                    non_blank("thinking").map(|text| Item::Thought { id, text })
+                Some("thinking") => non_blank("thinking").map(|text| Item::Thought { id, text }),
+                Some("tool_use") => {
+                    id_of(&block["id"])
+                        .filter(|call| !call.is_empty())
+                        .map(|call| Item::Tool {
+                            id: call,
+                            name: block["name"].as_str().unwrap_or("tool").to_string(),
+                            kind: "other",
+                            status: ToolStatus::InProgress,
+                            input: short_input(&block["input"]),
+                            output: None,
+                            started_at: time_of(entry),
+                            ended_at: None,
+                        })
                 }
-                Some("tool_use") => id_of(&block["id"])
-                    .filter(|call| !call.is_empty())
-                    .map(|call| Item::Tool {
-                        id: call,
-                        name: block["name"].as_str().unwrap_or("tool").to_string(),
-                        kind: "other",
-                        status: ToolStatus::InProgress,
-                        input: short_input(&block["input"]),
-                        output: None,
-                        started_at: time_of(entry),
-                        ended_at: None,
-                    }),
                 _ => None,
             };
             self.turns[index].items.extend(item);
@@ -868,15 +879,26 @@ mod tests {
     fn a_prompt_a_tool_call_and_the_answer_make_one_turn() {
         let built = conversation(&[
             user("u1", json!("ファイルを読んで"), 1),
-            assistant("a1", json!([{ "type": "text", "text": "読みます。" },
-                { "type": "tool_use", "id": "t1", "name": "Read", "input": { "file_path": "a.md" } }]), 2),
-            user("u2", json!([{ "type": "tool_result", "tool_use_id": "t1", "content": "中身", "is_error": false }]), 3),
+            assistant(
+                "a1",
+                json!([{ "type": "text", "text": "読みます。" },
+                { "type": "tool_use", "id": "t1", "name": "Read", "input": { "file_path": "a.md" } }]),
+                2,
+            ),
+            user(
+                "u2",
+                json!([{ "type": "tool_result", "tool_use_id": "t1", "content": "中身", "is_error": false }]),
+                3,
+            ),
             assistant("a2", json!([{ "type": "text", "text": "読みました。" }]), 4),
             json!({ "type": "system", "subtype": "turn_duration", "timestamp": stamp(5), "uuid": "s1" }),
         ]);
         let turns = turns(&built);
         assert_eq!(turns.len(), 1);
-        assert_eq!(turns[0]["user"], json!({ "text": "ファイルを読んで", "images": [] }));
+        assert_eq!(
+            turns[0]["user"],
+            json!({ "text": "ファイルを読んで", "images": [] })
+        );
         assert_eq!(turns[0]["status"], "done");
         assert_eq!(turns[0]["endedAt"], millis(5));
         assert_eq!(
@@ -896,21 +918,39 @@ mod tests {
         let item = |text: &str, extra: Value| {
             let built = conversation(&[
                 user("u", json!("hello"), 1),
-                with(assistant("a", json!([{ "type": "text", "text": text }]), 2), extra),
+                with(
+                    assistant("a", json!([{ "type": "text", "text": text }]), 2),
+                    extra,
+                ),
             ]);
             turns(&built)[0]["items"][0].clone()
         };
-        for text in ["Login expired · Please run /login", "Login expired - Please run /login."] {
+        for text in [
+            "Login expired · Please run /login",
+            "Login expired - Please run /login.",
+        ] {
             assert_eq!(item(text, flags.clone())["claudeLoginRequired"], true);
         }
         for (text, extra) in [
             ("Login expired · Please run /login", json!({})),
-            ("Login expired · Please run /login", json!({ "error": "authentication_failed" })),
-            ("Login expired · Please run /login", json!({ "isApiErrorMessage": true, "error": "rate_limit" })),
+            (
+                "Login expired · Please run /login",
+                json!({ "error": "authentication_failed" }),
+            ),
+            (
+                "Login expired · Please run /login",
+                json!({ "isApiErrorMessage": true, "error": "rate_limit" }),
+            ),
             ("Not logged in · Please run /login", flags.clone()),
-            ("The error says: Login expired · Please run /login", flags.clone()),
+            (
+                "The error says: Login expired · Please run /login",
+                flags.clone(),
+            ),
         ] {
-            assert!(item(text, extra).get("claudeLoginRequired").is_none(), "{text}");
+            assert!(
+                item(text, extra).get("claudeLoginRequired").is_none(),
+                "{text}"
+            );
         }
     }
 
@@ -918,20 +958,32 @@ mod tests {
     fn turns_end_with_the_next_prompt_or_an_interrupt() {
         let mut built = conversation(&[
             user("u1", json!("やって"), 1),
-            assistant("a1", json!([{ "type": "tool_use", "id": "t1", "name": "Bash", "input": { "command": "x" } }]), 2),
+            assistant(
+                "a1",
+                json!([{ "type": "tool_use", "id": "t1", "name": "Bash", "input": { "command": "x" } }]),
+                2,
+            ),
         ]);
         assert_eq!(built.last_status(), Some(TurnStatus::Running));
         assert_eq!(turns(&built)[0]["items"][0]["status"], "in_progress");
         built.add(
-            &user("u2", json!([{ "type": "tool_result", "tool_use_id": "t1",
-                "content": [{ "type": "text", "text": "エラー" }], "is_error": true }]), 3),
+            &user(
+                "u2",
+                json!([{ "type": "tool_result", "tool_use_id": "t1",
+                "content": [{ "type": "text", "text": "エラー" }], "is_error": true }]),
+                3,
+            ),
             &NoPrices,
         );
         assert_eq!(turns(&built)[0]["items"][0]["status"], "failed");
         assert_eq!(turns(&built)[0]["items"][0]["output"], "エラー");
         built.add(&user("u3", json!("二つ目"), 4), &NoPrices);
         built.add(
-            &user("u4", json!([{ "type": "text", "text": "[Request interrupted by user]" }]), 5),
+            &user(
+                "u4",
+                json!([{ "type": "text", "text": "[Request interrupted by user]" }]),
+                5,
+            ),
             &NoPrices,
         );
         let statuses: Vec<Value> = turns(&built).iter().map(|t| t["status"].clone()).collect();
@@ -941,13 +993,34 @@ mod tests {
     #[test]
     fn meta_lines_subagents_summaries_and_command_output_are_hidden() {
         let built = conversation(&[
-            with(user("m1", json!("<local-command-caveat>ignore</local-command-caveat>"), 1), json!({ "isMeta": true })),
-            user("c1", json!("<local-command-stdout>ok</local-command-stdout>"), 2),
-            with(user("s1", json!("要約"), 3), json!({ "isCompactSummary": true })),
+            with(
+                user(
+                    "m1",
+                    json!("<local-command-caveat>ignore</local-command-caveat>"),
+                    1,
+                ),
+                json!({ "isMeta": true }),
+            ),
+            user(
+                "c1",
+                json!("<local-command-stdout>ok</local-command-stdout>"),
+                2,
+            ),
+            with(
+                user("s1", json!("要約"), 3),
+                json!({ "isCompactSummary": true }),
+            ),
             user("u1", json!("<system-reminder>隠す</system-reminder>"), 4),
             user("u2", json!("見せる"), 5),
-            with(assistant("a1", json!([{ "type": "text", "text": "サブ" }]), 6), json!({ "isSidechain": true })),
-            assistant("a2", json!([{ "type": "thinking", "thinking": "", "signature": "x" }]), 7),
+            with(
+                assistant("a1", json!([{ "type": "text", "text": "サブ" }]), 6),
+                json!({ "isSidechain": true }),
+            ),
+            assistant(
+                "a2",
+                json!([{ "type": "thinking", "thinking": "", "signature": "x" }]),
+                7,
+            ),
         ]);
         let turns = turns(&built);
         assert_eq!(turns.len(), 1);
@@ -968,17 +1041,39 @@ mod tests {
         let mut built = conversation(&[
             queued("q0", json!("始まる前の入力"), 0, json!({})),
             user("u1", json!("調べて"), 1),
-            assistant("a1", json!([{ "type": "tool_use", "id": "t1", "name": "Read", "input": {} }]), 2),
+            assistant(
+                "a1",
+                json!([{ "type": "tool_use", "id": "t1", "name": "Read", "input": {} }]),
+                2,
+            ),
             queued("q1", json!("その後デプロイして"), 3, json!({})),
-            queued("q2", json!("<task-notification>done</task-notification>"), 4, json!({ "origin": { "kind": "task-notification" } })),
+            queued(
+                "q2",
+                json!("<task-notification>done</task-notification>"),
+                4,
+                json!({ "origin": { "kind": "task-notification" } }),
+            ),
             queued("q3", json!("ls"), 5, json!({ "commandMode": "bash" })),
-            queued("q4", json!([{ "type": "text", "text": "<system-reminder>x</system-reminder>" }]), 6, json!({})),
+            queued(
+                "q4",
+                json!([{ "type": "text", "text": "<system-reminder>x</system-reminder>" }]),
+                6,
+                json!({}),
+            ),
             assistant("a2", json!([{ "type": "text", "text": "済み" }]), 8),
         ]);
         let items = turns(&built)[0]["items"].clone();
-        let kinds: Vec<&str> = items.as_array().unwrap().iter().map(|i| i["type"].as_str().unwrap()).collect();
+        let kinds: Vec<&str> = items
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["type"].as_str().unwrap())
+            .collect();
         assert_eq!(kinds, ["tool", "steer", "agent"]);
-        assert_eq!(items[1], json!({ "type": "steer", "id": "q1", "text": "その後デプロイして", "images": [], "at": millis(3) }));
+        assert_eq!(
+            items[1],
+            json!({ "type": "steer", "id": "q1", "text": "その後デプロイして", "images": [], "at": millis(3) })
+        );
         let before = built.rev;
         built.add(&queued("q5", json!("もう一つ"), 9, json!({})), &NoPrices);
         assert_eq!(built.rev, before + 1);
@@ -987,17 +1082,28 @@ mod tests {
     #[test]
     fn commands_show_as_typed() {
         assert_eq!(
-            user_text(&json!("<command-name>/model</command-name>\n <command-message>model</command-message>\n <command-args>opus</command-args>")),
+            user_text(&json!(
+                "<command-name>/model</command-name>\n <command-message>model</command-message>\n <command-args>opus</command-args>"
+            )),
             "/model opus"
         );
         assert_eq!(
-            user_text(&json!([{ "type": "text", "text": "<system-reminder>x</system-reminder>\n質問です" }, { "type": "image", "source": {} }])),
+            user_text(
+                &json!([{ "type": "text", "text": "<system-reminder>x</system-reminder>\n質問です" }, { "type": "image", "source": {} }])
+            ),
             "質問です\n\n[画像]"
         );
-        assert_eq!(user_text(&json!("<bash-input>ls -la</bash-input>")), "! ls -la");
+        assert_eq!(
+            user_text(&json!("<bash-input>ls -la</bash-input>")),
+            "! ls -la"
+        );
         let built = conversation(&[
             user("u1", json!("<bash-input>git status</bash-input>"), 1),
-            user("u2", json!("<bash-stdout>On branch main</bash-stdout><bash-stderr></bash-stderr>"), 2),
+            user(
+                "u2",
+                json!("<bash-stdout>On branch main</bash-stdout><bash-stderr></bash-stderr>"),
+                2,
+            ),
         ]);
         assert_eq!(turns(&built).len(), 1);
     }
@@ -1060,13 +1166,23 @@ mod tests {
     fn a_read_gives_everything_first_and_then_only_changes() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("session.jsonl");
-        let noise = format!("{}\n", json!({ "type": "api-request-blob", "message": { "content": "x".repeat(2000) } }));
-        let first_lines = [user("u1", json!("一つ目"), 1), assistant("a1", json!([{ "type": "text", "text": "答え" }]), 2)];
+        let noise = format!(
+            "{}\n",
+            json!({ "type": "api-request-blob", "message": { "content": "x".repeat(2000) } })
+        );
+        let first_lines = [
+            user("u1", json!("一つ目"), 1),
+            assistant("a1", json!([{ "type": "text", "text": "答え" }]), 2),
+        ];
         let mut content = noise + &first_lines.iter().map(line).collect::<String>();
         std::fs::write(&file, &content).unwrap();
         let transcripts = Transcripts::default();
         let scores = ScoreBook::default();
-        let read = |epoch: Option<&str>, since| transcripts.read(&file, epoch, since, &scores, &NoPrices).unwrap();
+        let read = |epoch: Option<&str>, since| {
+            transcripts
+                .read(&file, epoch, since, &scores, &NoPrices)
+                .unwrap()
+        };
         let first = read(None, 0);
         assert!(first.reset);
         assert_eq!(first.ids, ["u1"]);

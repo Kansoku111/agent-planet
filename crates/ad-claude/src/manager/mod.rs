@@ -1,0 +1,712 @@
+//! Claude Code tasks ("CL"): each runs the user's own `claude` in a pseudo
+//! terminal on this PC (the old server/terminals.js). The server keeps a copy
+//! of each screen, so a window that opens a task later (or reconnects) first
+//! gets the current screen, then the live output. Hooks passed with
+//! `--settings` tell the session (to resume it after a restart) and whether
+//! Claude is working, waiting for an approval, or done.
+//!
+//! All state sits behind one lock that is never held across an `await`.
+//! Events and frames for windows are only queued by [`Host`] and
+//! [`Viewer`], so they are sent under the lock and keep their order.
+
+mod io;
+mod lifecycle;
+mod prompts;
+mod reports;
+mod send;
+
+#[cfg(test)]
+mod tests;
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::time::{Duration, Instant};
+
+use anyhow::Context as _;
+use serde::Serialize;
+use serde_json::{Map, Value, json};
+use tokio::runtime::Handle;
+use tokio::sync::{Notify, mpsc, watch};
+use tokio::task::AbortHandle;
+
+use crate::hooks::{Activity, Background, BackgroundWork};
+use crate::launch::{self, Env};
+use crate::pty::{PtyProcess, PtySpawner};
+use crate::screen::{Mirror, Size};
+use crate::store::{self, Defaults, Record, Saver};
+use crate::transcript::{Snapshot, Transcripts};
+use crate::usage::{Pricer, Score};
+use crate::watch::{CHECK_EVERY, Watchers};
+
+pub use lifecycle::NewTask;
+pub use prompts::{Answer, Dialog, QuestionTicket, Reply};
+
+/// The waits of the old app. Tests shorten them.
+#[derive(Debug, Clone)]
+pub struct Timing {
+    /// How long a start with a prompt counts as working before its turn is
+    /// seen.
+    pub prompt_start_limit: Duration,
+    /// A typed message: the pause before Enter (longer for long text, up to the
+    /// cap), and the Enter retries while Claude Code stays idle.
+    pub send_enter: Duration,
+    pub send_enter_max: Duration,
+    pub send_retry: Duration,
+    pub send_retries: u32,
+    /// Claude Code takes a pasted message this long after it reports its
+    /// session, or this long after the start when it never does.
+    pub ready_poll: Duration,
+    pub ready_delay: Duration,
+    pub ready_fallback: Duration,
+    /// How long after a resize the screen is redrawn (resizes come in bursts
+    /// while a window is dragged).
+    pub redraw_delay: Duration,
+    /// How long a Stop hook has to arrive after Claude Code says it is idle.
+    pub idle_grace: Duration,
+    /// How often the end of a turn is looked for after an Esc: quickly the
+    /// first 16 times, then slowly.
+    pub esc_fast: Duration,
+    pub esc_slow: Duration,
+    /// How long a restart waits for Claude Code to leave.
+    pub exit_wait: Duration,
+    /// How often a working task is checked for a turn that ended without its
+    /// Stop hook, and how long its conversation file must have been still.
+    pub watchdog_every: Duration,
+    pub watchdog_quiet: Duration,
+    /// How long quitting waits for the processes to leave.
+    pub quit_wait: Duration,
+}
+
+impl Default for Timing {
+    fn default() -> Timing {
+        let ms = Duration::from_millis;
+        Timing {
+            prompt_start_limit: ms(90_000),
+            send_enter: ms(150),
+            send_enter_max: ms(1500),
+            send_retry: ms(1500),
+            send_retries: 2,
+            ready_poll: ms(200),
+            ready_delay: ms(2500),
+            ready_fallback: ms(15_000),
+            redraw_delay: ms(250),
+            idle_grace: ms(2500),
+            esc_fast: ms(400),
+            esc_slow: ms(2500),
+            exit_wait: ms(5000),
+            watchdog_every: ms(15_000),
+            watchdog_quiet: ms(30_000),
+            quit_wait: ms(4000),
+        }
+    }
+}
+
+/// Where Claude Code's own subagents go.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Subagents {
+    /// Claude Code's own Agent tool is switched off.
+    pub native_off: bool,
+    /// The model its subagents run on.
+    pub model: Option<String>,
+    /// Their reasoning level.
+    pub effort: Option<String>,
+}
+
+/// What the settings say about tasks, read at each start.
+#[derive(Debug, Clone, Default)]
+pub struct TaskSettings {
+    /// The user's custom instructions.
+    pub instructions: String,
+    /// Whether new tasks start in Code Mode (the user also has to have
+    /// accepted it in Claude Code).
+    pub code_mode: bool,
+    pub subagents: Subagents,
+}
+
+/// What the manager needs from the server. Its methods are called with the
+/// manager's lock held: they must not call back into it.
+pub trait Host: Send + Sync {
+    /// Where the hooks report: `http://127.0.0.1:<port>/api/terminal-hook`.
+    fn hook_url(&self) -> String;
+    fn settings(&self) -> TaskSettings;
+    /// MCP servers (Claude Code's `mcpServers`) every task in `workspace`
+    /// gets, such as image generation and desktop control.
+    fn task_mcp(&self, _workspace: &Path) -> Option<Map<String, Value>> {
+        None
+    }
+    fn event(&self, event: Event);
+}
+
+#[derive(Debug, Clone)]
+pub enum Event {
+    /// A task is new or changed.
+    Terminal(Box<Summary>),
+    Removed {
+        id: String,
+    },
+    ApprovalNeeded {
+        id: String,
+        title: String,
+    },
+    TurnFinished {
+        id: String,
+        title: String,
+        /// It ended on an API error.
+        failed: bool,
+    },
+}
+
+/// One window showing tasks. `send` must only queue the frame.
+#[derive(Clone)]
+pub struct Viewer {
+    pub key: u64,
+    send: Arc<dyn Fn(&Value) + Send + Sync>,
+}
+
+impl Viewer {
+    pub fn new(key: u64, send: impl Fn(&Value) + Send + Sync + 'static) -> Viewer {
+        Viewer {
+            key,
+            send: Arc::new(send),
+        }
+    }
+
+    fn send(&self, frame: &Value) {
+        (self.send)(frame);
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RunState {
+    /// The process is up.
+    Running,
+    /// It ended; its last screen stays.
+    Exited,
+    /// Not started since the app started.
+    Stopped,
+}
+
+/// `TerminalSummary` in web/src/types.ts.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Summary {
+    pub id: String,
+    pub workspace: String,
+    pub title: String,
+    pub session_id: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub archived: bool,
+    pub pinned: bool,
+    pub state: RunState,
+    pub activity: Activity,
+    /// Background agents or commands still working after the turn ended (a
+    /// restart of Claude Code would cut them off).
+    pub background: usize,
+    pub background_work: Vec<BackgroundWork>,
+    pub exit_code: Option<i32>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub workspace_trust_required: bool,
+    /// Chosen in Agent Desk (`None`: Claude Code's default), and what Claude
+    /// Code reports using.
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub model_in_use: Option<String>,
+    pub effort_in_use: Option<String>,
+    /// A team's leader or child; `None` for a task of its own.
+    pub team: Value,
+    pub score: Option<Score>,
+}
+
+/// The environment tasks start from.
+pub type Environment = Arc<dyn Fn() -> Env + Send + Sync>;
+/// Looks for the user's `claude` in an environment.
+pub type FindClaude = Arc<dyn Fn(&Env) -> Option<PathBuf> + Send + Sync>;
+
+pub struct Options {
+    /// The saved list of tasks.
+    pub store_file: PathBuf,
+    /// Where the files passed to `claude` are written.
+    pub data_dir: PathBuf,
+    /// Claude Code's data folder, only read.
+    pub claude_home: PathBuf,
+    /// Claude Code's `.claude.json`, only read.
+    pub claude_config: PathBuf,
+    /// The program the hooks run (the server itself).
+    pub hook_program: PathBuf,
+    pub spawner: Arc<dyn PtySpawner>,
+    pub environment: Environment,
+    pub find_claude: FindClaude,
+    pub host: Arc<dyn Host>,
+    pub pricer: Arc<dyn Pricer>,
+    pub timing: Timing,
+}
+
+/// One start of Claude Code for a task.
+struct Live {
+    /// Tells this start from the task's earlier and later ones.
+    generation: u64,
+    process: Arc<dyn PtyProcess>,
+    screen: Mirror,
+    decoder: io::Utf8Stream,
+    secret: String,
+    size: Size,
+    alive: bool,
+    activity: Activity,
+    exit_code: Option<i32>,
+    /// The window whose size the terminal has, and the sizes of the others.
+    controller: Option<u64>,
+    sizes: HashMap<u64, Size>,
+    /// What Claude Code reports using.
+    model: Option<String>,
+    effort: Option<String>,
+    background: Background,
+    started: Instant,
+    started_ms: i64,
+    /// When Claude Code said its session started.
+    session: Option<Instant>,
+    /// When someone last typed into it.
+    input_ms: i64,
+    /// When the turn now working began: an idle report from before it says
+    /// nothing about it.
+    running_ms: i64,
+    /// A message was half typed: sending more could join them.
+    send_blocked: bool,
+    /// Started on a prompt: working from the start, until its turn is seen.
+    prompt_pending: bool,
+    trust_required: bool,
+    question: Option<prompts::Pending>,
+    /// Changes whenever someone types, so a stale click on a dialog is refused.
+    dialog_revision: u64,
+    stop_requested: bool,
+    /// Being started again with other settings: not shown as ended meanwhile.
+    replacing: bool,
+    /// Redraws asked for; only the last one runs.
+    redraw: u64,
+    exited: watch::Sender<bool>,
+    /// Messages to type, one at a time.
+    messages: Option<mpsc::UnboundedSender<send::Message>>,
+}
+
+#[derive(Default)]
+struct State {
+    records: Vec<Record>,
+    live: HashMap<String, Live>,
+    /// The windows showing each task.
+    viewers: HashMap<String, HashMap<u64, Viewer>>,
+    defaults: Defaults,
+    generations: u64,
+    closing: bool,
+}
+
+impl State {
+    fn record(&self, id: &str) -> Option<&Record> {
+        self.records.iter().find(|record| record.id == id)
+    }
+
+    fn record_mut(&mut self, id: &str) -> Option<&mut Record> {
+        self.records.iter_mut().find(|record| record.id == id)
+    }
+
+    /// The live process, when it is still the start `generation`.
+    fn live_mut(&mut self, id: &str, generation: u64) -> Option<&mut Live> {
+        self.live
+            .get_mut(id)
+            .filter(|live| live.generation == generation)
+    }
+
+    fn broadcast(&self, id: &str, frame: &Value) {
+        for viewer in self.viewers.get(id).into_iter().flat_map(HashMap::values) {
+            viewer.send(frame);
+        }
+    }
+}
+
+struct Inner {
+    options: Options,
+    state: Mutex<State>,
+    saver: Saver,
+    transcripts: Transcripts,
+    watchers: Watchers<Viewer>,
+    watching: Notify,
+    runtime: Handle,
+    tasks: Mutex<Vec<AbortHandle>>,
+}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        for task in self.tasks.get_mut().unwrap_or_else(|e| e.into_inner()) {
+            task.abort();
+        }
+    }
+}
+
+/// The Claude Code tasks. Cloning shares them.
+#[derive(Clone)]
+pub struct Manager {
+    inner: Arc<Inner>,
+}
+
+pub(crate) fn not_found() -> anyhow::Error {
+    anyhow::anyhow!("Claude Code のタスクが見つかりません")
+}
+
+fn now_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
+/// Compares a hook's secret in the same time whatever it holds.
+fn same_secret(given: &str, secret: &str) -> bool {
+    given.len() == secret.len()
+        && given
+            .bytes()
+            .zip(secret.bytes())
+            .fold(0u8, |difference, (a, b)| difference | (a ^ b))
+            == 0
+}
+
+impl Manager {
+    /// Reads the saved tasks and writes the settings file. Must be called
+    /// inside a Tokio runtime.
+    pub fn load(options: Options) -> anyhow::Result<Manager> {
+        let saved =
+            store::load(&options.store_file).context("Claude Code のタスクの一覧を読めません")?;
+        let defaults = Defaults {
+            model: saved
+                .defaults
+                .model
+                .filter(|model| launch::valid_model(model)),
+            effort: saved
+                .defaults
+                .effort
+                .filter(|effort| crate::EFFORTS.contains(&effort.as_str())),
+        };
+        let saver = Saver::new(options.store_file.clone())?;
+        let inner = Arc::new(Inner {
+            state: Mutex::new(State {
+                records: saved.terminals,
+                defaults,
+                ..State::default()
+            }),
+            saver,
+            transcripts: Transcripts::default(),
+            watchers: Watchers::default(),
+            watching: Notify::new(),
+            runtime: Handle::current(),
+            tasks: Mutex::new(Vec::new()),
+            options,
+        });
+        let manager = Manager { inner };
+        manager.spawn_watching();
+        manager.spawn_watchdog();
+        Ok(manager)
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.inner.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn options(&self) -> &Options {
+        &self.inner.options
+    }
+
+    fn timing(&self) -> &Timing {
+        &self.inner.options.timing
+    }
+
+    fn weak(&self) -> Weak<Inner> {
+        Arc::downgrade(&self.inner)
+    }
+
+    fn upgrade(weak: &Weak<Inner>) -> Option<Manager> {
+        weak.upgrade().map(|inner| Manager { inner })
+    }
+
+    fn keep(&self, task: AbortHandle) {
+        self.inner
+            .tasks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(task);
+    }
+
+    /// Tells the windows reading a conversation that its file changed.
+    fn spawn_watching(&self) {
+        let weak = self.weak();
+        let task = self.inner.runtime.spawn(async move {
+            loop {
+                let Some(manager) = Manager::upgrade(&weak) else {
+                    return;
+                };
+                if manager.inner.watchers.is_empty() {
+                    // The waiting future must not keep the manager alive.
+                    let inner = manager.inner.clone();
+                    drop(manager);
+                    inner.watching.notified().await;
+                    continue;
+                }
+                for (viewer, id) in manager.inner.watchers.check(Instant::now()) {
+                    viewer.send(&json!({ "event": "termConversation", "terminalId": id }));
+                }
+                drop(manager);
+                tokio::time::sleep(CHECK_EVERY).await;
+            }
+        });
+        self.keep(task.abort_handle());
+    }
+
+    fn save(&self, state: &State) {
+        self.inner
+            .saver
+            .write(&state.defaults, state.records.iter());
+    }
+
+    fn summary_of(&self, state: &State, record: &Record) -> Summary {
+        let live = state.live.get(&record.id);
+        let alive = live.filter(|live| live.alive);
+        let now = Instant::now();
+        let background_work = alive.map_or_else(Vec::new, |live| live.background.list(now));
+        Summary {
+            id: record.id.clone(),
+            workspace: record.workspace.clone(),
+            title: record.title.clone(),
+            session_id: record.session_id.clone(),
+            created_at: record.created_at,
+            updated_at: record.updated_at,
+            archived: record.archived,
+            pinned: record.pinned,
+            state: match live {
+                Some(live) if live.alive => RunState::Running,
+                Some(_) => RunState::Exited,
+                None => RunState::Stopped,
+            },
+            activity: alive.map_or(Activity::Idle, |live| live.activity),
+            background: background_work.len(),
+            background_work,
+            exit_code: live.and_then(|live| live.exit_code),
+            workspace_trust_required: live.is_some_and(|live| live.trust_required),
+            model: record.model.clone(),
+            effort: record.effort.clone(),
+            model_in_use: live.and_then(|live| live.model.clone()),
+            effort_in_use: live.and_then(|live| live.effort.clone()),
+            team: record.extra.get("team").cloned().unwrap_or(Value::Null),
+            score: record.score,
+        }
+    }
+
+    /// Tells every window that the task changed.
+    fn changed(&self, state: &State, id: &str) {
+        if let Some(record) = state.record(id) {
+            let summary = self.summary_of(state, record);
+            self.options()
+                .host
+                .event(Event::Terminal(Box::new(summary)));
+        }
+    }
+
+    pub fn summary(&self, id: &str) -> anyhow::Result<Summary> {
+        let state = self.state();
+        let record = state.record(id).ok_or_else(not_found)?;
+        Ok(self.summary_of(&state, record))
+    }
+
+    /// The tasks, the latest first.
+    pub fn list(&self) -> Vec<Summary> {
+        let state = self.state();
+        let mut list: Vec<Summary> = state
+            .records
+            .iter()
+            .map(|record| self.summary_of(&state, record))
+            .collect();
+        list.sort_by_key(|summary| std::cmp::Reverse(summary.updated_at));
+        list
+    }
+
+    /// Whether Claude works in any task, so the app must not quit. A turn that
+    /// ended can leave background agents running; they end with the process.
+    pub fn busy(&self) -> bool {
+        let now = Instant::now();
+        self.state().live.values().any(|live| {
+            live.alive && (live.activity == Activity::Running || live.background.len(now) > 0)
+        })
+    }
+
+    pub fn claude_home(&self) -> &Path {
+        &self.options().claude_home
+    }
+
+    /// The skills a task's `/` picker offers.
+    pub fn skills(&self, id: &str) -> anyhow::Result<Vec<crate::skills::Skill>> {
+        let workspace = {
+            let state = self.state();
+            let record = state.record(id).ok_or_else(not_found)?;
+            PathBuf::from(&record.workspace)
+        };
+        Ok(crate::skills::list(&self.options().claude_home, &workspace))
+    }
+
+    /// Whether the user accepted Code Mode in Claude Code.
+    pub fn code_mode_consented(&self) -> bool {
+        launch::code_mode_consented(&self.options().claude_config)
+    }
+
+    /// The conversation as chat turns: all of it for a viewer's first read,
+    /// then what changed after its last (`epoch`, `since`). A `viewer` is told
+    /// when the file changes (`termConversation`). Also the conversation file's
+    /// path, `None` before Claude Code writes it.
+    pub async fn conversation(
+        &self,
+        id: &str,
+        epoch: Option<String>,
+        since: u64,
+        viewer: Option<Viewer>,
+    ) -> anyhow::Result<(Snapshot, Option<PathBuf>)> {
+        let (transcript_path, session, scores) = {
+            let state = self.state();
+            let record = state.record(id).ok_or_else(not_found)?;
+            (
+                record.transcript_path.clone(),
+                record.session_id.clone(),
+                record.response_scores.clone(),
+            )
+        };
+        let manager = self.clone();
+        let task = id.to_string();
+        let (snapshot, file) = tokio::task::spawn_blocking(move || {
+            let Some(file) = manager.transcript_file(transcript_path.as_deref(), &session) else {
+                return Ok((Snapshot::none(), None));
+            };
+            if let Some(viewer) = viewer {
+                manager
+                    .inner
+                    .watchers
+                    .see(&task, &file, viewer.key, viewer, Instant::now());
+                manager.inner.watching.notify_one();
+            }
+            manager
+                .inner
+                .transcripts
+                .read(
+                    &file,
+                    epoch.as_deref(),
+                    since,
+                    &scores,
+                    manager.options().pricer.as_ref(),
+                )
+                .map(|snapshot| (snapshot, Some(file)))
+        })
+        .await
+        .context("会話の読み取りが止まりました")?
+        .context("会話のファイルを読めません")?;
+        if file.is_some() {
+            self.keep_score(id);
+        }
+        Ok((snapshot, file))
+    }
+
+    fn keep_score(&self, id: &str) {
+        let mut state = self.state();
+        let Some(record) = state.record_mut(id) else {
+            return;
+        };
+        let score = {
+            let scores = record
+                .response_scores
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            crate::usage::total(&scores)
+        };
+        if record.score != Some(score) {
+            record.score = Some(score);
+            self.save(&state);
+            self.changed(&state, id);
+        }
+    }
+
+    /// The file Claude Code keeps a session's conversation in.
+    fn transcript_file(&self, reported: Option<&str>, session: &str) -> Option<PathBuf> {
+        if let Some(file) = reported.map(PathBuf::from).filter(|file| file.is_file()) {
+            return Some(file);
+        }
+        // Claude Code names it after the session, in a folder per project.
+        let safe = !session.is_empty()
+            && session
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '-');
+        if !safe {
+            return None;
+        }
+        let name = format!("{session}.jsonl");
+        std::fs::read_dir(self.options().claude_home.join("projects"))
+            .ok()?
+            .flatten()
+            .map(|folder| folder.path().join(&name))
+            .find(|file| file.is_file())
+    }
+
+    /// Reads the conversation again in the background, for the task's score.
+    fn refresh_score(&self, id: &str) {
+        let manager = self.clone();
+        let id = id.to_string();
+        self.inner.runtime.spawn(async move {
+            if let Err(error) = manager.conversation(&id, None, 0, None).await {
+                tracing::debug!("cannot score the Claude Code task {id}: {error:#}");
+            }
+        });
+    }
+
+    /// Ends every Claude Code (the app quits) and saves the tasks.
+    pub async fn shutdown(&self) {
+        let (mut waiting, ids) = {
+            let mut state = self.state();
+            state.closing = true;
+            let mut waiting = Vec::new();
+            let ids: Vec<String> = state.live.keys().cloned().collect();
+            for (id, live) in &mut state.live {
+                prompts::end(live, None);
+                if live.alive {
+                    let background = live.background.len(Instant::now());
+                    tracing::info!(
+                        "terminal {id}: ending Claude Code: the app is quitting ({background} in the background)"
+                    );
+                    waiting.push(live.exited.subscribe());
+                    live.process.kill();
+                }
+            }
+            (waiting, ids)
+        };
+        let all_left = async {
+            for exited in &mut waiting {
+                let _ = exited.wait_for(|exited| *exited).await;
+            }
+        };
+        if tokio::time::timeout(self.timing().quit_wait, all_left)
+            .await
+            .is_err()
+        {
+            tracing::warn!("a Claude Code did not end in time");
+        }
+        for id in ids {
+            let _ = self.conversation(&id, None, 0, None).await;
+        }
+        let saver = self.clone();
+        let _ = tokio::task::spawn_blocking(move || saver.inner.saver.flush()).await;
+    }
+
+    /// Waits until what was changed so far is saved.
+    pub async fn flush(&self) {
+        let manager = self.clone();
+        let _ = tokio::task::spawn_blocking(move || manager.inner.saver.flush()).await;
+    }
+
+    /// The ids of the tasks, for tests and the server's checks.
+    pub fn ids(&self) -> HashSet<String> {
+        self.state()
+            .records
+            .iter()
+            .map(|record| record.id.clone())
+            .collect()
+    }
+}

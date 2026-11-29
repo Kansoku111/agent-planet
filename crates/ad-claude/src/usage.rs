@@ -116,7 +116,7 @@ impl Score {
         }
     }
 
-    pub fn add(self, other: Score) -> Score {
+    pub fn plus(self, other: Score) -> Score {
         Score {
             points: self.points + other.points,
             priced: self.priced + other.priced,
@@ -168,7 +168,7 @@ pub type ScoreBook = Arc<Mutex<Scores>>;
 pub fn total(scores: &Scores) -> Score {
     scores
         .values()
-        .fold(Score::default(), |sum, saved| sum.add(saved.score))
+        .fold(Score::default(), |sum, saved| sum.plus(saved.score))
 }
 
 /// What one turn used (`TurnUsage` in web/src/types.ts).
@@ -200,7 +200,7 @@ impl TurnUsage {
                 self.models.push(model.clone());
             }
         }
-        self.score = self.score.add(other.score);
+        self.score = self.score.plus(other.score);
     }
 
     /// Takes out an earlier report of a response that was reported again.
@@ -271,7 +271,10 @@ pub fn response_usage(
         cache_write: signed(tokens.cache_write),
         reasoning: signed(count("/output_tokens_details/thinking_tokens")),
         cost: None,
-        models: model.map(|model| format!("anthropic/{model}")).into_iter().collect(),
+        models: model
+            .map(|model| format!("anthropic/{model}"))
+            .into_iter()
+            .collect(),
         score,
     };
     let saved = SavedScore {
@@ -326,7 +329,11 @@ pub(crate) mod tests {
         assert!((cost_usd(&table, tokens).unwrap() - expected).abs() < 1e-12);
         // An unknown rate, or more hour-long writes than writes, is not priced.
         assert_eq!(cost_usd(&Rates::default(), tokens), None);
-        let odd = Tokens { cache_write: 1, cache_write_1h: 2, ..tokens };
+        let odd = Tokens {
+            cache_write: 1,
+            cache_write_1h: 2,
+            ..tokens
+        };
         assert_eq!(cost_usd(&rates(), odd), None);
     }
 
@@ -336,7 +343,10 @@ pub(crate) mod tests {
             "output_tokens_details": { "thinking_tokens": 50 } } });
         let (usage, saved) = response_usage(&message, &Fixed(rates()), None).unwrap();
         assert_eq!(usage.models, ["anthropic/claude-x"]);
-        assert_eq!((usage.input, usage.output, usage.reasoning), (1000, 200, 50));
+        assert_eq!(
+            (usage.input, usage.output, usage.reasoning),
+            (1000, 200, 50)
+        );
         assert!((usage.score.points - 0.02 / USD_PER_POINT).abs() < 1e-9);
         // The catalog changed: the same response keeps its price, and so does a
         // longer report of it.

@@ -184,7 +184,12 @@ mod tests {
         .unwrap();
         assert_eq!(
             dialog.text,
-            ["Bash command", "npm test", "Run the tests", "Do you want to proceed?"]
+            [
+                "Bash command",
+                "npm test",
+                "Run the tests",
+                "Do you want to proceed?"
+            ]
         );
         assert_eq!(dialog.options.len(), 3);
         assert!(dialog.options[0].selected);

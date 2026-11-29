@@ -488,14 +488,32 @@ mod tests {
         }
         let notification = |fields: Value| {
             let mut input = json!({ "hook_event_name": "Notification" });
-            input.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
+            input
+                .as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
             effect_of(input, Running).activity
         };
-        assert_eq!(notification(json!({ "notification_type": "permission_prompt" })), Approval);
-        assert_eq!(notification(json!({ "notification_type": "elicitation_dialog" })), Approval);
-        assert_eq!(notification(json!({ "notification_type": "idle_prompt", "message": "permission" })), Running);
-        assert_eq!(notification(json!({ "message": "Claude needs your Permission" })), Approval);
-        assert_eq!(notification(json!({ "message": "許可してください" })), Approval);
+        assert_eq!(
+            notification(json!({ "notification_type": "permission_prompt" })),
+            Approval
+        );
+        assert_eq!(
+            notification(json!({ "notification_type": "elicitation_dialog" })),
+            Approval
+        );
+        assert_eq!(
+            notification(json!({ "notification_type": "idle_prompt", "message": "permission" })),
+            Running
+        );
+        assert_eq!(
+            notification(json!({ "message": "Claude needs your Permission" })),
+            Approval
+        );
+        assert_eq!(
+            notification(json!({ "message": "許可してください" })),
+            Approval
+        );
         assert_eq!(notification(json!({ "message": "done" })), Running);
 
         let stop = effect_of(json!({ "hook_event_name": "Stop" }), Approval);
@@ -507,7 +525,10 @@ mod tests {
             Idle,
         );
         assert_eq!(switched.model.as_deref(), Some("claude-y"));
-        assert_eq!(effect_of(json!({ "hook_event_name": "Other" }), Running).activity, Running);
+        assert_eq!(
+            effect_of(json!({ "hook_event_name": "Other" }), Running).activity,
+            Running
+        );
     }
 
     #[test]
@@ -559,7 +580,11 @@ mod tests {
         ));
         assert_eq!(background.len(now), 3);
         // A report without a list says nothing about tasks.
-        assert!(!apply(&mut background, json!({ "hook_event_name": "Stop" }), 4));
+        assert!(!apply(
+            &mut background,
+            json!({ "hook_event_name": "Stop" }),
+            4
+        ));
         assert!(apply(
             &mut background,
             json!({ "hook_event_name": "SubagentStart", "agent_id": "a2" }),

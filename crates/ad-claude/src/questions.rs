@@ -26,7 +26,11 @@ pub struct Question {
 
 fn text(value: Option<&Value>) -> String {
     let text = value.and_then(Value::as_str).unwrap_or_default();
-    text.chars().take(TEXT_MAX).collect::<String>().trim().to_string()
+    text.chars()
+        .take(TEXT_MAX)
+        .collect::<String>()
+        .trim()
+        .to_string()
 }
 
 /// `None` when the input is not shaped as expected (Claude Code's own dialog
@@ -136,11 +140,18 @@ mod tests {
 
     #[test]
     fn every_question_needs_a_clean_answer() {
-        let input = json!({ "questions": [{ "question": "A?" }, { "question": "B?" }], "other": 1 });
+        let input =
+            json!({ "questions": [{ "question": "A?" }, { "question": "B?" }], "other": 1 });
         let questions = questions_from(&input).unwrap();
-        let ok = checked_answers(&questions, &json!({ "A?": " yes ", "B?": "two\nlines", "C?": 1 }))
-            .unwrap();
-        assert_eq!(Value::Object(ok.clone()), json!({ "A?": "yes", "B?": "two\nlines" }));
+        let ok = checked_answers(
+            &questions,
+            &json!({ "A?": " yes ", "B?": "two\nlines", "C?": 1 }),
+        )
+        .unwrap();
+        assert_eq!(
+            Value::Object(ok.clone()),
+            json!({ "A?": "yes", "B?": "two\nlines" })
+        );
         assert_eq!(
             allow(&input, ok),
             json!({ "behavior": "allow", "updatedInput": { "questions": input["questions"], "other": 1,
@@ -148,8 +159,14 @@ mod tests {
         );
         let error = |answers: Value| checked_answers(&questions, &answers).unwrap_err();
         assert_eq!(error(json!([])), "回答の形式が正しくありません");
-        assert_eq!(error(json!({ "A?": "yes" })), "すべての質問に答えてください");
-        assert_eq!(error(json!({ "A?": "yes", "B?": "  " })), "すべての質問に答えてください");
+        assert_eq!(
+            error(json!({ "A?": "yes" })),
+            "すべての質問に答えてください"
+        );
+        assert_eq!(
+            error(json!({ "A?": "yes", "B?": "  " })),
+            "すべての質問に答えてください"
+        );
         let control = "回答は制御文字を含まない8000文字以内のテキストにしてください";
         assert_eq!(error(json!({ "A?": "\u{1b}[2J", "B?": "b" })), control);
         assert_eq!(error(json!({ "A?": "x".repeat(8001), "B?": "b" })), control);
