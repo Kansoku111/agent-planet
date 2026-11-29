@@ -31,6 +31,8 @@ enum Step {
     Hang,
     /// Fails with this error.
     Fail(&'static str),
+    /// Streams an answer over almost two seconds.
+    Paced,
     /// Waits for the test, then answers with the step.
     After(Arc<Notify>, Box<Step>),
 }
@@ -144,7 +146,7 @@ fn answer(step: &Step, call: usize) -> Vec<StreamEvent> {
             message.error = Some(error.to_string());
             vec![StreamEvent::Start, StreamEvent::Error { message }]
         }
-        Step::Hang | Step::After(..) => unreachable!(),
+        Step::Hang | Step::Paced | Step::After(..) => unreachable!(),
     }
 }
 
@@ -183,6 +185,29 @@ impl Provider for Script {
         while let Step::After(gate, next) = step {
             gate.notified().await;
             step = *next;
+        }
+        if let Step::Paced = step {
+            let text = "x".repeat(200);
+            let delta = |text: &str| StreamEvent::TextDelta {
+                index: 0,
+                delta: text.into(),
+            };
+            let message = reply(
+                vec![ContentBlock::text(format!("a{text}"))],
+                StopReason::Stop,
+            );
+            let events = [
+                (0, StreamEvent::Start),
+                (0, delta("a")),
+                (1100, delta(&text)),
+                (700, StreamEvent::Done { message }),
+            ];
+            return Ok(futures::stream::iter(events)
+                .then(|(wait, event)| async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
+                    event
+                })
+                .boxed());
         }
         if let Step::Hang = step {
             let start = futures::stream::iter([
@@ -1137,5 +1162,31 @@ async fn skills_are_listed_loaded_by_the_model_or_a_slash_word_and_deleted() {
         .await
         .unwrap_err();
     assert_eq!(nowhere, "ワークスペースがありません");
+    running.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn the_speed_of_an_answer_is_sent_while_it_arrives_and_kept_with_the_turn() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let script = Script::new([Step::Paced]);
+    let (running, mut window) = start(&folder, &script).await;
+    let thread = create(&mut window, &work, "read-only", "長く答えて").await;
+    let live = window
+        .wait_for("live speed", |frame| {
+            frame["event"] == "turnSpeed" && frame["speed"].is_object()
+        })
+        .await;
+    assert_eq!(live["threadId"], thread.as_str());
+    assert_eq!(live["speed"]["state"], "streaming", "{live}");
+    let turn = window.turn_ended(&thread).await;
+    assert_eq!(turn["status"], "done", "{turn}");
+    assert_eq!(turn["outputSpeed"]["state"], "done", "{turn}");
+    // 10 reported output tokens over the response.
+    assert_eq!(turn["outputSpeed"]["basis"], "usage", "{turn}");
+    let rate = turn["outputSpeed"]["tokensPerSecond"].as_f64().unwrap();
+    assert!((1.0..10.0).contains(&rate), "{rate}");
+    let kept = window.ok("thread.get", json!({ "threadId": thread })).await;
+    assert_eq!(kept["turns"][0]["outputSpeed"], turn["outputSpeed"]);
     running.stop().await.unwrap();
 }

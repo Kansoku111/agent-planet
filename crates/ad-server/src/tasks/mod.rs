@@ -16,6 +16,7 @@ mod mcp;
 pub mod model;
 mod prompt;
 mod run;
+mod speed;
 pub mod store;
 mod transcript;
 
@@ -280,6 +281,15 @@ impl Tasks {
         let turn = live.lock().turn().clone();
         self.hub
             .broadcast("turn", json!({ "threadId": live.thread_id, "turn": turn }));
+    }
+
+    /// The live rate goes on its own, without the whole turn.
+    fn publish_speed(&self, live: &LiveTask, speed: Option<&speed::Speed>) {
+        let _order = lock(&self.publishing);
+        self.hub.broadcast(
+            "turnSpeed",
+            json!({ "threadId": live.thread_id, "turnId": live.turn_id, "speed": speed }),
+        );
     }
 
     async fn save_index(self: &Arc<Self>) -> anyhow::Result<()> {
@@ -569,6 +579,7 @@ impl Tasks {
             },
             items: Vec::new(),
             usage: None,
+            output_speed: None,
             extra: Map::new(),
         };
         let receipt = Receipt {
@@ -1015,6 +1026,7 @@ impl Tasks {
             turn.ended_at = Some(now_ms());
             turn.stop_reason = ending.stop_reason.map(str::to_string);
             turn.error = error;
+            turn.drop_unsettled_speed();
             (status, state.recorder.context)
         };
         if let Err(error) = self.save_conversation(live).await {
