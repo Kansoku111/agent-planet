@@ -36,9 +36,11 @@ pub struct Ctx {
     pub after_reply: AfterReply,
 }
 
+type Work = Box<dyn FnOnce() + Send>;
+
 /// Work to run once the request's reply is queued for its window.
 #[derive(Clone, Default)]
-pub struct AfterReply(Arc<Mutex<Vec<Box<dyn FnOnce() + Send>>>>);
+pub struct AfterReply(Arc<Mutex<Vec<Work>>>);
 
 impl AfterReply {
     pub fn add(&self, work: impl FnOnce() + Send + 'static) {

@@ -110,6 +110,9 @@ impl Manager {
         let state: &mut State = &mut guard;
         let closing = state.closing;
         let Some(live) = state.live_mut(id, generation) else {
+            if let Some(exited) = state.leaving.remove(&generation) {
+                exited.send_replace(true);
+            }
             return;
         };
         live.alive = false;

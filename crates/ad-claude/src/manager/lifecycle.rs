@@ -457,6 +457,7 @@ impl Manager {
             if live.alive {
                 tracing::info!("terminal {id}: ending Claude Code: the task is removed");
                 live.process.kill();
+                state.leaving.insert(live.generation, live.exited);
             }
         }
         state.records.retain(|record| record.id != id);

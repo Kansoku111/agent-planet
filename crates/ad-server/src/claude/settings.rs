@@ -72,16 +72,20 @@ mod tests {
         assert_eq!(routed("cl", None, Some("low")), Subagents::default());
         assert_eq!(routed("dsh", None, None), Subagents::default());
         assert!(routed("dsh", Some("[\"openai-codex\",\"gpt-6-luna\"]"), None).native_off);
-        let mut off = Settings::default();
-        off.subagents_enabled = false;
+        let mut off = Settings {
+            subagents_enabled: false,
+            ..Settings::default()
+        };
         off.subagent_routes.cl.model = Some("claude:haiku".into());
         assert_eq!(subagents(&off), Subagents::default());
     }
 
     #[test]
     fn instructions_are_the_ones_meant_for_claude() {
-        let mut settings = Settings::default();
-        settings.claude_code_mode = true;
+        let settings = Settings {
+            claude_code_mode: true,
+            ..Settings::default()
+        };
         let tasks = for_tasks(&settings);
         assert!(tasks.code_mode && tasks.instructions.is_empty());
     }

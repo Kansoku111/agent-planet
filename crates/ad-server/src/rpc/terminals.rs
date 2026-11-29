@@ -11,7 +11,7 @@ use ad_claude::manager::{Answer, Manager, NewTask, Reply as DialogReply, Summary
 use anyhow::{anyhow, bail};
 use serde_json::{Value, json};
 
-use super::{Ctx, Reply, Router};
+use super::{AfterReply, Ctx, Reply, Router};
 use crate::attachments;
 use crate::hub::Client;
 
@@ -52,18 +52,18 @@ fn viewer(client: &Client) -> Viewer {
 /// As [`viewer`], but output is held back until the request is answered: the window clears
 /// its screen and writes the snapshot when the answer arrives, so output sent before it would
 /// be lost. (The old server ran on one thread, which ordered them by itself.)
-fn viewer_after_reply(ctx: &Ctx) -> Viewer {
+fn viewer_after_reply(client: &Client, after_reply: &AfterReply) -> Viewer {
     let held: Arc<Mutex<Option<Vec<Value>>>> = Arc::new(Mutex::new(Some(Vec::new())));
-    let (gate, to) = (held.clone(), ctx.client.clone());
-    let viewer = Viewer::new(ctx.client.id, move |frame| {
+    let (gate, to) = (held.clone(), client.clone());
+    let viewer = Viewer::new(client.id, move |frame| {
         let mut gate = gate.lock().unwrap_or_else(PoisonError::into_inner);
         match gate.as_mut() {
             Some(waiting) => waiting.push(frame.clone()),
             None => to.send(frame),
         }
     });
-    let to = ctx.client.clone();
-    ctx.after_reply.add(move || {
+    let to = client.clone();
+    after_reply.add(move || {
         let mut gate = held.lock().unwrap_or_else(PoisonError::into_inner);
         for frame in gate.take().into_iter().flatten() {
             to.send(&frame);
@@ -108,7 +108,7 @@ pub fn register(router: &mut Router) {
         create(&ctx, &params)
     });
     router.add("terminal.attach", |ctx, params| async move {
-        let viewer = viewer_after_reply(&ctx);
+        let viewer = viewer_after_reply(&ctx.client, &ctx.after_reply);
         claude(&ctx).attach(id(&params), viewer, clamp_size(params.get("size")))
     });
     router.add("terminal.detach", |ctx, params| async move {
@@ -217,4 +217,29 @@ pub fn register(router: &mut Router) {
     router.add("terminal.remove", |ctx, params| async move {
         Ok(claude(&ctx).remove(id(&params)))
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hub::Hub;
+
+    #[test]
+    fn output_for_an_attaching_window_follows_the_reply() {
+        let hub = Hub::default();
+        let (client, mut queue) = hub.connect(|| json!({ "event": "hello" }));
+        queue.try_recv().unwrap();
+        let after_reply = AfterReply::default();
+        let viewer = viewer_after_reply(&client, &after_reply);
+        viewer.send(&json!({ "data": "early" }));
+        assert!(queue.try_recv().is_err());
+        client.send(&json!({ "id": 1 }));
+        after_reply.run();
+        viewer.send(&json!({ "data": "later" }));
+        let sent: Vec<String> = std::iter::from_fn(|| queue.try_recv().ok()).collect();
+        assert_eq!(
+            sent,
+            [r#"{"id":1}"#, r#"{"data":"early"}"#, r#"{"data":"later"}"#]
+        );
+    }
 }

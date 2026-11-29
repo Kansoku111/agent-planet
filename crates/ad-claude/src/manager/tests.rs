@@ -881,6 +881,23 @@ async fn removing_a_task_ends_its_process_and_forgets_it() {
 }
 
 #[tokio::test]
+async fn quitting_waits_for_the_processes_of_deleted_tasks_too() {
+    let t = setup();
+    let (id, process, _) = t.task();
+    process.stubborn.store(true, Ordering::SeqCst);
+    t.manager.remove(&id);
+    let manager = t.manager.clone();
+    let quitting = tokio::spawn(async move { manager.shutdown().await });
+    pause(60).await;
+    assert!(!quitting.is_finished());
+    process.exit(0);
+    tokio::time::timeout(Duration::from_millis(300), quitting)
+        .await
+        .expect("done once the program ended")
+        .unwrap();
+}
+
+#[tokio::test]
 async fn the_conversation_is_found_by_session_and_a_watching_chat_hears_of_changes() {
     let t = setup();
     let (id, _, _) = t.task();

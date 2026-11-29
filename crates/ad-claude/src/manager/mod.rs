@@ -172,7 +172,7 @@ impl Viewer {
         }
     }
 
-    fn send(&self, frame: &Value) {
+    pub fn send(&self, frame: &Value) {
         (self.send)(frame);
     }
 }
@@ -299,6 +299,10 @@ struct State {
     defaults: Defaults,
     generations: u64,
     closing: bool,
+    /// Processes of deleted tasks that have not ended yet, by their start. Quitting waits for
+    /// them too: when the app leaves while a console just closed on a program still starting,
+    /// Windows can leave that program running.
+    leaving: HashMap<u64, watch::Sender<bool>>,
 }
 
 impl State {
@@ -676,7 +680,11 @@ impl Manager {
         let (mut waiting, ids) = {
             let mut state = self.state();
             state.closing = true;
-            let mut waiting = Vec::new();
+            let mut waiting: Vec<_> = state
+                .leaving
+                .values()
+                .map(watch::Sender::subscribe)
+                .collect();
             let ids: Vec<String> = state.live.keys().cloned().collect();
             for (id, live) in &mut state.live {
                 prompts::end(live, None);
