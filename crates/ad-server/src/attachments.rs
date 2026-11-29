@@ -6,8 +6,9 @@
 
 use std::path::{Path, PathBuf};
 
-use ad_core::ContentBlock;
-use anyhow::{Context as _, bail};
+use ad_core::{CancellationToken, ContentBlock, Tool as _, ToolContext};
+use ad_tools::ReadTool;
+use anyhow::{Context as _, anyhow, bail};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde::Deserialize;
@@ -134,33 +135,34 @@ pub fn add(dir: &Path, upload: Upload) -> anyhow::Result<Value> {
     Ok(json!({ "file": file, "mimeType": upload.mime_type, "name": name }))
 }
 
+/// An attached picture, still to be loaded.
+pub struct Picture {
+    pub path: PathBuf,
+    /// The name the user gave it, for error messages.
+    pub name: String,
+}
+
 /// The message the model gets: the text, with the paths of attached files that are not
-/// images, then the images.
+/// images. The images follow it, each loaded with [`picture`].
 pub fn message_content(
     dir: &Path,
     text: &str,
     attached: &[FileRef],
-) -> anyhow::Result<Vec<ContentBlock>> {
+) -> anyhow::Result<(Vec<ContentBlock>, Vec<Picture>)> {
     let mut files = Vec::new();
-    let mut images = Vec::new();
+    let mut pictures = Vec::new();
     for entry in attached {
         let path = path_of(dir, &entry.file)
             .with_context(|| format!("不正な添付ファイルです: {}", entry.file))?;
+        if !path.is_file() {
+            bail!("添付ファイルが見つかりません: {}", entry.name);
+        }
         if is_image_file(&entry.file) {
-            let bytes = std::fs::read(&path)
-                .with_context(|| format!("添付ファイルが見つかりません: {}", entry.name))?;
-            let media_type = IMAGE_TYPES
-                .iter()
-                .find(|(_, extension)| entry.file.ends_with(&format!(".{extension}")))
-                .map_or("image/png", |(mime, _)| mime);
-            images.push(ContentBlock::Image {
-                media_type: media_type.into(),
-                data: STANDARD.encode(bytes),
+            pictures.push(Picture {
+                path,
+                name: entry.name.clone(),
             });
         } else {
-            if !path.is_file() {
-                bail!("添付ファイルが見つかりません: {}", entry.name);
-            }
             files.push(format!("- {}", path.display()));
         }
     }
@@ -175,8 +177,41 @@ pub fn message_content(
     if !parts.is_empty() {
         content.push(ContentBlock::text(parts.join("\n\n")));
     }
-    content.extend(images);
-    Ok(content)
+    Ok((content, pictures))
+}
+
+/// The picture as the model gets it. It goes through the same preparation as an image the
+/// `read` tool opens (as the old app did), so that no provider refuses it for its size: it
+/// stays in the history and is sent again with every later request.
+pub async fn picture(picture: &Picture, context: &ToolContext) -> anyhow::Result<ContentBlock> {
+    let arguments = json!({ "file_path": picture.path.to_string_lossy() });
+    let output = ReadTool
+        .execute(
+            "attachment",
+            arguments,
+            context,
+            CancellationToken::new(),
+            None,
+        )
+        .await;
+    let mut reason = String::new();
+    for block in output.content {
+        match block {
+            ContentBlock::Image { .. } if !output.is_error => return Ok(block),
+            ContentBlock::Text { text } => reason = text,
+            _ => {}
+        }
+    }
+    // The text of a failure; a file that is no picture is read as text.
+    let reason = if output.is_error {
+        reason
+    } else {
+        "画像ではありません".to_string()
+    };
+    Err(anyhow!(
+        "添付の画像を読めません: {}（{reason}）",
+        picture.name
+    ))
 }
 
 /// Deletes attachments. A file that is not an image is alone in its folder, which goes too.

@@ -6,6 +6,7 @@
 |---|---|
 | [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) `dsh-skill-filesystem` | スキルを探すフォルダと優先順位、frontmatter の読み方（`src/skills/mod.rs`） |
 | DeepSeek Harness `dsh-skill`・`dsh-tool-skill` | スキル一覧と読み込んだスキルの文面、`skill` ツールの説明とエラー文、`/名前` の拾い方（`src/skills/`） |
+| DeepSeek Harness `dsh-goal`・`dsh-goal-round-driver`・`dsh-tool-goal` | 目標の状態の移り方、`get_goal`・`update_goal` の説明・権限・エラー文、ラウンドと締めの文面（`src/tasks/goal.rs`） |
 
 MIT License
 

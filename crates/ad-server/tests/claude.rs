@@ -8,6 +8,7 @@ mod common;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use ad_builtin_mcp::history::HistoryStore;
 use ad_server::server::{self, Running, ServerConfig};
 use common::{Folder, TOKEN, Window, claude_options, offline};
 use serde_json::{Value, json};
@@ -181,6 +182,14 @@ async fn busy(running: &Running) -> bool {
     serde_json::from_slice::<Value>(&ping).unwrap()["busy"] == true
 }
 
+/// The `mcpServers` a start gave Claude Code, if it gave any.
+fn given_mcp(start: &Value) -> Option<Value> {
+    let args = start["args"].as_array().unwrap();
+    let at = args.iter().position(|arg| arg == "--mcp-config")?;
+    let file = std::fs::read(args[at + 1].as_str().unwrap()).unwrap();
+    Some(serde_json::from_slice::<Value>(&file).unwrap()["mcpServers"].take())
+}
+
 /// A new task whose Claude Code has reported its session.
 async fn create(window: &mut Window, work: &Path) -> String {
     let created = window
@@ -322,6 +331,28 @@ async fn a_claude_code_task_is_run_shown_and_answered_through_the_window() {
     terminal_where(&mut window, "idle", id, |t| t["activity"] == "idle").await;
     assert!(!busy(&running).await);
 
+    // The history search (ad-builtin-mcp) reads this app's list and the conversation.
+    let claude_home = Some(folder.0.join("claude"));
+    let workspace = work.to_string_lossy().into_owned();
+    let history = HistoryStore::new(&folder.paths().home, &workspace, claude_home);
+    running.app.claude.flush().await;
+    let found = history.search(&json!({ "query": "こんにちは" })).unwrap();
+    assert_eq!(
+        found["results"][0]["session_id"],
+        format!("terminal:{id}"),
+        "{found}"
+    );
+
+    // Turned on now, the desktop tool is given to the next start. The fake runs no server.
+    assert_eq!(given_mcp(&starts(&folder)[0]), None);
+    let on = |settings: &mut ad_config::Settings| {
+        settings.desktop_tool = true;
+        Ok(())
+    };
+    running.app.backend.settings.mutate(on).unwrap();
+    let server = PathBuf::from(env!("CARGO_BIN_EXE_ad-server"));
+    running.app.builtin_mcp.enable(server.clone());
+
     // A model: the idle Claude Code starts again on the same conversation.
     let choose = json!({ "terminalId": id, "model": "haiku", "effort": "low" });
     let configured = window.ok("terminal.configure", choose).await;
@@ -337,6 +368,9 @@ async fn a_claude_code_task_is_run_shown_and_answered_through_the_window() {
         started[1]["env"]["AGENT_DESK_TERMINAL_HOOK"],
         hook_url.as_str()
     );
+    let desktop = json!({ "type": "stdio", "command": server,
+        "args": ["mcp", "desktop", "--home", folder.paths().home], "env": {} });
+    assert_eq!(given_mcp(&started[1]), Some(json!({ "desktop": desktop })));
     let wrong = json!({ "terminalId": id, "model": 5 });
     let refused = window.request("terminal.configure", wrong).await;
     assert_eq!(refused.unwrap_err(), "このモデルは指定できません");

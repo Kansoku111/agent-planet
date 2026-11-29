@@ -5,7 +5,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::extract::{Request, State};
+use axum::extract::{Path as Segment, Request, State};
 use axum::http::{HeaderValue, Method, StatusCode, Uri, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -21,6 +21,7 @@ use crate::ws;
 pub fn routes(site: Arc<Site>) -> axum::Router {
     axum::Router::new()
         .route("/ws", any(ws::upgrade))
+        .route("/mcp/{id}", any(mcp_endpoint))
         .fallback(handle)
         .layer(middleware::from_fn(security_headers))
         .with_state(site)
@@ -89,6 +90,25 @@ fn reply(
 
 fn text(status: StatusCode, body: &'static str) -> Response {
     reply(status, "text/plain; charset=utf-8", None, body)
+}
+
+/// MCP servers the app serves to agents (src/builtin_mcp.rs). Each address has a bearer token
+/// of its own, not the window's.
+async fn mcp_endpoint(
+    State(site): State<Arc<Site>>,
+    Segment(id): Segment<String>,
+    request: Request,
+) -> Response {
+    let host = request
+        .headers()
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("");
+    if !host_ok(&site, host) {
+        return text(StatusCode::MISDIRECTED_REQUEST, "misdirected request");
+    }
+    let response = site.app.builtin_mcp.http.handle(&id, request).await;
+    response.map(Body::new)
 }
 
 async fn handle(State(site): State<Arc<Site>>, request: Request) -> Response {

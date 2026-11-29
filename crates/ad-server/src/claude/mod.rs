@@ -1,11 +1,11 @@
-//! Claude Code tasks (CL): ad-claude's manager wired to the data folder's settings and prices,
-//! and to the windows. The requests are in `rpc/terminals.rs`; the paths Claude Code's hooks
+//! Claude Code tasks (CL): ad-claude's manager wired to the data folder's settings, prices and
+//! built-in MCP servers, and to the windows. The requests are in `rpc/terminals.rs`; the paths Claude Code's hooks
 //! report to are in [`hooks`].
 
 pub mod hooks;
 mod settings;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -17,10 +17,11 @@ use ad_claude::pty::NativePty;
 use ad_claude::usage::{Pricer, Rates};
 use ad_config::pricing::Pricing;
 use ad_config::{Accounts, Snapshot};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
 
 use crate::backend::Backend;
+use crate::builtin_mcp::BuiltinMcp;
 use crate::config::AppPaths;
 use crate::hub::Hub;
 
@@ -59,6 +60,7 @@ impl ClaudeOptions {
 struct ServerHost {
     hook_url: String,
     backend: Arc<Backend>,
+    builtin_mcp: Arc<BuiltinMcp>,
     /// The manager reports with its lock held, and the hub's lock is held while a new window's
     /// first frame reads the tasks: broadcasting from here could deadlock. A task of its own
     /// broadcasts, in the order reported.
@@ -72,6 +74,10 @@ impl Host for ServerHost {
 
     fn settings(&self) -> TaskSettings {
         settings::for_tasks(&self.backend.settings.get())
+    }
+
+    fn task_mcp(&self, workspace: &Path) -> Option<Map<String, Value>> {
+        Some(self.builtin_mcp.for_claude(workspace))
     }
 
     fn event(&self, event: Event) {
@@ -143,6 +149,7 @@ pub fn start(
     port: u16,
     hub: Arc<Hub>,
     backend: Arc<Backend>,
+    builtin_mcp: Arc<BuiltinMcp>,
 ) -> anyhow::Result<Manager> {
     let (events, mut queued) = mpsc::unbounded_channel::<(&'static str, Value)>();
     // Ends with the manager, which holds the sending side.
@@ -170,6 +177,7 @@ pub fn start(
                 ad_claude::hook_client::HOOK_PATH
             ),
             backend: backend.clone(),
+            builtin_mcp,
             events,
         }),
         pricer: Arc::new(CatalogPrices {

@@ -12,6 +12,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::app::App;
 use crate::backend::{Backend, BackendOptions, LIST_MAX_AGE, Lists};
+use crate::builtin_mcp::BuiltinMcp;
 use crate::claude::ClaudeOptions;
 use crate::config::{AppPaths, UserFolders};
 use crate::desktop::Desktop;
@@ -143,12 +144,21 @@ pub fn start(config: ServerConfig, listener: TcpListener) -> anyhow::Result<Runn
         hub.clone(),
         setup.clone(),
     )?;
+    let shutdown = CancellationToken::new();
+    let builtin_mcp = BuiltinMcp::new(
+        backend.clone(),
+        config.paths.home.clone(),
+        port,
+        shutdown.child_token(),
+    );
+    tasks.offer_builtin_mcp(builtin_mcp.clone());
     let claude = claude::start(
         config.claude,
         &config.paths,
         port,
         hub.clone(),
         backend.clone(),
+        builtin_mcp.clone(),
     )?;
     let app = Arc::new(App {
         ui_build: code_stamp::ui_build(&config.web_dist),
@@ -160,8 +170,9 @@ pub fn start(config: ServerConfig, listener: TcpListener) -> anyhow::Result<Runn
         setup,
         tasks,
         claude,
+        builtin_mcp,
         desktop: config.desktop,
-        shutdown: CancellationToken::new(),
+        shutdown,
         publishing: Default::default(),
     });
     let site = Arc::new(Site {

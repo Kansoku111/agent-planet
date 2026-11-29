@@ -7,8 +7,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use ad_agent::{
-    Agent, AgentError, AgentSettings, CompactionReason, Event, Hooks, ProjectInstructions,
-    PrunedResult, RetryPolicy, RunOutcome, RunStatus, ToolCallInfo, ToolDecision, touched_file,
+    Agent, AgentError, AgentSettings, CompactionReason, ContextPurpose, EndDecision, EndInfo,
+    Event, Hooks, ProjectInstructions, PrunedResult, RetryPolicy, RunOutcome, RunStatus,
+    ToolCallInfo, ToolDecision, touched_file,
 };
 use ad_core::{
     AgentEvent, AssistantMessage, CancellationToken, ContentBlock, Message, ModelRef, StreamEvent,
@@ -22,6 +23,7 @@ use tokio::time::Instant;
 
 use super::approval::{self, Answer, Ask, Escalatable, Grants};
 use super::command::Command;
+use super::goal::{self, GoalRun};
 use super::model::{Item, Thread, TurnStatus};
 use super::speed::{self, Speed, SpeedMeter};
 use super::{AgentSlot, LiveTask, Tasks, errors, prompt};
@@ -122,6 +124,11 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
         bail!("フォルダが見つかりません: {}", thread.workspace);
     }
     let selection = tasks.setup.select(&model_value, &thread.effort)?;
+    // A level the model does not have was replaced: the task shows the one really sent.
+    let used = selection.model.reasoning.as_deref().unwrap_or_default();
+    if used != thread.effort {
+        tasks.effort_used(&thread.id, &thread.effort, used);
+    }
     live.lock()
         .recorder
         .set_price(&selection.model, selection.price.clone());
@@ -172,10 +179,17 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
         .collect();
 
     // The MCP tool list is taken anew every turn.
-    let servers = tasks.setup.mcp_servers().unwrap_or_else(|error| {
+    let mut servers = tasks.setup.mcp_servers().unwrap_or_else(|error| {
         live.notice("warning", &format!("MCP サーバーを使えません: {error:#}"));
         Vec::new()
     });
+    let builtin = match tasks.builtin_mcp.get() {
+        Some(host) => host.add_to(&workspace, &mut servers).await,
+        None => Default::default(),
+    };
+    for notice in &builtin.notices {
+        live.notice("warning", notice);
+    }
     let mcp = tasks.mcp.tools(&workspace, servers, &live.cancel).await;
     if live.cancel.is_cancelled() {
         return Ok(Ending::cancelled());
@@ -203,7 +217,10 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
     };
     let mut system = prompt::system_prompt(&workspace, mode, shell_name, &tools);
     tools.push(Arc::new(tasks.skill_tool()));
-    tools.extend(mcp.tools);
+    let goals = GoalRun::new(tasks.clone(), &thread.id);
+    tools.extend(goals.tools());
+    system = format!("{system}\n\n{}", goal::guidance());
+    tools.extend(builtin.wrap(mcp.tools));
     if let Some(text) = &mcp.instructions {
         system = format!("{system}\n\n{text}");
     }
@@ -246,6 +263,7 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
         grants,
         asks,
         instructions: instructions.clone(),
+        goals,
     });
     let model = selection.model.clone();
     let context = ToolContext {
@@ -698,10 +716,28 @@ struct TaskHooks {
     grants: Arc<Grants>,
     asks: mpsc::UnboundedSender<Ask>,
     instructions: Option<Arc<Mutex<ProjectInstructions>>>,
+    goals: Arc<GoalRun>,
 }
 
 #[async_trait]
 impl Hooks for TaskHooks {
+    /// Changes nothing: it shows the goal tools who asked for the coming response.
+    async fn transform_context(
+        &self,
+        messages: Vec<Message>,
+        purpose: ContextPurpose,
+        _cancel: &CancellationToken,
+    ) -> anyhow::Result<Vec<Message>> {
+        if purpose == ContextPurpose::Turn {
+            self.goals.observe(&messages);
+        }
+        Ok(messages)
+    }
+
+    async fn on_agent_end(&self, end: &EndInfo, cancel: &CancellationToken) -> EndDecision {
+        self.goals.next_round(end.last_message.stop_reason, cancel)
+    }
+
     /// Only the built-in tools that write or run commands are asked about; the sandbox and
     /// the file tools themselves refuse what the mode does not allow.
     async fn before_tool_call(

@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use crate::backend::Backend;
+use crate::builtin_mcp::BuiltinMcp;
 use crate::config::AppPaths;
 use crate::desktop::Desktop;
 use crate::hub::Hub;
@@ -28,6 +29,8 @@ pub struct App {
     pub tasks: Arc<Tasks>,
     /// Claude Code tasks.
     pub claude: Manager,
+    /// The built-in MCP servers, and those the app serves itself.
+    pub builtin_mcp: Arc<BuiltinMcp>,
     /// The PC's dialogs and programs behind the file actions.
     pub desktop: Arc<dyn Desktop>,
     /// Cancelled once: connections close and the server stops.

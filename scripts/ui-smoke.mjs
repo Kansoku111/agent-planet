@@ -10,7 +10,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
-import { builds, openBrowser, option, removeScratch, root, startServer, stopServer, until } from './browser.mjs'
+import { builds, isolatedEnv, openBrowser, option, removeScratch, root, startServer, stopServer, until } from './browser.mjs'
 
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'ad-ui-smoke-'))
 const out = option('--out', path.join(scratch, 'screenshots'))
@@ -39,7 +39,7 @@ let browser = null
 try {
   const { binary, webDist } = builds()
   fs.mkdirSync(out, { recursive: true })
-  server = await startServer({ binary, webDist, home: path.join(scratch, 'home') })
+  server = await startServer({ binary, webDist, home: path.join(scratch, 'home'), env: isolatedEnv(path.join(scratch, 'user')) })
   browser = await openBrowser(scratch, problems)
   const { evaluate, settle, rpc, click } = browser
   const shot = (name) => browser.shot(out, name)

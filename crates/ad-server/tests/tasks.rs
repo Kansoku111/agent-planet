@@ -33,6 +33,8 @@ enum Step {
     Fail(&'static str),
     /// Streams an answer over almost two seconds.
     Paced,
+    /// `update_goal` with this action on the goal the `/goal` message named.
+    Goal(&'static str),
     /// Waits for the test, then answers with the step.
     After(Arc<Notify>, Box<Step>),
 }
@@ -146,7 +148,7 @@ fn answer(step: &Step, call: usize) -> Vec<StreamEvent> {
             message.error = Some(error.to_string());
             vec![StreamEvent::Start, StreamEvent::Error { message }]
         }
-        Step::Hang | Step::Paced | Step::After(..) => unreachable!(),
+        Step::Hang | Step::Paced | Step::Goal(_) | Step::After(..) => unreachable!(),
     }
 }
 
@@ -185,6 +187,11 @@ impl Provider for Script {
         while let Step::After(gate, next) = step {
             gate.notified().await;
             step = *next;
+        }
+        if let Step::Goal(action) = step {
+            let (id, revision) = named_goal(&context.messages);
+            let arguments = json!({ "goal_id": id, "revision": revision, "action": action });
+            step = Step::Tool("update_goal", arguments);
         }
         if let Step::Paced = step {
             let text = "x".repeat(200);
@@ -229,6 +236,48 @@ impl Provider for Script {
     }
 }
 
+/// The goal the model knows: from the latest goal tool result, or else the `/goal` message.
+fn named_goal(messages: &[Message]) -> (String, u64) {
+    let seen = messages.iter().rev().find_map(|message| match message {
+        Message::ToolResult(result) => result.content.iter().find_map(|block| match block {
+            ContentBlock::Text { text } => serde_json::from_str::<Value>(text)
+                .ok()
+                .filter(|value| value["goal"]["id"].is_string()),
+            _ => None,
+        }),
+        _ => None,
+    });
+    if let Some(seen) = seen {
+        let goal = &seen["goal"];
+        return (
+            goal["id"].as_str().unwrap().to_string(),
+            goal["revision"].as_u64().unwrap(),
+        );
+    }
+    let told = messages
+        .iter()
+        .filter_map(|message| match message {
+            Message::User(user) => Some(&user.content),
+            _ => None,
+        })
+        .flatten()
+        .find_map(|block| match block {
+            ContentBlock::Text { text } => text.split_once("session's goal: "),
+            _ => None,
+        })
+        .expect("no /goal message")
+        .1;
+    let data: Value = serde_json::Deserializer::from_str(told)
+        .into_iter()
+        .next()
+        .unwrap()
+        .unwrap();
+    (
+        data["id"].as_str().unwrap().to_string(),
+        data["revision"].as_u64().unwrap(),
+    )
+}
+
 struct ScriptSetup(Arc<Script>);
 
 impl Setup for ScriptSetup {
@@ -251,14 +300,15 @@ impl Setup for ScriptSetup {
         self.0.custom.lock().unwrap().clone()
     }
 
-    fn select(&self, model: &str, _effort: &str) -> anyhow::Result<Selection> {
+    fn select(&self, model: &str, effort: &str) -> anyhow::Result<Selection> {
         anyhow::ensure!(model == MODEL, "このモデルは利用できません: {model}");
         Ok(Selection {
             provider: self.0.clone(),
             model: ModelRef {
                 provider: "local-llm".into(),
                 id: "scripted".into(),
-                reasoning: None,
+                // The model has no level above `high`.
+                reasoning: Some(if effort == "xhigh" { "high" } else { effort }.to_string()),
                 context_window: 100_000,
                 max_output: 0,
                 supports_images: false,
@@ -690,10 +740,28 @@ async fn removing_a_task_deletes_its_files_and_keeps_the_creation_receipt() {
     let work = workspace(&folder);
     let script = Script::new([Step::Hang]);
     let (running, mut window) = start(&folder, &script).await;
+    // Only the PNG signature: no model would accept it, so the message is not sent.
+    let broken = window
+        .ok(
+            "attachment.add",
+            json!({ "name": "b.png", "mimeType": "image/png", "data": "iVBORw0KGgo=" }),
+        )
+        .await;
+    let mut params = create_params(&work, "workspace-write", "", &new_id());
+    params["images"] = json!([broken]);
+    let refused = window.request("thread.create", params).await.unwrap_err();
+    assert!(
+        refused.starts_with("添付の画像を読めません: b.png"),
+        "{refused}"
+    );
+    window
+        .wait_for("removed", |frame| frame["event"] == "removed")
+        .await;
+    let one_pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
     let picture = window
         .ok(
             "attachment.add",
-            json!({ "name": "a.png", "mimeType": "image/png", "data": "iVBORw0KGgo=" }),
+            json!({ "name": "a.png", "mimeType": "image/png", "data": one_pixel }),
         )
         .await;
     let document = window
@@ -1188,5 +1256,129 @@ async fn the_speed_of_an_answer_is_sent_while_it_arrives_and_kept_with_the_turn(
     assert!((1.0..10.0).contains(&rate), "{rate}");
     let kept = window.ok("thread.get", json!({ "threadId": thread })).await;
     assert_eq!(kept["turns"][0]["outputSpeed"], turn["outputSpeed"]);
+    running.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_goal_goes_on_by_rounds_until_it_is_complete() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let script = Script::new([
+        Step::Text("途中です"),
+        Step::Goal("complete"),
+        Step::Text("完了しました"),
+    ]);
+    let (running, mut window) = start(&folder, &script).await;
+    let thread = create(&mut window, &work, "read-only", "/goal テストを通す").await;
+    let turn = window.turn_ended(&thread).await;
+    assert_eq!(turn["status"], "done", "{turn}");
+    assert_eq!(turn["user"]["text"], "/goal テストを通す");
+    assert_eq!(script.requests(), 3);
+    let first = script.texts(0).join("\n");
+    assert!(
+        first.contains("[Agent Desk /goal]\nThe app has already created and armed"),
+        "{first}"
+    );
+    let system = script.systems.lock().unwrap()[0].clone();
+    assert!(system.contains("Only the user starts a goal"), "{system}");
+    let offered = script.offered.lock().unwrap()[0].clone();
+    assert!(offered.contains(&"get_goal".to_string()));
+    assert!(offered.contains(&"update_goal".to_string()));
+    assert!(!offered.contains(&"create_goal".to_string()));
+    let round = script.texts(1).pop().unwrap();
+    assert!(
+        round.starts_with("<goal_round>\nObjective: \"テストを通す\"\nRound: 1/256\n"),
+        "{round}"
+    );
+    let result = script.texts(2).pop().unwrap();
+    assert!(result.contains("\"phase\":\"complete\""), "{result}");
+    assert!(result.contains("<goal_complete>"), "{result}");
+    let listed = window.ok("thread.get", json!({ "threadId": thread })).await;
+    let goal = &listed["thread"]["goal"];
+    assert_eq!(goal["phase"], "complete", "{listed}");
+    assert_eq!(goal["roundsStarted"], 1);
+    running.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_stop_ends_the_goals_own_rounds_until_the_user_asks_again() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let script = Script::new([Step::Text("調べます"), Step::Hang]);
+    let (running, mut window) = start(&folder, &script).await;
+    let empty = window
+        .request(
+            "thread.create",
+            create_params(&work, "read-only", "/goal  ", &new_id()),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(empty, "使い方: /goal 達成したい目標");
+    assert_eq!(script.requests(), 0);
+    let thread = create(&mut window, &work, "read-only", "/goal 長い仕事").await;
+    while script.requests() < 2 {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let command = json!({ "threadId": thread, "messageId": new_id(), "text": "/goal 別の仕事", "images": [] });
+    let steered = window.ok("thread.steer", command.clone()).await;
+    assert_eq!(steered["steered"], false, "{steered}");
+    window
+        .ok("thread.cancel", json!({ "threadId": thread }))
+        .await;
+    let turn = window.turn_ended(&thread).await;
+    assert_eq!(turn["status"], "cancelled", "{turn}");
+
+    let refused = window.request("thread.send", command).await.unwrap_err();
+    assert!(refused.starts_with("既存の目標があります"), "{refused}");
+    // The goal is still there, but nothing continues it.
+    script.push(Step::Text("続きはまだ"));
+    window
+        .ok(
+            "thread.send",
+            json!({ "threadId": thread, "messageId": new_id(), "text": "進み具合は？", "images": [] }),
+        )
+        .await;
+    window.turn_ended(&thread).await;
+    assert_eq!(script.requests(), 3);
+
+    // Resuming it in the user's own turn arms it again, and the rounds go on.
+    script.push(Step::Goal("resume"));
+    script.push(Step::Text("再開します"));
+    script.push(Step::Goal("complete"));
+    script.push(Step::Text("終わりました"));
+    // A stop does not change the goal, so the revision from the first message is current.
+    window
+        .ok(
+            "thread.send",
+            json!({ "threadId": thread, "messageId": new_id(), "text": "続けて", "images": [] }),
+        )
+        .await;
+    window.turn_ended(&thread).await;
+    let resumed = script.texts(4).pop().unwrap();
+    assert!(resumed.contains("\"activation\":\"armed\""), "{resumed}");
+    let round = script.texts(5).pop().unwrap();
+    assert!(round.contains("Round: 2/256"), "{round}");
+    let done = script.texts(6).pop().unwrap();
+    assert!(done.contains("<goal_complete>"), "{done}");
+    assert_eq!(script.requests(), 7);
+    running.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_task_shows_the_reasoning_level_that_is_really_used() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let script = Script::new([Step::Text("はい")]);
+    let (running, mut window) = start(&folder, &script).await;
+    let mut params = create_params(&work, "read-only", "質問", &new_id());
+    params["effort"] = json!("xhigh");
+    let created = window.ok("thread.create", params).await;
+    let thread = created["thread"]["id"].as_str().unwrap().to_string();
+    window.turn_ended(&thread).await;
+    let listed = window.ok("thread.get", json!({ "threadId": thread })).await;
+    assert_eq!(listed["thread"]["effort"], "high", "{listed}");
+    // The choice the next task starts with is still what the user picked.
+    let settings = window.ok("state.get", json!({})).await["settings"].clone();
+    assert_eq!(settings["defaultEffort"], "xhigh");
     running.stop().await.unwrap();
 }
