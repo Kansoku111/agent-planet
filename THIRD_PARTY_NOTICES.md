@@ -231,3 +231,86 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 ```
+
+## pi-ai (MIT)
+
+`@earendil-works/pi-ai` 1.5.2, https://github.com/earendil-works/pi
+
+| Here | What comes from pi-ai |
+|---|---|
+| `crates/ad-config/data/models.json` | A trimmed copy of its model definitions (Anthropic, OpenAI Codex, OpenAI, OpenCode Go). It is compiled into the program |
+| `crates/ad-config/src/catalog/builtin.rs` | The rule of `getSupportedThinkingLevels` |
+| `crates/ad-provider-chat/` | Rewritten with pi-ai as the reference: the history conversion rules, the per-model dialect table (`src/presets.rs`, from the 1.5.2 model data) and the wording that tells context overflow and retryable errors apart |
+| `crates/ad-provider-anthropic/` | Rewritten with pi-ai as the reference: the history conversion rules, where `cache_control` goes and the table of model capabilities |
+| `crates/ad-provider-openai/` | The request shape, the reading of the response stream and parts of the error classification follow what the previous Agent Desk did through pi-ai |
+
+`crates/ad-config/NOTICE.md` also names the sources of the other files in
+`crates/ad-config/data/`.
+
+The 1.5.2 npm package declares the MIT License but contains no LICENSE file.
+Both copyright notices below are therefore given: the one that the previous
+Agent Desk recorded for pi-ai, and the one in the current upstream LICENSE.
+
+Copyright (c) 2025 Mario Zechner
+
+Copyright (c) 2026 Earendil Inc.
+
+The permission notice is under "MIT License" below.
+
+## pi (MIT)
+
+pi (pi-mono), https://github.com/badlogic/pi-mono
+
+| Here | What comes from pi |
+|---|---|
+| `crates/ad-agent/src/run.rs`, `tools.rs`, `agent.rs` | The structure of the agent loop, after `packages/agent` |
+| `crates/ad-agent/src/retry.rs` | The text patterns for context overflow and transient errors, after `packages/ai/src/utils/overflow.ts` and `retry.ts` |
+| `crates/ad-tools/src/ls.rs` | The limits of its `ls` tool |
+| `crates/ad-core/` | The design of the shared types follows pi's agent core |
+
+Copyright (c) 2026 Earendil Inc.
+
+The permission notice is under "MIT License" below.
+
+## DeepSeek Harness (dsh) (MIT)
+
+https://github.com/deepseek-ai/deepseek-harness
+
+| Here | What comes from DeepSeek Harness |
+|---|---|
+| `crates/ad-agent/src/compaction.rs` | From `dsh-compaction-basic`: the summary instructions, the preamble of the summary message and the choice of what to summarize |
+| `crates/ad-agent/src/repetition.rs` | From `dsh-repeat-tool-reminder`: the reminder for repeated tool calls |
+| `crates/ad-agent/src/instructions.rs` | From `dsh-agent-instructions`: how instruction files are found, their limits and the text given to the model |
+| `crates/ad-tools/` | Tool names, argument names, tool descriptions and the result text the model sees follow `@deepseek-ai/dsh-tool-fs`, `-fs-search`, `-pwsh` and `-bash` as the previous Agent Desk used them, including its own patches. The `details` field has the shape of dsh's `presentationMeta`. dsh has no `ls` tool; ours reuses the format of `read` |
+| `crates/ad-mcp/` | The naming of MCP tools (`src/naming.rs`) and the conversion of their results follow `mcp-client` and `dsh-acp`, as do other behaviors listed in the crate's README. The expected values in the naming tests were computed with the functions of dsh 0.2.2-rc.2 |
+
+Copyright (c) 2026 DeepSeek
+
+The permission notice is under "MIT License" below.
+
+## MIT License
+
+This permission notice belongs to each of the copyright notices in the
+sections "pi-ai", "pi" and "DeepSeek Harness (dsh)" above.
+
+```text
+MIT License
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
