@@ -87,6 +87,23 @@ impl Process {
     pub(crate) fn release(&self) {
         self.released.store(true, Ordering::SeqCst);
     }
+
+    /// Never asked for here: the output pipe is close-on-exec, so no unrelated process
+    /// gets it and its end can be waited for.
+    pub(crate) fn tree_exited(&self) -> bool {
+        false
+    }
+}
+
+// What stops the reader before the pipe's end; unused while `tree_exited` is never true.
+pub(crate) fn bytes_waiting(_pipe: &PipeReader) -> usize {
+    0
+}
+
+pub(crate) fn interrupt_read(_thread: &std::thread::JoinHandle<()>) {}
+
+pub(crate) fn was_interrupted(_error: &std::io::Error) -> bool {
+    false
 }
 
 impl Drop for Process {

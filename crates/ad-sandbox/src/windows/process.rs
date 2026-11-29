@@ -18,6 +18,7 @@ use anyhow::{Context, Result};
 use windows_sys::Win32::Foundation::{HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation, WAIT_OBJECT_0};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JobObjectBasicAccountingInformation, QueryInformationJobObject,
     JOB_OBJECT_UILIMIT_DISPLAYSETTINGS, JOB_OBJECT_UILIMIT_EXITWINDOWS,
     JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS, JOBOBJECT_BASIC_UI_RESTRICTIONS,
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicUIRestrictions, JobObjectExtendedLimitInformation,
@@ -91,6 +92,23 @@ impl Job {
             return Err(last_error("AssignProcessToJobObject"));
         }
         Ok(())
+    }
+
+    /// Whether no process is left in the job. When in doubt, no.
+    fn is_empty(&self) -> bool {
+        // SAFETY: a plain-data structure that the call fills in.
+        let mut counts: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: a valid job handle and the structure that this class fills.
+        let ok = unsafe {
+            QueryInformationJobObject(
+                self.0.as_raw_handle(),
+                JobObjectBasicAccountingInformation,
+                ptr::from_mut(&mut counts).cast(),
+                size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
+                ptr::null_mut(),
+            )
+        };
+        ok != 0 && counts.ActiveProcesses == 0
     }
 
     fn terminate(&self) {
@@ -226,6 +244,11 @@ impl Child {
         self.job.terminate();
     }
 
+    /// Whether the shell and everything it started have ended.
+    pub(super) fn tree_exited(&self) -> bool {
+        self.job.is_empty()
+    }
+
     /// Lets processes the command started keep running.
     pub(super) fn release(&self) {
         let _ = self.job.set_kill_on_close(false);
@@ -337,7 +360,8 @@ pub(super) fn spawn(
         return Err(error);
     }
     // Our copies of the child's ends close here, so reading ends at EOF once
-    // every process holding them has exited.
+    // every process holding them has exited. Those can include one that is not
+    // the command's: see `Reader` in run.rs.
     Ok((Child { process, job }, output_read))
 }
 
