@@ -52,8 +52,9 @@ percent-encoding = "2"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [target.'cfg(windows)'.dependencies]
-# MIT OR Apache-2.0: keeping the std handles from child programs (src/browser.rs), and
-# waiting for the server an update replaces (src/ops/update/process.rs).
+# MIT OR Apache-2.0: keeping the std handles from child programs (src/browser.rs),
+# waiting for the server an update replaces (src/ops/update/process.rs), and starting
+# claude without a console window (src/skills/translate.rs).
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_Threading"] }
 
 [dev-dependencies]

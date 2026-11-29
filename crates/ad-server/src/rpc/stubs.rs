@@ -23,8 +23,6 @@ pub enum Stub {
 use Stub::{Empty, Nothing, Unavailable};
 
 pub const STUBS: &[(&str, Stub)] = &[
-    // Skills (listing and deleting are in rpc/skills.rs).
-    ("skills.translate", Unavailable),
     // Teams.
     // For whoever implements them: the UI still sends toolMode "ptc" in drafts. PTC is not
     // part of this app, so accept it, run as "native" and report "native", as ordinary tasks

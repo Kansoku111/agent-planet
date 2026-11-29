@@ -17,6 +17,7 @@ use crate::hub::Hub;
 use crate::importing::ImportJob;
 use crate::ops::Ops;
 use crate::setup::Setup;
+use crate::skills::translate::Translator;
 use crate::tasks::Tasks;
 
 pub struct App {
@@ -44,6 +45,8 @@ pub struct App {
     pub builtin_mcp: Arc<BuiltinMcp>,
     /// Bringing the old app's data over, when the user asks.
     pub import: ImportJob,
+    /// Japanese descriptions of skills, made when the user asks.
+    pub translator: Translator,
     /// The PC's dialogs and programs behind the file actions.
     pub desktop: Arc<dyn Desktop>,
     /// Cancelled once: connections close and the server stops.
