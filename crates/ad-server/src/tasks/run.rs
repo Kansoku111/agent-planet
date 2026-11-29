@@ -221,6 +221,15 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
     tools.extend(goals.tools());
     system = format!("{system}\n\n{}", goal::guidance());
     tools.extend(builtin.wrap(mcp.tools));
+    if let Some(extensions) = tasks.extensions.get() {
+        for tool in extensions.tools() {
+            let name = tool.spec().name;
+            // A server of the user's with the same name wins: two tools cannot share one.
+            if !tools.iter().any(|other| other.spec().name == name) {
+                tools.push(tool);
+            }
+        }
+    }
     if let Some(text) = &mcp.instructions {
         system = format!("{system}\n\n{text}");
     }

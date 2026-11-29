@@ -11,6 +11,6 @@ pub fn register(router: &mut Router) {
     });
     // The reply replaces what the window knows, so it must say what is really connected.
     router.add("catalog.refresh", |ctx, _| async move {
-        Ok(json!({ "catalog": ctx.app.setup.catalog() }))
+        Ok(json!({ "catalog": ctx.app.catalog() }))
     });
 }

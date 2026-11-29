@@ -33,10 +33,6 @@ pub const STUBS: &[(&str, Stub)] = &[
     ("skills.translate", Unavailable),
     // The app.
     ("app.restart", Unavailable),
-    // Codex (GP) sign-in.
-    ("codex.login", Nothing),
-    ("codex.cancel", Nothing),
-    ("codex.logout", Nothing),
     // Usage, updates and models.
     ("usage.get", Empty(|| json!({ "usage": hello::usage() }))),
     ("usage.setAdminKey", Unavailable),
@@ -57,21 +53,6 @@ pub const STUBS: &[(&str, Stub)] = &[
         "modelUpdate.check",
         Empty(|| json!({ "modelUpdate": hello::model_update(), "busy": false })),
     ),
-    // GP (Codex).
-    ("codex.models", Empty(|| json!({ "models": [] }))),
-    ("codex.skills", Empty(no_skills)),
-    ("codex.task.create", Nothing),
-    ("codex.task.get", Nothing),
-    ("codex.task.send", Nothing),
-    ("codex.task.stop", Nothing),
-    ("codex.task.update", Nothing),
-    ("codex.task.remove", Nothing),
-    (
-        "codex.task.permissions",
-        Empty(|| json!({ "permissions": [] })),
-    ),
-    ("codex.task.respond", Nothing),
-    ("codex.task.answer", Nothing),
     // CL (Claude Code) and its terminal.
     ("terminal.create", Nothing),
     (

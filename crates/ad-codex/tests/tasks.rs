@@ -1,0 +1,638 @@
+//! GP tasks against the scripted app-server.
+
+mod common;
+
+use std::time::Duration;
+
+use ad_codex::runner::Event as RunnerEvent;
+use ad_codex::{Event, NewTask, Patch};
+use common::{Folder, add_attachment, assert_conforms, open, open_with, timing};
+use serde_json::{Value, json};
+
+#[tokio::test]
+async fn a_conversation_is_saved_priced_and_resumed() {
+    let folder = Folder::new();
+    let mut setup = open(&folder);
+    let task = setup.create(&folder).await;
+    let image = add_attachment(&folder);
+    setup
+        .gp
+        .runner
+        .send(&task, "hello there\nsecond line", vec![image.clone()])
+        .await
+        .unwrap();
+    assert_eq!(setup.finished(&task).await, "done");
+
+    let summary = setup.gp.runner.get(&task).unwrap();
+    assert_eq!(summary["title"], "hello there");
+    assert_eq!(summary["status"], "done");
+    assert_eq!(summary["state"], "idle");
+    assert_eq!(summary["usage"], json!({ "used": 1100, "size": 272000 }));
+    assert!(summary.get("accountKey").is_none(), "{summary}");
+    let turn = setup.last_turn(&task);
+    assert_eq!(turn["status"], "done");
+    assert_eq!(turn["user"]["images"][0]["file"], image.file.as_str());
+    let items = turn["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2, "{items:#?}");
+    assert_eq!(items[0]["type"], "thought");
+    assert_eq!(items[0]["text"], "Greeting.");
+    assert_eq!(items[1]["text"], "Hello from the fake.");
+    // 800 uncached input tokens at $1 and 100 output tokens at $2.
+    assert_eq!(turn["usage"]["requestsExact"], true);
+    assert_eq!(turn["usage"]["input"], 800);
+    assert_eq!(turn["usage"]["cacheRead"], 200);
+    assert_eq!(turn["usage"]["score"]["points"], 1000.0 / 0.002);
+    assert_eq!(turn["totalScore"], turn["usage"]["score"]);
+
+    let start = folder.sent("thread/start").remove(0);
+    assert_eq!(start["model"], "gpt-6-luna");
+    assert_eq!(start["sandbox"], "workspace-write");
+    assert_eq!(start["approvalPolicy"], "on-request");
+    assert_eq!(start["ephemeral"], false);
+    assert_eq!(start["developerInstructions"], "Answer in Japanese.");
+    assert_eq!(start["config"]["model_reasoning_effort"], "low");
+    assert_eq!(start["config"]["features.multi_agent"], false);
+    assert_eq!(
+        start["config"]["features.default_mode_request_user_input"],
+        true
+    );
+    let first = folder.sent("turn/start").remove(0);
+    assert_eq!(first["effort"], "low");
+    // Luna has a fast tier: GP always asks for the standard one.
+    assert_eq!(first["serviceTierForTurn"], "default");
+    assert_eq!(
+        first["sandboxPolicy"],
+        json!({ "type": "workspaceWrite", "writableRoots": [summary["workspace"]], "networkAccess": true, "excludeTmpdirEnvVar": true, "excludeSlashTmp": true })
+    );
+    assert_eq!(first["input"][0]["text"], "hello there\nsecond line");
+    assert!(
+        first["input"][1]["path"]
+            .as_str()
+            .unwrap()
+            .ends_with(&image.file)
+    );
+
+    // The next turn resumes the same conversation and is counted from the last total.
+    setup.send(&task, "hello again").await;
+    assert_eq!(setup.finished(&task).await, "done");
+    let resume = folder.sent("thread/resume").remove(0);
+    assert_eq!(resume["excludeTurns"], true);
+    assert_eq!(resume["config"]["model_reasoning_effort"], "low");
+    assert!(folder.sent("thread/unsubscribe").is_empty());
+    let turn = setup.last_turn(&task);
+    assert_eq!(turn["usage"]["input"], 800);
+    assert_eq!(turn["totalScore"]["priced"], 2);
+
+    // A loaded conversation keeps its level: it is unloaded so that the new one applies.
+    setup
+        .gp
+        .runner
+        .update(
+            &task,
+            Patch {
+                effort: Some("high".into()),
+                permission_mode: Some("read-only".into()),
+                ..Patch::default()
+            },
+        )
+        .await
+        .unwrap();
+    setup.send(&task, "hello once more").await;
+    assert_eq!(setup.finished(&task).await, "done");
+    assert_eq!(folder.sent("thread/unsubscribe").len(), 1);
+    assert_eq!(folder.sent("thread/resume").len(), 3);
+    let third = folder.sent("turn/start").remove(2);
+    assert_eq!(third["effort"], "high");
+    assert_eq!(third["approvalPolicy"], "never");
+    assert_eq!(
+        third["sandboxPolicy"],
+        json!({ "type": "readOnly", "networkAccess": true })
+    );
+
+    // Only one work process, in My PC, with a CODEX_HOME in the data folder.
+    let starts = folder.starts();
+    assert_eq!(starts.len(), 1, "{starts:#?}");
+    assert_eq!(
+        std::path::Path::new(starts[0]["codexHome"].as_str().unwrap()),
+        folder.home().join("codex-home")
+    );
+    assert_eq!(
+        starts[0]["codexVariables"],
+        json!(["CODEX_HOME", "CODEX_MANAGED_BY_NPM"])
+    );
+    assert!(
+        starts[0]["args"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("features.shell_tool=true"))
+    );
+    let config = std::fs::read_to_string(folder.home().join("codex-home/config.toml")).unwrap();
+    assert!(config.contains("cli_auth_credentials_store = \"file\""));
+    assert_conforms(&folder);
+
+    // The next launch reads the same history.
+    setup.gp.shutdown().await;
+    let again = open(&folder);
+    assert_eq!(again.gp.runner.turns(&task).unwrap().len(), 3);
+    assert_eq!(again.gp.runner.list().len(), 1);
+    let saved: Value = serde_json::from_slice(
+        &std::fs::read(folder.home().join(format!("codex-tasks/{task}.json"))).unwrap(),
+    )
+    .unwrap();
+    assert!(saved["accountKey"].as_str().unwrap().len() == 64);
+    assert!(!saved.to_string().contains("user@example.com"));
+}
+
+#[tokio::test]
+async fn approvals_questions_and_other_requests() {
+    let folder = Folder::new();
+    let mut setup = open(&folder);
+    let task = setup.create(&folder).await;
+
+    setup.send(&task, "approve it").await;
+    let command = setup.pending(&task).await;
+    assert_eq!(command["kind"], "command");
+    assert_eq!(command["title"], "git push");
+    assert_eq!(command["details"], "/w");
+    assert_eq!(setup.gp.runner.get(&task).unwrap()["pendingApproval"], true);
+    let request = command["requestId"].as_str().unwrap();
+    let wrong = setup.gp.runner.respond_permission(&task, request, "yes");
+    assert_eq!(wrong.unwrap_err().to_string(), "承認の選択が不正です");
+    setup
+        .gp
+        .runner
+        .respond_permission(&task, request, "accept")
+        .unwrap();
+    let file = setup.pending(&task).await;
+    assert_eq!(file["kind"], "file");
+    assert_eq!(file["title"], "ファイル変更の承認");
+    assert_eq!(file["details"], "outside the workspace");
+    setup
+        .gp
+        .runner
+        .respond_permission(&task, file["requestId"].as_str().unwrap(), "decline")
+        .unwrap();
+    assert_eq!(setup.finished(&task).await, "done");
+    assert_eq!(
+        setup.answer(&task),
+        r#"approvals: [{"decision":"accept"},{"decision":"decline"}]"#
+    );
+    let gone = setup.gp.runner.respond_permission(&task, request, "accept");
+    assert_eq!(
+        gone.unwrap_err().to_string(),
+        "この承認はすでに終了しています"
+    );
+
+    setup.send(&task, "question time").await;
+    let question = setup.pending(&task).await;
+    assert_eq!(question["kind"], "user-input");
+    assert_eq!(question["questions"][0]["id"], "color");
+    let id = question["requestId"].as_str().unwrap();
+    let as_approval = setup.gp.runner.respond_permission(&task, id, "accept");
+    assert_eq!(
+        as_approval.unwrap_err().to_string(),
+        "この質問には回答を送信してください"
+    );
+    for partial in [
+        json!({ "color": { "answers": ["red"] } }),
+        json!({ "color": { "answers": ["green"] }, "name": { "answers": ["x"] } }),
+        json!({ "color": { "answers": ["red"] }, "name": { "answers": [" "] } }),
+    ] {
+        let error = setup.gp.runner.respond_user_input(&task, id, &partial);
+        assert!(error.is_err(), "{partial}");
+    }
+    setup
+        .gp
+        .runner
+        .respond_user_input(
+            &task,
+            id,
+            &json!({ "color": { "answers": ["blue"] }, "name": { "answers": ["secret-word"] } }),
+        )
+        .unwrap();
+    assert_eq!(setup.finished(&task).await, "done");
+    assert!(
+        setup
+            .answer(&task)
+            .contains(r#""color":{"answers":["blue"]}"#)
+    );
+
+    setup.send(&task, "tools please").await;
+    assert_eq!(setup.finished(&task).await, "done");
+    let answer = setup.answer(&task);
+    assert!(answer.contains(r#"{"action":"accept"}"#), "{answer}");
+    assert_eq!(answer.matches("-32601").count(), 2, "{answer}");
+
+    assert_conforms(&folder);
+}
+
+#[tokio::test]
+async fn read_only_tasks_decline_and_stopping_dismisses_requests() {
+    let folder = Folder::new();
+    let mut setup = open(&folder);
+    let task = setup.create(&folder).await;
+    setup
+        .gp
+        .runner
+        .update(
+            &task,
+            Patch {
+                permission_mode: Some("read-only".into()),
+                ..Patch::default()
+            },
+        )
+        .await
+        .unwrap();
+    setup.send(&task, "approve it").await;
+    assert_eq!(setup.finished(&task).await, "done");
+    assert_eq!(
+        setup.answer(&task),
+        r#"approvals: [{"decision":"decline"},{"decision":"decline"}]"#
+    );
+
+    setup
+        .gp
+        .runner
+        .update(
+            &task,
+            Patch {
+                permission_mode: Some("workspace-write".into()),
+                ..Patch::default()
+            },
+        )
+        .await
+        .unwrap();
+    setup.send(&task, "question time").await;
+    let question = setup.pending(&task).await;
+    let stopped = setup.gp.runner.stop(&task).await.unwrap().unwrap();
+    assert_eq!(stopped["status"], "stopped");
+    assert!(setup.gp.runner.pending_permissions(&task).is_empty());
+    let gone = setup.gp.runner.respond_user_input(
+        &task,
+        question["requestId"].as_str().unwrap(),
+        &serde_json::json!({}),
+    );
+    assert_eq!(
+        gone.unwrap_err().to_string(),
+        "この質問はすでに終了しています"
+    );
+    // Codex was told to go on without an answer.
+    setup.gp.shutdown().await;
+    assert!(
+        folder
+            .entries()
+            .iter()
+            .any(|entry| entry["in"]["result"] == json!({ "answers": {} })),
+    );
+    assert_conforms(&folder);
+}
+
+#[tokio::test]
+async fn steering_stopping_and_late_requests() {
+    let folder = Folder::new();
+    let mut setup = open(&folder);
+    let task = setup.create(&folder).await;
+
+    setup.send(&task, "steer me").await;
+    setup.said(&task, "waiting").await;
+    let running = setup.gp.runner.run(&task, "another", Vec::new(), "");
+    assert_eq!(
+        running.unwrap_err().to_string(),
+        "作業中です。追加指示として送ってください"
+    );
+    // While it runs, a message is more instructions.
+    setup
+        .send(&task, "use $review and ($alpha), not $off or $missing")
+        .await;
+    assert_eq!(setup.finished(&task).await, "done");
+    assert_eq!(
+        setup.answer(&task),
+        "steered: use $review and ($alpha), not $off or $missing"
+    );
+    let steer = folder.sent("turn/steer").remove(0);
+    assert!(
+        steer["expectedTurnId"]
+            .as_str()
+            .unwrap()
+            .starts_with("turn-")
+    );
+    let skills: Vec<&Value> = steer["input"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item["type"] == "skill")
+        .collect();
+    assert_eq!(
+        skills,
+        [
+            &json!({ "type": "skill", "name": "alpha", "path": "/skills/alpha/SKILL.md" }),
+            &json!({ "type": "skill", "name": "review", "path": "/skills/review/SKILL.md" }),
+        ]
+    );
+    let steered = setup.last_turn(&task)["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["type"] == "steer")
+        .cloned()
+        .unwrap();
+    assert_eq!(steered["id"], steer["clientUserMessageId"]);
+    assert!(
+        !setup
+            .gp
+            .runner
+            .steer(&task, "too late", Vec::new())
+            .await
+            .unwrap()
+    );
+
+    setup.send(&task, "wait here").await;
+    setup.said(&task, "waiting").await;
+    assert!(setup.gp.runner.busy());
+    let busy = setup
+        .gp
+        .runner
+        .update(
+            &task,
+            Patch {
+                model: Some("gpt-6.1-sol".into()),
+                ..Patch::default()
+            },
+        )
+        .await;
+    assert_eq!(
+        busy.unwrap_err().to_string(),
+        "作業が終わってから設定を変更してください"
+    );
+    let after = setup.gp.runner.stop(&task).await.unwrap().unwrap();
+    assert_eq!(after["state"], "idle");
+    assert_eq!(after["status"], "stopped");
+    assert_eq!(setup.last_turn(&task)["status"], "cancelled");
+
+    // A request that arrives after the stop is declined, not shown.
+    setup.send(&task, "ask_after_stop please").await;
+    setup.said(&task, "waiting").await;
+    setup.gp.runner.stop(&task).await.unwrap();
+    assert_eq!(setup.answer(&task), r#"late: {"decision":"decline"}"#);
+    assert!(
+        !setup
+            .seen
+            .iter()
+            .any(|event| matches!(event, Event::Runner(RunnerEvent::Approval { .. })))
+    );
+    assert_conforms(&folder);
+}
+
+#[tokio::test]
+async fn another_model_stops_the_turn() {
+    let folder = Folder::new();
+    let mut setup = open(&folder);
+    let task = setup.create(&folder).await;
+    setup.send(&task, "reroute me").await;
+    assert_eq!(setup.finished(&task).await, "error");
+    let turn = setup.last_turn(&task);
+    assert!(
+        turn["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("gpt-other"),
+        "{turn:#}"
+    );
+    assert_eq!(
+        turn["items"].as_array().unwrap().last().unwrap()["type"],
+        "notice"
+    );
+    // The rerouted turn is not priced as the chosen model.
+    assert!(turn.get("usage").is_none(), "{turn:#}");
+    assert_eq!(turn["totalScore"]["unpriced"], 1);
+    assert_eq!(folder.sent("turn/interrupt").len(), 1);
+    assert_conforms(&folder);
+}
+
+#[tokio::test]
+async fn failures_crashes_and_early_completions() {
+    let folder = Folder::new();
+    let mut setup = open(&folder);
+    let task = setup.create(&folder).await;
+
+    // The turn ends before turn/start is answered.
+    setup.send(&task, "early bird").await;
+    assert_eq!(setup.finished(&task).await, "done");
+    assert_eq!(setup.answer(&task), "quick");
+
+    setup.send(&task, "fail now").await;
+    assert_eq!(setup.finished(&task).await, "error");
+    assert_eq!(
+        setup.last_turn(&task)["error"]["message"],
+        "the model failed"
+    );
+
+    setup
+        .gp
+        .runner
+        .send(&task, "crash", Vec::new())
+        .await
+        .unwrap();
+    assert_eq!(setup.finished(&task).await, "error");
+    assert_eq!(
+        setup.last_turn(&task)["error"]["message"],
+        "Codex app-server stopped"
+    );
+    // A new process takes the next turn.
+    setup.send(&task, "hello").await;
+    assert_eq!(setup.finished(&task).await, "done");
+    assert_eq!(folder.starts().len(), 2);
+    assert_conforms(&folder);
+}
+
+#[tokio::test]
+async fn a_conversation_that_moved_is_not_continued_elsewhere() {
+    let folder = Folder::new();
+    let mut setup = open(&folder);
+    let task = setup.create(&folder).await;
+    setup.send(&task, "hello").await;
+    setup.finished(&task).await;
+
+    folder.control(json!({ "resumedThread": "another-thread" }));
+    let error = setup.gp.runner.send(&task, "hello", Vec::new()).await;
+    assert!(
+        error
+            .unwrap_err()
+            .to_string()
+            .contains("会話IDが一致しません")
+    );
+    assert_eq!(setup.finished(&task).await, "error");
+
+    // Another account must not continue the conversation.
+    folder.control(json!({ "email": "other@example.com" }));
+    setup.gp.runner.invalidate_models();
+    let error = setup.gp.runner.send(&task, "hello", Vec::new()).await;
+    assert!(
+        error
+            .unwrap_err()
+            .to_string()
+            .contains("サインイン先が変わりました")
+    );
+    setup.finished(&task).await;
+    let change = setup
+        .gp
+        .runner
+        .update(
+            &task,
+            Patch {
+                effort: Some("high".into()),
+                ..Patch::default()
+            },
+        )
+        .await;
+    assert!(
+        change
+            .unwrap_err()
+            .to_string()
+            .contains("サインイン先が変わったか")
+    );
+    assert_eq!(folder.sent("turn/start").len(), 1);
+
+    // A level the conversation does not take is an error, not another level.
+    folder.control(json!({ "stickyEffort": "max" }));
+    setup.gp.runner.invalidate_models();
+    setup.gp.runner.server.stop().await;
+    let error = setup.gp.runner.send(&task, "hello", Vec::new()).await;
+    assert!(
+        error
+            .unwrap_err()
+            .to_string()
+            .contains("推論レベルを反映できませんでした")
+    );
+    setup.finished(&task).await;
+    assert_conforms(&folder);
+}
+
+#[tokio::test]
+async fn selection_never_substitutes_and_needs_the_sign_in() {
+    let folder = Folder::new();
+    folder.control(json!({ "signedIn": false }));
+    let setup = open(&folder);
+    let new = |model: Option<&str>, effort: Option<&str>| NewTask {
+        workspace: folder.workspace().to_string_lossy().into_owned(),
+        model: model.map(str::to_string),
+        effort: effort.map(str::to_string),
+        ..NewTask::default()
+    };
+    let error = setup.gp.runner.create(new(None, None)).await.unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "設定 → アカウントで Codex にサインインしてください。"
+    );
+
+    folder.control(json!({}));
+    let error = setup.gp.runner.create(new(Some("gpt-4"), None)).await;
+    assert!(error.unwrap_err().to_string().contains("利用できません"));
+    let error = setup.gp.runner.create(new(None, Some("xhigh"))).await;
+    assert!(
+        error
+            .unwrap_err()
+            .to_string()
+            .contains("推論レベルに対応していません")
+    );
+    let error = setup
+        .gp
+        .runner
+        .create(NewTask {
+            workspace: folder.0.join("nowhere").to_string_lossy().into_owned(),
+            ..NewTask::default()
+        })
+        .await;
+    assert_eq!(
+        error.unwrap_err().to_string(),
+        "ワークスペースのフォルダが不正です"
+    );
+    // The account's default model and its default level.
+    let task = setup.gp.runner.create(new(None, None)).await.unwrap();
+    assert_eq!(task["model"], "gpt-6.1-sol");
+    assert_eq!(task["effort"], "medium");
+    assert_eq!(task["permissionMode"], "workspace-write");
+    let models = setup.gp.runner.models(false).await.unwrap();
+    let ids: Vec<&str> = models.iter().map(|model| model.id.as_str()).collect();
+    assert_eq!(ids, ["gpt-6-luna", "gpt-6.1-sol"]);
+    let skills = setup
+        .gp
+        .runner
+        .skills(&folder.workspace().to_string_lossy())
+        .await
+        .unwrap();
+    assert_eq!(skills[0].description, "From the interface");
+    assert_eq!(skills.len(), 2);
+
+    // Deleting removes the task and its history, not Codex's conversation.
+    let id = task["id"].as_str().unwrap();
+    let file = folder.home().join(format!("codex-tasks/{id}.json"));
+    assert!(file.is_file());
+    setup.gp.runner.remove(id).await.unwrap();
+    assert!(!file.exists());
+    assert!(setup.gp.runner.list().is_empty());
+    let index = std::fs::read_to_string(folder.home().join("codex-tasks.json")).unwrap();
+    assert_eq!(index, "[]");
+    assert_conforms(&folder);
+}
+
+#[tokio::test]
+async fn an_unfinished_turn_is_cancelled_at_the_next_start() {
+    let folder = Folder::new();
+    let mut setup = open_with(
+        &folder,
+        ad_codex::Timing {
+            stop_timeout: Duration::from_millis(300),
+            ..timing()
+        },
+    );
+    let task = setup.create(&folder).await;
+    setup.send(&task, "stubborn one").await;
+    setup.said(&task, "ignoring").await;
+    let error = setup.gp.runner.stop(&task).await.unwrap_err();
+    assert_eq!(error.to_string(), "Codex の停止完了を確認できませんでした");
+    // As after a crash: the file still says the turn is running.
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let file = folder.home().join(format!("codex-tasks/{task}.json"));
+    let saved = std::fs::read(&file).unwrap();
+    setup.gp.shutdown().await;
+    std::fs::write(&file, saved).unwrap();
+
+    let again = open(&folder);
+    let summary = again.gp.runner.get(&task).unwrap();
+    assert_eq!(summary["status"], "stopped");
+    let turn = again.last_turn(&task);
+    assert_eq!(turn["status"], "cancelled");
+    assert!(
+        turn["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("中断されました")
+    );
+    assert_eq!(turn["totalScore"]["unpriced"], 1);
+    // Nothing was sent again.
+    assert_eq!(folder.sent("turn/start").len(), 1);
+}
+
+#[tokio::test]
+async fn an_unused_server_stops_and_starts_again() {
+    let folder = Folder::new();
+    let mut setup = open_with(
+        &folder,
+        ad_codex::Timing {
+            idle: Duration::from_millis(200),
+            ..timing()
+        },
+    );
+    let task = setup.create(&folder).await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while setup.gp.runner.server.running() {
+        assert!(tokio::time::Instant::now() < deadline, "still running");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // The list the windows show stays after an expected stop.
+    assert_eq!(setup.gp.runner.cached_models().len(), 2);
+    setup.send(&task, "hello").await;
+    assert_eq!(setup.finished(&task).await, "done");
+    assert_eq!(folder.starts().len(), 2);
+}
