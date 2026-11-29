@@ -18,5 +18,6 @@ pub mod key_check;
 pub mod rpc;
 pub mod server;
 pub mod setup;
+pub mod skills;
 pub mod tasks;
 pub mod ws;

@@ -186,6 +186,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "yaml-rust2",
 ]
 
 [[package]]

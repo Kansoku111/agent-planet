@@ -320,6 +320,10 @@ impl Setup for Backend {
         Ok(ad_mcp::parse_mcp_servers(&value)?)
     }
 
+    fn custom_instructions(&self) -> String {
+        self.settings.get().custom_instructions(false)
+    }
+
     fn close_session(&self, session_id: &str) {
         self.factory.close_session(session_id);
     }

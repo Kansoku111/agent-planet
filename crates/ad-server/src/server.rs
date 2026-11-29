@@ -12,7 +12,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::app::App;
 use crate::backend::{Backend, BackendOptions, LIST_MAX_AGE, Lists};
-use crate::config::AppPaths;
+use crate::config::{AppPaths, UserFolders};
 use crate::desktop::Desktop;
 use crate::gp;
 use crate::hub::Hub;
@@ -49,6 +49,8 @@ pub struct ServerConfig {
     pub setup: Option<Arc<dyn Setup>>,
     /// The PC's dialogs and programs; tests record what they are asked.
     pub desktop: Arc<dyn Desktop>,
+    /// The user's instruction files and skills outside the data folder.
+    pub user: UserFolders,
 }
 
 pub struct Running {
@@ -139,7 +141,12 @@ pub fn start(config: ServerConfig, listener: TcpListener) -> anyhow::Result<Runn
     let setup = config
         .setup
         .unwrap_or_else(|| backend.clone() as Arc<dyn Setup>);
-    let tasks = Tasks::load(config.paths.clone(), hub.clone(), setup.clone())?;
+    let tasks = Tasks::load(
+        config.paths.clone(),
+        config.user,
+        hub.clone(),
+        setup.clone(),
+    )?;
     tasks.extend(Arc::new(gp::Ordinary {
         gp: gp.clone(),
         backend: backend.clone(),

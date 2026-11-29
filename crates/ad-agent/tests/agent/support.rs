@@ -475,6 +475,9 @@ pub fn label(event: &Event) -> String {
         },
         Event::CompactionStarted { reason } => format!("compaction_start {reason:?}"),
         Event::Compacted(record) => format!("compacted {}", record.replaced),
+        Event::ToolResultsPruned {
+            reason, replaced, ..
+        } => format!("pruned {reason:?} {}", replaced.len()),
         Event::CompactionFailed { .. } => "compaction_failed".into(),
         Event::Retrying {
             reason, attempt, ..
@@ -521,6 +524,11 @@ pub fn replay(initial: Vec<Message>, events: &[Event]) -> Vec<Message> {
             Event::Agent(AgentEvent::MessageEnd { message }) => history.push(message.clone()),
             Event::Compacted(record) => {
                 history.splice(..record.replaced, [record.summary.clone()]);
+            }
+            Event::ToolResultsPruned { replaced, .. } => {
+                for pruned in replaced {
+                    history[pruned.index] = pruned.message.clone();
+                }
             }
             _ => {}
         }
