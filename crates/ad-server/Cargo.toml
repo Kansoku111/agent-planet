@@ -24,6 +24,8 @@ futures.workspace = true
 tracing.workspace = true
 uuid.workspace = true
 chrono.workspace = true
+# MIT OR Apache-2.0: skill frontmatter; the same version as ad-config.
+yaml-rust2 = { version = "0.10", default-features = false }
 # MIT OR Apache-2.0: attachments.
 base64 = "0.22"
 # MIT OR Apache-2.0: API key checks; the same version and TLS setup as ad-config.

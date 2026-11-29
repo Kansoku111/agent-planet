@@ -24,6 +24,7 @@ use super::approval::{self, Answer, Ask, Escalatable, Grants};
 use super::command::Command;
 use super::model::{Item, Thread, TurnStatus};
 use super::{AgentSlot, LiveTask, Tasks, errors, prompt};
+use crate::skills;
 
 /// Windows get at most one `turn` frame per this long.
 const PUBLISH_AFTER: Duration = Duration::from_millis(60);
@@ -189,7 +190,15 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
             None
         }
     };
+    let skills = match tasks.skills(&workspace).await {
+        Ok(found) => skills::catalog_prompt(&found),
+        Err(error) => {
+            live.notice("warning", &format!("スキルを読めませんでした: {error:#}"));
+            None
+        }
+    };
     let mut system = prompt::system_prompt(&workspace, mode, shell_name, &tools);
+    tools.push(Arc::new(tasks.skill_tool()));
     tools.extend(mcp.tools);
     if let Some(text) = &mcp.instructions {
         system = format!("{system}\n\n{text}");
@@ -199,6 +208,9 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .system_prompt(&system);
+    }
+    if let Some(catalog) = skills {
+        system = format!("{system}\n\n{catalog}");
     }
     if let Some(text) = prompt::user_instructions(&tasks.setup.custom_instructions()) {
         system = format!("{system}\n\n{text}");

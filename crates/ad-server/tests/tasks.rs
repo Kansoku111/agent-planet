@@ -1021,3 +1021,121 @@ async fn standing_instructions_end_the_system_prompt_and_follow_the_settings() {
     assert!(!systems[1].contains("User instructions"), "{}", systems[1]);
     running.stop().await.unwrap();
 }
+
+#[tokio::test]
+async fn skills_are_listed_loaded_by_the_model_or_a_slash_word_and_deleted() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let write = |file: &str, name: &str, extra: &str| {
+        let path = folder.0.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let text =
+            format!("---\nname: {name}\ndescription: about {name}\n{extra}---\nDo {name}.\n");
+        std::fs::write(&path, text).unwrap();
+        path
+    };
+    write("work/.claude/skills/review/SKILL.md", "review", "");
+    let notes = write(
+        "user/.agents/skills/notes.md",
+        "notes",
+        "disable-model-invocation: true\n",
+    );
+    let gate = Arc::new(Notify::new());
+    let script = Script::new([
+        Step::Tool("skill", json!({ "name": "review" })),
+        Step::Tool("skill", json!({ "name": "notes" })),
+        Step::After(gate.clone(), Box::new(Step::Tool("ls", json!({})))),
+        Step::Text("見ました"),
+    ]);
+    let (running, mut window) = start(&folder, &script).await;
+    let thread = create(&mut window, &work, "read-only", "/missing を確認して").await;
+    while script.requests() < 3 {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let steered = window
+        .ok(
+            "thread.steer",
+            json!({ "threadId": thread, "messageId": new_id(), "text": "/notes も", "images": [] }),
+        )
+        .await;
+    assert_eq!(steered["steered"], true, "{steered}");
+    gate.notify_one();
+    let turn = window.turn_ended(&thread).await;
+    assert_eq!(turn["status"], "done", "{turn}");
+    // The window shows the user's words, not what came with them.
+    assert!(
+        !turn.to_string().contains("<skill_content name=\\\"notes"),
+        "{turn}"
+    );
+
+    let system = script.systems.lock().unwrap()[0].clone();
+    assert!(
+        system.contains("<available_skills>\n- `review`: about review\n</available_skills>"),
+        "{system}"
+    );
+    assert!(script.offered.lock().unwrap()[0].contains(&"skill".to_string()));
+    assert_eq!(script.texts(0), ["/missing を確認して"]);
+    let loaded = script.texts(1);
+    assert!(
+        loaded
+            .last()
+            .unwrap()
+            .starts_with("<skill_content name=\"review\">"),
+        "{loaded:?}"
+    );
+    assert!(loaded.last().unwrap().contains("Do review."));
+    let refused = script.texts(2);
+    assert!(
+        refused
+            .last()
+            .unwrap()
+            .contains("not available for model invocation"),
+        "{refused:?}"
+    );
+    let steered = script.texts(3).join("\n");
+    assert!(
+        steered.contains("/notes も\n<skill_content name=\"notes\">"),
+        "{steered}"
+    );
+
+    let listed = window
+        .ok("skills.list", json!({ "threadId": thread }))
+        .await;
+    assert_eq!(
+        listed["skills"],
+        json!([
+            { "name": "notes", "description": "about notes" },
+            { "name": "review", "description": "about review" },
+        ])
+    );
+    let place = json!({ "workspace": work.to_string_lossy() });
+    let overview = window.ok("skills.overview", place).await;
+    let row = &overview["skills"][1];
+    assert_eq!(row["name"], "notes");
+    assert_eq!(row["scope"], "user");
+    assert_eq!(row["root"], ".agents/skills");
+    assert_eq!(row["modelInvocable"], false);
+    assert_eq!(row["translatable"], false);
+    let delete =
+        |target: &str| json!({ "threadId": thread, "file": row["file"], "target": target });
+    let moved = window
+        .request("skills.delete", delete(&work.to_string_lossy()))
+        .await
+        .unwrap_err();
+    assert_eq!(moved, "削除対象が変わりました。一覧を確認してください");
+    let target = row["target"].as_str().unwrap();
+    let deleted = window.ok("skills.delete", delete(target)).await;
+    assert_eq!(deleted["deleted"], target);
+    assert!(!notes.exists() && work.exists());
+    let again = window
+        .request("skills.delete", delete(target))
+        .await
+        .unwrap_err();
+    assert_eq!(again, "この skill は見つかりません");
+    let nowhere = window
+        .request("skills.list", json!({ "workspace": "relative" }))
+        .await
+        .unwrap_err();
+    assert_eq!(nowhere, "ワークスペースがありません");
+    running.stop().await.unwrap();
+}

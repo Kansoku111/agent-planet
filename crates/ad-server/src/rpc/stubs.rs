@@ -29,11 +29,8 @@ pub const STUBS: &[(&str, Stub)] = &[
     // PTC is not part of this app, so accept it, run as "native" and report "native", as
     // ordinary tasks do (docs/spec/protocol.md).
     ("subagents.list", Empty(|| json!({ "subagents": [] }))),
-    // Skills.
-    ("skills.list", Empty(no_skills)),
-    ("skills.overview", Empty(no_skills)),
-    ("skills.translate", Nothing),
-    ("skills.delete", Unavailable),
+    // Skills (listing and deleting are in rpc/skills.rs).
+    ("skills.translate", Unavailable),
     // The app.
     ("app.restart", Unavailable),
     // Codex (GP) sign-in.
