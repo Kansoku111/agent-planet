@@ -1,5 +1,6 @@
-//! How a client reaches one MCP server, in a form each kind of agent can be given:
-//! ad-mcp (ordinary tasks), Claude Code's `--mcp-config` and Codex's config.
+//! How a client reaches one MCP server, to be put in the form each kind of agent takes:
+//! ad-mcp (ordinary tasks) or Claude Code's `--mcp-config`. There is no helper for Codex's
+//! config yet; it is built from [`Transport`].
 
 use std::collections::BTreeMap;
 use std::time::Duration;
