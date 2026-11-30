@@ -14,7 +14,7 @@ GP（Codex タスク）。同梱の Codex を `app-server` として起動し、
 | `account.rs` | Codex へのサインイン（ブラウザー / 端末コード） |
 | `limits.rs` | ChatGPT の利用上限 |
 | `models.rs` | `model/list` |
-| `runner.rs` | GP タスク: 会話、承認、質問、追加指示、停止、モデル付け替えでの停止 |
+| `runner.rs` | GP タスク: 会話、承認、質問、追加指示、停止、モデル付け替えでの停止。`runner/` にターンの実行（`turns.rs`）、app-server からの通知と要求（`from_codex.rs`）、終了と停止（`ending.rs`） |
 | `items.rs` / `usage.rs` / `input.rs` | 項目の変換、使用量と料金換算、入力（`$skill`、画像） |
 | `store.rs` | `codex-tasks.json` と `codex-tasks/<id>.json`（旧版と同じ形） |
 | `images.rs` | `generate_image`（直列。ツールの説明と引数の定義もここ） |
