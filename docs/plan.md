@@ -7,9 +7,9 @@
 
 後回し（公開や配布を決めたときに）: Linux・macOS 対応、MCP のリソース用ツール、配布用の依存ライブラリの帰属表示。
 
-後で入れる（2026-11-30 利用者が判断）: PTC。E:\ptc-zero で自作した実行エンジンを `ptc/engine/` に置き、組み込みの段取りは `docs/ptc.md`。準備は F:\Agent-Desk-Pi-wt\ptc（wave4/ptc）。
+後で入れる（2026-11-30 利用者が判断）: PTC。E:\ptc-zero で自作した実行エンジンを `ptc/engine/` に置き、組み込みの段取りは `docs/ptc.md`。準備は F:\Agent-Planet-wt\ptc（wave4/ptc）。
 
-入れる（2026-11-30 利用者が判断）: GPT の hosted web_search（通常タスクでモデルが Web を調べる機能）。担当 websearch（F:\Agent-Desk-Pi-wt\websearch、wave4/websearch）。旧版で削除済みの Plan・eco・チャット＋Web 検索・高速モード・AB・チェックポイント。
+入れる（2026-11-30 利用者が判断）: GPT の hosted web_search（通常タスクでモデルが Web を調べる機能）。担当 websearch（F:\Agent-Planet-wt\websearch、wave4/websearch）。旧版で削除済みの Plan・eco・チャット＋Web 検索・高速モード・AB・チェックポイント。
 
 ## 構成
 - `web/`: 旧版の画面をコピー。サーバーとのやり取り（WebSocket JSON-RPC と HTTP）は旧版と同じ形を保ち、画面側の変更は最小にする。
@@ -49,12 +49,12 @@
 第1波と統合（通常タスクが一周）は完了。第3波は git worktree で分ける。
 | 担当 | 作業場所（ブランチ） | 書いてよい場所 |
 |---|---|---|
-| server | F:\Agent-Desk-Pi（main） | 段 2・3 と goal。crates/ad-server、crates/ad-agent、web/、scripts/ |
-| gp | F:\Agent-Desk-Pi-wt\gp（wave3/gp） | 段 4a。新クレート crates/ad-codex、ad-server の GP 用モジュールと登録、web の GP 画面、package.json（@openai/codex の追加） |
-| cl | F:\Agent-Desk-Pi-wt\cl（wave3/cl） | 段 4b。新クレート crates/ad-claude、ad-server の CL 用モジュールと登録、web の CL 画面 |
-| mcpsrv | F:\Agent-Desk-Pi-wt\mcpsrv（wave3/mcpsrv） | Agent Planet が外部エージェントに出す MCP の土台と、組み込み MCP（デスクトップ操作・会話履歴の検索・ブラウザー操作の起動）。新クレート crates/ad-builtin-mcp、ad-server の登録 |
+| server | F:\Agent-Planet（main） | 段 2・3 と goal。crates/ad-server、crates/ad-agent、web/、scripts/ |
+| gp | F:\Agent-Planet-wt\gp（wave3/gp） | 段 4a。新クレート crates/ad-codex、ad-server の GP 用モジュールと登録、web の GP 画面、package.json（@openai/codex の追加） |
+| cl | F:\Agent-Planet-wt\cl（wave3/cl） | 段 4b。新クレート crates/ad-claude、ad-server の CL 用モジュールと登録、web の CL 画面 |
+| mcpsrv | F:\Agent-Planet-wt\mcpsrv（wave3/mcpsrv） | Agent Planet が外部エージェントに出す MCP の土台と、組み込み MCP（デスクトップ操作・会話履歴の検索・ブラウザー操作の起動）。新クレート crates/ad-builtin-mcp、ad-server の登録 |
 worktree の担当は、終える前に main を取り込み（git merge main）、衝突を解いてテストを通してから報告する。main への取り込みはリーダーが行う。ad-core とルート Cargo.toml の変更は報告で依頼する。
-| ops | F:\Agent-Desk-Pi-wt\ops（wave3/ops） | 段 7: 使用量・料金の画面と記録、スマホ接続、更新と配布、Command Code などの一覧の自動更新。ad-server の該当モジュール、web の該当画面、scripts/ の配布用 |
-| import | F:\Agent-Desk-Pi-wt\import（wave3/import） | 段 8: 旧データの取り込み。新クレート crates/ad-import、ad-server の取り込み RPC、web の取り込み画面 |
+| ops | F:\Agent-Planet-wt\ops（wave3/ops） | 段 7: 使用量・料金の画面と記録、スマホ接続、更新と配布、Command Code などの一覧の自動更新。ad-server の該当モジュール、web の該当画面、scripts/ の配布用 |
+| import | F:\Agent-Planet-wt\import（wave3/import） | 段 8: 旧データの取り込み。新クレート crates/ad-import、ad-server の取り込み RPC、web の取り込み画面 |
 （2026-11-30 追記）server は main で段 5 のうち GP・CL に依存しない部分（同じ種類のサブエージェントとパネル、サイドチャット、通常タスクの利用上限フォールバック）を担当。
 （2026-11-30 追記）server は完了。チーム（TM）とプリセットは担当 team が main で行う。cl は wave3/cl でサブエージェントの橋渡し・CL と GP の上限切り替え・GP と CL のサイドチャット。ops は wave3/ops で段 7。ビルドは CARGO_INCREMENTAL=0（F: が一度満杯になった）。
