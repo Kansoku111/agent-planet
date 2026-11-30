@@ -177,6 +177,87 @@ pub fn source_run(home: &Path, exe: &Path) -> Option<SourceRun> {
     })
 }
 
+/// The running build's file, renamed so that `cargo build` can write the program's names
+/// anew. Windows lets a running program's file be renamed but not replaced or removed. cargo
+/// hard-links `<profile>/ad-server.exe` to `<profile>/deps/ad-server-<hash>.exe`, and rustc
+/// removes that one before it links, so both names move.
+#[derive(Debug)]
+pub struct Aside {
+    /// The running program's new name.
+    pub running: PathBuf,
+    moved: Vec<(PathBuf, PathBuf)>,
+}
+
+const ASIDE_MARK: &str = ".running-";
+
+impl Aside {
+    /// Moves `program` (the running build) and the names it shares in `deps` aside.
+    pub fn take(program: &Path) -> anyhow::Result<Aside> {
+        let profile = program.parent().context("本体のフォルダーがわかりません")?;
+        let deps = profile.join("deps");
+        // What earlier restarts moved aside, now that it no longer runs.
+        for dir in [profile, deps.as_path()] {
+            for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                if entry.file_name().to_string_lossy().contains(ASIDE_MARK) {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+            }
+        }
+        let stem = program
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned())
+            .unwrap_or_else(|| PROGRAM_STEM.into());
+        let own = stat(program);
+        let mut names = vec![program.to_path_buf()];
+        // A hard link has its original's time and size.
+        names.extend(
+            std::fs::read_dir(&deps)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| {
+                    let name = path
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    name.starts_with(&format!("{stem}-"))
+                        && name.ends_with(std::env::consts::EXE_SUFFIX)
+                        && own.is_some()
+                        && stat(path) == own
+                }),
+        );
+        let mark = format!("{ASIDE_MARK}{}", ad_core::now_ms());
+        let mut aside = Aside {
+            running: program.to_path_buf(),
+            moved: Vec::new(),
+        };
+        for name in names {
+            let mut moved = name.clone().into_os_string();
+            moved.push(&mark);
+            let moved = PathBuf::from(moved);
+            if let Err(error) = std::fs::rename(&name, &moved) {
+                aside.restore();
+                return Err(error).with_context(|| format!("{} を退避できません", name.display()));
+            }
+            if name == program {
+                aside.running = moved.clone();
+            }
+            aside.moved.push((name, moved));
+        }
+        Ok(aside)
+    }
+
+    /// Puts the names back where the build did not write them anew.
+    pub fn restore(&self) {
+        for (name, moved) in &self.moved {
+            if !name.exists() {
+                let _ = std::fs::rename(moved, name);
+            }
+        }
+    }
+}
+
 /// A copy of the running program, to start again if the new build does not.
 pub fn keep_previous(home: &Path, exe: &Path) -> anyhow::Result<PathBuf> {
     let folder = folder(home);
@@ -305,6 +386,36 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&previous).unwrap(), "build 2");
         remove_old_copies(&home, &copy);
         assert!(!previous.exists());
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn a_running_build_moves_aside_with_its_hard_link() {
+        let base = folder_for("aside");
+        let (_, program) = checkout(&base);
+        let deps = program.parent().unwrap().join("deps");
+        std::fs::create_dir_all(&deps).unwrap();
+        let linked = deps.join(exe(&format!("{PROGRAM_STEM}-abc")));
+        std::fs::hard_link(&program, &linked).unwrap();
+        let other = deps.join(exe(&format!("{PROGRAM_STEM}-def")));
+        write(&other, "another build");
+
+        let aside = Aside::take(&program).unwrap();
+        assert!(!program.exists() && !linked.exists());
+        assert!(other.exists());
+        assert_eq!(std::fs::read_to_string(&aside.running).unwrap(), "build 1");
+        // A failed build: the names come back.
+        aside.restore();
+        assert!(program.exists() && linked.exists());
+
+        // A build wrote them anew: the old file stays aside, until the next restart.
+        let aside = Aside::take(&program).unwrap();
+        write(&program, "build 2");
+        aside.restore();
+        assert_eq!(std::fs::read_to_string(&program).unwrap(), "build 2");
+        assert!(aside.running.exists());
+        Aside::take(&program).unwrap();
+        assert!(!aside.running.exists());
         std::fs::remove_dir_all(base).unwrap();
     }
 }

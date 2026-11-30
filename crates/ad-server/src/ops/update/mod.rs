@@ -536,12 +536,6 @@ impl Updates {
             .program
             .clone()
             .context("この起動方法では再起動できません")?;
-        if self.options.source.as_ref().is_some_and(|run| run.direct) {
-            // cargo cannot replace the program while it runs from it.
-            bail!(
-                "ビルドした本体から直接起動しているので、作り直せません。AgentPlanet.cmd かショートカットから起動し直してください"
-            );
-        }
         {
             // Under the lock install_app takes, so that only one of them goes on.
             let state = self.state();
@@ -555,12 +549,29 @@ impl Updates {
         }
         let started = async {
             let mut next = program.clone();
+            let mut running = program.clone();
             let mut fallback = None;
             if let Some(run) = &self.options.source {
+                // Run from the build itself: cargo could not write over it, so it moves aside.
+                let aside = if run.direct {
+                    let file = run.program.clone();
+                    let aside = tokio::task::spawn_blocking(move || source::Aside::take(&file))
+                        .await
+                        .context("今の版の本体を退避できません")??;
+                    running = aside.running.clone();
+                    Some(aside)
+                } else {
+                    None
+                };
                 // The program first: it takes longer and fails more often, and the UI the
                 // running server serves changes only once it built.
-                restart::build_server(&self.options.cargo, run).await?;
-                let (home, current) = (self.home.clone(), program.clone());
+                if let Err(error) = restart::build_server(&self.options.cargo, run).await {
+                    if let Some(aside) = &aside {
+                        aside.restore();
+                    }
+                    return Err(error);
+                }
+                let (home, current) = (self.home.clone(), running.clone());
                 fallback = Some(
                     tokio::task::spawn_blocking(move || source::keep_previous(&home, &current))
                         .await
@@ -583,7 +594,7 @@ impl Updates {
                 replace: None,
                 fallback,
             };
-            start_applier(plan, program).await
+            start_applier(plan, running).await
         }
         .await;
         match started {
