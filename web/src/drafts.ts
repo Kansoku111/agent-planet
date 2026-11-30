@@ -1,11 +1,14 @@
 // Unsent text a message field keeps while its view is away. A field is keyed by
 // what it writes to (a task, a team child), so going to another session and
 // back finds the text where it was left. Kept in memory: a reload clears it.
-import { useReducer, useRef } from 'react'
+import { useReducer, useRef, type KeyboardEvent } from 'react'
 
 const drafts = new Map<string, string>()
 
 export const getDraft = (key: string) => drafts.get(key) ?? ''
+
+/** A key pressed while an IME is composing (Japanese input confirms with Enter): it must not send or save. */
+export const imeComposing = (event: KeyboardEvent) => event.nativeEvent.isComposing || event.keyCode === 229
 
 export function setDraft(key: string, value: string) {
   if (value) drafts.set(key, value)

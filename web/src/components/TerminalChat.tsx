@@ -5,6 +5,7 @@ import type { TerminalSummary, Turn } from '../types'
 import { TurnView } from './TurnView'
 import { useLedTeam } from './TeamPanel'
 import { useConversationScroll } from './useConversationScroll'
+import { imeComposing } from '../drafts'
 
 type Snapshot = { epoch: string | null; rev: number; omitted: number; reset: boolean; turns: Turn[]; ids: string[] }
 
@@ -163,7 +164,7 @@ function QuestionCard({ terminalId, dialogId, questions, onDone }: { terminalId:
   }
   return (
     <form className="approval-card codex-question-card claude-question-card" aria-label="Claude Code からの質問" onKeyDown={(event) => {
-      if (event.key === 'Enter' && (event.nativeEvent.isComposing || event.keyCode === 229)) event.preventDefault()
+      if (event.key === 'Enter' && imeComposing(event)) event.preventDefault()
     }} onSubmit={(event) => { event.preventDefault(); void submit() }}>
       {questions.map((question, index) => (
         <fieldset key={question.question} disabled={busy}>

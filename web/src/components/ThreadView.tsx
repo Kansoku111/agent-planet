@@ -15,6 +15,7 @@ import { TeamPanel, TeamToggle, useLedTeam, useTeam } from './TeamPanel'
 import { TurnView } from './TurnView'
 import { useConversationScroll } from './useConversationScroll'
 import { scoresUpTo } from '../../shared/usage-score.js'
+import { imeComposing } from '../drafts'
 
 function useGit(workspace: string, refreshKey: unknown) {
   const [git, setGit] = useState<{ branch: string; changes: number } | null>(null)
@@ -153,7 +154,7 @@ const Header = memo(function Header({ thread, presetOpen, onPresetToggle }: { th
               onChange={(event) => setTitle(event.target.value)}
               onBlur={() => void save()}
               onKeyDown={(event) => {
-                if (event.nativeEvent.isComposing || event.keyCode === 229) return
+                if (imeComposing(event)) return
                 if (event.key === 'Enter') void save()
                 if (event.key === 'Escape') {
                   setTitle(thread.title)

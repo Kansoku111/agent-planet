@@ -1,13 +1,15 @@
 import { memo, useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react'
-import { ArrowUp, Clock3, CornerDownRight, FileText, Loader2, Paperclip, Square, X } from 'lucide-react'
-import { act, isImageAttachment, isTouch, removeQueued, retryQueued, sendMessage, setState, startThread, steerQueued, uploadAttachment, useStore } from '../store'
+import { ArrowUp, Clock3, CornerDownRight, Loader2, Paperclip, Square, X } from 'lucide-react'
+import { act, isTouch, removeQueued, retryQueued, sendMessage, setState, startThread, steerQueued, uploadAttachment, useStore } from '../store'
 import type { Attachment, PermissionMode, ThreadSummary } from '../types'
 import { formatTokens } from '../util'
 import { isRetiredModel } from '../model-selection'
 import { EffortPicker, ModelPicker, PermissionPicker } from './Pickers'
 import { PtcToggle } from './PtcToggle'
+import { AttachmentStrip } from './AttachmentStrip'
 import { ChatGptLimitChip } from './ChatGptUsage'
 import { insertSkill, SkillPicker } from './SkillPicker'
+import { imeComposing } from '../drafts'
 
 // Unsent text survives switching between threads.
 const drafts = new Map<string, string>()
@@ -109,7 +111,7 @@ export const Composer = memo(function Composer({ thread, autoFocus }: { thread?:
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     // Never send while an IME is composing (Japanese input confirms with Enter).
-    if (event.nativeEvent.isComposing || event.keyCode === 229) return
+    if (imeComposing(event)) return
     // A touch keyboard's Enter makes a new line; the send button sends.
     if (event.key === 'Enter' && !event.shiftKey && !isTouch()) {
       event.preventDefault()
@@ -189,26 +191,7 @@ export const Composer = memo(function Composer({ thread, autoFocus }: { thread?:
           ))}
         </div>
       )}
-      {(attachments.length > 0 || uploading > 0) && (
-        <div className="attachments">
-          {attachments.map((attachment) => (
-            <div key={attachment.file} className={`attachment ${isImageAttachment(attachment) ? '' : 'file'}`} title={attachment.name}>
-              {isImageAttachment(attachment)
-                ? <img src={attachment.previewUrl} alt={attachment.name || '添付画像'} />
-                : <><FileText size={18} /><span className="attachment-name">{attachment.name || 'ファイル'}</span></>}
-              <button
-                type="button"
-                className="attachment-remove"
-                aria-label="添付を外す"
-                onClick={() => setAttachments((list) => list.filter((entry) => entry.file !== attachment.file))}
-              >
-                <X size={12} />
-              </button>
-            </div>
-          ))}
-          {uploading > 0 && <div className="attachment loading"><Loader2 size={16} className="spin" /></div>}
-        </div>
-      )}
+      <AttachmentStrip attachments={attachments} uploading={uploading} onRemove={(file) => setAttachments((list) => list.filter((entry) => entry.file !== file))} />
       <textarea
         ref={input}
         rows={1}

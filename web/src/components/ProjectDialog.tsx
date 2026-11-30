@@ -4,6 +4,7 @@ import { act, navigate, request, setState, useRemote } from '../store'
 import { basename } from '../util'
 import { Modal } from './Modal'
 import { Dropdown, MenuItem } from './Popover'
+import { imeComposing } from '../drafts'
 
 export function openProjectDialog() {
   setState({ projectDialog: true })
@@ -106,7 +107,7 @@ export function ProjectDialog() {
                     value={typed}
                     onChange={(event) => setTyped(event.target.value)}
                     onKeyDown={(event) => {
-                      if (event.nativeEvent.isComposing || event.keyCode === 229) return
+                      if (imeComposing(event)) return
                       if (event.key === 'Enter') {
                         event.preventDefault()
                         if (typed.trim()) choose(typed.trim().replace(/^"(.*)"$/, '$1'))

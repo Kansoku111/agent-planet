@@ -1,18 +1,19 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
-  ArrowDown, ArrowLeft, ArrowRight, ArrowUp, CornerDownLeft, FileText, FolderOpen, Keyboard, Loader2, MessageSquare, MoreHorizontal, PanelLeftOpen,
-  Paperclip, Pencil, Play, Square, SquareTerminal, Trash2, X,
+  ArrowDown, ArrowLeft, ArrowRight, ArrowUp, CornerDownLeft, FolderOpen, Keyboard, Loader2, MessageSquare, MoreHorizontal, PanelLeftOpen,
+  Paperclip, Pencil, Play, Square, SquareTerminal, Trash2,
 } from 'lucide-react'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import { Unicode11Addon } from '@xterm/addon-unicode11'
 import { WebLinksAddon } from '@xterm/addon-web-links'
 import '@xterm/xterm/css/xterm.css'
-import { act, isImageAttachment, isNarrow, isTouch, navigate, onHello, onTerminalData, openExternal, request, setState, toast, uploadAttachment, useStore } from '../store'
-import { getDraft, useDraft, useImeField } from '../drafts'
+import { act, isNarrow, isTouch, navigate, onHello, onTerminalData, openExternal, request, setState, toast, uploadAttachment, useStore } from '../store'
+import { getDraft, useDraft, useImeField, imeComposing } from '../drafts'
 import type { Attachment, TerminalSummary } from '../types'
 import { copyText, workspaceLabel } from '../util'
 import { sendTerminalMessage } from '../terminal-send'
+import { AttachmentStrip } from './AttachmentStrip'
 import { ConfirmDialog } from './Modal'
 import { Dropdown, MenuItem } from './Popover'
 import { TeamPanel, TeamToggle, useLedTeam, useTeam } from './TeamPanel'
@@ -149,7 +150,7 @@ function Header({ terminal, mode, onMode, onRestart, presetOpen, onPresetToggle 
               onChange={(event) => setTitle(event.target.value)}
               onBlur={() => void save()}
               onKeyDown={(event) => {
-                if (event.nativeEvent.isComposing || event.keyCode === 229) return
+                if (imeComposing(event)) return
                 if (event.key === 'Enter') void save()
                 if (event.key === 'Escape') {
                   setTitle(terminal.title)
@@ -358,26 +359,7 @@ function TouchKeys({ terminalId, term, working, showKeys, showComposer, tools, e
             void attach(event.dataTransfer.files)
           }}
         >
-          {(attachments.length > 0 || uploading > 0) && (
-            <div className="attachments">
-              {attachments.map((attachment) => (
-                <div key={attachment.file} className={`attachment ${isImageAttachment(attachment) ? '' : 'file'}`} title={attachment.name}>
-                  {isImageAttachment(attachment)
-                    ? <img src={attachment.previewUrl} alt={attachment.name || '添付画像'} />
-                    : <><FileText size={18} /><span className="attachment-name">{attachment.name || 'ファイル'}</span></>}
-                  <button
-                    type="button"
-                    className="attachment-remove"
-                    aria-label="添付を外す"
-                    onClick={() => setAttachments((list) => list.filter((entry) => entry.file !== attachment.file))}
-                  >
-                    <X size={12} />
-                  </button>
-                </div>
-              ))}
-              {uploading > 0 && <div className="attachment loading"><Loader2 size={16} className="spin" /></div>}
-            </div>
-          )}
+          <AttachmentStrip attachments={attachments} uploading={uploading} onRemove={(file) => setAttachments((list) => list.filter((entry) => entry.file !== file))} />
           <textarea
             {...ime.fieldProps}
             value={text}
@@ -387,7 +369,7 @@ function TouchKeys({ terminalId, term, working, showKeys, showComposer, tools, e
             onChange={(event) => setText(event.target.value)}
             // Enter sends on a computer (Shift+Enter breaks the line); on a phone it stays a line break.
             onKeyDown={(event) => {
-              if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229 || isTouch()) return
+              if (event.key !== 'Enter' || event.shiftKey || imeComposing(event) || isTouch()) return
               event.preventDefault()
               void submit()
             }}

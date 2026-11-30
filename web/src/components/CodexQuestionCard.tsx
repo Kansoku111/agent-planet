@@ -1,6 +1,7 @@
 import { useId, useRef, useState } from 'react'
 import type { CodexPermission } from '../types'
 import { act, loadCodexPermissions } from '../store'
+import { imeComposing } from '../drafts'
 
 export function CodexQuestionCard({ taskId, permission }: { taskId: string; permission: CodexPermission }) {
   const formId = useId()
@@ -25,7 +26,7 @@ export function CodexQuestionCard({ taskId, permission }: { taskId: string; perm
     } finally { sending.current = false; setBusy(false) }
   }
   return <form className="approval-card codex-question-card" aria-label="Codex からの質問" onKeyDown={event => {
-    if (event.key === 'Enter' && (event.nativeEvent.isComposing || event.keyCode === 229)) event.preventDefault()
+    if (event.key === 'Enter' && imeComposing(event)) event.preventDefault()
   }} onSubmit={event => { event.preventDefault(); void submit() }}>
     <div className="approval-head">{permission.title}</div>
     {questions.map((question, index) => <fieldset key={question.id} disabled={busy}>

@@ -2,7 +2,7 @@ import { memo, useEffect, useState } from 'react'
 import { ArrowDown, ArrowUp, MessageCircle, RotateCcw, Square, X } from 'lucide-react'
 import { act, isTouch, loadSideChat, onHello, pickSideChatModel, setSideChatPanel, sideChatPickSent, useStore } from '../store'
 import type { SideChatChoice, SideChatKind } from '../types'
-import { getDraft, useDraft, useImeField } from '../drafts'
+import { getDraft, useDraft, useImeField, imeComposing } from '../drafts'
 import { TurnView } from './TurnView'
 import { EffortPicker, ModelPicker } from './Pickers'
 import { CodexModelPicker } from './CodexModelPicker'
@@ -139,7 +139,7 @@ export const SideChatPanel = memo(function SideChatPanel({ kind, id, workspace }
           <textarea {...ime.fieldProps} rows={2} value={text} aria-label="サイドチャットへのメッセージ" placeholder="このタスクについて質問…"
             onChange={(event) => setText(event.target.value)}
             onKeyDown={(event) => {
-              if (event.nativeEvent.isComposing || event.keyCode === 229) return
+              if (imeComposing(event)) return
               if (event.key === 'Enter' && !event.shiftKey && !isTouch()) { event.preventDefault(); void send() }
             }} />
           <div className="composer-bar">

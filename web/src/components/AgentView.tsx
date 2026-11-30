@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { ArrowDown, Clock3, CornerDownRight, FolderOpen, Loader2, PanelLeftOpen, Send, Square, X } from 'lucide-react'
 import { act, isTouch, setState, teamChildOf, useStore } from '../store'
-import { getDraft, useDraft, useImeField } from '../drafts'
+import { getDraft, useDraft, useImeField, imeComposing } from '../drafts'
 import { workspaceLabel } from '../util'
 import { StateIcon, stateLabel, TeamPanel, TeamToggle } from './TeamPanel'
 import { OpenInMenu } from './ThreadView'
@@ -137,7 +137,7 @@ export function AgentView({ taskId }: { taskId: string }) {
                 aria-label={`子「${child.name}」に送るメッセージ`}
                 onChange={(event) => setText(event.target.value)}
                 onKeyDown={(event) => {
-                  if (event.nativeEvent.isComposing || event.keyCode === 229) return
+                  if (imeComposing(event)) return
                   if (event.key === 'Escape' && working) {
                     event.preventDefault()
                     void act('team.stopChild', { teamId: team.id, childId: child.id })

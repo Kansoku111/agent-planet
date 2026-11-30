@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import './TaskPresets.css'
 import { CheckCircle2, ChevronRight, CornerDownRight, FolderOpen, Loader2, PanelLeftOpen, PanelRight, Send, Square, X } from 'lucide-react'
 import { aboutAgentTurns, act, isNarrow, isTouch, loadThread, loadUnderFrames, navigate, request, setState, toast, useStore } from '../store'
-import { getDraft, useDraft, useImeField } from '../drafts'
+import { getDraft, useDraft, useImeField, imeComposing } from '../drafts'
 import { messageId } from '../outbox'
 import { PRESET_PROMPT_MARK } from '../../shared/task-preset-mark.js'
 import type { AppState, TaskPresetKind, TaskPresetRun, TaskPresetSource, Turn } from '../types'
@@ -87,17 +87,13 @@ function PresetModelPicker({ server, choice, disabled, onChange }: {
     onChange={(value) => onChange({ model: value, effort: workflowEffort(effort, workflowLevels(server.catalog, value), true) || null })} />
 }
 
-function ReviewStartDialog({ source }: { source: TaskPresetSource }) {
-  const server = useStore((state) => state.server)
+// What both start dialogs share: the source's inspection, and a start whose retry of the same
+// form keeps its request ID. Dismissing the form does not cancel the run or let its late
+// reply take over the UI; a late failure still shows as a toast.
+function usePresetStart(source: TaskPresetSource) {
   const [inspection, setInspection] = useState<Inspection | null>(null)
-  const preset = usePresetChoice('reviewSelected', server?.settings.taskPresets?.reviewSelected ?? (server ? reviewModelChoice(server.settings, source.kind === 'terminal' ? 'dsh' : 'claude') : undefined))
-  const legacyChoice = useRef(!server?.settings.taskPresets?.reviewSelected)
-  const [mode, setMode] = useState<'opinion' | 'fix'>('opinion')
-  const [permission, setPermission] = useState('workspace-write')
-  const [instruction, setInstruction] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
-  const [auth, setAuth] = useState<AuthConsentState>({ ready: false })
   const intent = useRef({ fingerprint: '', id: '' })
   const dismissed = useRef(false)
   const close = () => { dismissed.current = true; setState({ presetStart: null }) }
@@ -107,6 +103,34 @@ function ReviewStartDialog({ source }: { source: TaskPresetSource }) {
     request<Inspection>('preset.inspect', { source }).then((value) => { if (alive) setInspection(value) }).catch((cause) => { if (alive) setError(cause.message) })
     return () => { alive = false; dismissed.current = true }
   }, [source.id, source.kind])
+  const start = async (payload: Record<string, unknown>, authConfirmation: AuthConsentState['confirmation']) => {
+    if (!inspection || busy) return
+    setBusy(true); setError('')
+    try {
+      const fingerprint = JSON.stringify(payload)
+      if (fingerprint !== intent.current.fingerprint) intent.current = { fingerprint, id: messageId() }
+      const result = await request<{ run: TaskPresetRun }>('preset.create', { ...payload, requestId: intent.current.id, authConfirmation })
+      if (dismissed.current) return
+      setState({ presetStart: null })
+      navigate({ view: 'preset', id: result.run.id })
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : String(cause)
+      if (dismissed.current) toast(message, 'error')
+      else setError(message)
+    } finally { if (!dismissed.current) setBusy(false) }
+  }
+  return { inspection, error, busy, close, start }
+}
+
+function ReviewStartDialog({ source }: { source: TaskPresetSource }) {
+  const server = useStore((state) => state.server)
+  const { inspection, error, busy, close, start: create } = usePresetStart(source)
+  const preset = usePresetChoice('reviewSelected', server?.settings.taskPresets?.reviewSelected ?? (server ? reviewModelChoice(server.settings, source.kind === 'terminal' ? 'dsh' : 'claude') : undefined))
+  const legacyChoice = useRef(!server?.settings.taskPresets?.reviewSelected)
+  const [mode, setMode] = useState<'opinion' | 'fix'>('opinion')
+  const [permission, setPermission] = useState('workspace-write')
+  const [instruction, setInstruction] = useState('')
+  const [auth, setAuth] = useState<AuthConsentState>({ ready: false })
   if (!server) return null
   const model = preset.choice.model ?? ''
   const harness = model.startsWith('claude:') ? 'claude' : 'dsh'
@@ -116,22 +140,8 @@ function ReviewStartDialog({ source }: { source: TaskPresetSource }) {
   const effort = workflowEffort(preset.choice.effort ?? '', workflowLevels(server.catalog, model))
   const ready = selected && workflowEffortSupported(effort, workflowLevels(server.catalog, model))
   const start = async () => {
-    if (!inspection || busy || preset.saving) return
-    setBusy(true); setError('')
-    try {
-      const payload = { source, kind: 'review', ...(legacyChoice.current ? { harness } : {}), instruction, reviewMode: mode, permissionMode: harness === 'dsh' && mode === 'fix' ? permission : 'workspace-write', expectedModel: model, expectedEffort: effort }
-      const fingerprint = JSON.stringify(payload)
-      if (fingerprint !== intent.current.fingerprint) intent.current = { fingerprint, id: messageId() }
-      const result = await request<{ run: TaskPresetRun }>('preset.create', { ...payload, requestId: intent.current.id, authConfirmation: auth.confirmation })
-      // Dismissing the form does not cancel the run or let its late reply take over the UI.
-      if (dismissed.current) return
-      setState({ presetStart: null })
-      navigate({ view: 'preset', id: result.run.id })
-    } catch (cause) {
-      const message = cause instanceof Error ? cause.message : String(cause)
-      if (dismissed.current) toast(message, 'error')
-      else setError(message)
-    } finally { if (!dismissed.current) setBusy(false) }
+    if (preset.saving) return
+    await create({ source, kind: 'review', ...(legacyChoice.current ? { harness } : {}), instruction, reviewMode: mode, permissionMode: harness === 'dsh' && mode === 'fix' ? permission : 'workspace-write', expectedModel: model, expectedEffort: effort }, auth.confirmation)
   }
   return <Modal title="独立レビュー" onClose={close} width={560}>
     <div className="modal-body preset-form">
@@ -153,24 +163,13 @@ function ReviewStartDialog({ source }: { source: TaskPresetSource }) {
 
 function StartDialog({ source, kind }: { source: TaskPresetSource; kind: TaskPresetKind }) {
   const server = useStore((state) => state.server)
-  const [inspection, setInspection] = useState<Inspection | null>(null)
+  const { inspection, error, busy, close, start: create } = usePresetStart(source)
   const preset = usePresetChoice('delegate', server?.settings.taskPresets?.delegate)
-  const [error, setError] = useState('')
   const [instruction, setInstruction] = useState('')
   const [browser, setBrowser] = useState(false)
   const [permission, setPermission] = useState('workspace-write')
   const [command, setCommand] = useState('')
-  const [busy, setBusy] = useState(false)
   const [auth, setAuth] = useState<AuthConsentState>({ ready: false })
-  const intent = useRef({ fingerprint: '', id: '' })
-  const dismissed = useRef(false)
-  const close = () => { dismissed.current = true; setState({ presetStart: null }) }
-  useEffect(() => {
-    let alive = true
-    dismissed.current = false
-    request<Inspection>('preset.inspect', { source }).then((value) => { if (alive) setInspection(value) }).catch((cause) => { if (alive) setError(cause.message) })
-    return () => { alive = false; dismissed.current = true }
-  }, [source.id, source.kind])
   if (!server) return null
   const model = preset.choice.model ?? ''
   const groups = modelGroups(server)
@@ -182,22 +181,8 @@ function StartDialog({ source, kind }: { source: TaskPresetSource; kind: TaskPre
     (server.settings.browserBackend !== 'browser-use' || server.app.browserUse?.status === 'ready')
   const ready = selected && workflowEffortSupported(effort, workflowLevels(server.catalog, model))
   const start = async () => {
-    if (!inspection || busy || preset.saving) return
-    setBusy(true); setError('')
-    try {
-      const payload = { source, kind, instruction, browser: browserAvailable && browser, permissionMode: cli ? 'danger-full-access' : permission, command, expectedModel: model, expectedEffort: effort }
-      const fingerprint = JSON.stringify(payload)
-      if (fingerprint !== intent.current.fingerprint) intent.current = { fingerprint, id: messageId() }
-      const result = await request<{ run: TaskPresetRun }>('preset.create', { ...payload, requestId: intent.current.id, authConfirmation: auth.confirmation })
-      // Dismissing the form does not cancel the run or let its late reply take over the UI.
-      if (dismissed.current) return
-      setState({ presetStart: null })
-      navigate({ view: 'preset', id: result.run.id })
-    } catch (cause) {
-      const message = cause instanceof Error ? cause.message : String(cause)
-      if (dismissed.current) toast(message, 'error')
-      else setError(message)
-    } finally { if (!dismissed.current) setBusy(false) }
+    if (preset.saving) return
+    await create({ source, kind, instruction, browser: browserAvailable && browser, permissionMode: cli ? 'danger-full-access' : permission, command, expectedModel: model, expectedEffort: effort }, auth.confirmation)
   }
   return <Modal title={LABEL[kind]} onClose={close} width={560}>
     <div className="modal-body preset-form">
@@ -435,7 +420,7 @@ export function PresetView({ id }: { id: string }) {
             <textarea {...ime.fieldProps} value={text} rows={1} placeholder={working ? '作業中の担当に割り込む' : '担当に返信'} aria-label="担当に送るメッセージ"
               onChange={(event) => setText(event.target.value)}
               onKeyDown={(event) => {
-                if (event.nativeEvent.isComposing || event.keyCode === 229) return
+                if (imeComposing(event)) return
                 if (event.key === 'Escape' && working) { event.preventDefault(); void action('stop'); return }
                 if (event.key !== 'Enter' || event.shiftKey || isTouch()) return
                 event.preventDefault()
