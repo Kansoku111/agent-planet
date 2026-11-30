@@ -29,7 +29,7 @@ use super::owner::McpScope;
 use super::speed::{self, Speed, SpeedMeter};
 use super::store::Store;
 use super::subagents::{self, BridgeContext, Lead, Mailbox, Plan, Team};
-use super::{AgentSlot, LiveTask, Tasks, errors, prompt};
+use super::{AgentSlot, LiveTask, Tasks, errors, prompt, ptc};
 use crate::skills;
 
 /// Windows get at most one `turn` frame per this long.
@@ -91,6 +91,7 @@ impl Ending {
 }
 
 pub(super) async fn run(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) {
+    let ptc = ptc::is_ptc(&job.thread);
     // A panic must still close the turn, or the task would stay "running" forever.
     let worker = tokio::spawn(drive(tasks.clone(), live.clone(), job));
     let ending = match worker.await {
@@ -98,6 +99,11 @@ pub(super) async fn run(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) {
         Ok(Err(error)) => Ending::error(format!("{error:#}")),
         Err(error) => Ending::error(format!("実行中に内部エラーが起きました: {error}")),
     };
+    // Stopping a task stops whatever its cells left behind (docs/ptc.md); the model hears of
+    // the lost variables on its next turn.
+    if ptc && ending.status == TurnStatus::Cancelled {
+        tasks.ptc.close(&live.thread_id);
+    }
     // A turn that broke off before ending its subagents must not leave them running.
     if let Some(team) = live.team.get().and_then(std::sync::Weak::upgrade) {
         team.close(true).await;
@@ -127,7 +133,7 @@ struct Turnkeeper {
 
 /// The shell a mode's commands run in.
 pub(super) struct Shell {
-    kind: ShellKind,
+    pub kind: ShellKind,
     /// Windows PowerShell 5.1, which takes other syntax than PowerShell 7.
     legacy: bool,
     pub name: &'static str,
@@ -230,13 +236,32 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
     let builtin_tools_on = policy.as_ref().is_none_or(|policy| policy.builtin_tools);
     let mcp_scope = policy.as_ref().map_or(McpScope::All, |policy| policy.mcp);
     let escalation = !side && policy.as_ref().is_none_or(|policy| policy.escalation);
-    let mut tools: Vec<Arc<dyn Tool>> = builtin_tools(&shell)
-        .into_iter()
-        .map(|tool| match escalation {
-            true => Escalatable::wrap(tool, mode, &grants),
-            false => tool,
-        })
-        .collect();
+    // PTC replaces the built-in tools with `js`; everything else the turn offers stays. A team
+    // turn without the built-in tools gets no `js` either. Without Node the turn fails with the
+    // reason: it never runs native instead (docs/ptc.md).
+    let ptc_turn = match ptc::is_ptc(&thread) && builtin_tools_on {
+        true => Some(ptc::Turn {
+            setup: tasks
+                .ptc
+                .setup()
+                .map_err(|reason| anyhow::anyhow!("PTC を使えません: {reason}"))?,
+            mode,
+            shell: &shell,
+            escalation,
+        }),
+        false => None,
+    };
+    let (asks, mut questions) = mpsc::unbounded_channel();
+    let mut tools: Vec<Arc<dyn Tool>> = match &ptc_turn {
+        Some(turn) => vec![turn.tool(&tasks, &live, &asks)],
+        None => builtin_tools(&shell)
+            .into_iter()
+            .map(|tool| match escalation {
+                true => Escalatable::wrap(tool, mode, &grants),
+                false => tool,
+            })
+            .collect(),
+    };
 
     // The MCP tool list is taken anew every turn.
     let configured = match side || mcp_scope != McpScope::All {
@@ -288,7 +313,10 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
     };
     // A team's turn without the built-in tools gets no web search either.
     let searching = builtin_tools_on && crate::web_search::offer(tasks.setup.as_ref(), &mut tools);
-    let mut system = prompt::system_prompt(&workspace, mode, shell.name, &tools, !side);
+    let mut system = match &ptc_turn {
+        Some(turn) => turn.instructions(&workspace),
+        None => prompt::system_prompt(&workspace, mode, shell.name, &tools, !side),
+    };
     if searching {
         system = format!("{system}\n\n{}", crate::web_search::GUIDANCE);
     }
@@ -403,7 +431,6 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
     if let Some(cap) = policy.as_ref().and_then(|policy| policy.compaction_cap) {
         settings.compaction.threshold_cap = Some(cap);
     }
-    let (asks, mut questions) = mpsc::unbounded_channel();
     let hooks = Arc::new(TaskHooks {
         grants,
         asks,
@@ -412,6 +439,17 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
         inbox: live.input.clone(),
         team: team.clone(),
     });
+    // The engine's variables are gone after a restart of the app, a stopped turn or another
+    // mode: the model hears it before it counts on them (docs/ptc.md).
+    let mut content = job.content;
+    if ptc_turn.is_some()
+        && let Some(note) =
+            tasks
+                .ptc
+                .turn_note(&thread.id, mode, &workspace, ptc::used_js(&history))
+    {
+        content.insert(0, ContentBlock::text(note));
+    }
     let model = selection.model.clone();
     let context = ToolContext {
         cwd: workspace,
@@ -454,7 +492,7 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
     }
 
     let mut next = vec![UserMessage {
-        content: job.content,
+        content,
         timestamp: ad_core::now_ms(),
     }];
     let ending = loop {

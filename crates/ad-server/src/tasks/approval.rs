@@ -253,19 +253,34 @@ fn denied_command(output: &ToolOutput, text: &str) -> bool {
         .as_ref()
         .and_then(|details| details["exitCode"].as_i64())
         .is_some_and(|code| code != 0);
+    failed && looks_denied(text)
+}
+
+/// The same hint for a command of a PTC cell (`sh`), which takes the escalation arguments as
+/// its options rather than as tool arguments.
+pub fn sh_denial_hint(text: &str, exit_code: Option<i32>, mode: PermissionMode) -> Option<String> {
+    let failed = exit_code.is_some_and(|code| code != 0);
+    (mode != PermissionMode::FullAccess && failed && looks_denied(text)).then(|| {
+        format!(
+            "{DENIAL_MARKER}{} mode]\n[sandbox: escalation available — run this exact command once more with sh(command, {{sandbox_permissions, justification}}) (the narrowest wider mode that suffices); the approval prompt asks the user]",
+            mode_name(mode)
+        )
+    })
+}
+
+fn looks_denied(text: &str) -> bool {
     let lower = text.to_lowercase();
-    failed
-        && [
-            "access is denied",
-            "access to the path",
-            "permission denied",
-            "operation not permitted",
-            "read-only file system",
-            "アクセスが拒否されました",
-            "アクセスは拒否されました",
-        ]
-        .iter()
-        .any(|sign| lower.contains(sign))
+    [
+        "access is denied",
+        "access to the path",
+        "permission denied",
+        "operation not permitted",
+        "read-only file system",
+        "アクセスが拒否されました",
+        "アクセスは拒否されました",
+    ]
+    .iter()
+    .any(|sign| lower.contains(sign))
 }
 
 #[async_trait]

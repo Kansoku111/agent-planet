@@ -21,7 +21,8 @@ pub fn tool_kind(name: &str) -> &'static str {
         "read" | "ls" => "read",
         "write" | "edit" => "edit",
         "glob" | "grep" | crate::web_search::TOOL_NAME => "search",
-        "pwsh" | "bash" => "execute",
+        // `sh` is a command of a PTC cell, `js` the cell itself.
+        "pwsh" | "bash" | "sh" | "js" => "execute",
         _ => "other",
     }
 }

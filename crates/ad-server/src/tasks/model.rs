@@ -10,8 +10,18 @@ use super::goal::Goal;
 
 pub const NEW_TITLE: &str = "新しいタスク";
 
-/// PTC is not part of this app: it is accepted and reported as `native` (protocol.md).
-pub const TOOL_MODE: &str = "native";
+/// The built-in tools (`toolMode`).
+pub const NATIVE: &str = "native";
+/// The `js` tool instead (crates/ad-ptc, docs/ptc.md).
+pub const PTC: &str = "ptc";
+/// The `toolMode` of tasks the app makes itself (side chats, takeovers, a team's tasks):
+/// native until PTC has been compared on real models (docs/ptc.md).
+pub const TOOL_MODE: &str = NATIVE;
+
+/// The mode a task runs in. Tasks saved before PTC existed here have `native` or nothing.
+pub fn tool_mode_of(thread: &Thread) -> &'static str {
+    if thread.tool_mode == PTC { PTC } else { NATIVE }
+}
 
 /// A mode this app does not have (the old `chat-web`) becomes read-only, never wider.
 fn saved_mode<'de, D: Deserializer<'de>>(deserializer: D) -> Result<PermissionMode, D::Error> {
@@ -125,7 +135,7 @@ impl Thread {
         };
         summary["status"] = status.into();
         summary["pendingApproval"] = pending_approval.into();
-        summary["toolMode"] = TOOL_MODE.into();
+        summary["toolMode"] = tool_mode_of(self).into();
         super::handoff::hide_switch(&mut summary);
         summary
     }
@@ -479,8 +489,12 @@ mod tests {
         assert_eq!(thread.permission_mode, PermissionMode::ReadOnly);
         let summary = thread.summary(false, false);
         assert_eq!(summary["score"], json!({ "points": 1 }));
-        assert_eq!(summary["toolMode"], "native");
+        // The saved mode is reported as it is (the importer saves old tasks as native).
+        assert_eq!(summary["toolMode"], "ptc");
         assert_eq!(summary["status"], "idle");
+        let unmarked: Thread =
+            serde_json::from_value(json!({ "id": "t2", "title": "", "workspace": "w" })).unwrap();
+        assert_eq!(unmarked.summary(false, false)["toolMode"], "native");
 
         let items = json!([
             { "type": "agent", "id": "a", "text": "hi", "claudeLoginRequired": true },

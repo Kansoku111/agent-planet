@@ -337,7 +337,7 @@ fn new_id() -> String {
 fn create_params(work: &Path, mode: &str, text: &str, create_id: &str) -> Value {
     json!({
         "workspace": work.to_string_lossy(), "model": MODEL, "effort": "medium",
-        "permissionMode": mode, "toolMode": "ptc", "text": text, "images": [],
+        "permissionMode": mode, "toolMode": "native", "text": text, "images": [],
         "createId": create_id,
     })
 }

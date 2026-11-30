@@ -118,6 +118,8 @@ struct Update {
     effort: Option<String>,
     #[serde(default)]
     permission_mode: Option<String>,
+    #[serde(default)]
+    tool_mode: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -198,6 +200,7 @@ pub fn register(router: &mut Router) {
             model: request.model.clone(),
             effort: request.effort.clone(),
             permission_mode,
+            tool_mode: request.tool_mode,
         };
         let reply = ctx.app.tasks.update(&request.thread_id, changes).await?;
         // New tasks start with the latest choices. As the old app did, without telling the

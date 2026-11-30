@@ -86,6 +86,9 @@ fn app_info(app: &App) -> Value {
         // and the Browser Use choice stays disabled.
         "browserUse": { "status": "unsupported", "installCommand": "" },
         "codeModeConsented": app.claude.code_mode_consented(),
+        // Whether PTC can be switched on, and why not (new in this app: Node is required for
+        // PTC only, docs/ptc.md).
+        "ptc": app.tasks.ptc_state(),
         // Damaged files moved aside at startup (new in this app).
         "notices": app.notices(),
     })
