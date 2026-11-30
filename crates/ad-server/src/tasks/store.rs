@@ -47,15 +47,20 @@ fn safe_name(id: &str) -> anyhow::Result<&str> {
 pub fn write_atomic(file: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     let parent = file.parent().context("no parent folder")?;
     std::fs::create_dir_all(parent)?;
+    // Unique per write: two writes of one file at once (a team child started from two
+    // places) must not share a temporary, or one renames the other's half-written file.
     let temporary = file.with_file_name(format!(
         "{}.{}.tmp",
         file.file_name()
             .and_then(|name| name.to_str())
             .unwrap_or("file"),
-        std::process::id()
+        uuid::Uuid::new_v4().simple()
     ));
     let result = (|| -> std::io::Result<()> {
-        let mut out = std::fs::File::create(&temporary)?;
+        let mut out = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)?;
         out.write_all(bytes)?;
         out.sync_all()?;
         drop(out);
@@ -422,6 +427,32 @@ mod tests {
             content: vec![ContentBlock::text(text)],
             timestamp: Default::default(),
         })
+    }
+
+    #[test]
+    fn writes_of_one_file_at_once_all_land_whole() {
+        let home = folder("atomic");
+        let file = home.join("child.md");
+        let writers: Vec<_> = (0..8)
+            .map(|writer| {
+                let file = file.clone();
+                std::thread::spawn(move || {
+                    let text = format!("writer {writer} ").repeat(2000);
+                    for _ in 0..20 {
+                        write_atomic(&file, text.as_bytes()).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for writer in writers {
+            writer.join().unwrap();
+        }
+        let text = std::fs::read_to_string(&file).unwrap();
+        let first = text.split(' ').take(2).collect::<Vec<_>>().join(" ");
+        assert_eq!(text, format!("{first} ").repeat(2000));
+        let left: Vec<_> = std::fs::read_dir(&home).unwrap().collect();
+        assert_eq!(left.len(), 1, "no temporary file is left");
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[test]

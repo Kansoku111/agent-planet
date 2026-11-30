@@ -668,8 +668,8 @@ impl Teams {
         let child = team.child(child_id).context("この子は見つかりません")?;
         let task = child.task_id.as_deref().context("この子は起動中です")?;
         self.preset_guard(&team.workspace, Some(task))?;
-        self.write_child_prompt(team, child)?;
-        // The grant of the image server ends with the app, so the flags are written again.
+        // The grant of the image server ends with the app, so the flags (and the prompt file
+        // they name) are written again.
         let args = self.agent_args(team, child)?;
         self.claude.set_args(task, args)?;
         self.claude.run(task, text, Extras::default())?;

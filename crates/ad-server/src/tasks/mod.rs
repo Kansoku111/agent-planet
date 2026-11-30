@@ -813,7 +813,7 @@ impl Tasks {
             if let Some(receipt) = live.lock().transcript.receipt(&message_id) {
                 return replay(receipt, &payload);
             }
-            bail!("このタスクはまだ作業中です");
+            return Err(Busy.into());
         }
         let previous = self.transcript_of(id).await?;
         if let Some(receipt) = previous.receipt(&message_id) {
@@ -1321,17 +1321,11 @@ impl Tasks {
                 Vec::new()
             }
         };
-        let (entry, receipts) = {
+        let (entry, marked) = {
             let mut index = lock(&self.index);
-            let receipts = index.create_receipts.clone();
             let position = index.threads.iter().position(|entry| entry.id == *id);
             let entry = position.map(|position| (position, index.threads.remove(position)));
-            for receipt in &mut index.create_receipts {
-                if receipt.thread_id == *id {
-                    receipt.deleted = true;
-                }
-            }
-            (entry, receipts)
+            (entry, mark_deleted(&mut index.create_receipts, id))
         };
         if let Err(error) = self.save_index().await {
             let mut index = lock(&self.index);
@@ -1339,7 +1333,7 @@ impl Tasks {
                 let position = position.min(index.threads.len());
                 index.threads.insert(position, entry);
             }
-            index.create_receipts = receipts;
+            unmark_deleted(&mut index.create_receipts, &marked);
             return Err(error.context("削除を保存できませんでした"));
         }
         let (store, dir) = (self.store.clone(), self.paths.attachments.clone());
@@ -1788,6 +1782,41 @@ fn attachment_files(transcript: &Transcript) -> Vec<String> {
     files.into_iter().collect()
 }
 
+/// A message for a task whose turn is still running. The teams retry on this type; its text
+/// is only what the user reads.
+#[derive(Debug)]
+pub struct Busy;
+
+impl std::fmt::Display for Busy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("このタスクはまだ作業中です")
+    }
+}
+
+impl std::error::Error for Busy {}
+
+/// Marks a task's creation receipts deleted: the keys of those this changed.
+fn mark_deleted(receipts: &mut [model::CreateReceipt], id: &str) -> Vec<String> {
+    receipts
+        .iter_mut()
+        .filter(|receipt| receipt.thread_id == id && !receipt.deleted)
+        .map(|receipt| {
+            receipt.deleted = true;
+            receipt.create_id.clone()
+        })
+        .collect()
+}
+
+/// Undoes [`mark_deleted`] alone. Deleting does not hold the creation lock, so receipts of
+/// tasks made meanwhile must stay.
+fn unmark_deleted(receipts: &mut [model::CreateReceipt], keys: &[String]) {
+    for receipt in receipts.iter_mut() {
+        if keys.contains(&receipt.create_id) {
+            receipt.deleted = false;
+        }
+    }
+}
+
 pub(crate) fn user_home() -> Option<PathBuf> {
     let name = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
     std::env::var_os(name).map(PathBuf::from)
@@ -1809,6 +1838,38 @@ mod tests {
                 })
                 .collect(),
         }
+    }
+
+    fn receipt(create_id: &str, thread_id: &str, deleted: bool) -> model::CreateReceipt {
+        model::CreateReceipt {
+            create_id: create_id.into(),
+            payload_hash: String::new(),
+            thread_id: thread_id.into(),
+            deleted,
+        }
+    }
+
+    #[test]
+    fn a_failed_delete_restores_only_its_own_marks() {
+        let mut receipts = vec![
+            receipt("a1", "a", false),
+            receipt("a0", "a", true),
+            receipt("b1", "b", false),
+        ];
+        let marked = mark_deleted(&mut receipts, "a");
+        assert_eq!(marked, ["a1"]);
+        // Another task is made while the deletion is being saved.
+        receipts.push(receipt("c1", "c", false));
+        unmark_deleted(&mut receipts, &marked);
+        assert_eq!(
+            receipts,
+            [
+                receipt("a1", "a", false),
+                receipt("a0", "a", true),
+                receipt("b1", "b", false),
+                receipt("c1", "c", false),
+            ]
+        );
     }
 
     #[test]

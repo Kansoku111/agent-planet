@@ -32,9 +32,16 @@ const REPORT_KEEP: usize = 40_000;
 const REPORTS_KEPT: usize = 6;
 
 pub const RESUME_TEXT: &str = "[Agent Desk] 一時的なエラーで作業が止まったため、自動で再開しました。止まったところから続けてください。";
-const BUSY: &str = "このタスクはまだ作業中です";
 /// A CLI leader's call to the team may start a child, which takes a while.
 pub(super) const TOOL_LIMIT: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// The leader started a turn of its own between the idle check and the hand-over: the
+/// reports wait for it to end instead of counting as undeliverable.
+fn is_busy(error: &anyhow::Error) -> bool {
+    error
+        .chain()
+        .any(|cause| cause.is::<crate::tasks::Busy>() || cause.is::<ad_codex::runner::Busy>())
+}
 
 /// What a queued report carries besides its text.
 #[derive(Clone, Debug, Default)]
@@ -397,7 +404,9 @@ impl Teams {
         version: u64,
     ) -> futures::future::BoxFuture<'static, ()> {
         async move {
-            // Saved first, with what is being handed over at the head of the queue.
+            // Saved first, with what is being handed over at the head of the queue. A failed
+            // save is logged and the hand-over goes on: holding the reports back would not
+            // keep them any safer, and the leader would not get them.
             self.save().await;
             let result = self.hand_to_leader(&team_id, &items, version).await;
             let mut busy = false;
@@ -413,7 +422,7 @@ impl Teams {
                                 team.queue = delivery.items;
                             }
                             // The user got there first: it goes once the leader is idle.
-                            busy = error.to_string() == BUSY;
+                            busy = is_busy(error);
                             if !busy {
                                 team.delivery_failed = true;
                                 tracing::warn!(
@@ -1304,6 +1313,15 @@ mod tests {
         ] {
             assert!(!transient(lasting), "{lasting}");
         }
+    }
+
+    #[test]
+    fn a_busy_leader_is_told_by_type_whatever_the_text() {
+        assert!(is_busy(&anyhow::Error::new(crate::tasks::Busy)));
+        assert!(is_busy(
+            &anyhow::Error::new(ad_codex::runner::Busy).context("送れません")
+        ));
+        assert!(!is_busy(&anyhow::anyhow!("このタスクはまだ作業中です")));
     }
 
     #[test]

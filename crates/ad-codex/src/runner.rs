@@ -292,6 +292,19 @@ enum Phase {
     Going,
 }
 
+/// A new turn for a task whose turn is still running. Callers that retry match this type;
+/// its text is only what the user reads.
+#[derive(Debug)]
+pub struct Busy;
+
+impl std::fmt::Display for Busy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("作業中です。追加指示として送ってください")
+    }
+}
+
+impl std::error::Error for Busy {}
+
 pub struct Runner {
     pub server: Arc<AppServer>,
     files: Files,
@@ -1181,7 +1194,7 @@ impl Runner {
                     bail!("アプリを終了しています");
                 }
                 if state.live.contains_key(id) {
-                    bail!("作業中です。追加指示として送ってください");
+                    return Err(Busy.into());
                 }
                 if state.configuring.contains(id) {
                     bail!("設定の変更が終わってから送信してください");

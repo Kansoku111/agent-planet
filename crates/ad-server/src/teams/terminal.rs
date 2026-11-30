@@ -220,7 +220,8 @@ impl Teams {
         version: u64,
         stopped: bool,
     ) {
-        // Saved first, with what is being handed over at the head of the queue.
+        // Saved first, with what is being handed over at the head of the queue. A failed save
+        // goes on as in `deliver`.
         self.save().await;
         let result = self
             .type_into_terminal(&team_id, &items, version, stopped)
