@@ -7,7 +7,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use ad_core::{
-    CancellationToken, CommandRequest, CommandResult, PermissionMode, ProcessControl, ToolContext, ToolOutput,
+    CancellationToken, CommandRequest, CommandResult, PermissionMode, ProcessControl, ToolContext,
+    ToolOutput,
 };
 use futures::FutureExt;
 use futures::future::BoxFuture;
@@ -65,7 +66,11 @@ pub struct Engines {
 
 impl Engines {
     pub fn new(locator: Locator, limits: Limits) -> Self {
-        Self { locator, limits, sessions: Mutex::default() }
+        Self {
+            locator,
+            limits,
+            sessions: Mutex::default(),
+        }
     }
 
     /// What starts an engine, or why PTC cannot be used.
@@ -74,7 +79,10 @@ impl Engines {
     }
 
     pub(crate) fn session(&self, key: &str) -> Arc<Session> {
-        lock(&self.sessions).entry(key.to_string()).or_insert_with(|| Arc::new(Session::default())).clone()
+        lock(&self.sessions)
+            .entry(key.to_string())
+            .or_insert_with(|| Arc::new(Session::default()))
+            .clone()
     }
 
     /// Whether the task has an engine running.
@@ -102,7 +110,10 @@ impl Engines {
 
     /// Ends every engine (the server stops).
     pub fn close_all(&self) {
-        let sessions: Vec<_> = lock(&self.sessions).drain().map(|(_, session)| session).collect();
+        let sessions: Vec<_> = lock(&self.sessions)
+            .drain()
+            .map(|(_, session)| session)
+            .collect();
         for session in sessions {
             session.end(false);
         }
@@ -112,22 +123,33 @@ impl Engines {
     /// gone. `history_has_js`: the conversation has `js` calls, which matters after a restart of
     /// the server, when nothing else is known. An engine started for another folder or mode
     /// ends here.
-    pub fn turn_note(&self, key: &str, mode: PermissionMode, cwd: &Path, history_has_js: bool) -> Option<&'static str> {
+    pub fn turn_note(
+        &self,
+        key: &str,
+        mode: PermissionMode,
+        cwd: &Path,
+        history_has_js: bool,
+    ) -> Option<&'static str> {
         let session = self.session(key);
         let mut flags = lock(&session.flags);
-        let moved = flags.mode.is_some_and(|old| old != mode) || flags.cwd.as_deref().is_some_and(|old| old != cwd);
+        let moved = flags.mode.is_some_and(|old| old != mode)
+            || flags.cwd.as_deref().is_some_and(|old| old != cwd);
         if moved && flags.control.is_some() {
             flags.stop(true);
         }
-        let owes = flags.owes_note.unwrap_or(history_has_js && flags.control.is_none());
+        let owes = flags
+            .owes_note
+            .unwrap_or(history_has_js && flags.control.is_none());
         flags.owes_note = Some(false);
         owes.then_some(TURN_NOTE)
     }
 
     /// Ends the engines unused the longest beyond the limit, except `keep`'s and busy ones.
     fn trim(&self, keep: &str) {
-        let sessions: Vec<(String, Arc<Session>)> =
-            lock(&self.sessions).iter().map(|(key, session)| (key.clone(), session.clone())).collect();
+        let sessions: Vec<(String, Arc<Session>)> = lock(&self.sessions)
+            .iter()
+            .map(|(key, session)| (key.clone(), session.clone()))
+            .collect();
         let mut idle: Vec<(Option<Instant>, Arc<Session>)> = Vec::new();
         let mut running: usize = 0;
         for (key, session) in sessions {
@@ -141,7 +163,10 @@ impl Engines {
             }
         }
         idle.sort_by_key(|(used, _)| *used);
-        for (_, session) in idle.into_iter().take(running.saturating_sub(self.limits.max_engines)) {
+        for (_, session) in idle
+            .into_iter()
+            .take(running.saturating_sub(self.limits.max_engines))
+        {
             session.end(true);
         }
     }
@@ -237,7 +262,8 @@ impl Session {
         {
             let mut flags = lock(&self.flags);
             let ended = flags.control.is_none();
-            let moved = flags.mode != Some(ctx.mode) || flags.cwd.as_deref() != Some(ctx.cwd.as_path());
+            let moved =
+                flags.mode != Some(ctx.mode) || flags.cwd.as_deref() != Some(ctx.cwd.as_path());
             let crashed = slot.as_mut().is_some_and(|engine| engine.has_ended());
             if slot.is_some() && (ended || moved || crashed) {
                 if !ended && flags.cells > 0 {
@@ -252,7 +278,16 @@ impl Session {
             flags.owes_note = Some(false);
         }
         if slot.is_none() {
-            match Engine::start(ctx.runner.as_ref(), setup, &ctx.cwd, ctx.mode, limits.ready_within, &cancel).await {
+            match Engine::start(
+                ctx.runner.as_ref(),
+                setup,
+                &ctx.cwd,
+                ctx.mode,
+                limits.ready_within,
+                &cancel,
+            )
+            .await
+            {
                 Ok(engine) => {
                     let mut flags = lock(&self.flags);
                     flags.control = Some(engine.control());
@@ -263,7 +298,9 @@ impl Session {
                 }
                 Err(_) if cancel.is_cancelled() => return ToolOutput::error("[aborted]"),
                 Err(error) => {
-                    return ToolOutput::error(format!("Error: the JavaScript engine could not start: {error:#}"));
+                    return ToolOutput::error(format!(
+                        "Error: the JavaScript engine could not start: {error:#}"
+                    ));
                 }
             }
             engines.trim_later(self);
@@ -275,7 +312,19 @@ impl Session {
             flags.last_used = Some(Instant::now());
             flags.generation
         };
-        let output = self.cell(&mut slot, limits, code, data, timeout_secs, call_id, ctx, host, &cancel).await;
+        let output = self
+            .cell(
+                &mut slot,
+                limits,
+                code,
+                data,
+                timeout_secs,
+                call_id,
+                ctx,
+                host,
+                &cancel,
+            )
+            .await;
         let mut flags = lock(&self.flags);
         flags.busy = false;
         flags.last_used = Some(Instant::now());
@@ -319,10 +368,13 @@ impl Session {
         if let Err(error) = engine.send(&message) {
             lock(&self.flags).stop(false);
             *slot = None;
-            return ToolOutput::error(format!("Error: {error:#}; the REPL starts again on the next call"));
+            return ToolOutput::error(format!(
+                "Error: {error:#}; the REPL starts again on the next call"
+            ));
         }
         let pauses = Arc::new(Mutex::new(Pauses::default()));
-        let mut shells: FuturesUnordered<BoxFuture<'static, (Value, String)>> = FuturesUnordered::new();
+        let mut shells: FuturesUnordered<BoxFuture<'static, (Value, String)>> =
+            FuturesUnordered::new();
         let commands = cancel.child_token();
         // The commands of a cell that ends any other way stop with it.
         let _commands = commands.clone().drop_guard();
@@ -429,8 +481,13 @@ fn shell(
         parent_call_id: parent.to_string(),
         id: format!("{parent}/sh-{}", number.as_u64().unwrap_or_default()),
         command: message["command"].as_str().unwrap_or_default().to_string(),
-        cwd: message["cwd"].as_str().map_or_else(|| ctx.cwd.clone(), PathBuf::from),
-        timeout_secs: message["timeout"].as_f64().filter(|seconds| *seconds > 0.0).unwrap_or(SH_TIMEOUT_SECS),
+        cwd: message["cwd"]
+            .as_str()
+            .map_or_else(|| ctx.cwd.clone(), PathBuf::from),
+        timeout_secs: message["timeout"]
+            .as_f64()
+            .filter(|seconds| *seconds > 0.0)
+            .unwrap_or(SH_TIMEOUT_SECS),
         sandbox_permissions: present("sandbox_permissions"),
         justification: present("justification"),
         mode: ctx.mode,
@@ -475,21 +532,30 @@ async fn run_command(
         timeout_ms: Some((call.timeout_secs * 1000.0).ceil() as u64),
         writable_roots,
     };
-    ctx.runner.run(request, mode, cancel, None).await.map_err(|error| format!("{error:#}"))
+    ctx.runner
+        .run(request, mode, cancel, None)
+        .await
+        .map_err(|error| format!("{error:#}"))
 }
 
 /// Where a command runs and what else it may write. As in the shell tool: a runner lets a
 /// command write below its working directory under workspace-write, so a cwd outside the task
 /// folder would widen the permission to wherever the cell pointed.
-fn working_directory(root: &Path, cwd: &Path, mode: PermissionMode) -> Result<(PathBuf, Vec<PathBuf>), String> {
+fn working_directory(
+    root: &Path,
+    cwd: &Path,
+    mode: PermissionMode,
+) -> Result<(PathBuf, Vec<PathBuf>), String> {
     if !cwd.is_dir() {
         return Err(format!("cwd \"{}\" is not a directory", cwd.display()));
     }
     if mode != PermissionMode::WorkspaceWrite {
         return Ok((cwd.to_path_buf(), Vec::new()));
     }
-    let real = dunce::canonicalize(cwd).map_err(|error| format!("cwd \"{}\": {error}", cwd.display()))?;
-    let real_root = dunce::canonicalize(root).map_err(|error| format!("\"{}\": {error}", root.display()))?;
+    let real =
+        dunce::canonicalize(cwd).map_err(|error| format!("cwd \"{}\": {error}", cwd.display()))?;
+    let real_root =
+        dunce::canonicalize(root).map_err(|error| format!("\"{}\": {error}", root.display()))?;
     if !real.starts_with(&real_root) {
         return Err(format!(
             "cwd \"{}\" is outside the task folder \"{}\"; omit cwd or choose a folder inside it",
@@ -497,7 +563,11 @@ fn working_directory(root: &Path, cwd: &Path, mode: PermissionMode) -> Result<(P
             real_root.display()
         ));
     }
-    let extra = if real == real_root { Vec::new() } else { vec![root.to_path_buf()] };
+    let extra = if real == real_root {
+        Vec::new()
+    } else {
+        vec![root.to_path_buf()]
+    };
     Ok((real, extra))
 }
 
@@ -510,7 +580,9 @@ fn render(result: &CommandResult, timeout_secs: f64) -> String {
     let marker = if result.aborted {
         Some("[aborted]".to_string())
     } else if result.timed_out {
-        Some(format!("[timed out after {timeout_secs} s; process tree ended]"))
+        Some(format!(
+            "[timed out after {timeout_secs} s; process tree ended]"
+        ))
     } else {
         match result.exit_code {
             Some(0) => None,
@@ -547,10 +619,16 @@ mod tests {
             aborted: false,
             truncated: false,
         };
-        assert_eq!(render(&result("a\r\nb\r\n", Some(0), false), 300.0), "a\nb\n");
+        assert_eq!(
+            render(&result("a\r\nb\r\n", Some(0), false), 300.0),
+            "a\nb\n"
+        );
         assert_eq!(render(&result("no", Some(2), false), 300.0), "no\n[exit 2]");
         assert_eq!(render(&result("", Some(1), false), 300.0), "[exit 1]");
-        assert_eq!(render(&result("x\n", None, true), 9.0), "x\n[timed out after 9 s; process tree ended]");
+        assert_eq!(
+            render(&result("x\n", None, true), 9.0),
+            "x\n[timed out after 9 s; process tree ended]"
+        );
     }
 
     #[test]
@@ -558,13 +636,17 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("ws");
         std::fs::create_dir_all(root.join("sub")).unwrap();
-        let (cwd, extra) = working_directory(&root, &root.join("sub"), PermissionMode::WorkspaceWrite).unwrap();
+        let (cwd, extra) =
+            working_directory(&root, &root.join("sub"), PermissionMode::WorkspaceWrite).unwrap();
         assert!(cwd.ends_with("sub"));
         assert_eq!(extra, vec![root.clone()]);
-        let outside = working_directory(&root, dir.path(), PermissionMode::WorkspaceWrite).unwrap_err();
+        let outside =
+            working_directory(&root, dir.path(), PermissionMode::WorkspaceWrite).unwrap_err();
         assert!(outside.contains("outside the task folder"), "{outside}");
         // Read-only and full access may look anywhere.
         assert!(working_directory(&root, dir.path(), PermissionMode::ReadOnly).is_ok());
-        assert!(working_directory(&root, &root.join("missing"), PermissionMode::FullAccess).is_err());
+        assert!(
+            working_directory(&root, &root.join("missing"), PermissionMode::FullAccess).is_err()
+        );
     }
 }

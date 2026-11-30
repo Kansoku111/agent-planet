@@ -73,7 +73,9 @@ fn capability_sid(purpose: &str, path: &Path) -> String {
         .chain_update(b"\0")
         .chain_update(key.as_os_str().as_encoded_bytes())
         .finalize();
-    let part = |at: usize| u32::from_le_bytes([digest[at], digest[at + 1], digest[at + 2], digest[at + 3]]);
+    let part = |at: usize| {
+        u32::from_le_bytes([digest[at], digest[at + 1], digest[at + 2], digest[at + 3]])
+    };
     format!("S-1-5-21-{}-{}-{}-{}", part(0), part(4), part(8), part(12))
 }
 
@@ -92,9 +94,13 @@ fn confine(confinement: &Confinement, store: &GrantStore) -> Result<OwnedHandle>
             let text = read_only_sid();
             let sid = LocalSid::parse(&text)?;
             if let Some(scratch) = scratch {
-                store.grant(&Grant { path: scratch.clone(), sid: text }, || {
-                    acl::grant_write(scratch, sid.as_ptr())
-                })?;
+                store.grant(
+                    &Grant {
+                        path: scratch.clone(),
+                        sid: text,
+                    },
+                    || acl::grant_write(scratch, sid.as_ptr()),
+                )?;
             }
             return token::restricted_token(&[sid], true);
         }
@@ -105,12 +111,22 @@ fn confine(confinement: &Confinement, store: &GrantStore) -> Result<OwnedHandle>
     for (index, root) in roots.iter().enumerate() {
         let text = capability_sid("write", root);
         let sid = LocalSid::parse(&text)?;
-        store.grant(&Grant { path: root.clone(), sid: text.clone() }, || acl::grant_write(root, sid.as_ptr()))?;
+        store.grant(
+            &Grant {
+                path: root.clone(),
+                sid: text.clone(),
+            },
+            || acl::grant_write(root, sid.as_ptr()),
+        )?;
         // The private temp folder belongs to the working directory.
         if index == 0 {
-            store.grant(&Grant { path: temp_dir.clone(), sid: text }, || {
-                acl::grant_write(temp_dir, sid.as_ptr())
-            })?;
+            store.grant(
+                &Grant {
+                    path: temp_dir.clone(),
+                    sid: text,
+                },
+                || acl::grant_write(temp_dir, sid.as_ptr()),
+            )?;
         }
         sids.push(sid);
     }
@@ -174,21 +190,34 @@ pub(crate) fn spawn(
     store: &GrantStore,
     cancel: &CancellationToken,
 ) -> Result<Option<(Process, PipeReader)>> {
-    let token = spec.confinement.as_ref().map(|confinement| confine(confinement, store)).transpose()?;
+    let token = spec
+        .confinement
+        .as_ref()
+        .map(|confinement| confine(confinement, store))
+        .transpose()?;
     // Checked after the folder permissions, which can take long.
     if cancel.is_cancelled() {
         return Ok(None);
     }
     let program = PathBuf::from(&spec.argv[0]);
-    let (child, output) = process::spawn(token.as_ref(), &program, &spec.argv, &spec.cwd, &spec.env)?;
+    let (child, output) =
+        process::spawn(token.as_ref(), &program, &spec.argv, &spec.cwd, &spec.env)?;
     Ok(Some((Process(child), output)))
 }
 
 /// Starts a long-running program with its three streams piped to the host. Blocking.
-pub(crate) fn spawn_process(spec: &LaunchSpec, store: &GrantStore) -> Result<(Process, process::Pipes)> {
-    let token = spec.confinement.as_ref().map(|confinement| confine(confinement, store)).transpose()?;
+pub(crate) fn spawn_process(
+    spec: &LaunchSpec,
+    store: &GrantStore,
+) -> Result<(Process, process::Pipes)> {
+    let token = spec
+        .confinement
+        .as_ref()
+        .map(|confinement| confine(confinement, store))
+        .transpose()?;
     let program = PathBuf::from(&spec.argv[0]);
-    let (child, pipes) = process::spawn_piped(token.as_ref(), &program, &spec.argv, &spec.cwd, &spec.env)?;
+    let (child, pipes) =
+        process::spawn_piped(token.as_ref(), &program, &spec.argv, &spec.cwd, &spec.env)?;
     Ok((Process(child), pipes))
 }
 

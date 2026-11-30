@@ -161,7 +161,7 @@ pub fn app_user_model_id(url_app_name: &str, profile_folder: &str) -> String {
                 return part.to_string();
             }
             let head: String = chars[..longest / 2].iter().collect();
-            let tail: String = chars[chars.len() - (longest + 1) / 2..].iter().collect();
+            let tail: String = chars[chars.len() - longest.div_ceil(2)..].iter().collect();
             head + &tail
         })
         .collect();

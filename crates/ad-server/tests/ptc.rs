@@ -278,7 +278,9 @@ async fn a_ptc_task_gets_js_relays_its_commands_and_keeps_its_names() {
         return;
     }
     script.push([
-        Step::Js(json!({ "code": "const n = 41; const said = await sh('echo hello'); said.trim()" })),
+        Step::Js(
+            json!({ "code": "const n = 41; const said = await sh('echo hello'); said.trim()" }),
+        ),
         Step::Js(json!({ "code": "n + 1" })),
         Step::Text("終わりです"),
     ]);
@@ -445,7 +447,9 @@ async fn stopping_and_restarting_tell_the_model_its_names_are_gone() {
     send(&mut window, &id, "続けて").await;
     window.turn_ended(&id).await;
     assert!(
-        script.last_user().contains("REPL behind the js tool was restarted"),
+        script
+            .last_user()
+            .contains("REPL behind the js tool was restarted"),
         "{}",
         script.last_user()
     );
@@ -458,7 +462,11 @@ async fn stopping_and_restarting_tell_the_model_its_names_are_gone() {
     script.push([Step::Text("はい")]);
     send(&mut window, &id, "再開").await;
     window.turn_ended(&id).await;
-    assert!(script.last_user().contains("REPL behind the js tool was restarted"));
+    assert!(
+        script
+            .last_user()
+            .contains("REPL behind the js tool was restarted")
+    );
     // Once.
     script.push([Step::Text("はい")]);
     send(&mut window, &id, "もう一度").await;

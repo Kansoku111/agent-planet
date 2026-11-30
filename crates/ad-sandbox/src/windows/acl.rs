@@ -15,16 +15,18 @@ use std::ptr;
 use anyhow::{Context, Result, anyhow};
 use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_SUCCESS, LocalFree};
 use windows_sys::Win32::Security::Authorization::{
-    EXPLICIT_ACCESS_W, GetSecurityInfo, REVOKE_ACCESS, SE_FILE_OBJECT, SET_ACCESS, SetEntriesInAclW,
-    SetSecurityInfo, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
+    EXPLICIT_ACCESS_W, GetSecurityInfo, REVOKE_ACCESS, SE_FILE_OBJECT, SET_ACCESS,
+    SetEntriesInAclW, SetSecurityInfo, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
 };
 use windows_sys::Win32::Security::{
-    ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_SIZE_INFORMATION, AclSizeInformation, CONTAINER_INHERIT_ACE,
-    DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetAclInformation, INHERIT_ONLY_ACE, OBJECT_INHERIT_ACE,
+    ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_SIZE_INFORMATION, AclSizeInformation,
+    CONTAINER_INHERIT_ACE, DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetAclInformation,
+    INHERIT_ONLY_ACE, OBJECT_INHERIT_ACE,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    DELETE, FILE_FLAG_BACKUP_SEMANTICS, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
-    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, READ_CONTROL, WRITE_DAC,
+    DELETE, FILE_FLAG_BACKUP_SEMANTICS, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ,
+    FILE_GENERIC_WRITE, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, READ_CONTROL,
+    WRITE_DAC,
 };
 
 const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
@@ -66,7 +68,10 @@ impl Dacl {
             )
         };
         if status != ERROR_SUCCESS {
-            return Err(anyhow!("GetSecurityInfo failed for {}: {status}", path.display()));
+            return Err(anyhow!(
+                "GetSecurityInfo failed for {}: {status}",
+                path.display()
+            ));
         }
         Ok(Self { acl, descriptor })
     }
@@ -105,7 +110,9 @@ impl Dacl {
                     return false;
                 }
                 let allowed = ace.cast::<ACCESS_ALLOWED_ACE>();
-                let ace_sid = ptr::addr_of!((*allowed).SidStart).cast_mut().cast::<c_void>();
+                let ace_sid = ptr::addr_of!((*allowed).SidStart)
+                    .cast_mut()
+                    .cast::<c_void>();
                 (*allowed).Mask & WRITE_MASK == WRITE_MASK && EqualSid(ace_sid, sid) != 0
             })
         }
@@ -113,7 +120,13 @@ impl Dacl {
 
     /// Applies one change for `sid` and writes the result back. Windows then
     /// propagates inheritable entries to everything below the folder.
-    fn update(&self, file: &std::fs::File, sid: *mut c_void, mode: i32, mask: u32) -> Result<(), u32> {
+    fn update(
+        &self,
+        file: &std::fs::File,
+        sid: *mut c_void,
+        mode: i32,
+        mask: u32,
+    ) -> Result<(), u32> {
         let entry = EXPLICIT_ACCESS_W {
             grfAccessPermissions: mask,
             grfAccessMode: mode,
@@ -146,7 +159,11 @@ impl Dacl {
         };
         // SAFETY: allocated by SetEntriesInAclW.
         unsafe { LocalFree(updated.cast()) };
-        if status == ERROR_SUCCESS { Ok(()) } else { Err(status) }
+        if status == ERROR_SUCCESS {
+            Ok(())
+        } else {
+            Err(status)
+        }
     }
 }
 
@@ -181,13 +198,21 @@ fn grant_error(path: &Path, code: Option<u32>, detail: String) -> anyhow::Error 
 /// grant the user just Modify (common on secondary drives) work, unlike the old
 /// app's sandbox, which also needed WRITE_OWNER.
 pub(super) fn grant_write(path: &Path, sid: *mut c_void) -> Result<bool> {
-    let read = open(path, READ_CONTROL)
-        .with_context(|| format!("サンドボックスを準備できません: {} を開けません", path.display()))?;
+    let read = open(path, READ_CONTROL).with_context(|| {
+        format!(
+            "サンドボックスを準備できません: {} を開けません",
+            path.display()
+        )
+    })?;
     if Dacl::read(&read, path)?.grants_write(sid) {
         return Ok(false);
     }
     let write = open(path, READ_CONTROL | WRITE_DAC).map_err(|error| {
-        grant_error(path, error.raw_os_error().map(|code| code as u32), error.to_string())
+        grant_error(
+            path,
+            error.raw_os_error().map(|code| code as u32),
+            error.to_string(),
+        )
     })?;
     Dacl::read(&write, path)?
         .update(&write, sid, SET_ACCESS, WRITE_MASK)
@@ -204,6 +229,10 @@ pub(super) fn revoke(path: &Path, sid: *mut c_void) -> Result<()> {
     if dacl.acl.is_null() || !dacl.grants_write(sid) {
         return Ok(());
     }
-    dacl.update(&file, sid, REVOKE_ACCESS, 0)
-        .map_err(|code| anyhow!("remove sandbox permission from {}: Win32 {code}", path.display()))
+    dacl.update(&file, sid, REVOKE_ACCESS, 0).map_err(|code| {
+        anyhow!(
+            "remove sandbox permission from {}: Win32 {code}",
+            path.display()
+        )
+    })
 }

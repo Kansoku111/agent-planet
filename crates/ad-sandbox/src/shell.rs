@@ -28,7 +28,11 @@ pub struct ShellInfo {
 
 impl ShellInfo {
     pub fn platform_default() -> ShellKind {
-        if cfg!(windows) { ShellKind::PowerShell } else { ShellKind::Bash }
+        if cfg!(windows) {
+            ShellKind::PowerShell
+        } else {
+            ShellKind::Bash
+        }
     }
 
     /// The program and arguments that run `command`.
@@ -53,7 +57,13 @@ impl ShellInfo {
                     format!("{quiet}{PREAMBLE}{command}"),
                 ]
             }
-            ShellKind::GitBash => vec![program, "--noprofile".into(), "--norc".into(), "-c".into(), command.into()],
+            ShellKind::GitBash => vec![
+                program,
+                "--noprofile".into(),
+                "--norc".into(),
+                "-c".into(),
+                command.into(),
+            ],
             ShellKind::Bash => vec![program, "-c".into(), command.into()],
         }
     }
@@ -72,13 +82,25 @@ pub(crate) fn resolve(
     exists: &dyn Fn(&Path) -> bool,
 ) -> anyhow::Result<ShellInfo> {
     if let Some(path) = configured {
-        anyhow::ensure!(exists(path), "指定されたシェルが見つかりません: {}", path.display());
-        return Ok(ShellInfo { kind, path: path.to_path_buf(), windows_powershell: is_windows_powershell(path) });
+        anyhow::ensure!(
+            exists(path),
+            "指定されたシェルが見つかりません: {}",
+            path.display()
+        );
+        return Ok(ShellInfo {
+            kind,
+            path: path.to_path_buf(),
+            windows_powershell: is_windows_powershell(path),
+        });
     }
     let candidates = match kind {
         ShellKind::PowerShell => powershell_candidates(var),
         ShellKind::GitBash => git_bash_candidates(var),
-        ShellKind::Bash => vec![PathBuf::from("/bin/bash"), PathBuf::from("/usr/bin/bash"), PathBuf::from("/bin/sh")],
+        ShellKind::Bash => vec![
+            PathBuf::from("/bin/bash"),
+            PathBuf::from("/usr/bin/bash"),
+            PathBuf::from("/bin/sh"),
+        ],
     };
     let found = candidates
         .into_iter()
@@ -87,11 +109,16 @@ pub(crate) fn resolve(
     match found {
         Some(path) => {
             let windows_powershell = kind == ShellKind::PowerShell && is_windows_powershell(&path);
-            Ok(ShellInfo { kind, path, windows_powershell })
+            Ok(ShellInfo {
+                kind,
+                path,
+                windows_powershell,
+            })
         }
         None => anyhow::bail!(match kind {
             ShellKind::PowerShell => "PowerShell が見つかりません",
-            ShellKind::GitBash => "Git Bash が見つかりません。Git for Windows をインストールするか、シェルのパスを指定してください",
+            ShellKind::GitBash =>
+                "Git Bash が見つかりません。Git for Windows をインストールするか、シェルのパスを指定してください",
             ShellKind::Bash => "bash も sh も見つかりません",
         }),
     }
@@ -100,7 +127,9 @@ pub(crate) fn resolve(
 fn is_windows_powershell(path: &Path) -> bool {
     // Splitting on both separators keeps this testable on every platform.
     let text = path.to_string_lossy();
-    text.rsplit(['\\', '/']).next().is_some_and(|name| name.eq_ignore_ascii_case("powershell.exe"))
+    text.rsplit(['\\', '/'])
+        .next()
+        .is_some_and(|name| name.eq_ignore_ascii_case("powershell.exe"))
 }
 
 fn is_store_app_path(path: &Path) -> bool {
@@ -123,9 +152,17 @@ fn path_entries(var: &dyn Fn(&str) -> Option<String>) -> Vec<PathBuf> {
 fn powershell_candidates(var: &dyn Fn(&str) -> Option<String>) -> Vec<PathBuf> {
     let program_files = var("ProgramFiles").unwrap_or_else(|| r"C:\Program Files".into());
     let system_root = var("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
-    let mut candidates = vec![PathBuf::from(format!(r"{program_files}\PowerShell\7\pwsh.exe"))];
-    candidates.extend(path_entries(var).into_iter().map(|dir| dir.join("pwsh.exe")));
-    candidates.push(PathBuf::from(format!(r"{system_root}\System32\WindowsPowerShell\v1.0\powershell.exe")));
+    let mut candidates = vec![PathBuf::from(format!(
+        r"{program_files}\PowerShell\7\pwsh.exe"
+    ))];
+    candidates.extend(
+        path_entries(var)
+            .into_iter()
+            .map(|dir| dir.join("pwsh.exe")),
+    );
+    candidates.push(PathBuf::from(format!(
+        r"{system_root}\System32\WindowsPowerShell\v1.0\powershell.exe"
+    )));
     candidates
 }
 
@@ -146,8 +183,17 @@ fn git_bash_candidates(var: &dyn Fn(&str) -> Option<String>) -> Vec<PathBuf> {
     for dir in path_entries(var) {
         let text = dir.to_string_lossy().into_owned();
         let lower = text.trim_end_matches('\\').to_ascii_lowercase();
-        for tail in [r"\cmd", r"\mingw64\bin", r"\ucrt64\bin", r"\clangarm64\bin", r"\bin"] {
-            if lower.strip_suffix(tail).is_some_and(|root| root.ends_with(r"\git")) {
+        for tail in [
+            r"\cmd",
+            r"\mingw64\bin",
+            r"\ucrt64\bin",
+            r"\clangarm64\bin",
+            r"\bin",
+        ] {
+            if lower
+                .strip_suffix(tail)
+                .is_some_and(|root| root.ends_with(r"\git"))
+            {
                 let root = &text[..lower.len() - tail.len()];
                 candidates.push(PathBuf::from(format!(r"{root}\bin\bash.exe")));
             }
@@ -173,20 +219,41 @@ mod tests {
 
     fn exists_in<'a>(files: &'a [&'a str]) -> impl Fn(&Path) -> bool + 'a {
         move |path| {
-            let path = path.to_string_lossy().replace('/', r"\").to_ascii_lowercase();
+            let path = path
+                .to_string_lossy()
+                .replace('/', r"\")
+                .to_ascii_lowercase();
             files.iter().any(|file| file.to_ascii_lowercase() == path)
         }
     }
 
     #[test]
     fn store_pwsh_is_used_unrestricted_but_skipped_when_restricted() {
-        let vars = [("PATH", STORE), ("SystemRoot", r"C:\Windows"), ("ProgramFiles", r"C:\Program Files")];
+        let vars = [
+            ("PATH", STORE),
+            ("SystemRoot", r"C:\Windows"),
+            ("ProgramFiles", r"C:\Program Files"),
+        ];
         let store_pwsh = format!(r"{STORE}\pwsh.exe");
         let winps = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe";
         let files = [store_pwsh.as_str(), winps];
-        let open = resolve(ShellKind::PowerShell, false, None, &env(&vars), &exists_in(&files)).unwrap();
+        let open = resolve(
+            ShellKind::PowerShell,
+            false,
+            None,
+            &env(&vars),
+            &exists_in(&files),
+        )
+        .unwrap();
         assert!(!open.windows_powershell);
-        let boxed = resolve(ShellKind::PowerShell, true, None, &env(&vars), &exists_in(&files)).unwrap();
+        let boxed = resolve(
+            ShellKind::PowerShell,
+            true,
+            None,
+            &env(&vars),
+            &exists_in(&files),
+        )
+        .unwrap();
         assert!(boxed.windows_powershell);
         assert_eq!(boxed.path, PathBuf::from(winps));
     }
@@ -197,7 +264,14 @@ mod tests {
         let msi = r"C:\Program Files\PowerShell\7\pwsh.exe";
         let store_pwsh = format!(r"{STORE}\pwsh.exe");
         let files = [msi, store_pwsh.as_str()];
-        let shell = resolve(ShellKind::PowerShell, true, None, &env(&vars), &exists_in(&files)).unwrap();
+        let shell = resolve(
+            ShellKind::PowerShell,
+            true,
+            None,
+            &env(&vars),
+            &exists_in(&files),
+        )
+        .unwrap();
         assert_eq!(shell.path, PathBuf::from(msi));
     }
 
@@ -205,7 +279,16 @@ mod tests {
     fn git_bash_never_comes_from_a_bare_path_entry() {
         let vars = [("PATH", r"C:\Windows\System32")];
         let wsl = r"C:\Windows\System32\bash.exe";
-        assert!(resolve(ShellKind::GitBash, false, None, &env(&vars), &exists_in(&[wsl])).is_err());
+        assert!(
+            resolve(
+                ShellKind::GitBash,
+                false,
+                None,
+                &env(&vars),
+                &exists_in(&[wsl])
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -213,7 +296,14 @@ mod tests {
         for entry in [r"D:\Tools\Git\cmd", r"D:\Tools\Git\ucrt64\bin"] {
             let vars = [("PATH", entry)];
             let bash = r"D:\Tools\Git\bin\bash.exe";
-            let shell = resolve(ShellKind::GitBash, false, None, &env(&vars), &exists_in(&[bash])).unwrap();
+            let shell = resolve(
+                ShellKind::GitBash,
+                false,
+                None,
+                &env(&vars),
+                &exists_in(&[bash]),
+            )
+            .unwrap();
             assert_eq!(shell.path, PathBuf::from(bash));
         }
     }
@@ -222,6 +312,15 @@ mod tests {
     fn relative_path_entries_are_ignored() {
         let vars = [("PATH", r"tools;.")];
         let files = [r"tools\pwsh.exe", r".\pwsh.exe"];
-        assert!(resolve(ShellKind::PowerShell, false, None, &env(&vars), &exists_in(&files)).is_err());
+        assert!(
+            resolve(
+                ShellKind::PowerShell,
+                false,
+                None,
+                &env(&vars),
+                &exists_in(&files)
+            )
+            .is_err()
+        );
     }
 }

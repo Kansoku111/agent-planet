@@ -21,7 +21,9 @@ impl Utf8Decoder {
                 }
                 Err(error) => {
                     let valid = error.valid_up_to();
-                    out.push_str(&String::from_utf8_lossy(&self.pending[start..start + valid]));
+                    out.push_str(&String::from_utf8_lossy(
+                        &self.pending[start..start + valid],
+                    ));
                     start += valid;
                     match error.error_len() {
                         Some(bad) => {
@@ -54,7 +56,11 @@ pub(crate) struct TailBuffer {
 
 impl TailBuffer {
     pub(crate) fn new(cap: usize) -> Self {
-        Self { cap, text: String::new(), dropped: false }
+        Self {
+            cap,
+            text: String::new(),
+            dropped: false,
+        }
     }
 
     pub(crate) fn push(&mut self, chunk: &str) {

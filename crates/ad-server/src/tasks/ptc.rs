@@ -131,7 +131,8 @@ impl Host for TurnHost {
             {
                 tool.extra
                     .insert("parentCallId".into(), Value::String(parent.clone()));
-                tool.extra.insert("rootCallId".into(), Value::String(parent));
+                tool.extra
+                    .insert("rootCallId".into(), Value::String(parent));
             }
         }
         self.live.changed.notify_one();

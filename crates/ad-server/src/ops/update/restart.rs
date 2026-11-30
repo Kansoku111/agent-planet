@@ -74,7 +74,7 @@ fn cargo_said(stderr: &str, stdout: &str) -> Option<String> {
     let lines = || stderr.lines().chain(stdout.lines()).map(str::trim);
     lines()
         .find(|line| line.starts_with("error"))
-        .or_else(|| lines().filter(|line| !line.is_empty()).last())
+        .or_else(|| lines().rfind(|line| !line.is_empty()))
         .map(|line| line.chars().take(300).collect())
 }
 
@@ -106,8 +106,10 @@ pub async fn build_server(cargo: &Path, run: &crate::ops::source::SourceRun) -> 
             String::from_utf8_lossy(&output.stderr),
             String::from_utf8_lossy(&output.stdout),
         );
-        tracing::warn!("cargo build failed:
-{stderr}");
+        tracing::warn!(
+            "cargo build failed:
+{stderr}"
+        );
         let said = cargo_said(&stderr, &stdout).unwrap_or_else(|| output.status.to_string());
         bail!("本体のビルドに失敗しました: {said}");
     }
@@ -153,9 +155,16 @@ error: could not compile `ad-server`
             cargo_said(stderr, "").as_deref(),
             Some("error[E0425]: cannot find value `x`")
         );
-        assert_eq!(cargo_said("", "something
+        assert_eq!(
+            cargo_said(
+                "",
+                "something
 
-").as_deref(), Some("something"));
+"
+            )
+            .as_deref(),
+            Some("something")
+        );
         assert_eq!(cargo_said("", ""), None);
     }
 }

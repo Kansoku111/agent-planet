@@ -214,7 +214,12 @@ async fn a_checkout_builds_its_program_and_keeps_running_when_that_fails() {
             .contains(&copy.to_string_lossy().to_lowercase()),
         "{running}"
     );
-    assert!(!running.to_lowercase().contains(&built.to_string_lossy().to_lowercase()), "{running}");
+    assert!(
+        !running
+            .to_lowercase()
+            .contains(&built.to_string_lossy().to_lowercase()),
+        "{running}"
+    );
     assert!(!stale.exists());
     assert_eq!(size(&copy), size(&built));
 
@@ -288,7 +293,12 @@ async fn a_checkout_builds_its_program_and_keeps_running_when_that_fails() {
 
 fn powershell(args: &[&str]) -> std::process::Output {
     std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass"])
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+        ])
         .args(args)
         .stdin(Stdio::null())
         .output()
@@ -311,7 +321,10 @@ fn the_shortcut_needs_the_release_build_and_groups_with_the_window() {
         std::fs::copy(repo.join(file), root.join(file)).unwrap();
     }
     write(&root.join("Cargo.toml"), b"");
-    write(&root.join("crates").join("ad-server").join("Cargo.toml"), b"");
+    write(
+        &root.join("crates").join("ad-server").join("Cargo.toml"),
+        b"",
+    );
     let script = root.join("scripts").join("install-shortcut.ps1");
     let make = || {
         powershell(&[
@@ -332,7 +345,11 @@ fn the_shortcut_needs_the_release_build_and_groups_with_the_window() {
         b"",
     );
     let made = make();
-    assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+    assert!(
+        made.status.success(),
+        "{}",
+        String::from_utf8_lossy(&made.stderr)
+    );
     let read = format!(
         "(New-Object -ComObject Shell.Application).NameSpace('{}').ParseName('Agent Desk Pi.lnk').ExtendedProperty('System.AppUserModel.ID')",
         out.to_string_lossy().replace('\'', "''")

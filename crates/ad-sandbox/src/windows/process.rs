@@ -15,21 +15,24 @@ use std::path::Path;
 use std::ptr;
 
 use anyhow::{Context, Result};
-use windows_sys::Win32::Foundation::{HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation, WAIT_OBJECT_0};
+use windows_sys::Win32::Foundation::{
+    HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation, WAIT_OBJECT_0,
+};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JobObjectBasicAccountingInformation, QueryInformationJobObject,
     JOB_OBJECT_UILIMIT_DISPLAYSETTINGS, JOB_OBJECT_UILIMIT_EXITWINDOWS,
-    JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS, JOBOBJECT_BASIC_UI_RESTRICTIONS,
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicUIRestrictions, JobObjectExtendedLimitInformation,
-    SetInformationJobObject, TerminateJobObject,
+    JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+    JOBOBJECT_BASIC_UI_RESTRICTIONS, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JobObjectBasicAccountingInformation, JobObjectBasicUIRestrictions,
+    JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
+    TerminateJobObject,
 };
 use windows_sys::Win32::System::Threading::{
-    CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW, CreateProcessW,
-    DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, INFINITE,
-    InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-    PROCESS_INFORMATION, ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess,
-    UpdateProcThreadAttribute, WaitForSingleObject,
+    CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW,
+    CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
+    GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
+    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION, ResumeThread, STARTF_USESTDHANDLES,
+    STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
 };
 
 use super::{last_error, to_wide};
@@ -88,7 +91,8 @@ impl Job {
 
     fn assign(&self, process: &OwnedHandle) -> Result<()> {
         // SAFETY: valid job and process handles.
-        if unsafe { AssignProcessToJobObject(self.0.as_raw_handle(), process.as_raw_handle()) } == 0 {
+        if unsafe { AssignProcessToJobObject(self.0.as_raw_handle(), process.as_raw_handle()) } == 0
+        {
             return Err(last_error("AssignProcessToJobObject"));
         }
         Ok(())
@@ -129,9 +133,14 @@ impl Attributes {
         let mut size = 0;
         // SAFETY: a size query.
         unsafe { InitializeProcThreadAttributeList(ptr::null_mut(), 1, 0, &mut size) };
-        let mut attributes = Self { buffer: vec![0; size.div_ceil(8)], handles: handles.into_boxed_slice() };
+        let mut attributes = Self {
+            buffer: vec![0; size.div_ceil(8)],
+            handles: handles.into_boxed_slice(),
+        };
         // SAFETY: the buffer holds `size` bytes.
-        if unsafe { InitializeProcThreadAttributeList(attributes.as_mut_ptr(), 1, 0, &mut size) } == 0 {
+        if unsafe { InitializeProcThreadAttributeList(attributes.as_mut_ptr(), 1, 0, &mut size) }
+            == 0
+        {
             return Err(last_error("InitializeProcThreadAttributeList"));
         }
         let value = attributes.handles.as_ptr().cast::<c_void>();
@@ -300,7 +309,14 @@ pub(super) fn spawn_piped(
     let output = File::from(OwnedHandle::from(stdout_write));
     let errors = File::from(OwnedHandle::from(stderr_write));
     let child = start(token, program, argv, cwd, env, &input, &output, &errors)?;
-    Ok((child, Pipes { stdin: stdin_write, stdout: stdout_read, stderr: stderr_read }))
+    Ok((
+        child,
+        Pipes {
+            stdin: stdin_write,
+            stdout: stdout_read,
+            stderr: stderr_read,
+        },
+    ))
 }
 
 /// Starts the process with the child's ends of its standard streams; the caller drops them
@@ -349,7 +365,10 @@ fn start(
     // Suspended until it is in the job. Naming the job at creation instead
     // (PROC_THREAD_ATTRIBUTE_JOB_LIST) is refused with "access denied" for the
     // Microsoft Store build of PowerShell, depending on what else is running.
-    let flags = CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT;
+    let flags = CREATE_SUSPENDED
+        | CREATE_NO_WINDOW
+        | CREATE_UNICODE_ENVIRONMENT
+        | EXTENDED_STARTUPINFO_PRESENT;
     // SAFETY: plain data filled in by the call.
     let mut info: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
     // SAFETY: all strings are NUL-terminated and, like the attribute list and
@@ -385,7 +404,11 @@ fn start(
     };
     if ok == 0 {
         let error = std::io::Error::last_os_error();
-        let sandbox = if token.is_some() { "サンドボックス内で" } else { "" };
+        let sandbox = if token.is_some() {
+            "サンドボックス内で"
+        } else {
+            ""
+        };
         return Err(anyhow::anyhow!(
             "{sandbox}シェルを起動できませんでした: {} (cwd: {}): {error}",
             program.display(),
@@ -394,7 +417,10 @@ fn start(
     }
     // SAFETY: CreateProcess returned two new handles that we own.
     let (process, thread) = unsafe {
-        (OwnedHandle::from_raw_handle(info.hProcess), OwnedHandle::from_raw_handle(info.hThread))
+        (
+            OwnedHandle::from_raw_handle(info.hProcess),
+            OwnedHandle::from_raw_handle(info.hThread),
+        )
     };
     // A command that cannot be contained must not run at all.
     let contained = job.assign(&process).and_then(|()| {
@@ -418,8 +444,18 @@ mod tests {
 
     #[test]
     fn command_line_quotes_like_the_crt() {
-        let argv = ["sh.exe", "plain", "two words", r#"say "hi""#, r"trail\ slash\", ""]
-            .map(String::from);
-        assert_eq!(command_line(&argv), r#"sh.exe plain "two words" "say \"hi\"" "trail\ slash\\" """#);
+        let argv = [
+            "sh.exe",
+            "plain",
+            "two words",
+            r#"say "hi""#,
+            r"trail\ slash\",
+            "",
+        ]
+        .map(String::from);
+        assert_eq!(
+            command_line(&argv),
+            r#"sh.exe plain "two words" "say \"hi\"" "trail\ slash\\" """#
+        );
     }
 }

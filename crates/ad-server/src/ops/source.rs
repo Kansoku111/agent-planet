@@ -53,7 +53,12 @@ impl SourceRun {
             Some("release") | None => args.push("--release".into()),
             Some(other) => args.extend(["--profile".into(), other.to_string()]),
         }
-        args.extend(["-p".into(), "ad-server".into(), "--bin".into(), "ad-server".into()]);
+        args.extend([
+            "-p".into(),
+            "ad-server".into(),
+            "--bin".into(),
+            "ad-server".into(),
+        ]);
         if let Some(target) = target {
             args.extend(["--target-dir".into(), target.display().to_string()]);
         }
@@ -75,7 +80,11 @@ pub fn checkout_of(program: &Path) -> Option<PathBuf> {
         .take(4)
         .find(|dir| {
             dir.join("Cargo.toml").is_file()
-                && dir.join("crates").join("ad-server").join("Cargo.toml").is_file()
+                && dir
+                    .join("crates")
+                    .join("ad-server")
+                    .join("Cargo.toml")
+                    .is_file()
         })
         .map(Path::to_path_buf)
 }
@@ -121,8 +130,7 @@ pub fn prepare(home: &Path, program: &Path, root: &Path) -> anyhow::Result<PathB
         return Ok(copy);
     }
     let fresh = folder.join(format!("{}.new", exe(PROGRAM_STEM)));
-    std::fs::copy(program, &fresh)
-        .with_context(|| format!("cannot copy {}", program.display()))?;
+    std::fs::copy(program, &fresh).with_context(|| format!("cannot copy {}", program.display()))?;
     // The server before may take a moment to end, and its built-in MCP servers run from it.
     for attempt in 0..20 {
         match std::fs::rename(&fresh, &copy) {
@@ -187,8 +195,7 @@ mod tests {
     use super::*;
 
     fn folder_for(label: &str) -> PathBuf {
-        let folder =
-            std::env::temp_dir().join(format!("ad-source-{label}-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("ad-source-{label}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();
         folder
@@ -243,7 +250,11 @@ mod tests {
                 &Path::new("/src/target").display().to_string()
             ]
         );
-        assert!(!run("/t/debug/ad-server.exe").build_args().contains(&"--release".to_string()));
+        assert!(
+            !run("/t/debug/ad-server.exe")
+                .build_args()
+                .contains(&"--release".to_string())
+        );
         let custom = run("/t/fast/ad-server.exe").build_args();
         assert_eq!(&custom[1..3], ["--profile", "fast"]);
     }
@@ -273,7 +284,10 @@ mod tests {
         assert!(copy.exists());
 
         let run = source_run(&home, &copy).unwrap();
-        assert_eq!((run.program.clone(), run.root.clone(), run.direct), (program.clone(), root.clone(), false));
+        assert_eq!(
+            (run.program.clone(), run.root.clone(), run.direct),
+            (program.clone(), root.clone(), false)
+        );
         // Run from the build itself, cargo could not replace it.
         assert!(source_run(&home, &program).unwrap().direct);
         assert_eq!(source_run(&home, &base.join("x.exe")), None);

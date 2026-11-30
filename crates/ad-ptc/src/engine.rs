@@ -58,7 +58,11 @@ impl Engine {
         let mut stdin = process.stdin;
         thread("ptc-stdin", move || {
             for line in lines {
-                if stdin.write_all(line.as_bytes()).and_then(|()| stdin.flush()).is_err() {
+                if stdin
+                    .write_all(line.as_bytes())
+                    .and_then(|()| stdin.flush())
+                    .is_err()
+                {
                     break;
                 }
             }
@@ -68,7 +72,9 @@ impl Engine {
         {
             let stderr = stderr.clone();
             let stdout = process.stdout;
-            thread("ptc-stdout", move || read_messages(stdout, &sender, &stderr))?;
+            thread("ptc-stdout", move || {
+                read_messages(stdout, &sender, &stderr)
+            })?;
         }
         {
             let stderr = stderr.clone();
@@ -94,14 +100,20 @@ impl Engine {
             }
         };
         match first {
-            Some(message) if message["ready"] == true && message["version"] == VERSION => Ok(engine),
+            Some(message) if message["ready"] == true && message["version"] == VERSION => {
+                Ok(engine)
+            }
             Some(message) => {
                 engine.kill();
                 bail!("the engine speaks another protocol: {message}")
             }
             None => {
                 let code = engine.exit_code().await;
-                bail!("the engine exited while starting{}{}", exit_text(code), engine.stderr_text())
+                bail!(
+                    "the engine exited while starting{}{}",
+                    exit_text(code),
+                    engine.stderr_text()
+                )
             }
         }
     }
@@ -130,7 +142,9 @@ impl Engine {
     pub(crate) fn output_ended(&mut self) -> bool {
         loop {
             match self.messages.try_recv() {
-                Ok(message) => tracing::debug!("PTC engine said something between cells: {message}"),
+                Ok(message) => {
+                    tracing::debug!("PTC engine said something between cells: {message}")
+                }
                 Err(mpsc::error::TryRecvError::Empty) => return false,
                 Err(mpsc::error::TryRecvError::Disconnected) => return true,
             }
@@ -145,14 +159,21 @@ impl Engine {
     pub(crate) async fn exit_code(&self) -> Option<i32> {
         let control = self.control.clone();
         let wait = tokio::task::spawn_blocking(move || control.wait().ok());
-        tokio::time::timeout(Duration::from_secs(2), wait).await.ok()?.ok()?
+        tokio::time::timeout(Duration::from_secs(2), wait)
+            .await
+            .ok()?
+            .ok()?
     }
 
     /// The last of what the engine wrote to stderr, for an error message.
     pub(crate) fn stderr_text(&self) -> String {
         let text = self.stderr.lock().unwrap_or_else(PoisonError::into_inner);
         let text = text.trim();
-        if text.is_empty() { String::new() } else { format!(":\n{text}") }
+        if text.is_empty() {
+            String::new()
+        } else {
+            format!(":\n{text}")
+        }
     }
 }
 
@@ -163,7 +184,8 @@ impl Drop for Engine {
 }
 
 pub(crate) fn exit_text(code: Option<i32>) -> String {
-    code.map(|code| format!(" (exit code {code})")).unwrap_or_default()
+    code.map(|code| format!(" (exit code {code})"))
+        .unwrap_or_default()
 }
 
 fn keep_tail(text: &mut String) {
@@ -176,7 +198,11 @@ fn keep_tail(text: &mut String) {
     }
 }
 
-fn read_messages(stdout: Box<dyn Read + Send>, sender: &mpsc::UnboundedSender<Value>, stderr: &Mutex<String>) {
+fn read_messages(
+    stdout: Box<dyn Read + Send>,
+    sender: &mpsc::UnboundedSender<Value>,
+    stderr: &Mutex<String>,
+) {
     for line in BufReader::new(stdout).lines() {
         let Ok(line) = line else { break };
         match serde_json::from_str::<Value>(&line) {

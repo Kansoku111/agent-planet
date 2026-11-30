@@ -18,10 +18,18 @@ use std::path::PathBuf;
 /// reaches every process, and the parent-death signal is tied to the spawning
 /// thread, which may exit while the command still runs.
 pub(crate) fn bwrap_args(writable: &[PathBuf], cwd: &str, argv: &[String]) -> Vec<String> {
-    let mut args: Vec<String> =
-        ["--unshare-pid", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"]
-            .map(String::from)
-            .to_vec();
+    let mut args: Vec<String> = [
+        "--unshare-pid",
+        "--ro-bind",
+        "/",
+        "/",
+        "--dev",
+        "/dev",
+        "--proc",
+        "/proc",
+    ]
+    .map(String::from)
+    .to_vec();
     for root in writable {
         let root = root.to_string_lossy().into_owned();
         args.extend(["--bind".into(), root.clone(), root]);
@@ -42,7 +50,9 @@ pub(crate) fn seatbelt_args(writable: &[PathBuf], argv: &[String]) -> Vec<String
     );
     let mut definitions = Vec::with_capacity(writable.len());
     for (index, root) in writable.iter().enumerate() {
-        policy.push_str(&format!("(allow file-write* (subpath (param \"WRITABLE_ROOT_{index}\")))\n"));
+        policy.push_str(&format!(
+            "(allow file-write* (subpath (param \"WRITABLE_ROOT_{index}\")))\n"
+        ));
         definitions.push(format!("-DWRITABLE_ROOT_{index}={}", root.display()));
     }
     let mut args = vec!["-p".to_string(), policy];
@@ -58,10 +68,17 @@ mod tests {
 
     #[test]
     fn bwrap_mounts_everything_read_only_before_the_writable_folders() {
-        let args = bwrap_args(&[PathBuf::from("/work")], "/work", &["/bin/bash".into(), "-c".into()]);
+        let args = bwrap_args(
+            &[PathBuf::from("/work")],
+            "/work",
+            &["/bin/bash".into(), "-c".into()],
+        );
         let position = |flag: &str| args.iter().position(|arg| arg == flag).unwrap();
         assert!(position("--ro-bind") < position("--bind"));
-        assert_eq!(args[position("--bind") + 1..position("--bind") + 3], ["/work", "/work"]);
+        assert_eq!(
+            args[position("--bind") + 1..position("--bind") + 3],
+            ["/work", "/work"]
+        );
         assert_eq!(args[position("--") + 1..], ["/bin/bash", "-c"]);
         assert!(!bwrap_args(&[], "/", &[]).contains(&"--bind".to_string()));
     }

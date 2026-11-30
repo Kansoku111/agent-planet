@@ -167,16 +167,35 @@ pub struct StreamOptions {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum StreamEvent {
     Start,
-    TextDelta { index: usize, delta: String },
-    ThinkingDelta { index: usize, delta: String },
-    ToolCallStart { index: usize, id: String, name: String },
-    ToolCallDelta { index: usize, delta: String },
-    ToolCallEnd { index: usize },
+    TextDelta {
+        index: usize,
+        delta: String,
+    },
+    ThinkingDelta {
+        index: usize,
+        delta: String,
+    },
+    ToolCallStart {
+        index: usize,
+        id: String,
+        name: String,
+    },
+    ToolCallDelta {
+        index: usize,
+        delta: String,
+    },
+    ToolCallEnd {
+        index: usize,
+    },
     /// Always the last event of a successful stream.
-    Done { message: AssistantMessage },
+    Done {
+        message: AssistantMessage,
+    },
     /// Always the last event of a failed or aborted stream; `message` holds
     /// what arrived so far with stop_reason Error or Aborted.
-    Error { message: AssistantMessage },
+    Error {
+        message: AssistantMessage,
+    },
 }
 
 #[async_trait]
@@ -281,7 +300,11 @@ pub trait CommandRunner: Send + Sync {
 
     /// Starts a long-running program under `mode`. Runners that only run commands (test
     /// doubles) keep this default, which refuses.
-    async fn spawn(&self, request: ProcessRequest, mode: PermissionMode) -> anyhow::Result<SpawnedProcess> {
+    async fn spawn(
+        &self,
+        request: ProcessRequest,
+        mode: PermissionMode,
+    ) -> anyhow::Result<SpawnedProcess> {
         let _ = (request, mode);
         anyhow::bail!("this command runner cannot start long-running programs")
     }
@@ -305,10 +328,18 @@ pub struct ToolOutput {
 
 impl ToolOutput {
     pub fn text(s: impl Into<String>) -> Self {
-        ToolOutput { content: vec![ContentBlock::text(s)], is_error: false, details: None }
+        ToolOutput {
+            content: vec![ContentBlock::text(s)],
+            is_error: false,
+            details: None,
+        }
     }
     pub fn error(s: impl Into<String>) -> Self {
-        ToolOutput { content: vec![ContentBlock::text(s)], is_error: true, details: None }
+        ToolOutput {
+            content: vec![ContentBlock::text(s)],
+            is_error: true,
+            details: None,
+        }
     }
 }
 
@@ -337,12 +368,33 @@ pub trait Tool: Send + Sync {
 pub enum AgentEvent {
     AgentStart,
     TurnStart,
-    MessageStart { message: Message },
-    MessageUpdate { event: StreamEvent },
-    MessageEnd { message: Message },
-    ToolExecutionStart { call_id: String, name: String, arguments: Value },
-    ToolExecutionUpdate { call_id: String, partial: ToolOutput },
-    ToolExecutionEnd { call_id: String, result: ToolOutput },
-    TurnEnd { message: Message, tool_results: Vec<Message> },
-    AgentEnd { messages: Vec<Message> },
+    MessageStart {
+        message: Message,
+    },
+    MessageUpdate {
+        event: StreamEvent,
+    },
+    MessageEnd {
+        message: Message,
+    },
+    ToolExecutionStart {
+        call_id: String,
+        name: String,
+        arguments: Value,
+    },
+    ToolExecutionUpdate {
+        call_id: String,
+        partial: ToolOutput,
+    },
+    ToolExecutionEnd {
+        call_id: String,
+        result: ToolOutput,
+    },
+    TurnEnd {
+        message: Message,
+        tool_results: Vec<Message>,
+    },
+    AgentEnd {
+        messages: Vec<Message>,
+    },
 }

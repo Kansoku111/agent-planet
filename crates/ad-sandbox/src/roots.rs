@@ -7,7 +7,11 @@ use std::path::{Path, PathBuf};
 pub(crate) fn canonical_dir(path: &Path) -> anyhow::Result<PathBuf> {
     let resolved = std::fs::canonicalize(path)
         .map_err(|error| anyhow::anyhow!("フォルダを開けません: {}: {error}", path.display()))?;
-    anyhow::ensure!(resolved.is_dir(), "フォルダではありません: {}", path.display());
+    anyhow::ensure!(
+        resolved.is_dir(),
+        "フォルダではありません: {}",
+        path.display()
+    );
     Ok(without_verbatim_prefix(resolved))
 }
 
@@ -15,7 +19,10 @@ fn without_verbatim_prefix(path: PathBuf) -> PathBuf {
     let text = path.to_string_lossy();
     if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
         PathBuf::from(format!(r"\\{rest}"))
-    } else if let Some(rest) = text.strip_prefix(r"\\?\").filter(|rest| rest.get(1..2) == Some(":")) {
+    } else if let Some(rest) = text
+        .strip_prefix(r"\\?\")
+        .filter(|rest| rest.get(1..2) == Some(":"))
+    {
         PathBuf::from(rest)
     } else {
         path
@@ -47,11 +54,17 @@ impl Protected {
                 .collect();
             (containers, trees)
         } else {
-            let trees: Vec<PathBuf> = ["/etc", "/usr", "/bin", "/sbin", "/lib", "/boot", "/dev", "/proc", "/sys", "/System"]
-                .into_iter()
-                .map(PathBuf::from)
-                .collect();
-            (var("HOME").into_iter().chain(trees.clone()).collect(), trees)
+            let trees: Vec<PathBuf> = [
+                "/etc", "/usr", "/bin", "/sbin", "/lib", "/boot", "/dev", "/proc", "/sys",
+                "/System",
+            ]
+            .into_iter()
+            .map(PathBuf::from)
+            .collect();
+            (
+                var("HOME").into_iter().chain(trees.clone()).collect(),
+                trees,
+            )
         };
         Self::new(containers, trees)
     }
@@ -64,7 +77,10 @@ impl Protected {
                 .map(|path| canonical_dir(&path).unwrap_or(path))
                 .collect()
         };
-        Self { containers: resolve(containers), trees: resolve(trees) }
+        Self {
+            containers: resolve(containers),
+            trees: resolve(trees),
+        }
     }
 
     /// No writable root may be `path` or contain it.
@@ -101,12 +117,19 @@ fn contains(outer: &Path, inner: &Path) -> bool {
 
 /// The canonical writable roots: the working directory first, then the extra
 /// roots, without duplicates.
-pub(crate) fn writable_roots(cwd: &Path, extra: &[PathBuf], protected: &Protected) -> anyhow::Result<Vec<PathBuf>> {
+pub(crate) fn writable_roots(
+    cwd: &Path,
+    extra: &[PathBuf],
+    protected: &Protected,
+) -> anyhow::Result<Vec<PathBuf>> {
     let mut roots: Vec<PathBuf> = Vec::new();
     for path in std::iter::once(cwd).chain(extra.iter().map(PathBuf::as_path)) {
         let root = canonical_dir(path)?;
         protected.check(&root)?;
-        if !roots.iter().any(|seen| comparison_key(seen) == comparison_key(&root)) {
+        if !roots
+            .iter()
+            .any(|seen| comparison_key(seen) == comparison_key(&root))
+        {
             roots.push(root);
         }
     }
@@ -134,7 +157,10 @@ mod tests {
         ] {
             assert!(protected.check(&bad).is_err(), "{} accepted", bad.display());
         }
-        for good in [profile.join("projects").join("app"), PathBuf::from(r"F:\projects\app")] {
+        for good in [
+            profile.join("projects").join("app"),
+            PathBuf::from(r"F:\projects\app"),
+        ] {
             protected.check(&good).unwrap();
         }
     }
@@ -144,7 +170,12 @@ mod tests {
         let base = std::env::temp_dir().join(format!("ad-sandbox-roots-{}", std::process::id()));
         std::fs::create_dir_all(base.join("a/b")).unwrap();
         let protected = Protected::new(Vec::new(), Vec::new());
-        let roots = writable_roots(&base.join("a"), &[base.join("a/b/.."), base.join("a/b")], &protected).unwrap();
+        let roots = writable_roots(
+            &base.join("a"),
+            &[base.join("a/b/.."), base.join("a/b")],
+            &protected,
+        )
+        .unwrap();
         assert_eq!(roots.len(), 2);
         assert!(!roots[0].to_string_lossy().starts_with(r"\\?\"));
         assert!(writable_roots(&base.join("missing"), &[], &protected).is_err());

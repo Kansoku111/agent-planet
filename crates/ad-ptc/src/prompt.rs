@@ -93,7 +93,9 @@ pub fn instructions(info: &PromptInfo, cwd: &Path) -> String {
         PermissionMode::ReadOnly => {
             "This task is read-only: writing or deleting files fails everywhere except os.tmpdir(), so inspect and report instead of changing files."
         }
-        PermissionMode::WorkspaceWrite => "Work only inside the task folder; writes outside it are blocked.",
+        PermissionMode::WorkspaceWrite => {
+            "Work only inside the task folder; writes outside it are blocked."
+        }
         PermissionMode::FullAccess => {
             "Nothing is sandboxed: be careful with anything destructive or irreversible, and work inside the task folder unless the user asks otherwise."
         }
@@ -117,13 +119,25 @@ mod tests {
     use super::*;
 
     fn info(mode: PermissionMode, shell_name: &str, escalation: bool) -> PromptInfo<'_> {
-        PromptInfo { mode, shell: ShellFlavor::PowerShell, shell_name, node_version: "24.1.0", escalation }
+        PromptInfo {
+            mode,
+            shell: ShellFlavor::PowerShell,
+            shell_name,
+            node_version: "24.1.0",
+            escalation,
+        }
     }
 
     #[test]
     fn the_texts_follow_the_mode_and_the_shell() {
-        let legacy = tool_description(&info(PermissionMode::WorkspaceWrite, "Windows PowerShell 5.1", true));
-        assert!(legacy.contains("runs a Windows PowerShell 5.1 command (PowerShell syntax, not bash: no && or ||"));
+        let legacy = tool_description(&info(
+            PermissionMode::WorkspaceWrite,
+            "Windows PowerShell 5.1",
+            true,
+        ));
+        assert!(legacy.contains(
+            "runs a Windows PowerShell 5.1 command (PowerShell syntax, not bash: no && or ||"
+        ));
         assert!(legacy.contains("sandbox_permissions"));
         assert!(!legacy.contains("unsandboxed"));
         let full = tool_description(&info(PermissionMode::FullAccess, "PowerShell 7", true));
@@ -134,7 +148,10 @@ mod tests {
         assert!(quiet.contains("read-only"));
         assert!(!quiet.contains("sandbox_permissions"));
 
-        let text = instructions(&info(PermissionMode::WorkspaceWrite, "PowerShell 7", true), Path::new("C:/work"));
+        let text = instructions(
+            &info(PermissionMode::WorkspaceWrite, "PowerShell 7", true),
+            Path::new("C:/work"),
+        );
         assert!(text.contains("Node.js 24.1.0, PowerShell 7"));
         assert!(text.contains("The task folder is C:/work. Work only inside the task folder"));
         assert!(text.contains("${, and a quoted string"));

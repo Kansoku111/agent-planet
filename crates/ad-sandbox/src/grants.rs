@@ -36,14 +36,19 @@ pub(crate) struct GrantStore {
 
 impl GrantStore {
     pub(crate) fn new(file: PathBuf) -> Self {
-        Self { file, lock: Mutex::new(()) }
+        Self {
+            file,
+            lock: Mutex::new(()),
+        }
     }
 
     fn load(&self) -> Result<Vec<Grant>> {
         let bytes = match std::fs::read(&self.file) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(error) => return Err(error).with_context(|| format!("read {}", self.file.display())),
+            Err(error) => {
+                return Err(error).with_context(|| format!("read {}", self.file.display()));
+            }
         };
         match serde_json::from_slice(&bytes) {
             Ok(grants) => Ok(grants),
@@ -60,7 +65,8 @@ impl GrantStore {
 
     fn save(&self, grants: &[Grant]) -> Result<()> {
         if let Some(parent) = self.file.parent() {
-            std::fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("create {}", parent.display()))?;
         }
         let temporary = self.file.with_extension("json.tmp");
         let json = serde_json::to_vec_pretty(grants)?;
@@ -108,7 +114,9 @@ impl GrantStore {
             match outcome {
                 Ok(()) => report.removed.push(grant.path),
                 Err(error) => {
-                    report.failed.push((grant.path.clone(), format!("{error:#}")));
+                    report
+                        .failed
+                        .push((grant.path.clone(), format!("{error:#}")));
                     kept.push(grant);
                 }
             }
@@ -125,7 +133,8 @@ mod tests {
     use super::*;
 
     fn temp_file(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("ad-sandbox-grants-{name}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("ad-sandbox-grants-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir.join("grants.json")
     }
@@ -134,8 +143,14 @@ mod tests {
     fn failed_grants_are_not_recorded_and_failed_revokes_stay() {
         let file = temp_file("basic");
         let store = GrantStore::new(file.clone());
-        let here = Grant { path: std::env::temp_dir(), sid: "S-1-5-21-1-2-3-4".into() };
-        let gone = Grant { path: file.with_file_name("no-such-folder"), sid: here.sid.clone() };
+        let here = Grant {
+            path: std::env::temp_dir(),
+            sid: "S-1-5-21-1-2-3-4".into(),
+        };
+        let gone = Grant {
+            path: file.with_file_name("no-such-folder"),
+            sid: here.sid.clone(),
+        };
         assert!(store.grant(&here, || anyhow::bail!("denied")).is_err());
         assert!(store.load().unwrap().is_empty());
         for grant in [&here, &gone, &here] {

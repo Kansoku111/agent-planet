@@ -3,7 +3,9 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use ad_core::{CancellationToken, CommandResult, PermissionMode, Tool, ToolContext, ToolOutput, ToolSpec};
+use ad_core::{
+    CancellationToken, CommandResult, PermissionMode, Tool, ToolContext, ToolOutput, ToolSpec,
+};
 use async_trait::async_trait;
 use serde_json::{Value, json};
 
@@ -95,7 +97,13 @@ impl JsTool {
         host: Arc<dyn Host>,
         description: String,
     ) -> Self {
-        Self { engines, key: key.into(), setup, host, description }
+        Self {
+            engines,
+            key: key.into(),
+            setup,
+            host,
+            description,
+        }
     }
 }
 
@@ -130,14 +138,32 @@ impl Tool for JsTool {
         cancel: CancellationToken,
         _on_update: Option<Box<dyn Fn(ToolOutput) + Send + Sync>>,
     ) -> ToolOutput {
-        let Some(code) = arguments["code"].as_str().filter(|code| !code.trim().is_empty()) else {
+        let Some(code) = arguments["code"]
+            .as_str()
+            .filter(|code| !code.trim().is_empty())
+        else {
             return ToolOutput::error("Error: arguments must be JSON {\"code\": string}");
         };
-        let data = arguments.get("data").filter(|data| !data.is_null()).cloned();
-        let timeout = arguments["timeout"].as_f64().filter(|seconds| *seconds > 0.0);
+        let data = arguments
+            .get("data")
+            .filter(|data| !data.is_null())
+            .cloned();
+        let timeout = arguments["timeout"]
+            .as_f64()
+            .filter(|seconds| *seconds > 0.0);
         let session = self.engines.session(&self.key);
         session
-            .run(&self.engines, &self.setup, code, data, timeout, call_id, ctx, self.host.clone(), cancel)
+            .run(
+                &self.engines,
+                &self.setup,
+                code,
+                data,
+                timeout,
+                call_id,
+                ctx,
+                self.host.clone(),
+                cancel,
+            )
             .await
     }
 }

@@ -34,16 +34,34 @@ impl Fixture {
         let outside = dir.path().join("outside");
         std::fs::create_dir_all(&ws).unwrap();
         std::fs::create_dir_all(&outside).unwrap();
-        let runner = Arc::new(SandboxRunner::new(SandboxOptions::new(dir.path().join("state"))));
-        Some(Self { ws, outside, runner, engines: Arc::new(engines), _dir: dir })
+        let runner = Arc::new(SandboxRunner::new(SandboxOptions::new(
+            dir.path().join("state"),
+        )));
+        Some(Self {
+            ws,
+            outside,
+            runner,
+            engines: Arc::new(engines),
+            _dir: dir,
+        })
     }
 
     fn tool(&self, key: &str, host: Arc<dyn Host>) -> JsTool {
-        JsTool::new(self.engines.clone(), key, self.engines.setup().unwrap(), host, "js".into())
+        JsTool::new(
+            self.engines.clone(),
+            key,
+            self.engines.setup().unwrap(),
+            host,
+            "js".into(),
+        )
     }
 
     fn ctx(&self, mode: PermissionMode) -> ToolContext {
-        ToolContext { cwd: self.ws.clone(), mode, runner: self.runner.clone() }
+        ToolContext {
+            cwd: self.ws.clone(),
+            mode,
+            runner: self.runner.clone(),
+        }
     }
 }
 
@@ -52,7 +70,9 @@ impl Drop for Fixture {
         self.engines.close_all();
         std::thread::scope(|scope| {
             scope.spawn(|| {
-                let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .build()
+                    .unwrap();
                 let _ = runtime.block_on(self.runner.revoke_grants());
             });
         });
@@ -71,7 +91,8 @@ fn text(output: &ToolOutput) -> String {
 }
 
 async fn call(tool: &JsTool, ctx: &ToolContext, arguments: Value) -> ToolOutput {
-    tool.execute("call-1", arguments, ctx, CancellationToken::new(), None).await
+    tool.execute("call-1", arguments, ctx, CancellationToken::new(), None)
+        .await
 }
 
 /// Approves or refuses, and records what it saw.
@@ -84,7 +105,10 @@ struct Recorder {
 #[async_trait]
 impl Host for Recorder {
     async fn escalate(&self, call: &ShCall) -> Result<PermissionMode, String> {
-        self.seen.lock().unwrap().push(format!("ask {} {:?}", call.command, call.justification));
+        self.seen
+            .lock()
+            .unwrap()
+            .push(format!("ask {} {:?}", call.command, call.justification));
         match self.approve {
             true => Ok(PermissionMode::FullAccess),
             false => Err("refused".into()),
@@ -92,10 +116,18 @@ impl Host for Recorder {
     }
 
     fn started(&self, call: &ShCall) {
-        self.seen.lock().unwrap().push(format!("start {} under {}", call.id, call.parent_call_id));
+        self.seen
+            .lock()
+            .unwrap()
+            .push(format!("start {} under {}", call.id, call.parent_call_id));
     }
 
-    fn finished(&self, call: &ShCall, _result: Option<&ad_core::CommandResult>, text: String) -> String {
+    fn finished(
+        &self,
+        call: &ShCall,
+        _result: Option<&ad_core::CommandResult>,
+        text: String,
+    ) -> String {
         self.seen.lock().unwrap().push(format!("end {}", call.id));
         text
     }
@@ -103,7 +135,9 @@ impl Host for Recorder {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn names_persist_and_sh_goes_through_the_runner() {
-    let Some(fixture) = Fixture::new(Limits::default()) else { return };
+    let Some(fixture) = Fixture::new(Limits::default()) else {
+        return;
+    };
     let host = Arc::new(Recorder::default());
     let tool = fixture.tool("t1", host.clone());
     let ctx = fixture.ctx(PermissionMode::WorkspaceWrite);
@@ -111,28 +145,56 @@ async fn names_persist_and_sh_goes_through_the_runner() {
     let first = call(&tool, &ctx, json!({ "code": "const n = 40; await write('a.txt', data.t); 'ok'", "data": { "t": "a`${b}\\c" } })).await;
     assert_eq!(text(&first), "ok", "{first:?}");
     assert!(!first.is_error);
-    assert_eq!(std::fs::read_to_string(fixture.ws.join("a.txt")).unwrap(), "a`${b}\\c");
+    assert_eq!(
+        std::fs::read_to_string(fixture.ws.join("a.txt")).unwrap(),
+        "a`${b}\\c"
+    );
 
     // Two commands at once, each relayed and answered while the cell runs.
-    let code = "const [a, b] = await Promise.all([sh('echo one'), sh('exit 3')]); [n + 2, a.trim(), b]";
+    let code =
+        "const [a, b] = await Promise.all([sh('echo one'), sh('exit 3')]); [n + 2, a.trim(), b]";
     let second = call(&tool, &ctx, json!({ "code": code })).await;
     let shown = text(&second);
-    assert!(shown.contains("42") && shown.contains("'one'") && shown.contains("[exit 3]"), "{shown}");
+    assert!(
+        shown.contains("42") && shown.contains("'one'") && shown.contains("[exit 3]"),
+        "{shown}"
+    );
     let seen = host.seen.lock().unwrap().clone();
-    assert!(seen.iter().any(|line| line == "start call-1/sh-1 under call-1"), "{seen:?}");
-    assert_eq!(seen.iter().filter(|line| line.starts_with("end ")).count(), 2, "{seen:?}");
+    assert!(
+        seen.iter()
+            .any(|line| line == "start call-1/sh-1 under call-1"),
+        "{seen:?}"
+    );
+    assert_eq!(
+        seen.iter().filter(|line| line.starts_with("end ")).count(),
+        2,
+        "{seen:?}"
+    );
 
     let thrown = call(&tool, &ctx, json!({ "code": "const kept = 1; missing.x" })).await;
     assert!(thrown.is_error);
-    assert!(text(&thrown).starts_with("ReferenceError: missing is not defined"), "{}", text(&thrown));
-    assert_eq!(text(&call(&tool, &ctx, json!({ "code": "kept" })).await), "1");
+    assert!(
+        text(&thrown).starts_with("ReferenceError: missing is not defined"),
+        "{}",
+        text(&thrown)
+    );
+    assert_eq!(
+        text(&call(&tool, &ctx, json!({ "code": "kept" })).await),
+        "1"
+    );
     assert!(call(&tool, &ctx, json!({})).await.is_error);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_engine_and_its_commands_keep_the_mode() {
-    let Some(fixture) = Fixture::new(Limits::default()) else { return };
-    let outside = fixture.outside.join("cell.txt").to_string_lossy().replace('\\', "/");
+    let Some(fixture) = Fixture::new(Limits::default()) else {
+        return;
+    };
+    let outside = fixture
+        .outside
+        .join("cell.txt")
+        .to_string_lossy()
+        .replace('\\', "/");
     let shell_target = fixture.outside.join("shell.txt");
     let refused = Arc::new(Recorder::default());
     let tool = fixture.tool("t1", refused.clone());
@@ -140,8 +202,13 @@ async fn the_engine_and_its_commands_keep_the_mode() {
 
     // The cell itself cannot write outside the folder: the engine is sandboxed too.
     // The last statement must be an expression for the cell to return it.
-    let code = format!("let r; try {{ fs.writeFileSync('{outside}', 'x'); r = 'wrote' }} catch (e) {{ r = e.code }}; r");
-    assert_eq!(text(&call(&tool, &ctx, json!({ "code": code })).await), "EPERM");
+    let code = format!(
+        "let r; try {{ fs.writeFileSync('{outside}', 'x'); r = 'wrote' }} catch (e) {{ r = e.code }}; r"
+    );
+    assert_eq!(
+        text(&call(&tool, &ctx, json!({ "code": code })).await),
+        "EPERM"
+    );
     assert!(!fixture.outside.join("cell.txt").exists());
 
     // A command asking for more is refused by the host and not run.
@@ -153,17 +220,41 @@ async fn the_engine_and_its_commands_keep_the_mode() {
 
     // Without a host to ask, the same is refused as well.
     let lonely = fixture.tool("t2", Arc::new(NoHost));
-    let output = text(&call(&lonely, &ctx, json!({ "code": code, "data": { "c": write } })).await);
-    assert!(output.starts_with("[not run: there is no one to approve"), "{output}");
+    let output = text(
+        &call(
+            &lonely,
+            &ctx,
+            json!({ "code": code, "data": { "c": write } }),
+        )
+        .await,
+    );
+    assert!(
+        output.starts_with("[not run: there is no one to approve"),
+        "{output}"
+    );
 
     // Approved, it runs in the wider mode; the cell's other commands keep the task's.
-    let approving = Arc::new(Recorder { approve: true, ..Recorder::default() });
+    let approving = Arc::new(Recorder {
+        approve: true,
+        ..Recorder::default()
+    });
     let tool = fixture.tool("t3", approving.clone());
     call(&tool, &ctx, json!({ "code": code, "data": { "c": write } })).await;
     assert!(shell_target.exists());
-    assert!(approving.seen.lock().unwrap().iter().any(|line| line.contains("ask Set-Content") && line.contains("needs it")));
+    assert!(
+        approving
+            .seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|line| line.contains("ask Set-Content") && line.contains("needs it"))
+    );
     let outside_cwd = call(&tool, &ctx, json!({ "code": format!("await sh('echo hi', {{ cwd: '{}' }})", fixture.outside.display().to_string().replace('\\', "/")) })).await;
-    assert!(text(&outside_cwd).contains("outside the task folder"), "{}", text(&outside_cwd));
+    assert!(
+        text(&outside_cwd).contains("outside the task folder"),
+        "{}",
+        text(&outside_cwd)
+    );
 
     // Read-only: nothing is written, not even in the task folder.
     let ro = fixture.tool("t4", Arc::new(NoHost));
@@ -175,16 +266,30 @@ async fn the_engine_and_its_commands_keep_the_mode() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn stopping_and_timing_out_end_the_engine_and_the_model_hears_of_it() {
-    let limits = Limits { cell_timeout: Duration::from_secs(3), ..Limits::default() };
-    let Some(fixture) = Fixture::new(limits) else { return };
+    let limits = Limits {
+        cell_timeout: Duration::from_secs(3),
+        ..Limits::default()
+    };
+    let Some(fixture) = Fixture::new(limits) else {
+        return;
+    };
     let tool = fixture.tool("t1", Arc::new(NoHost));
     let ctx = fixture.ctx(PermissionMode::WorkspaceWrite);
     let mode = PermissionMode::WorkspaceWrite;
 
     // A new app knows nothing of the engine: a conversation with js calls is told.
-    assert_eq!(fixture.engines.turn_note("t1", mode, &fixture.ws, true), Some(TURN_NOTE));
-    assert_eq!(fixture.engines.turn_note("t1", mode, &fixture.ws, true), None);
-    assert_eq!(fixture.engines.turn_note("other", mode, &fixture.ws, false), None);
+    assert_eq!(
+        fixture.engines.turn_note("t1", mode, &fixture.ws, true),
+        Some(TURN_NOTE)
+    );
+    assert_eq!(
+        fixture.engines.turn_note("t1", mode, &fixture.ws, true),
+        None
+    );
+    assert_eq!(
+        fixture.engines.turn_note("other", mode, &fixture.ws, false),
+        None
+    );
 
     call(&tool, &ctx, json!({ "code": "const kept = 1" })).await;
     // Stopped while a command runs: the cell, its command and the engine end.
@@ -195,52 +300,98 @@ async fn stopping_and_timing_out_end_the_engine_and_the_model_hears_of_it() {
         stopper.cancel();
     });
     let started = std::time::Instant::now();
-    let stopped = tool.execute("call-2", json!({ "code": "await sh('Start-Sleep -Seconds 60')" }), &ctx, cancel, None).await;
+    let stopped = tool
+        .execute(
+            "call-2",
+            json!({ "code": "await sh('Start-Sleep -Seconds 60')" }),
+            &ctx,
+            cancel,
+            None,
+        )
+        .await;
     assert!(stopped.is_error);
     assert!(text(&stopped).starts_with("[aborted"), "{}", text(&stopped));
     assert!(started.elapsed() < Duration::from_secs(20));
     assert!(!fixture.engines.running("t1"));
     // The next turn starts with the note, once.
-    assert_eq!(fixture.engines.turn_note("t1", mode, &fixture.ws, true), Some(TURN_NOTE));
+    assert_eq!(
+        fixture.engines.turn_note("t1", mode, &fixture.ws, true),
+        Some(TURN_NOTE)
+    );
     let gone = call(&tool, &ctx, json!({ "code": "typeof kept" })).await;
     assert_eq!(text(&gone), "undefined");
 
     // A cell over its time limit ends the engine; its output says the variables are lost.
     call(&tool, &ctx, json!({ "code": "const again = 1" })).await;
-    let slow = call(&tool, &ctx, json!({ "code": "await new Promise((r) => setTimeout(r, 20000))" })).await;
-    assert!(text(&slow).contains("timed out after 3 s; the REPL was restarted"), "{}", text(&slow));
+    let slow = call(
+        &tool,
+        &ctx,
+        json!({ "code": "await new Promise((r) => setTimeout(r, 20000))" }),
+    )
+    .await;
+    assert!(
+        text(&slow).contains("timed out after 3 s; the REPL was restarted"),
+        "{}",
+        text(&slow)
+    );
     // Already told, so no second note.
-    assert_eq!(text(&call(&tool, &ctx, json!({ "code": "typeof again" })).await), "undefined");
+    assert_eq!(
+        text(&call(&tool, &ctx, json!({ "code": "typeof again" })).await),
+        "undefined"
+    );
     // A call may ask for longer than the default.
-    let longer = call(&tool, &ctx, json!({ "code": "await new Promise((r) => setTimeout(r, 4000)); 'done'", "timeout": 10 })).await;
+    let longer = call(
+        &tool,
+        &ctx,
+        json!({ "code": "await new Promise((r) => setTimeout(r, 4000)); 'done'", "timeout": 10 }),
+    )
+    .await;
     assert_eq!(text(&longer), "done");
 
     // Another mode restarts the engine; the cell says so.
     call(&tool, &ctx, json!({ "code": "const before = 1" })).await;
     let other = fixture.ctx(PermissionMode::FullAccess);
     let output = text(&call(&tool, &other, json!({ "code": "typeof before" })).await);
-    assert!(output.starts_with("[the JavaScript REPL was restarted"), "{output}");
+    assert!(
+        output.starts_with("[the JavaScript REPL was restarted"),
+        "{output}"
+    );
     assert!(output.ends_with("undefined"), "{output}");
 
     // Closing (a stopped turn while no cell runs) is noted at the next turn.
     fixture.engines.close("t1");
-    assert_eq!(fixture.engines.turn_note("t1", PermissionMode::FullAccess, &fixture.ws, true), Some(TURN_NOTE));
+    assert_eq!(
+        fixture
+            .engines
+            .turn_note("t1", PermissionMode::FullAccess, &fixture.ws, true),
+        Some(TURN_NOTE)
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn only_so_many_engines_are_kept() {
-    let limits = Limits { max_engines: 2, ..Limits::default() };
-    let Some(fixture) = Fixture::new(limits) else { return };
+    let limits = Limits {
+        max_engines: 2,
+        ..Limits::default()
+    };
+    let Some(fixture) = Fixture::new(limits) else {
+        return;
+    };
     let ctx = fixture.ctx(PermissionMode::WorkspaceWrite);
     for key in ["a", "b", "c"] {
         let tool = fixture.tool(key, Arc::new(NoHost));
         call(&tool, &ctx, json!({ "code": "1" })).await;
     }
-    let running: Vec<bool> = ["a", "b", "c"].iter().map(|key| fixture.engines.running(key)).collect();
+    let running: Vec<bool> = ["a", "b", "c"]
+        .iter()
+        .map(|key| fixture.engines.running(key))
+        .collect();
     assert_eq!(running, [false, true, true]);
     // The ended one is told on its next turn.
     assert_eq!(
-        fixture.engines.turn_note("a", PermissionMode::WorkspaceWrite, &fixture.ws, true),
+        fixture
+            .engines
+            .turn_note("a", PermissionMode::WorkspaceWrite, &fixture.ws, true),
         Some(TURN_NOTE)
     );
 }
@@ -248,8 +399,14 @@ async fn only_so_many_engines_are_kept() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_missing_node_is_a_reason() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
-    let engines = Engines::new(Locator::with(vec![root], Some(PathBuf::from("Z:/no/node.exe"))), Limits::default());
+    let engines = Engines::new(
+        Locator::with(vec![root], Some(PathBuf::from("Z:/no/node.exe"))),
+        Limits::default(),
+    );
     let reason = engines.setup().unwrap_err();
     // Without the engine's packages installed, that is the reason instead.
-    assert!(reason.contains("Node.js") || reason.contains("acorn"), "{reason}");
+    assert!(
+        reason.contains("Node.js") || reason.contains("acorn"),
+        "{reason}"
+    );
 }

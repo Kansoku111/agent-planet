@@ -145,7 +145,10 @@ pub(crate) async fn follow(
     on_output: Option<OnOutput>,
 ) -> Result<CommandResult> {
     let process = Arc::new(process);
-    let mut guard = KillOnDrop { process: process.clone(), armed: true };
+    let mut guard = KillOnDrop {
+        process: process.clone(),
+        armed: true,
+    };
 
     let (chunk_tx, mut chunks) = mpsc::channel(64);
     let reader = Reader::start(output, chunk_tx)?;
@@ -155,8 +158,11 @@ pub(crate) async fn follow(
         let _ = exit_tx.send(waited.wait());
     })?;
 
-    let mut collector =
-        Collector { decoder: Utf8Decoder::default(), tail: TailBuffer::new(limits.max_output_bytes), on_output };
+    let mut collector = Collector {
+        decoder: Utf8Decoder::default(),
+        tail: TailBuffer::new(limits.max_output_bytes),
+        on_output,
+    };
     let deadline = tokio::time::sleep(limits.timeout);
     tokio::pin!(deadline);
 

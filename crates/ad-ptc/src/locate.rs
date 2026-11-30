@@ -40,20 +40,36 @@ impl Locator {
         let mut roots: Vec<PathBuf> = std::env::current_exe()
             .ok()
             .iter()
-            .flat_map(|exe| exe.ancestors().skip(1).map(Path::to_path_buf).collect::<Vec<_>>())
+            .flat_map(|exe| {
+                exe.ancestors()
+                    .skip(1)
+                    .map(Path::to_path_buf)
+                    .collect::<Vec<_>>()
+            })
             .collect();
         roots.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(".."));
-        Self { roots, node: None, found: Mutex::new(None) }
+        Self {
+            roots,
+            node: None,
+            found: Mutex::new(None),
+        }
     }
 
     /// Only these folders, and optionally a given Node (tests).
     pub fn with(roots: Vec<PathBuf>, node: Option<PathBuf>) -> Self {
-        Self { roots, node, found: Mutex::new(None) }
+        Self {
+            roots,
+            node,
+            found: Mutex::new(None),
+        }
     }
 
     /// The setup, or the reason PTC cannot be used (shown to the user).
     pub fn setup(&self) -> Result<EngineSetup, String> {
-        let mut found = self.found.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut found = self
+            .found
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some((at, result)) = found.as_ref()
             && (result.is_ok() || at.elapsed() < RECHECK_AFTER)
         {
@@ -91,7 +107,11 @@ impl Locator {
                 node.display()
             ));
         }
-        Ok(EngineSetup { node, node_version: version, script })
+        Ok(EngineSetup {
+            node,
+            node_version: version,
+            script,
+        })
     }
 }
 
@@ -103,10 +123,12 @@ impl Default for Locator {
 
 /// Node resolves `import 'acorn'` from the engine's folder upwards.
 fn has_acorn(script: &Path) -> bool {
-    script
-        .ancestors()
-        .skip(1)
-        .any(|dir| dir.join("node_modules").join("acorn").join("package.json").is_file())
+    script.ancestors().skip(1).any(|dir| {
+        dir.join("node_modules")
+            .join("acorn")
+            .join("package.json")
+            .is_file()
+    })
 }
 
 fn find_on_path(path: &str) -> Option<PathBuf> {
@@ -117,7 +139,11 @@ fn find_on_path(path: &str) -> Option<PathBuf> {
         // A relative entry would let a file in the workspace pose as Node.
         .filter(|entry| Path::new(entry).is_absolute())
         // Microsoft Store aliases cannot be started under a restricted token.
-        .filter(|entry| !entry.split(['\\', '/']).any(|part| part.eq_ignore_ascii_case("WindowsApps")))
+        .filter(|entry| {
+            !entry
+                .split(['\\', '/'])
+                .any(|part| part.eq_ignore_ascii_case("WindowsApps"))
+        })
         .map(|entry| Path::new(entry).join(name))
         .find(|candidate| candidate.is_file())
 }
@@ -131,18 +157,26 @@ fn node_version(node: &Path) -> Result<String, String> {
         // CREATE_NO_WINDOW: no console flashes up from the server.
         command.creation_flags(0x0800_0000);
     }
-    let output = command
-        .output()
-        .map_err(|error| format!("Node.js（{}）を起動できませんでした: {error}", node.display()))?;
+    let output = command.output().map_err(|error| {
+        format!(
+            "Node.js（{}）を起動できませんでした: {error}",
+            node.display()
+        )
+    })?;
     let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
     match text.strip_prefix('v') {
         Some(version) if output.status.success() => Ok(version.to_string()),
-        _ => Err(format!("Node.js（{}）の版を読めませんでした: {text}", node.display())),
+        _ => Err(format!(
+            "Node.js（{}）の版を読めませんでした: {text}",
+            node.display()
+        )),
     }
 }
 
 fn new_enough(version: &str) -> bool {
-    let mut parts = version.split('.').map(|part| part.parse::<u64>().unwrap_or(0));
+    let mut parts = version
+        .split('.')
+        .map(|part| part.parse::<u64>().unwrap_or(0));
     let major = parts.next().unwrap_or(0);
     let minor = parts.next().unwrap_or(0);
     supported(major, minor)

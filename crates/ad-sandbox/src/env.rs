@@ -11,7 +11,9 @@ const OVERRIDES: [(&str, &str); 3] = [("NO_COLOR", "1"), ("PAGER", "cat"), ("GIT
 /// server's own API keys must not reach model-written commands by accident.
 fn looks_secret(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
-    ["KEY", "PASSWORD", "SECRET", "TOKEN"].iter().any(|part| upper.contains(part))
+    ["KEY", "PASSWORD", "SECRET", "TOKEN"]
+        .iter()
+        .any(|part| upper.contains(part))
 }
 
 /// An environment keyed the way the platform compares names: case-insensitive
@@ -23,12 +25,17 @@ pub(crate) struct Environment {
 
 impl Environment {
     fn key(name: &str) -> String {
-        if cfg!(windows) { name.to_uppercase() } else { name.to_string() }
+        if cfg!(windows) {
+            name.to_uppercase()
+        } else {
+            name.to_string()
+        }
     }
 
     pub(crate) fn set(&mut self, name: impl Into<OsString>, value: impl Into<OsString>) {
         let name = name.into();
-        self.entries.insert(Self::key(&name.to_string_lossy()), (name, value.into()));
+        self.entries
+            .insert(Self::key(&name.to_string_lossy()), (name, value.into()));
     }
 
     #[cfg(test)]
@@ -79,8 +86,10 @@ mod tests {
         ]
         .map(|(k, v)| (OsString::from(k), OsString::from(v)));
         let env = Environment::for_command(parent, &[("MY_TOKEN".into(), "kept".into())]);
-        let names: Vec<String> =
-            env.iter().map(|(name, _)| name.to_string_lossy().into_owned()).collect();
+        let names: Vec<String> = env
+            .iter()
+            .map(|(name, _)| name.to_string_lossy().into_owned())
+            .collect();
         assert!(names.contains(&"PATH".to_string()));
         for gone in ["OPENAI_API_KEY", "GH_TOKEN", "db_password", "CLIENT_SECRET"] {
             assert!(!names.contains(&gone.to_string()), "{gone} leaked");
@@ -94,7 +103,12 @@ mod tests {
     fn windows_names_are_case_insensitive() {
         let parent = [(OsString::from("Path"), OsString::from("old"))];
         let env = Environment::for_command(parent, &[("PATH".into(), "new".into())]);
-        assert_eq!(env.iter().filter(|(n, _)| n.to_string_lossy().eq_ignore_ascii_case("path")).count(), 1);
+        assert_eq!(
+            env.iter()
+                .filter(|(n, _)| n.to_string_lossy().eq_ignore_ascii_case("path"))
+                .count(),
+            1
+        );
         assert_eq!(env.get("path"), Some(&OsString::from("new")));
     }
 }

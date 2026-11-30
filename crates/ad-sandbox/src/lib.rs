@@ -33,8 +33,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ad_core::{
-    CancellationToken, CommandRequest, CommandResult, CommandRunner, PermissionMode, ProcessControl, ProcessRequest,
-    SpawnedProcess,
+    CancellationToken, CommandRequest, CommandResult, CommandRunner, PermissionMode,
+    ProcessControl, ProcessRequest, SpawnedProcess,
 };
 use anyhow::{Context, Result};
 use async_trait::async_trait;
@@ -101,7 +101,10 @@ impl SandboxRunner {
     /// An error means commands in `mode` cannot run; another shell is never
     /// substituted for a chosen one, since commands are written for a shell.
     pub fn shell(&self, mode: PermissionMode) -> Result<ShellInfo> {
-        let kind = self.options.shell.unwrap_or_else(ShellInfo::platform_default);
+        let kind = self
+            .options
+            .shell
+            .unwrap_or_else(ShellInfo::platform_default);
         let restricted = cfg!(windows) && mode != PermissionMode::FullAccess;
         // MSYS2 needs shared memory and kernel object folders that a restricted
         // token cannot create; bash dies during start-up with Win32 error 5.
@@ -145,7 +148,10 @@ impl SandboxRunner {
     }
 
     fn preparation(&self, request: &CommandRequest, mode: PermissionMode) -> Result<Preparation> {
-        anyhow::ensure!(!request.command.contains('\0'), "コマンドに NUL 文字が含まれています");
+        anyhow::ensure!(
+            !request.command.contains('\0'),
+            "コマンドに NUL 文字が含まれています"
+        );
         Ok(Preparation {
             argv: self.shell(mode)?.argv(&request.command),
             state_dir: self.options.state_dir.clone(),
@@ -170,9 +176,20 @@ struct Preparation {
 
 impl Preparation {
     fn build(self) -> Result<LaunchSpec> {
-        let Self { argv, state_dir, cwd: requested, env: explicit, writable_roots, mode } = self;
+        let Self {
+            argv,
+            state_dir,
+            cwd: requested,
+            env: explicit,
+            writable_roots,
+            mode,
+        } = self;
         let canonical = roots::canonical_dir(&requested)?;
-        let cwd = if requested.is_absolute() { requested.clone() } else { canonical };
+        let cwd = if requested.is_absolute() {
+            requested.clone()
+        } else {
+            canonical
+        };
         let mut env = Environment::for_command(std::env::vars_os(), &explicit);
         let confinement = match mode {
             PermissionMode::FullAccess => None,
@@ -196,14 +213,22 @@ impl Preparation {
                 Some(Confinement::Writable { roots, temp_dir })
             }
         };
-        Ok(LaunchSpec { argv, cwd, env, confinement })
+        Ok(LaunchSpec {
+            argv,
+            cwd,
+            env,
+            confinement,
+        })
     }
 }
 
 /// Points the command's temp variables at `dir`, unless the request set them.
 fn set_temp(env: &mut Environment, explicit: &[(String, String)], dir: &Path) {
     for name in ["TEMP", "TMP", "TMPDIR"] {
-        if !explicit.iter().any(|(set, _)| set.eq_ignore_ascii_case(name)) {
+        if !explicit
+            .iter()
+            .any(|(set, _)| set.eq_ignore_ascii_case(name))
+        {
             env.set(name, dir.as_os_str());
         }
     }
@@ -212,7 +237,10 @@ fn set_temp(env: &mut Environment, explicit: &[(String, String)], dir: &Path) {
 /// A short folder name that stands for `path`.
 fn folder_name(path: &Path) -> String {
     let digest = Sha256::digest(roots::comparison_key(path).as_os_str().as_encoded_bytes());
-    digest[..8].iter().map(|byte| format!("{byte:02x}")).collect()
+    digest[..8]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 /// The system temp folder holds other programs' files, so each working
@@ -230,8 +258,14 @@ fn scratch_path(state_dir: &Path) -> Option<PathBuf> {
     if !cfg!(windows) {
         return None;
     }
-    let local_low = PathBuf::from(std::env::var_os("USERPROFILE")?).join("AppData").join("LocalLow");
-    local_low.is_dir().then(|| local_low.join("AgentDeskPi-sandbox").join(folder_name(state_dir)))
+    let local_low = PathBuf::from(std::env::var_os("USERPROFILE")?)
+        .join("AppData")
+        .join("LocalLow");
+    local_low.is_dir().then(|| {
+        local_low
+            .join("AgentDeskPi-sandbox")
+            .join(folder_name(state_dir))
+    })
 }
 
 /// None leaves PowerShell restricted but does not weaken the sandbox.
@@ -242,7 +276,10 @@ fn low_integrity_scratch(state_dir: &Path) -> Option<PathBuf> {
 }
 
 fn aborted() -> CommandResult {
-    CommandResult { aborted: true, ..CommandResult::default() }
+    CommandResult {
+        aborted: true,
+        ..CommandResult::default()
+    }
 }
 
 #[async_trait]

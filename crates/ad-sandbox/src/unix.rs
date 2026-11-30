@@ -15,7 +15,11 @@ use crate::grants::{GrantStore, RevokeReport};
 use crate::launch::{Confinement, LaunchSpec};
 
 /// The sandbox program and its arguments for a confined command.
-fn confined(confinement: &Confinement, cwd: &Path, argv: &[String]) -> Result<(String, Vec<String>)> {
+fn confined(
+    confinement: &Confinement,
+    cwd: &Path,
+    argv: &[String],
+) -> Result<(String, Vec<String>)> {
     let writable = match confinement {
         Confinement::ReadOnly { .. } => Vec::new(),
         Confinement::Writable { roots, temp_dir } => {
@@ -40,7 +44,10 @@ fn confined(confinement: &Confinement, cwd: &Path, argv: &[String]) -> Result<(S
             Path::new(sandbox_exec).is_file(),
             "sandbox-exec がないため、サンドボックスは使えません。コマンドは実行していません"
         );
-        Ok((sandbox_exec.into(), crate::confine::seatbelt_args(&writable, argv)))
+        Ok((
+            sandbox_exec.into(),
+            crate::confine::seatbelt_args(&writable, argv),
+        ))
     } else {
         anyhow::bail!(
             "この OS のサンドボックスには対応していません。コマンドは実行していません。\
@@ -64,13 +71,22 @@ impl Process {
             let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
             // SAFETY: waiting for our own child.
             let status = unsafe {
-                libc::waitid(libc::P_PID, self.group as libc::id_t, &mut info, libc::WEXITED | libc::WNOWAIT)
+                libc::waitid(
+                    libc::P_PID,
+                    self.group as libc::id_t,
+                    &mut info,
+                    libc::WEXITED | libc::WNOWAIT,
+                )
             };
             if status == 0 {
                 // SAFETY: waitid filled in a child status.
                 let value = unsafe { info.si_status() };
                 // A signal is reported the way shells report it.
-                return Ok(if info.si_code == libc::CLD_EXITED { value } else { 128 + value });
+                return Ok(if info.si_code == libc::CLD_EXITED {
+                    value
+                } else {
+                    128 + value
+                });
             }
             let error = std::io::Error::last_os_error();
             if error.kind() != std::io::ErrorKind::Interrupted {
@@ -111,7 +127,11 @@ impl Drop for Process {
         if !self.released.load(Ordering::SeqCst) {
             self.kill();
         }
-        let _ = self.child.get_mut().unwrap_or_else(PoisonError::into_inner).wait();
+        let _ = self
+            .child
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .wait();
     }
 }
 
@@ -149,11 +169,20 @@ pub(crate) fn spawn(
     if cancel.is_cancelled() {
         return Ok(None);
     }
-    let child = command.spawn().with_context(|| format!("シェルを起動できませんでした: {program}"))?;
+    let child = command
+        .spawn()
+        .with_context(|| format!("シェルを起動できませんでした: {program}"))?;
     // Close our copies of the writing end so reading can reach EOF.
     drop(command);
     let group = child.id() as libc::pid_t;
-    Ok(Some((Process { child: Mutex::new(child), group, released: AtomicBool::new(false) }, output)))
+    Ok(Some((
+        Process {
+            child: Mutex::new(child),
+            group,
+            released: AtomicBool::new(false),
+        },
+        output,
+    )))
 }
 
 /// The host's ends of a long-running program's three pipes.
@@ -190,11 +219,24 @@ pub(crate) fn spawn_process(spec: &LaunchSpec, _store: &GrantStore) -> Result<(P
             Ok(())
         });
     }
-    let child = command.spawn().with_context(|| format!("起動できませんでした: {program}"))?;
+    let child = command
+        .spawn()
+        .with_context(|| format!("起動できませんでした: {program}"))?;
     drop(command);
     let group = child.id() as libc::pid_t;
-    let process = Process { child: Mutex::new(child), group, released: AtomicBool::new(false) };
-    Ok((process, Pipes { stdin, stdout, stderr }))
+    let process = Process {
+        child: Mutex::new(child),
+        group,
+        released: AtomicBool::new(false),
+    };
+    Ok((
+        process,
+        Pipes {
+            stdin,
+            stdout,
+            stderr,
+        },
+    ))
 }
 
 /// Nothing is written to folders on these systems.
