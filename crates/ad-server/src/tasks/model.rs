@@ -14,7 +14,7 @@ pub const NEW_TITLE: &str = "新しいタスク";
 pub const NATIVE: &str = "native";
 /// The `js` tool instead (crates/ad-ptc, docs/ptc.md).
 pub const PTC: &str = "ptc";
-/// The `toolMode` of tasks the app makes itself (side chats, takeovers, a team's tasks):
+/// The `toolMode` of tasks the app makes itself (side chats, takeovers; a team's follow the team):
 /// native until PTC has been compared on real models (docs/ptc.md).
 pub const TOOL_MODE: &str = NATIVE;
 

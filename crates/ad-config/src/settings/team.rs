@@ -157,7 +157,8 @@ pub struct TeamModel {
 #[serde(rename_all = "camelCase")]
 pub struct TeamSettings {
     pub leader_provider: String,
-    /// Always `native`: PTC is not part of this app.
+    /// `native` or `ptc`: the tools of the team's own tasks (its children, and a leader that
+    /// is a task), as the old app had it. Claude Code and Codex members keep their own.
     pub tool_mode: String,
     /// Who the standing instructions apply to: `off`, `leader` or `all`.
     pub personalize_mode: String,
@@ -310,6 +311,10 @@ impl TeamSettings {
         {
             next.leader_provider = leader.to_owned();
         }
+        // Kept as the old app saved it (its default was `ptc`); anything else is native.
+        if text("toolMode") == Some("ptc") {
+            next.tool_mode = "ptc".into();
+        }
         if let Some(mode) = text("personalizeMode").filter(|mode| PERSONALIZE_MODES.contains(mode))
         {
             next.personalize_mode = mode.to_owned();
@@ -444,10 +449,11 @@ impl TeamSettings {
             next.free_models = picked;
         }
         if let Some(mode) = patch.get("toolMode") {
-            if mode.as_str() != Some("native") {
-                return Err("ツールモードが不正です（このアプリの子は native だけです）".into());
-            }
-            next.tool_mode = "native".into();
+            next.tool_mode = mode
+                .as_str()
+                .filter(|mode| ["native", "ptc"].contains(mode))
+                .ok_or("ツールモードが不正です")?
+                .to_owned();
         }
         if let Some(value) = patch.get("personalizeMode") {
             next.personalize_mode = value

@@ -1,5 +1,11 @@
 import { useState } from 'react'
-import type { ToolMode } from '../types'
+import type { AppState, ToolMode } from '../types'
+
+/** Why PTC cannot be switched on here (no Node.js, no engine), or nothing when it can. */
+export function ptcUnavailable(server: AppState | null | undefined): string | undefined {
+  const ptc = server?.app.ptc
+  return ptc && !ptc.available ? (ptc.reason ?? 'Node.js が見つかりません') : undefined
+}
 
 /**
  * Switches a task between the built-in tools and PTC (the js tool). From the old app; here it is

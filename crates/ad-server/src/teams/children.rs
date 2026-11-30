@@ -507,6 +507,7 @@ impl Teams {
                             model,
                             effort: child.effort.clone().unwrap_or_default(),
                             mode: PermissionMode::FullAccess,
+                            tool_mode: team.tool_mode(),
                             mark: ("team", json!({ "id": team_id, "childId": child_id })),
                         },
                         &task_title,

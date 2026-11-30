@@ -83,6 +83,7 @@ impl Presets {
                     model: run.model.clone(),
                     effort: run.effort.clone(),
                     mode,
+                    tool_mode: crate::tasks::model::NATIVE,
                     mark: ("preset", json!({ "runId": run.id, "browser": run.browser })),
                 },
                 &title,

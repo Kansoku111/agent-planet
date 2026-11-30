@@ -20,7 +20,7 @@
 
 `node scripts/pack-release.mjs` で `release/AgentDeskPi-<版>-windows-x64.zip` を作る（版は `Cargo.toml` の `[workspace.package]`）。`--skip-build`、`--exe <ad-server.exe>`、`--out <フォルダ>`、`--tag v<版>` がある。
 
-中身は `AgentDeskPi/` の下の `agent-desk-pi.exe`、`web/dist/`、`scripts/launch.vbs`、`scripts/install-shortcut.ps1`、`AgentDeskPi.cmd`、`package.json`、`package-lock.json`、`README.md`、`THIRD_PARTY_NOTICES.md`、`release.json`（名前と版。配布版の目印）。
+中身は `AgentDeskPi/` の下の `agent-desk-pi.exe`、`web/dist/`、`ptc/`（PTC の実行エンジン。テストは除く。使うパッケージ acorn は `package.json` の dependencies なので、起動時と更新時の `npm ci --omit=dev` で入る）、`scripts/launch.vbs`、`scripts/install-shortcut.ps1`、`AgentDeskPi.cmd`、`package.json`、`package-lock.json`、`README.md`、`THIRD_PARTY_NOTICES.md`、`release.json`（名前と版。配布版の目印）。
 
 npm のパッケージ（同梱の Codex と内蔵 MCP サーバー）は入れない。`launch` と更新が `npm ci --omit=dev` で入れる（`package-lock.json` が変わったときだけ。目印は `node_modules/.agent-desk-pi-lock`）。npm がなくてもアプリは起動するが、GP のタスクと一部の内蔵ツールは使えない。
 

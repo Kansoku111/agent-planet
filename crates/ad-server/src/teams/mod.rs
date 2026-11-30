@@ -488,6 +488,34 @@ impl Teams {
         ids.iter().filter_map(|id| self.summary(id)).collect()
     }
 
+    /// The team's own tasks, which run with the team's `toolMode`: a leader that is a task,
+    /// and the children that are tasks. Claude Code and Codex members have their own tools.
+    fn own_tasks(&self, team: &Team) -> Vec<String> {
+        let leader = (team.leader_kind == LeaderKind::Thread && !team.leader_id.is_empty())
+            .then(|| team.leader_id.clone());
+        let children = team
+            .children
+            .iter()
+            .filter(|child| child.kind == ChildKind::Thread)
+            .filter_map(|child| child.task_id.clone());
+        leader.into_iter().chain(children).collect()
+    }
+
+    /// One of the team's own tasks has a turn, or a child task is still being made (the old
+    /// app's `toolModeBusy`, without the delivery).
+    fn tasks_busy(&self, team: &Team) -> bool {
+        let Ok(app) = self.app() else { return false };
+        let making = team.children.iter().any(|child| {
+            child.kind == ChildKind::Thread && child.task_id.is_none() && !child.closed
+        });
+        making || self.own_tasks(team).iter().any(|id| app.tasks.running(id))
+    }
+
+    /// The team's `toolMode` cannot change now.
+    fn tool_mode_busy(&self, team: &Team) -> bool {
+        self.lock().delivering.contains_key(&team.id) || self.tasks_busy(team)
+    }
+
     /// `TeamSummary` in web/src/types.ts.
     pub fn summary(&self, id: &str) -> Option<Value> {
         self.capture_scores(id);
@@ -532,7 +560,7 @@ impl Teams {
             "leaderId": team.leader_id,
             "leaderKind": team.leader_kind,
             "config": team.settings(),
-            "toolModeBusy": false,
+            "toolModeBusy": delivering || self.tasks_busy(&team),
             "createdAt": team.created_at,
             "updatedAt": team.updated_at,
             "children": children,
