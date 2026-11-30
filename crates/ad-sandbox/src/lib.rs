@@ -32,7 +32,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use ad_core::{CancellationToken, CommandRequest, CommandResult, CommandRunner, PermissionMode};
+use ad_core::{
+    CancellationToken, CommandRequest, CommandResult, CommandRunner, PermissionMode, ProcessControl, ProcessRequest,
+    SpawnedProcess,
+};
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use sha2::{Digest, Sha256};
@@ -144,34 +147,39 @@ impl SandboxRunner {
     fn preparation(&self, request: &CommandRequest, mode: PermissionMode) -> Result<Preparation> {
         anyhow::ensure!(!request.command.contains('\0'), "コマンドに NUL 文字が含まれています");
         Ok(Preparation {
-            shell: self.shell(mode)?,
+            argv: self.shell(mode)?.argv(&request.command),
             state_dir: self.options.state_dir.clone(),
-            request: request.clone(),
+            cwd: request.cwd.clone(),
+            env: request.env.clone(),
+            writable_roots: request.writable_roots.clone(),
             mode,
         })
     }
 }
 
-/// The owned inputs of the blocking part of starting a command.
+/// The owned inputs of the blocking part of starting a command or program.
 struct Preparation {
-    shell: ShellInfo,
+    /// The executable's full path followed by its arguments.
+    argv: Vec<String>,
     state_dir: PathBuf,
-    request: CommandRequest,
+    cwd: PathBuf,
+    env: Vec<(String, String)>,
+    writable_roots: Vec<PathBuf>,
     mode: PermissionMode,
 }
 
 impl Preparation {
     fn build(self) -> Result<LaunchSpec> {
-        let Self { shell, state_dir, request, mode } = self;
-        let canonical = roots::canonical_dir(&request.cwd)?;
-        let cwd = if request.cwd.is_absolute() { request.cwd.clone() } else { canonical };
-        let mut env = Environment::for_command(std::env::vars_os(), &request.env);
+        let Self { argv, state_dir, cwd: requested, env: explicit, writable_roots, mode } = self;
+        let canonical = roots::canonical_dir(&requested)?;
+        let cwd = if requested.is_absolute() { requested.clone() } else { canonical };
+        let mut env = Environment::for_command(std::env::vars_os(), &explicit);
         let confinement = match mode {
             PermissionMode::FullAccess => None,
             PermissionMode::ReadOnly => {
                 let scratch = low_integrity_scratch(&state_dir);
                 if let Some(scratch) = &scratch {
-                    set_temp(&mut env, &request, scratch);
+                    set_temp(&mut env, &explicit, scratch);
                 }
                 Some(Confinement::ReadOnly { scratch })
             }
@@ -182,20 +190,20 @@ impl Preparation {
                 // Writing the app's own state would let a command change what
                 // later commands are allowed to do.
                 protected.keep_outside(&roots::canonical_dir(&state_dir)?);
-                let roots = roots::writable_roots(&request.cwd, &request.writable_roots, &protected)?;
+                let roots = roots::writable_roots(&requested, &writable_roots, &protected)?;
                 let temp_dir = private_temp(&state_dir, &roots[0])?;
-                set_temp(&mut env, &request, &temp_dir);
+                set_temp(&mut env, &explicit, &temp_dir);
                 Some(Confinement::Writable { roots, temp_dir })
             }
         };
-        Ok(LaunchSpec { argv: shell.argv(&request.command), cwd, env, confinement })
+        Ok(LaunchSpec { argv, cwd, env, confinement })
     }
 }
 
 /// Points the command's temp variables at `dir`, unless the request set them.
-fn set_temp(env: &mut Environment, request: &CommandRequest, dir: &Path) {
+fn set_temp(env: &mut Environment, explicit: &[(String, String)], dir: &Path) {
     for name in ["TEMP", "TMP", "TMPDIR"] {
-        if !request.env.iter().any(|(set, _)| set.eq_ignore_ascii_case(name)) {
+        if !explicit.iter().any(|(set, _)| set.eq_ignore_ascii_case(name)) {
             env.set(name, dir.as_os_str());
         }
     }
@@ -280,5 +288,50 @@ impl CommandRunner for SandboxRunner {
             kill_leftovers: mode != PermissionMode::FullAccess,
         };
         run::follow(process, output, limits, cancel, on_output).await
+    }
+
+    /// The program runs with the same token, folder permissions, temp folder and environment
+    /// as a command of `mode` would, but no shell is involved and its streams stay piped to
+    /// the caller. Full access runs it in a job too, so killing it takes its children along.
+    async fn spawn(&self, request: ProcessRequest, mode: PermissionMode) -> Result<SpawnedProcess> {
+        let program = request.program.to_string_lossy().into_owned();
+        anyhow::ensure!(
+            !program.contains('\0') && !request.args.iter().any(|arg| arg.contains('\0')),
+            "起動するプログラムの引数に NUL 文字が含まれています"
+        );
+        let preparation = Preparation {
+            argv: std::iter::once(program).chain(request.args).collect(),
+            state_dir: self.options.state_dir.clone(),
+            cwd: request.cwd,
+            env: request.env,
+            writable_roots: request.writable_roots,
+            mode,
+        };
+        let grants = self.grants.clone();
+        let (process, pipes) = tokio::task::spawn_blocking(move || -> Result<_> {
+            let spec = preparation.build()?;
+            platform::spawn_process(&spec, &grants)
+        })
+        .await
+        .context("start the program")??;
+        Ok(SpawnedProcess {
+            stdin: Box::new(pipes.stdin),
+            stdout: Box::new(pipes.stdout),
+            stderr: Box::new(pipes.stderr),
+            control: Arc::new(Control(process)),
+        })
+    }
+}
+
+/// A long-running program's process tree.
+struct Control(platform::Process);
+
+impl ProcessControl for Control {
+    fn kill(&self) {
+        self.0.kill();
+    }
+
+    fn wait(&self) -> Result<i32> {
+        self.0.wait()
     }
 }

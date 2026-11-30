@@ -594,3 +594,91 @@ async fn git_bash_is_refused_in_the_sandbox() {
         assert!(!fixture.ws.join("ran.txt").exists());
     }
 }
+
+/// Node on PATH, which the PTC engine runs on; the test that needs it is skipped without it.
+fn node() -> Option<PathBuf> {
+    std::env::var("PATH")
+        .ok()?
+        .split(';')
+        .map(|dir| Path::new(dir.trim_matches('"')).join("node.exe"))
+        .find(|path| path.is_file() && !path.to_string_lossy().contains("WindowsApps"))
+}
+
+/// A long-running program as the PTC engine is started: Node reads requests on its piped
+/// stdin, answers on stdout and stderr, and its writes are limited like a command's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_spawned_program_keeps_its_pipes_and_the_mode_limits() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let Some(node) = node() else {
+        eprintln!("skipped: no node.exe on PATH");
+        return;
+    };
+    const SCRIPT: &str = "const fs = require('fs'); \
+        require('readline').createInterface({ input: process.stdin }).on('line', (line) => { \
+          const [what, file] = JSON.parse(line); \
+          if (what === 'exit') process.exit(3); \
+          try { fs.writeFileSync(file, 'x'); console.log('wrote') } catch (e) { console.log('denied ' + e.code) } \
+          console.error('to stderr') })";
+    let fixture = Fixture::new();
+    for mode in [WorkspaceWrite, ReadOnly, FullAccess] {
+        let inside = fixture.ws.join(format!("inside-{mode:?}.txt"));
+        let outside = fixture.outside.join(format!("outside-{mode:?}.txt"));
+        let request = ad_core::ProcessRequest {
+            program: node.clone(),
+            args: vec!["-e".into(), SCRIPT.into()],
+            cwd: fixture.ws.clone(),
+            ..Default::default()
+        };
+        let mut process = fixture.runner.spawn(request, mode).await.unwrap();
+        let mut lines = BufReader::new(process.stdout);
+        let mut ask = |what: &str, file: &Path| {
+            let line = serde_json::json!([what, file]).to_string() + "\n";
+            process.stdin.write_all(line.as_bytes()).unwrap();
+            process.stdin.flush().unwrap();
+            let mut answer = String::new();
+            lines.read_line(&mut answer).unwrap();
+            answer.trim().to_string()
+        };
+        let wrote_inside = ask("write", &inside);
+        let wrote_outside = ask("write", &outside);
+        println!("[{mode:?}] inside: {wrote_inside}, outside: {wrote_outside}");
+        assert_eq!(wrote_inside == "wrote", mode != ReadOnly, "{mode:?}: {wrote_inside}");
+        assert_eq!(wrote_outside == "wrote", mode == FullAccess, "{mode:?}: {wrote_outside}");
+        assert_eq!(inside.exists(), mode != ReadOnly);
+        assert_eq!(outside.exists(), mode == FullAccess);
+        process.stdin.write_all(b"[\"exit\"]\n").unwrap();
+        process.stdin.flush().unwrap();
+        let control = process.control.clone();
+        let code = tokio::task::spawn_blocking(move || control.wait()).await.unwrap().unwrap();
+        assert_eq!(code, 3);
+        let mut errors = String::new();
+        process.stderr.read_to_string(&mut errors).unwrap();
+        assert!(errors.contains("to stderr"), "{errors}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn killing_a_spawned_program_ends_its_tree() {
+    let fixture = Fixture::new();
+    let marker = fixture.ws.join("late.txt");
+    for mode in [FullAccess, WorkspaceWrite] {
+        let shell = fixture.runner.shell(mode).unwrap();
+        let request = ad_core::ProcessRequest {
+            program: shell.path,
+            args: vec!["-NoProfile".into(), "-NonInteractive".into(), "-Command".into(), leaves_a_grandchild(&marker)],
+            cwd: fixture.ws.clone(),
+            ..Default::default()
+        };
+        let process = fixture.runner.spawn(request, mode).await.unwrap();
+        let control = process.control.clone();
+        let waiting = tokio::task::spawn_blocking(move || control.wait());
+        // Time for the grandchild to start.
+        tokio::time::sleep(Duration::from_millis(2000)).await;
+        let started = Instant::now();
+        process.control.kill();
+        waiting.await.unwrap().unwrap();
+        assert!(started.elapsed() < Duration::from_secs(5));
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        assert!(!marker.exists(), "{mode:?}: a grandchild outlived the kill");
+    }
+}

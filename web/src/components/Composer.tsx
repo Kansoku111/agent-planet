@@ -5,6 +5,7 @@ import type { Attachment, PermissionMode, ThreadSummary } from '../types'
 import { formatTokens } from '../util'
 import { isRetiredModel } from '../model-selection'
 import { EffortPicker, ModelPicker, PermissionPicker } from './Pickers'
+import { PtcToggle } from './PtcToggle'
 import { ChatGptLimitChip } from './ChatGptUsage'
 import { insertSkill, SkillPicker } from './SkillPicker'
 
@@ -63,6 +64,10 @@ export const Composer = memo(function Composer({ thread, autoFocus }: { thread?:
   const model = thread ? thread.model : draft.model
   const effort = thread ? thread.effort : draft.effort
   const permissionMode = thread ? thread.permissionMode : draft.permissionMode
+  const toolMode = (thread ? thread.toolMode : draft.toolMode) ?? 'native'
+  const ptc = useStore((state) => state.server?.app.ptc)
+  // A team's tasks run as the team decides, and a preset's worker as its start screen chose.
+  const ptcSwitchable = !thread?.team && !thread?.preset
   // A retired model (OpenScale) is never sent: the user picks a model first.
   const canSend = !thread?.fallbackTo && (text.trim().length > 0 || attachments.length > 0) && uploading === 0 && !sending && Boolean(model) && !isRetiredModel(model)
 
@@ -245,6 +250,20 @@ export const Composer = memo(function Composer({ thread, autoFocus }: { thread?:
           <ModelPicker value={model} onChange={setModel} />
           <EffortPicker model={model} value={effort} onChange={setEffort} />
           <PermissionPicker value={permissionMode} onChange={setMode} existing={Boolean(thread?.sessionId)} disabled={running} />
+          {ptcSwitchable && (
+            <PtcToggle
+              mode={toolMode}
+              disabled={running || sending}
+              unavailable={ptc && !ptc.available ? (ptc.reason ?? 'Node.js が見つかりません') : undefined}
+              onChange={async (value) => {
+                if (!thread) {
+                  setState((state) => ({ draft: { ...state.draft, toolMode: value } }))
+                  return
+                }
+                await act('thread.update', { threadId: thread.id, toolMode: value })
+              }}
+            />
+          )}
           </>}
         </div>
         <div className="composer-right">

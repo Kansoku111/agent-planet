@@ -1,0 +1,23 @@
+[package]
+name = "ad-ptc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ad-core.workspace = true
+anyhow.workspace = true
+async-trait.workspace = true
+chrono.workspace = true
+futures.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+# Drops Windows' \\?\ prefix from canonical paths when that is safe
+# (CC0-1.0 OR MIT-0 OR Apache-2.0); the same crate ad-tools uses.
+dunce = "1"
+
+[dev-dependencies]
+ad-sandbox = { path = "../ad-sandbox" }
+tempfile = "3"

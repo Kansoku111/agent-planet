@@ -21,6 +21,7 @@ pub mod model;
 pub mod one_shot;
 pub mod owner;
 mod prompt;
+mod ptc;
 mod run;
 pub(crate) mod side_chat;
 mod speed;
@@ -121,6 +122,8 @@ pub struct Changes {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub permission_mode: Option<PermissionMode>,
+    /// `native` or `ptc`.
+    pub tool_mode: Option<String>,
 }
 
 struct Pending {
@@ -220,6 +223,8 @@ pub struct Tasks {
     setup: Arc<dyn Setup>,
     store: Store,
     sandbox: Arc<SandboxRunner>,
+    /// The PTC engines of the tasks whose `toolMode` is `ptc`; they outlive turns.
+    pub(crate) ptc: Arc<ad_ptc::Engines>,
     index: Mutex<Index>,
     /// Orders the writes of `threads.json`.
     writing_index: Mutex<()>,
@@ -269,6 +274,10 @@ impl Tasks {
             setup,
             store,
             sandbox,
+            ptc: Arc::new(ad_ptc::Engines::new(
+                ad_ptc::Locator::new(),
+                ad_ptc::Limits::default(),
+            )),
             index: Mutex::new(index),
             writing_index: Mutex::new(()),
             live: Mutex::default(),
@@ -671,6 +680,7 @@ impl Tasks {
             Some(name) => model::parse_mode(name).context("不明な権限モードです")?,
             None => PermissionMode::WorkspaceWrite,
         };
+        let tool_mode = self.tool_mode(new.tool_mode.as_deref())?;
         check_not_empty(&new.payload)?;
         if let Some(objective) = goal::command(&new.payload.text) {
             objective?;
@@ -707,7 +717,7 @@ impl Tasks {
             model: new.model.clone().filter(|model| !model.is_empty()),
             effort: new.effort.clone().unwrap_or_default(),
             permission_mode: mode,
-            tool_mode: model::TOOL_MODE.into(),
+            tool_mode: tool_mode.into(),
             session_id: None,
             created_at: now,
             updated_at: now,
@@ -1160,6 +1170,18 @@ impl Tasks {
         {
             bail!("実行中は権限モードを変更できません");
         }
+        let tool_mode = match changes.tool_mode.as_deref() {
+            Some(name) if name != model::tool_mode_of(&thread) => {
+                if self.live_task(id).is_some() {
+                    bail!("実行中は PTC を切り替えられません");
+                }
+                if thread.side_chat_of.is_some() || preset {
+                    bail!("このタスクでは PTC を切り替えられません");
+                }
+                Some(self.tool_mode(Some(name))?)
+            }
+            _ => None,
+        };
         let other_choice = changes
             .model
             .as_ref()
@@ -1199,14 +1221,42 @@ impl Tasks {
             if let Some(mode) = changes.permission_mode {
                 thread.permission_mode = mode;
             }
+            if let Some(tool_mode) = tool_mode {
+                thread.tool_mode = tool_mode.into();
+            }
         });
         if let Err(error) = self.save_index().await {
             self.edit(id, |entry| *entry = thread);
             return Err(error.context("変更を保存できませんでした"));
         }
+        // Back to the built-in tools: the engine has nothing more to do.
+        if tool_mode == Some(model::NATIVE) {
+            self.ptc.close(id);
+        }
         self.publish_thread(id);
         let thread = self.summary(id).context(NOT_FOUND)?;
         Ok(json!({ "thread": thread }))
+    }
+
+    /// `app.ptc` of the hello frame.
+    pub fn ptc_state(&self) -> Value {
+        match self.ptc.setup() {
+            Ok(setup) => json!({ "available": true, "nodeVersion": setup.node_version }),
+            Err(reason) => json!({ "available": false, "reason": reason }),
+        }
+    }
+
+    /// The `toolMode` a request asks for, as saved. PTC needs Node: without it the request
+    /// fails with the reason rather than quietly running native (docs/ptc.md).
+    fn tool_mode(&self, requested: Option<&str>) -> anyhow::Result<&'static str> {
+        match requested {
+            None | Some(model::NATIVE) => Ok(model::NATIVE),
+            Some(model::PTC) => match self.ptc.setup() {
+                Ok(_) => Ok(model::PTC),
+                Err(reason) => bail!("PTC を使えません: {reason}"),
+            },
+            Some(other) => bail!("不明なツールモードです: {other}"),
+        }
     }
 
     /// `thread.remove`: stops the turn, then deletes the task and its files.
@@ -1256,6 +1306,7 @@ impl Tasks {
             live.cancel.cancel();
             live.finished().await;
         }
+        self.ptc.forget(id);
         // Read before deleting, to find the attachments. A damaged conversation can still be
         // deleted; its attachments stay.
         let files = match self.transcript_of(id).await {
@@ -1550,6 +1601,7 @@ impl Tasks {
         {
             tracing::warn!("some turns did not stop in time");
         }
+        self.ptc.close_all();
         self.mcp.shutdown().await;
         self.setup.shutdown();
     }

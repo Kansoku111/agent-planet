@@ -615,6 +615,8 @@ export interface AppState {
     codeModeConsented?: boolean
     /** What the user should know about this start, such as a damaged file that was moved aside. */
     notices?: string[]
+    /** Whether PTC can be switched on: it needs Node.js (docs/ptc.md); `reason` says why not. */
+    ptc?: { available: boolean; nodeVersion?: string; reason?: string }
   }
   settings: Settings
   accounts: Accounts

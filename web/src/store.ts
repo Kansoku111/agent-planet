@@ -184,7 +184,8 @@ let state: State = {
   sidebarOpen: !isNarrow(),
   toasts: [],
   queued: readQueued(),
-  draft: { workspace: null, model: null, effort: 'medium', permissionMode: 'workspace-write', toolMode: 'ptc' },
+  // Native until PTC has been compared on real models (docs/ptc.md).
+  draft: { workspace: null, model: null, effort: 'medium', permissionMode: 'workspace-write', toolMode: 'native' },
 }
 
 const listeners = new Set<() => void>()
@@ -809,7 +810,7 @@ export async function startThread(text: string, images: Attachment[]) {
     return true
   }
   upsertThread(result.thread)
-  setState((current) => ({ turns: { ...current.turns, [result.thread.id]: current.turns[result.thread.id] ?? [] }, draft: { ...current.draft, toolMode: 'ptc' } }))
+  setState((current) => ({ turns: { ...current.turns, [result.thread.id]: current.turns[result.thread.id] ?? [] }, draft: { ...current.draft, toolMode: 'native' } }))
   navigate({ view: 'thread', id: result.thread.id })
   void loadThread(result.thread.id)
   return true

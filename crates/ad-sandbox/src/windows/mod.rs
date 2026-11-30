@@ -184,6 +184,14 @@ pub(crate) fn spawn(
     Ok(Some((Process(child), output)))
 }
 
+/// Starts a long-running program with its three streams piped to the host. Blocking.
+pub(crate) fn spawn_process(spec: &LaunchSpec, store: &GrantStore) -> Result<(Process, process::Pipes)> {
+    let token = spec.confinement.as_ref().map(|confinement| confine(confinement, store)).transpose()?;
+    let program = PathBuf::from(&spec.argv[0]);
+    let (child, pipes) = process::spawn_piped(token.as_ref(), &program, &spec.argv, &spec.cwd, &spec.env)?;
+    Ok((Process(child), pipes))
+}
+
 /// Removes every access entry recorded in `store`.
 pub(crate) fn revoke_all(store: &GrantStore) -> Result<RevokeReport> {
     store.revoke_all(|grant| {

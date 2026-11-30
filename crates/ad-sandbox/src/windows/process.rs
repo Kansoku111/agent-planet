@@ -8,7 +8,7 @@
 
 use std::ffi::{OsStr, OsString, c_void};
 use std::fs::File;
-use std::io::PipeReader;
+use std::io::{PipeReader, PipeWriter};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
@@ -270,15 +270,65 @@ pub(super) fn spawn(
     drop(input_write);
     let output = File::from(OwnedHandle::from(output_write));
     let input = File::from(OwnedHandle::from(input_read));
-    for handle in [input.as_raw_handle(), output.as_raw_handle()] {
-        // SAFETY: valid handles owned above.
+    let child = start(token, program, argv, cwd, env, &input, &output, &output)?;
+    // Our copies of the child's ends close here, so reading ends at EOF once
+    // every process holding them has exited. Those can include one that is not
+    // the command's: see `Reader` in run.rs.
+    Ok((child, output_read))
+}
+
+/// The host's ends of a long-running program's three pipes.
+pub(crate) struct Pipes {
+    pub(crate) stdin: PipeWriter,
+    pub(crate) stdout: PipeReader,
+    pub(crate) stderr: PipeReader,
+}
+
+/// Like [`spawn`], but the program keeps its stdin open and writes stdout and stderr to
+/// separate pipes (the PTC engine speaks a protocol on stdout).
+pub(super) fn spawn_piped(
+    token: Option<&OwnedHandle>,
+    program: &Path,
+    argv: &[String],
+    cwd: &Path,
+    env: &Environment,
+) -> Result<(Child, Pipes)> {
+    let (stdin_read, stdin_write) = std::io::pipe().context("create the input pipe")?;
+    let (stdout_read, stdout_write) = std::io::pipe().context("create the output pipe")?;
+    let (stderr_read, stderr_write) = std::io::pipe().context("create the error pipe")?;
+    let input = File::from(OwnedHandle::from(stdin_read));
+    let output = File::from(OwnedHandle::from(stdout_write));
+    let errors = File::from(OwnedHandle::from(stderr_write));
+    let child = start(token, program, argv, cwd, env, &input, &output, &errors)?;
+    Ok((child, Pipes { stdin: stdin_write, stdout: stdout_read, stderr: stderr_read }))
+}
+
+/// Starts the process with the child's ends of its standard streams; the caller drops them
+/// afterwards. The handles to inherit are named explicitly, so the child gets nothing else.
+#[allow(clippy::too_many_arguments)]
+fn start(
+    token: Option<&OwnedHandle>,
+    program: &Path,
+    argv: &[String],
+    cwd: &Path,
+    env: &Environment,
+    input: &File,
+    output: &File,
+    errors: &File,
+) -> Result<Child> {
+    let mut inherited = vec![input.as_raw_handle(), output.as_raw_handle()];
+    if errors.as_raw_handle() != output.as_raw_handle() {
+        inherited.push(errors.as_raw_handle());
+    }
+    for &handle in &inherited {
+        // SAFETY: valid handles owned by the caller.
         if unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) } == 0 {
             return Err(last_error("SetHandleInformation"));
         }
     }
 
     let job = Job::create(token.is_some())?;
-    let mut attributes = Attributes::new(vec![input.as_raw_handle(), output.as_raw_handle()])?;
+    let mut attributes = Attributes::new(inherited)?;
     // Without an explicit desktop, PowerShell can fail to start under a
     // restricted token (STATUS_DLL_INIT_FAILED).
     let mut desktop = to_wide(r"winsta0\default");
@@ -289,7 +339,7 @@ pub(super) fn spawn(
     startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
     startup.StartupInfo.hStdInput = input.as_raw_handle();
     startup.StartupInfo.hStdOutput = output.as_raw_handle();
-    startup.StartupInfo.hStdError = output.as_raw_handle();
+    startup.StartupInfo.hStdError = errors.as_raw_handle();
     startup.lpAttributeList = attributes.as_mut_ptr();
 
     let application = to_wide(program);
@@ -359,10 +409,7 @@ pub(super) fn spawn(
         unsafe { TerminateProcess(process.as_raw_handle(), 1) };
         return Err(error);
     }
-    // Our copies of the child's ends close here, so reading ends at EOF once
-    // every process holding them has exited. Those can include one that is not
-    // the command's: see `Reader` in run.rs.
-    Ok((Child { process, job }, output_read))
+    Ok(Child { process, job })
 }
 
 #[cfg(test)]
