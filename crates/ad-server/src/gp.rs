@@ -73,14 +73,22 @@ pub fn open(
     app: AppSlot,
 ) -> anyhow::Result<Arc<Gp>> {
     let instructions = backend.clone();
+    let teams = app.clone();
     Gp::open(Options {
         data_home: paths.home.clone(),
         attachments: paths.attachments.clone(),
         work_cwd: paths.my_pc.clone(),
         program: program.unwrap_or_else(|| bundled_program(backend.clone())),
         open_url,
-        // The old app gave GP the instructions meant for dsh.
-        instructions: Arc::new(move || instructions.settings.get().custom_instructions(false)),
+        // The old app gave GP the instructions meant for dsh, but for the members a team
+        // keeps them from (its choice at its start).
+        instructions: Arc::new(move |task| {
+            let team = teams.get().and_then(Weak::upgrade);
+            if team.is_some_and(|app| !app.teams.personalizes_codex(task)) {
+                return String::new();
+            }
+            instructions.settings.get().custom_instructions(false)
+        }),
         price: price(backend.clone()),
         // The app's own servers run without asking: the subagent bridge, and the team
         // tools of a Codex leader, which the user chose by starting a team.

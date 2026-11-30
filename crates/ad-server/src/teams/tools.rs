@@ -864,7 +864,7 @@ impl Teams {
         let Some(approval) = approval else {
             // A Claude child is never asked (what it could not do is in its report): its
             // denial's reason still goes to it.
-            if allow || reason.is_empty() || child.closed || child.kind == ChildKind::Thread {
+            if allow || reason.is_empty() || child.closed || child.kind != ChildKind::Agent {
                 return Ok(format!(
                     "子「{name}」が待っている承認はありません（すでに解決済みです）。"
                 ));
@@ -880,7 +880,7 @@ impl Teams {
                 "子「{name}」が待っている承認はありません。拒否の理由は子に送りました。"
             ));
         };
-        self.settle(&approval.id, allow).await;
+        self.settle(&approval.id, allow).await?;
         let tool = &approval.tool;
         if allow || reason.is_empty() {
             let did = if allow { "許可" } else { "拒否" };
@@ -951,7 +951,9 @@ impl Teams {
                 .collect()
         };
         for approval in approvals {
-            self.settle(&approval, false).await;
+            if let Err(error) = self.settle(&approval, false).await {
+                tracing::warn!("cannot answer a closed child's request: {error:#}");
+            }
         }
         // A child still starting is stopped by its start, which sees it closed.
         if let Some(task) = &child.task_id

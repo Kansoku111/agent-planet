@@ -237,7 +237,7 @@ pub fn leader_prompt(prompt: &LeaderPrompt<'_>) -> String {
             "   - Feasible work is missing: `send` the specific remaining items to the same child, which keeps its context. Do not retry merely because a report is partial; first distinguish missing work from a genuine external blocker.",
             "   - Blocked by an external dependency: do not send the child back to wait; reassign only when that dependency is available.",
             "   - Later work on the same scope (a second pass, a new requirement): `send` to the same child, even after `close`; add `fresh: true` when the work needs little of that conversation, so the child starts over without carrying it.",
-            "5. Children work without approvals. A child on Agent Desk's own agent that still stops at one reaches you as a message: decide with `approve`. An action a Claude child was not allowed to take is listed in its report. Use `ask_user` only for what you cannot decide yourself, or what needs the user's own judgment, accounts or files.",
+            "5. Children work without approvals. A child on Agent Desk's own agent or on Codex that still stops at one reaches you as a message: decide with `approve`. An action a Claude child was not allowed to take is listed in its report. Use `ask_user` only for what you cannot decide yourself, or what needs the user's own judgment, accounts or files.",
             "   - When writers worked in parallel, check the combined result once yourself (the project's type check, tests or build) before accepting the last of them.",
             "6. When everything is done, report the outcome to the user (by default, a short summary).",
         ]

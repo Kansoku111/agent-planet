@@ -130,7 +130,10 @@ pub fn open_with(folder: &Folder, timing: Timing) -> Setup {
             pages.lock().unwrap().push(url.to_string());
             Ok(())
         }),
-        instructions: Arc::new(|| "Answer in Japanese.".into()),
+        instructions: Arc::new(|task: &ad_codex::store::Meta| match task.team_role() {
+            Some("quiet") => String::new(),
+            _ => "Answer in Japanese.".into(),
+        }),
         // $1 per input token and $2 per output token of the Luna model only.
         price: Arc::new(|model: &str, usage: &Usage, _| {
             (model == "gpt-6-luna").then_some(usage.input as f64 + 2.0 * usage.output as f64)

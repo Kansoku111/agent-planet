@@ -358,6 +358,7 @@ impl Teams {
                 model: Some(value.trim_start_matches("codex:").to_string()),
                 effort,
                 permission_mode: Some(mode.into()),
+                team: Some(json!({ "id": team.id, "role": "leader" })),
                 ..CodexTask::default()
             })
             .await?;
@@ -542,7 +543,7 @@ impl Teams {
         {
             bail!("この承認はすでに終わっています");
         }
-        self.settle(approval_id, allow).await;
+        self.settle(approval_id, allow).await?;
         self.reply(team_id)
     }
 

@@ -931,7 +931,7 @@ fn turn_texts(log: &Path) -> Vec<String> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn codex_children_report_and_what_they_would_ask_is_declined() {
+async fn codex_children_report_and_their_leader_answers_what_they_ask() {
     let folder = Folder::new();
     let work = workspace(&folder);
     let fake = Fake::new(&folder);
@@ -943,7 +943,17 @@ async fn codex_children_report_and_what_they_would_ask_is_declined() {
         ..Extras::default()
     };
     let (running, mut window) = start_with(&folder, &script, &extras).await;
-    let codex = json!({ "codex": { "enabled": true,
+    // The user's instructions for Codex, which this team keeps from its children.
+    let items = json!([{ "id": "i1", "title": "口調", "body": "いつも丁寧に。", "enabled": true,
+        "targets": { "dsh": true, "claude": false } }]);
+    window
+        .ok(
+            "settings.update",
+            json!({ "patch": { "customInstructionItems": items,
+                "customInstructionItemsBase": [] } }),
+        )
+        .await;
+    let codex = json!({ "personalizeMode": "leader", "codex": { "enabled": true,
         "low": { "enabled": true, "model": "gpt-6-luna", "effort": "low" },
         "mid": { "enabled": false } } });
     let team = create_team(
@@ -975,14 +985,88 @@ async fn codex_children_report_and_what_they_would_ask_is_declined() {
         started["config"]["model_reasoning_effort"], "low",
         "{started}"
     );
+    let instructions = started["developerInstructions"].as_str().unwrap();
+    assert!(
+        instructions.contains("child agent \"x1\""),
+        "{instructions}"
+    );
+    assert!(!instructions.contains("いつも丁寧に。"), "{instructions}");
+    assert_eq!(
+        started["config"]["features.default_mode_request_user_input"],
+        false
+    );
+    let tell = |text: &str| json!({ "teamId": team.id, "childId": child["id"], "text": text });
 
-    let message = json!({ "teamId": team.id, "childId": child["id"], "text": "approve して" });
-    window.ok("team.message", message).await;
-    let heard = script
-        .lead_heard("承認が必要なため実行されなかった操作")
+    // Calls Codex asks about go to the leader.
+    script.push(
+        LEAD,
+        [
+            team_tool("approve", json!({ "child": "x1", "allow": true })),
+            Step::Text("許可しました"),
+            team_tool("approve", json!({ "child": "x1", "allow": false })),
+            Step::Text("拒否しました"),
+        ],
+    );
+    window.ok("team.message", tell("approve して")).await;
+    let asked = script.lead_heard("操作: git push").await;
+    assert!(asked.last().contains("承認待ち"), "{}", asked.last());
+    script
+        .lead_heard("子「x1」の「git push: /w」を許可しました。")
         .await;
-    assert!(heard.last().contains("git push"), "{}", heard.last());
-    assert!(heard.last().contains("decline"), "{}", heard.last());
+    script
+        .lead_heard("ファイル変更の承認: outside the workspace")
+        .await;
+    let done = script.lead_heard("approvals: ").await;
+    assert!(
+        done.last()
+            .contains(r#"approvals: [{"decision":"accept"},{"decision":"decline"}]"#),
+        "{}",
+        done.last()
+    );
+    settled(&running, &team).await;
+
+    // The user may answer in the child's view, or in the team's panel.
+    window.ok("team.message", tell("approve して")).await;
+    let waiting = |what: &str| {
+        let what = what.to_string();
+        let (running, team) = (&running, &team);
+        eventually("the approval waiting", move || {
+            let now = summary(running, team);
+            let tool = now["approvals"][0]["tool"].as_str()?;
+            tool.contains(&what).then_some(now)
+        })
+    };
+    waiting("git push").await;
+    let got = window.ok("codex.task.get", json!({ "taskId": task })).await;
+    let request = got["permissions"][0]["requestId"].clone();
+    let answer = json!({ "taskId": task, "requestId": request, "decision": "accept" });
+    window.ok("codex.task.respond", answer).await;
+    let now = waiting("outside the workspace").await;
+    assert_eq!(now["approvals"].as_array().unwrap().len(), 1, "{now}");
+    let deny = json!({ "teamId": team.id, "approvalId": now["approvals"][0]["id"],
+        "allow": false });
+    window.ok("team.approve", deny).await;
+    // The leader hears both rounds end the same way.
+    let both = r#"approvals: [{"decision":"accept"},{"decision":"decline"}]"#;
+    eventually("both answers reaching the leader", || {
+        let heard = script
+            .requests(LEAD)
+            .iter()
+            .filter(|request| request.last().contains(both))
+            .count();
+        (heard == 2 && summary(&running, &team)["approvals"] == json!([])).then_some(())
+    })
+    .await;
+    settled(&running, &team).await;
+
+    // A child is asked no questions, as in the old app: it never waits in a turn.
+    window.ok("team.message", tell("question して")).await;
+    let done = script.lead_heard("answers: ").await;
+    assert!(
+        done.last().contains(r#"answers: {"answers":{}}"#),
+        "{}",
+        done.last()
+    );
     settled(&running, &team).await;
     running.stop().await.unwrap();
 }

@@ -64,6 +64,11 @@ app-server は 2 つ。作業用（GP タスク。`work-state/` は残す）と�
 - 橋渡しの Codex の子は `NewTask { unattended: true, subagent, .. }` で作る。`unattended` は
   承認を求めない（`approvalPolicy: never`）。画面には出さず、終わったら削除する。アプリが
   途中で終わって残った子は、次の起動で削除する。
+- チームのリーダーと子は `NewTask { team, .. }`（`{id, role: "leader"}` か `{id, childId}`）で
+  作る。子は `unattended` にしない。承認は届き、`ad-server` の `teams/` がリーダーへ中継する。
+  子の質問（`request_user_input`）は旧版どおり無効（ターンの中で返事を待たせない）。
+- 利用者のカスタム指示は `Options::instructions` がタスクごとに返す。チームの「パーソナライズ」で
+  渡さないタスクには空を返す。
 
 ## サイドチャット用の会話の複写
 

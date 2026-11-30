@@ -55,14 +55,18 @@ pub enum Event {
 
 pub type Sink = Arc<dyn Fn(Event) + Send + Sync>;
 
+/// See [`RunnerOptions::instructions`].
+pub type Instructions = Arc<dyn Fn(&Meta) -> String + Send + Sync>;
+
 pub struct RunnerOptions {
     pub data_home: PathBuf,
     pub attachments: PathBuf,
     /// The work server.
     pub server: Options,
     pub sink: Sink,
-    /// The user's custom instructions for Codex.
-    pub instructions: Arc<dyn Fn() -> String + Send + Sync>,
+    /// The user's custom instructions for Codex, for one task: a team may keep them from
+    /// its members. Called with no lock of the runner held.
+    pub instructions: Instructions,
     pub price: Price,
     /// MCP servers whose tool calls need no approval: Agent Desk's own, whose use the user
     /// chose in the settings.
@@ -85,6 +89,8 @@ pub struct NewTask {
     pub unattended: bool,
     /// Marks a bridged subagent's task, which task lists leave out (`Meta::subagent`).
     pub subagent: Option<Value>,
+    /// `{id, childId}` or `{id, role: "leader"}` of a task a team owns (`Meta::team`).
+    pub team: Option<Value>,
 }
 
 /// A copy of a task's conversation, made for a side chat beside it.
@@ -296,7 +302,7 @@ pub struct Runner {
     /// Orders the events. Taken before `state`.
     publishing: Mutex<()>,
     sink: Sink,
-    instructions: Arc<dyn Fn() -> String + Send + Sync>,
+    instructions: Instructions,
     price: Price,
     trusted_mcp: Vec<String>,
     mcp_guidance: Vec<(String, String)>,
@@ -780,7 +786,7 @@ impl Runner {
             score: Some(Score::default()),
             token_total: Value::Null,
             usage: None,
-            team: None,
+            team: new.team,
             subagent: new.subagent,
             side_chat: None,
             ab: None,
@@ -1459,7 +1465,7 @@ impl Runner {
 
     /// The parameters `thread/start` and `thread/resume` share.
     fn thread_params(&self, meta: &Meta) -> Value {
-        let mut instructions = vec![(self.instructions)(), meta.instructions.clone()];
+        let mut instructions = vec![(self.instructions)(meta), meta.instructions.clone()];
         instructions.extend(
             self.mcp_guidance
                 .iter()

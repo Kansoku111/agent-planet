@@ -1,9 +1,9 @@
 //! The children: starting a conversation for one, handing it messages, and how it stands.
 //!
 //! A child is an ordinary task, a Codex task or Claude Code run without a terminal. All of
-//! them work with every permission and ask nobody: what an ordinary child still asks goes to
-//! its leader ([`super::deliver`]), a Codex child's is declined, and a Claude child's is
-//! denied and listed in its report.
+//! them work with every permission and ask no questions. A call that an ordinary or Codex
+//! child still asks to be allowed goes to its leader ([`super::deliver`]); a Claude
+//! child asks nobody: what it may not do is denied and listed in its report.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -547,6 +547,7 @@ impl Teams {
                             &self.harness(Side::Child),
                         ),
                         mcp_servers: servers,
+                        team: Some(json!({ "id": team_id, "childId": child_id })),
                         ..CodexTask::default()
                     })
                     .await?;

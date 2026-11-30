@@ -11,13 +11,13 @@ use ad_claude::transcript::TurnStatus as ClaudeStatus;
 use ad_codex::runner::{Event as CodexEvent, Patch};
 use anyhow::{Context as _, bail};
 use futures::FutureExt as _;
-use serde_json::{Map, Value, json};
+use serde_json::{Map, json};
 
 use super::children::resume_key;
 use super::model::{ChildKind, LeaderKind, QueueItem, Report, Team};
 use super::prompts::{self, describe_tool};
 use super::{
-    Approval, Delivery, RETIRED, Teams, add_member_score, fallback, now_ms, report,
+    Approval, Asked, Delivery, RETIRED, Teams, add_member_score, fallback, now_ms, report,
     retired_message, tools,
 };
 use crate::gp;
@@ -553,7 +553,10 @@ impl Teams {
                 request_id,
                 tool,
                 input,
-            } => self.on_approval(&thread_id, request_id, &tool, input.as_ref()),
+            } => {
+                let what = describe_tool(&tool, input.as_ref());
+                self.open_approval(&thread_id, request_id, what, Asked::Call);
+            }
             Heard::ApprovalsChanged { thread_id, open } => {
                 self.drop_approvals(&thread_id, &open).await;
             }
@@ -827,39 +830,39 @@ impl Teams {
 
     // ------------------------------------------------------------- approvals
 
-    /// A child asks for approval: the leader answers it with `approve`.
-    fn on_approval(
+    /// A child asks for approval of `what`: the leader answers it with `approve`.
+    fn open_approval(
         self: &Arc<Self>,
         task_id: &str,
         request_id: String,
-        tool: &str,
-        input: Option<&Value>,
+        what: String,
+        asked: Asked,
     ) {
-        let (team_id, child_id, approval_id, what) = {
-            let mut state = self.lock();
-            let Some((team_id, Some(child_id))) = state.by_task(task_id) else {
-                return;
-            };
-            if state
-                .approvals
-                .iter()
-                .any(|approval| approval.request_id == request_id)
+        let (team_id, child_id, approval_id) =
             {
-                return;
-            }
-            let id = uuid::Uuid::new_v4().to_string();
-            let what = describe_tool(tool, input);
-            state.approvals.push(Approval {
-                id: id.clone(),
-                team_id: team_id.clone(),
-                child_id: child_id.clone(),
-                task_id: task_id.to_string(),
-                request_id,
-                tool: what.clone(),
-                at: now_ms(),
-            });
-            (team_id, child_id, id, what)
-        };
+                let mut state = self.lock();
+                let Some((team_id, Some(child_id))) = state.by_task(task_id) else {
+                    return;
+                };
+                // Codex numbers its requests anew in each process: the task tells them apart.
+                if state.approvals.iter().any(|approval| {
+                    approval.task_id == task_id && approval.request_id == request_id
+                }) {
+                    return;
+                }
+                let id = uuid::Uuid::new_v4().to_string();
+                state.approvals.push(Approval {
+                    id: id.clone(),
+                    team_id: team_id.clone(),
+                    child_id: child_id.clone(),
+                    task_id: task_id.to_string(),
+                    request_id,
+                    tool: what.clone(),
+                    at: now_ms(),
+                    asked,
+                });
+                (team_id, child_id, id)
+            };
         // The task waits for an answer for good: when the leader does not give one in
         // time, the user hears of it.
         let wait = self.timing().approval_wait;
@@ -898,28 +901,55 @@ impl Teams {
         self.tell_user(&team_id, "approval-needed", &title);
     }
 
-    /// Answers a child's approval, for the leader or the user.
-    pub(super) async fn settle(&self, approval_id: &str, allow: bool) {
-        let approval = {
+    /// Answers a child's approval, for the leader or the user. An answer Codex does not
+    /// take leaves the request waiting.
+    pub(super) async fn settle(&self, approval_id: &str, allow: bool) -> anyhow::Result<()> {
+        let found = self
+            .lock()
+            .approvals
+            .iter()
+            .find(|approval| approval.id == approval_id)
+            .cloned();
+        let Some(approval) = found else {
+            return Ok(());
+        };
+        let app = self.app()?;
+        let answered = match approval.asked {
+            Asked::Call => {
+                let option = if allow { "allow-once" } else { "reject-once" };
+                app.tasks.respond(&approval.request_id, Some(option))
+            }
+            Asked::CodexCall => {
+                let decision = if allow { "accept" } else { "decline" };
+                app.gp
+                    .runner
+                    .respond_permission(&approval.task_id, &approval.request_id, decision)
+            }
+        };
+        if let Err(error) = answered {
+            let waiting = approval.asked != Asked::Call
+                && app
+                    .gp
+                    .runner
+                    .pending_permissions(&approval.task_id)
+                    .iter()
+                    .any(|request| request["requestId"] == approval.request_id.as_str());
+            if waiting {
+                return Err(error);
+            }
+            tracing::debug!("a child's approval had already ended: {error:#}");
+        }
+        {
             let mut state = self.lock();
-            let Some(at) = state.approvals.iter().position(|a| a.id == approval_id) else {
-                return;
-            };
-            let approval = state.approvals.remove(at);
+            state.approvals.retain(|a| a.id != approval_id);
             if let Some(team) = state.team_mut(&approval.team_id) {
                 team.queue
                     .retain(|item| item.approval_id.as_deref() != Some(approval_id));
             }
-            approval
-        };
-        self.cancel_timer(&format!("approval:{approval_id}"));
-        if let Ok(app) = self.app() {
-            let option = if allow { "allow-once" } else { "reject-once" };
-            if let Err(error) = app.tasks.respond(&approval.request_id, Some(option)) {
-                tracing::debug!("a child's approval had already ended: {error:#}");
-            }
         }
+        self.cancel_timer(&format!("approval:{approval_id}"));
         self.changed(&approval.team_id).await;
+        Ok(())
     }
 
     /// Takes back the approvals of a task that no longer wait: answered in its own view,
@@ -1024,8 +1054,15 @@ impl Teams {
 
     pub(super) async fn on_codex(self: &Arc<Self>, event: CodexEvent) {
         match event {
-            CodexEvent::Approval { task_id } => self.decline_codex(&task_id).await,
+            CodexEvent::Approval { task_id } => self.relay_codex(&task_id).await,
+            // Answered in the child's own view, perhaps.
+            CodexEvent::Task(task) => {
+                if let Some(id) = task["id"].as_str() {
+                    self.drop_codex_approvals(id).await;
+                }
+            }
             CodexEvent::Finished { task_id, status } => {
+                self.drop_codex_approvals(&task_id).await;
                 self.on_codex_finished(&task_id, status).await;
             }
             CodexEvent::Removed(task_id) => self.on_task_removed(&task_id).await,
@@ -1033,9 +1070,9 @@ impl Teams {
         }
     }
 
-    /// A Codex child works with full access and asks nobody: what it asks anyway is
-    /// declined and listed in its report. ad-codex has no policy of its own for it.
-    async fn decline_codex(&self, task_id: &str) {
+    /// A Codex child works with full access, so it seldom has anything to ask. A call
+    /// it asks to be allowed anyway goes to its leader, who answers.
+    async fn relay_codex(self: &Arc<Self>, task_id: &str) {
         if !self.is_codex_child(task_id) {
             return;
         }
@@ -1044,34 +1081,41 @@ impl Teams {
             let Some(request_id) = request["requestId"].as_str() else {
                 continue;
             };
-            let question = request["kind"] == "user-input";
-            let answered = if question {
-                app.gp
-                    .runner
-                    .respond_user_input(task_id, request_id, &json!({}))
-            } else {
-                app.gp
-                    .runner
-                    .respond_permission(task_id, request_id, "decline")
-            };
-            match answered {
-                Ok(()) if !question => {
-                    let what = [&request["title"], &request["details"]]
-                        .iter()
-                        .filter_map(|part| part.as_str())
-                        .filter(|part| !part.is_empty())
-                        .collect::<Vec<_>>()
-                        .join(": ");
-                    self.lock()
-                        .denials
-                        .entry(task_id.to_string())
-                        .or_default()
-                        .push(prompts::clip(&prompts::one_line(&what), 200));
+            // A child is asked no questions (ad-codex turns the tool off and answers
+            // for it): one that waits all the same is closed, never left waiting.
+            if request["kind"] == "user-input" {
+                let none = json!({});
+                if let Err(error) = app.gp.runner.respond_user_input(task_id, request_id, &none) {
+                    tracing::warn!("cannot close a Codex child's question: {error:#}");
                 }
-                Ok(()) => {}
-                Err(error) => tracing::warn!("cannot decline a Codex child's request: {error:#}"),
+                continue;
             }
+            let what = [&request["title"], &request["details"]]
+                .iter()
+                .filter_map(|part| part.as_str())
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join(": ");
+            let what = prompts::clip(&prompts::one_line(&what), 400);
+            self.open_approval(task_id, request_id.to_string(), what, Asked::CodexCall);
         }
+        // Answered while this was read: nothing stays that no longer waits.
+        self.drop_codex_approvals(task_id).await;
+    }
+
+    async fn drop_codex_approvals(&self, task_id: &str) {
+        if !self.has_approvals(task_id) {
+            return;
+        }
+        let Ok(app) = self.app() else { return };
+        let open: Vec<String> = app
+            .gp
+            .runner
+            .pending_permissions(task_id)
+            .iter()
+            .filter_map(|request| request["requestId"].as_str().map(str::to_string))
+            .collect();
+        self.drop_approvals(task_id, &open).await;
     }
 
     async fn on_codex_finished(self: &Arc<Self>, task_id: &str, status: &str) {
@@ -1093,7 +1137,6 @@ impl Teams {
         let error = last
             .and_then(|turn| turn["error"]["message"].as_str())
             .map(str::to_string);
-        let denied = self.lock().denials.remove(task_id).unwrap_or_default();
         let Some(child_id) = child_id else {
             let Some(team) = self.team(&team_id) else {
                 return;
@@ -1123,7 +1166,7 @@ impl Teams {
             "error" => "error",
             _ => "done",
         };
-        self.on_cli_finished(&team_id, &child_id, status, &answer, error, &denied)
+        self.on_cli_finished(&team_id, &child_id, status, &answer, error, &[])
             .await;
     }
 

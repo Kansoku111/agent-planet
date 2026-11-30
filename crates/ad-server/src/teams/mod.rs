@@ -120,6 +120,16 @@ struct Approval {
     request_id: String,
     tool: String,
     at: u64,
+    asked: Asked,
+}
+
+/// Whose call waits, which tells how to answer it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Asked {
+    /// A call of a child on Agent Desk's own agent.
+    Call,
+    /// A command or file change of a Codex child.
+    CodexCall,
 }
 
 #[derive(Default)]
@@ -145,8 +155,6 @@ struct State {
     child_grants: HashMap<String, String>,
     /// Which team (or none) each shown Claude sign-in was for.
     challenges: HashMap<String, Option<String>>,
-    /// What was declined for each Codex child's running turn, by task ID.
-    denials: HashMap<String, Vec<String>>,
 }
 
 impl State {
@@ -791,17 +799,43 @@ impl Teams {
 
     /// What ad-codex reports, handled here in order. Never calls back into Codex.
     pub fn codex_event(&self, event: &CodexEvent) {
-        if matches!(
-            event,
-            CodexEvent::Approval { .. } | CodexEvent::Finished { .. } | CodexEvent::Removed(_)
-        ) {
+        let heard = match event {
+            CodexEvent::Approval { .. } | CodexEvent::Finished { .. } | CodexEvent::Removed(_) => {
+                true
+            }
+            // Only for a task whose request waits: its view may have answered it.
+            CodexEvent::Task(task) => task["id"].as_str().is_some_and(|id| self.has_approvals(id)),
+            _ => false,
+        };
+        if heard {
             let _ = self.events.send(Event::Codex(event.clone()));
         }
     }
 
-    /// `{id, childId}` or `{id, role: "leader"}` of a Codex task a team owns. ad-codex
-    /// keeps no marker of its own for tasks this app makes, so it is added on the way to
-    /// the windows.
+    fn has_approvals(&self, task_id: &str) -> bool {
+        self.lock()
+            .approvals
+            .iter()
+            .any(|approval| approval.task_id == task_id)
+    }
+
+    /// Whether the user's custom instructions go to a Codex task: its team's choice for
+    /// a member, as for the team's other members.
+    pub fn personalizes_codex(&self, task: &ad_codex::store::Meta) -> bool {
+        let Some(mark) = task.team.clone().or_else(|| self.codex_team(&task.id)) else {
+            return true;
+        };
+        match mark["id"].as_str().and_then(|id| self.team(id)) {
+            Some(team) if !team.is_retired_eco() => {
+                self.personalizes(&team, mark["childId"].as_str().is_none())
+            }
+            _ => true,
+        }
+    }
+
+    /// `{id, childId}` or `{id, role: "leader"}` of a Codex task a team owns, as the
+    /// team's record says. The task keeps the same mark; this one also covers tasks saved
+    /// without it, and is added on the way to the windows.
     pub fn codex_team(&self, task_id: &str) -> Option<Value> {
         let state = self.lock();
         let (team_id, child_id) = state.by_task(task_id)?;
