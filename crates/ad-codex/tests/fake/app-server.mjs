@@ -141,6 +141,15 @@ const scripts = {
     say(turn, `answers: ${JSON.stringify(answer.result)}`)
     finish(turn)
   },
+  async pick(turn) {
+    turn.onInterrupt = () => complete(turn, 'interrupted')
+    const answer = await ask('item/tool/requestUserInput', {
+      threadId: turn.threadId, turnId: turn.id, itemId: 'q-2', isBlocking: true,
+      questions: [{ id: 'color', header: 'Color', question: 'Which color?', isOther: false, isSecret: false, options: [{ label: 'red', description: '' }, { label: 'blue', description: '' }] }],
+    })
+    say(turn, `picked: ${JSON.stringify(answer.result)}`)
+    finish(turn)
+  },
   async tools(turn) {
     const elicitation = (serverName) => ({
       threadId: turn.threadId, turnId: turn.id, serverName, mode: 'form', message: 'Allow?',

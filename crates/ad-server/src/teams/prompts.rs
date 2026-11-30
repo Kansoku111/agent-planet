@@ -237,7 +237,7 @@ pub fn leader_prompt(prompt: &LeaderPrompt<'_>) -> String {
             "   - Feasible work is missing: `send` the specific remaining items to the same child, which keeps its context. Do not retry merely because a report is partial; first distinguish missing work from a genuine external blocker.",
             "   - Blocked by an external dependency: do not send the child back to wait; reassign only when that dependency is available.",
             "   - Later work on the same scope (a second pass, a new requirement): `send` to the same child, even after `close`; add `fresh: true` when the work needs little of that conversation, so the child starts over without carrying it.",
-            "5. Children work without approvals. A child on Agent Desk's own agent that still stops at one reaches you as a message: decide with `approve`. An action a Claude child was not allowed to take is listed in its report. Use `ask_user` only for what you cannot decide yourself, or what needs the user's own judgment, accounts or files.",
+            "5. Children work without approvals. A child on Agent Desk's own agent or on Codex that still stops at one reaches you as a message, as does a Codex child's question: answer with `approve` (for a question, one entry of `answers` per question id). A question for a secret value is the user's to answer in the child's view. An action a Claude child was not allowed to take is listed in its report. Use `ask_user` only for what you cannot decide yourself, or what needs the user's own judgment, accounts or files.",
             "   - When writers worked in parallel, check the combined result once yourself (the project's type check, tests or build) before accepting the last of them.",
             "6. When everything is done, report the outcome to the user (by default, a short summary).",
         ]
@@ -302,6 +302,38 @@ pub fn child_task(name: &str, title: &str, task: &str) -> String {
 /// The first message of a Claude Code or Codex child, whose instructions name it.
 pub fn cli_task(title: &str, task: &str) -> String {
     format!("# Task from the team leader: {title}\n\n{task}")
+}
+
+/// A Codex child's questions, each with the id its answer goes under.
+pub fn question_text(questions: &[Value]) -> String {
+    questions
+        .iter()
+        .map(|question| {
+            let text = |key: &str| question[key].as_str().unwrap_or_default();
+            let mut line = format!("質問（id: {}）: {}", text("id"), one_line(text("question")));
+            if question["isSecret"] == true {
+                line.push_str("（秘密の値）");
+            }
+            let options: Vec<&str> = question["options"]
+                .as_array()
+                .map(|options| {
+                    options
+                        .iter()
+                        .filter_map(|option| option["label"].as_str())
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !options.is_empty() {
+                let other = match question["isOther"] == true {
+                    true => "（ほかの回答も可）",
+                    false => "",
+                };
+                line.push_str(&format!("\n  選択肢: {}{other}", options.join(" / ")));
+            }
+            line
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// A tool call an approval is about, in one line.

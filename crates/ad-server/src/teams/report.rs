@@ -149,6 +149,19 @@ fn parts(
             .collect(),
             Some("止められた子を続けるなら send で指示を送ってください。"),
         ),
+        "approval" if item.question => (
+            [
+                Some(format!("{head} {who}が質問して止まっています{rest}")),
+                task.clone(),
+                Some(item.text.clone()),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
+            Some(
+                "答えるなら approve（allow: true、answers に質問の id ごとの回答）、答えないなら allow: false と理由を送ってください。あなたにも判断できないときは ask_user でユーザーに確認してください。秘密の値を尋ねる質問には答えず、ユーザーに子の画面で答えてもらってください。",
+            ),
+        ),
         "approval" => (
             [
                 Some(format!("{head} {who}が承認待ちで止まっています{rest}")),

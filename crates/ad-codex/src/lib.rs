@@ -80,8 +80,8 @@ pub struct Options {
     pub work_cwd: PathBuf,
     pub program: ProgramSource,
     pub open_url: OpenUrl,
-    /// The user's custom instructions for Codex.
-    pub instructions: Arc<dyn Fn() -> String + Send + Sync>,
+    /// The user's custom instructions for Codex, for one task.
+    pub instructions: runner::Instructions,
     pub price: Price,
     /// MCP servers whose tool calls need no approval (Agent Desk's own).
     pub trusted_mcp: Vec<String>,

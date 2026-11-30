@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use super::children::{Guard, resume_key};
 use super::model::{Ask, Child, ChildKind, Team};
-use super::{RETIRED, Teams, now_ms, prompts, report, retired_message};
+use super::{Asked, RETIRED, Teams, Verdict, now_ms, prompts, report, retired_message};
 
 /// The last questions to the user a team keeps.
 const ASKS_KEPT: usize = 20;
@@ -163,6 +163,35 @@ pub(super) fn native(teams: Weak<Teams>, team_id: &str) -> Vec<Arc<dyn Tool>> {
             }) as Arc<dyn Tool>
         })
         .collect()
+}
+
+/// The leader's answers in Codex's form: `answers` maps each question id to its answer;
+/// a single question may be answered with `message` alone.
+fn codex_answers(questions: &[Value], answers: &Value, message: &str) -> anyhow::Result<Value> {
+    let ids: Vec<&str> = questions
+        .iter()
+        .filter_map(|question| question["id"].as_str())
+        .collect();
+    let one = |text: &str| json!({ "answers": [text] });
+    let given = answers.as_object().filter(|answers| !answers.is_empty());
+    let Some(given) = given else {
+        return match ids.as_slice() {
+            [id] if !message.is_empty() => Ok(json!({ *id: one(message) })),
+            _ => bail!(
+                "answers に、質問の id ごとの回答を指定してください（id: {}）",
+                ids.join(", ")
+            ),
+        };
+    };
+    let mut result = serde_json::Map::new();
+    for (id, answer) in given {
+        let text = answer
+            .as_str()
+            .or_else(|| answer.get(0).and_then(Value::as_str))
+            .with_context(|| format!("answers の「{id}」は文字列で指定してください"))?;
+        result.insert(id.clone(), one(text));
+    }
+    Ok(Value::Object(result))
 }
 
 // ------------------------------------------------------------- the calls
@@ -850,7 +879,7 @@ impl Teams {
         };
         // The reason of a denial goes to the child as its next message: an answer to an
         // approval has no room for it.
-        let reason = text_of(args, "message");
+        let mut reason = text_of(args, "message");
         let approval = self
             .lock()
             .approvals
@@ -864,7 +893,7 @@ impl Teams {
         let Some(approval) = approval else {
             // A Claude child is never asked (what it could not do is in its report): its
             // denial's reason still goes to it.
-            if allow || reason.is_empty() || child.closed || child.kind == ChildKind::Thread {
+            if allow || reason.is_empty() || child.closed || child.kind != ChildKind::Agent {
                 return Ok(format!(
                     "子「{name}」が待っている承認はありません（すでに解決済みです）。"
                 ));
@@ -880,22 +909,50 @@ impl Teams {
                 "子「{name}」が待っている承認はありません。拒否の理由は子に送りました。"
             ));
         };
-        self.settle(&approval.id, allow).await;
         let tool = &approval.tool;
+        let question = matches!(approval.asked, Asked::Question(_));
+        let verdict = match &approval.asked {
+            Asked::Question(questions) if allow => {
+                if approval.asked.wants_secret() {
+                    bail!(
+                        "秘密の値を尋ねる質問には、ユーザーが子の画面で答えます。ask_user で知らせてください（答えない場合は allow: false）。"
+                    );
+                }
+                let answers = codex_answers(questions, &args["answers"], &reason)?;
+                // It was the answer, not a reason.
+                reason.clear();
+                Verdict::Answer(answers)
+            }
+            _ if allow => Verdict::Allow,
+            _ => Verdict::Deny,
+        };
+        self.settle(&approval.id, verdict).await?;
         if allow || reason.is_empty() {
-            let did = if allow { "許可" } else { "拒否" };
-            return Ok(format!("子「{name}」の「{tool}」を{did}しました。"));
+            return Ok(match (question, allow) {
+                (true, true) => format!("子「{name}」の質問に答えました。"),
+                (true, false) => format!("子「{name}」の質問を、答えずに閉じました。"),
+                (false, true) => format!("子「{name}」の「{tool}」を許可しました。"),
+                (false, false) => format!("子「{name}」の「{tool}」を拒否しました。"),
+            });
         }
-        let message = format!("「{tool}」の承認を拒否しました。理由: {reason}");
+        let (message, done) = if question {
+            (
+                format!("「{tool}」には答えません。理由: {reason}"),
+                format!("子「{name}」の質問を閉じました。理由は子に送りました。"),
+            )
+        } else {
+            (
+                format!("「{tool}」の承認を拒否しました。理由: {reason}"),
+                format!("子「{name}」の「{tool}」を拒否しました。理由は子に送りました。"),
+            )
+        };
         self.send_child(
             team_id,
             &json!({ "child": name, "message": message }),
             &guard,
         )
         .await?;
-        Ok(format!(
-            "子「{name}」の「{tool}」を拒否しました。理由は子に送りました。"
-        ))
+        Ok(done)
     }
 
     async fn ask_user(self: &Arc<Self>, team_id: &str, args: &Value) -> anyhow::Result<String> {
@@ -951,7 +1008,9 @@ impl Teams {
                 .collect()
         };
         for approval in approvals {
-            self.settle(&approval, false).await;
+            if let Err(error) = self.settle(&approval, Verdict::Deny).await {
+                tracing::warn!("cannot answer a closed child's request: {error:#}");
+            }
         }
         // A child still starting is stopped by its start, which sees it closed.
         if let Some(task) = &child.task_id

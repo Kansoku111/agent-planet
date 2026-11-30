@@ -132,22 +132,30 @@ function Notices({ team }: { team: TeamSummary }) {
           </button>
         </div>
       ))}
-      {team.approvals.map((approval) => (
-        <div key={approval.id} className="team-notice approval" role="status">
-          <ShieldAlert size={15} />
-          <div className="team-notice-body">
-            <strong>子「{nameOf(approval.childId) ?? '?'}」が承認待ち</strong>
-            <p className="team-notice-tool">{approval.tool}</p>
-            <p className="muted">リーダーが判断します。ここで代わりに決めることもできます。</p>
-            <div className="team-notice-actions">
-              <button type="button" className="button primary"
-                onClick={() => void act('team.approve', { teamId: team.id, approvalId: approval.id, allow: true })}>許可</button>
-              <button type="button" className="button"
-                onClick={() => void act('team.approve', { teamId: team.id, approvalId: approval.id, allow: false })}>拒否</button>
+      {team.approvals.map((approval) => {
+        const child = team.children.find((entry) => entry.id === approval.childId)
+        const answer = (allow: boolean) => void act('team.approve', { teamId: team.id, approvalId: approval.id, allow })
+        return (
+          <div key={approval.id} className="team-notice approval" role="status">
+            <ShieldAlert size={15} />
+            <div className="team-notice-body">
+              <strong>子「{child?.name ?? '?'}」が{approval.question ? '質問中' : '承認待ち'}</strong>
+              <p className="team-notice-tool">{approval.tool}</p>
+              <p className="muted">リーダーが{approval.question ? '答えます' : '判断します'}。ここで代わりに決めることもできます。</p>
+              <div className="team-notice-actions">
+                {approval.question ? <>
+                  <button type="button" className="button primary" disabled={!child?.taskId}
+                    onClick={() => child && openTeamChild(child)}>子の画面で答える</button>
+                  <button type="button" className="button" onClick={() => answer(false)}>答えずに閉じる</button>
+                </> : <>
+                  <button type="button" className="button primary" onClick={() => answer(true)}>許可</button>
+                  <button type="button" className="button" onClick={() => answer(false)}>拒否</button>
+                </>}
+              </div>
             </div>
           </div>
-        </div>
-      ))}
+        )
+      })}
       {team.delivery === 'failed' && (
         <div className="team-notice error" role="status">
           <XCircle size={15} />

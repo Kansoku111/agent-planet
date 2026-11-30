@@ -122,6 +122,9 @@ pub struct QueueItem {
     pub no_task: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval_id: Option<String>,
+    /// The approval is a child's question, answered with answers.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub question: bool,
     /// Was being handed over when the app stopped.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub resent: bool,
@@ -143,6 +146,7 @@ impl QueueItem {
             by_user: false,
             no_task: false,
             approval_id: None,
+            question: false,
             resent: false,
             extra: Map::new(),
         }

@@ -119,6 +119,13 @@ impl Meta {
         set(&self.subagent)
     }
 
+    /// Whether Codex may ask this task's questions. Not for a bridged subagent, nor for a
+    /// team child that asks nobody (the old app's children): this app's team children
+    /// ask, and their leader answers.
+    pub fn takes_questions(&self) -> bool {
+        !self.is_subagent() && !(self.is_team_child() && self.permission_policy == "deny")
+    }
+
     pub fn is_side_chat(&self) -> bool {
         set(&self.side_chat)
     }
