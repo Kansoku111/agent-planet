@@ -146,7 +146,10 @@ async fn serve(
     // The window uses a profile folder of its own name, which gives it a taskbar ID apart from the
     // old app's (src/browser.rs).
     let home = paths.home.clone();
-    let open = move |url: &str| browser::open_app_window(url, &browser::app_profile(&home));
+    let open = move |url: &str| {
+        let profile = browser::app_profile(&home);
+        browser::open_app_window(url, &profile, browser::dark_window(&home));
+    };
     let launch = Launch {
         paths: &paths,
         code_stamp: &stamp,

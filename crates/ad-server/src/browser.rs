@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use ad_config::settings::{SETTINGS_FILE, Settings, Theme, settings_from_json};
 use anyhow::Context as _;
 
 /// Windows gives a new program every inheritable handle of its parent, even when it is
@@ -173,21 +174,44 @@ pub fn app_user_model_id(url_app_name: &str, profile_folder: &str) -> String {
     shortened.join(".").replace(' ', "_")
 }
 
+/// Whether the app window's title bar should be dark. Edge draws that bar and the page cannot
+/// colour it; the one switch, `--force-dark-mode`, also makes the page see a dark system. So it
+/// is only for the theme "dark": with "system" the page would stop following Windows. The file is
+/// only read here ([`ad_config::settings::SettingsStore::open`] may move a damaged one aside).
+pub fn dark_window(home: &Path) -> bool {
+    let saved = std::fs::read(home.join(SETTINGS_FILE))
+        .ok()
+        .and_then(|bytes| {
+            let json = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+            serde_json::from_slice(json).ok()
+        })
+        .unwrap_or_default();
+    settings_from_json(saved, &Settings::default()).0.theme == Theme::Dark
+}
+
+fn app_window_args(url: &str, profile: &Path, dark: bool) -> Vec<String> {
+    let mut args = vec![
+        format!("--app={url}"),
+        format!("--user-data-dir={}", profile.display()),
+        "--window-size=1320,880".into(),
+        "--no-first-run".into(),
+        "--no-default-browser-check".into(),
+    ];
+    if dark {
+        args.push("--force-dark-mode".into());
+    }
+    args
+}
+
 /// Opens the UI as a window of its own (`--app`, with its own browser profile), else in the
 /// default browser. A failure is only logged: the address is printed too.
-pub fn open_app_window(url: &str, profile: &Path) {
+/// `dark` ([`dark_window`]) takes effect only when this starts the profile's browser: while a
+/// window of it is open, a new one looks like that one.
+pub fn open_app_window(url: &str, profile: &Path, dark: bool) {
     let opened = match find_chromium() {
-        Some(browser) => detached(
-            browser,
-            &[
-                format!("--app={url}"),
-                format!("--user-data-dir={}", profile.display()),
-                "--window-size=1320,880".into(),
-                "--no-first-run".into(),
-                "--no-default-browser-check".into(),
-            ],
-        )
-        .map_err(anyhow::Error::from),
+        Some(browser) => {
+            detached(browser, &app_window_args(url, profile, dark)).map_err(anyhow::Error::from)
+        }
         None => open_external(url),
     };
     if let Err(error) = opened {
@@ -266,6 +290,27 @@ mod tests {
         assert!(server.wait().unwrap().success(), "{said}");
         assert!(said.contains("1 passed"), "{said}");
         assert!(waited.as_secs() < 4, "the pipe stayed open for {waited:?}");
+    }
+
+    #[test]
+    fn the_title_bar_is_dark_only_with_the_dark_theme() {
+        let home = std::env::temp_dir().join(format!("ad-window-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        // The default theme is dark.
+        assert!(super::dark_window(&home));
+        let file = home.join("settings.json");
+        for (theme, dark) in [("dark", true), ("light", false), ("system", false)] {
+            std::fs::write(&file, format!(r#"{{"theme":"{theme}"}}"#)).unwrap();
+            assert_eq!(super::dark_window(&home), dark, "{theme}");
+            let args = super::app_window_args("http://127.0.0.1:1/", &home, dark);
+            assert_eq!(args.iter().any(|a| a == "--force-dark-mode"), dark);
+        }
+        // A damaged file is left where it is.
+        std::fs::write(&file, "{").unwrap();
+        assert!(super::dark_window(&home));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{");
+        std::fs::remove_dir_all(&home).unwrap();
     }
 
     #[test]
