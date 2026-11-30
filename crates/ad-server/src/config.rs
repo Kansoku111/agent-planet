@@ -223,7 +223,6 @@ pub struct AppPaths {
     /// "My PC": the working folder of tasks that belong to no project.
     pub my_pc: PathBuf,
     pub attachments: PathBuf,
-    pub browser_profile: PathBuf,
 }
 
 impl AppPaths {
@@ -235,7 +234,6 @@ impl AppPaths {
             lock: home.join("owner.lock"),
             my_pc: home.join("my-pc"),
             attachments: home.join("attachments"),
-            browser_profile: home.join("browser-profile"),
         }
     }
 }

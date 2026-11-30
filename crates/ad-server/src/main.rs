@@ -143,7 +143,8 @@ async fn serve(
     exe: PathBuf,
 ) -> anyhow::Result<()> {
     let paths = AppPaths::new(&options.home);
-    // Not AppPaths::browser_profile: the window has a profile of its own name (src/browser.rs).
+    // The window uses a profile folder of its own name, which gives it a taskbar ID apart from the
+    // old app's (src/browser.rs).
     let home = paths.home.clone();
     let open = move |url: &str| browser::open_app_window(url, &browser::app_profile(&home));
     let launch = Launch {

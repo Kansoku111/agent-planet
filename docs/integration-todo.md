@@ -32,7 +32,6 @@
 - Claude の利用上限: 画面なし実行（橋渡し、CL のサイドチャット、チームの Claude の子）の `RunnerEvent::RateLimits` は `app.ops.usage.claude_limits_reading()` に渡している。
 - 使用量: 数えるのは通常タスクと、橋渡しで動く通常タスクの子。通常タスクとして動くチームの子とプリセットの担当も、タスクとして数える。Claude・Codex の子と担当は、旧版の GP・CL と同じく数えない。
 - 配布 zip: Rust の依存クレートの帰属表示（上の NOTICES の項目。qrcode と if-addrs を足した）。更新の取得元は、公開先が決まったら既定値を決める。
-- 窓の AppUserModelID が旧版と同じ（プロファイルのフォルダ名が同じ）。分けるなら `AppPaths.browser_profile` の名前と scripts/install-shortcut.ps1 の値を一緒に変える。
 
 ## 計画から外したもの・後回し（2026-11-30、利用者が判断。docs/plan.md）
 - 外した: Browser Use、GPT のキャッシュ調査、旧版の GP・CL・チームのタスクと使用量の履歴の取り込み。上の項目のうちこれに当たるものは対応しない。
