@@ -268,7 +268,7 @@ async fn settings_and_projects_are_saved_and_shared() {
         .ok("project.color", json!({ "path": dir, "color": -1 }))
         .await;
     assert_eq!(colored["settings"]["projectColors"][&dir], -1);
-    for color in [json!(12), json!(1.5), json!("1")] {
+    for color in [json!(24), json!(1.5), json!("1")] {
         let refused = window
             .request("project.color", json!({ "path": dir, "color": color }))
             .await

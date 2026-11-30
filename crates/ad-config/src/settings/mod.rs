@@ -21,6 +21,9 @@ use serde_json::{Map, Value};
 
 use crate::fsio::{self, Access};
 
+/// The project colors the UI offers (web/src/projectColors.ts), numbered from 0.
+pub const PROJECT_COLOR_COUNT: i64 = 24;
+
 pub use team::{
     MAX_CHILDREN_LIMIT, MAX_TEAM_MODELS, RETIRED_PROVIDERS, TEAM_PROVIDERS, TeamModel,
     TeamProviderConfig, TeamSettings, TeamTier,
@@ -273,11 +276,33 @@ impl Settings {
     /// The settings of a new installation. "My PC" gets its sidebar tint at once.
     pub fn for_new_install(my_pc: &Path) -> Self {
         let my_pc = my_pc.to_string_lossy().into_owned();
-        let color = preferred_project_color(&my_pc);
-        Settings {
-            project_colors: BTreeMap::from([(my_pc, color)]),
-            ..Settings::default()
+        let mut settings = Settings::default();
+        settings.assign_project_color(&my_pc);
+        settings
+    }
+
+    /// Gives a project without a color the one the fewest listed projects have, so
+    /// colors repeat only after all are taken. A saved color (or -1, none) is kept.
+    pub fn assign_project_color(&mut self, path: &str) {
+        if self.project_colors.contains_key(path) {
+            return;
         }
+        let start = preferred_project_color(path);
+        let color = (0..PROJECT_COLOR_COUNT)
+            .map(|step| (start + step) % PROJECT_COLOR_COUNT)
+            .min_by_key(|color| self.project_color_uses(path, *color))
+            .unwrap_or(start);
+        self.project_colors.insert(path.to_string(), color);
+    }
+
+    /// How many projects other than `path` show `color`; hidden ones hold none.
+    pub fn project_color_uses(&self, path: &str, color: i64) -> usize {
+        self.project_colors
+            .iter()
+            .filter(|(other, used)| {
+                **used == color && *other != path && !self.hidden_projects.contains(other)
+            })
+            .count()
     }
 
     /// The enabled instructions for one kind of agent, joined (`dsh` covers
@@ -300,8 +325,8 @@ impl Settings {
     }
 }
 
-/// A project's tint before any other project has one (the old app's
-/// `preferredColor`, an index into the UI's 12 hues).
+/// Where a project's color search starts: one of the first 12 (the old app's
+/// `preferredColor`), the same as the UI shows for a project without a saved color.
 fn preferred_project_color(path: &str) -> i64 {
     let hash = path.chars().fold(0u32, |hash, char| {
         hash.wrapping_mul(31).wrapping_add(char as u32)
@@ -443,6 +468,10 @@ impl SettingsStore {
         let previous = state.clone();
         let mut next = (*previous).clone();
         work(&mut next)?;
+        // Every way a project gets listed ends here.
+        for path in next.workspaces.clone() {
+            next.assign_project_color(&path);
+        }
         if next != *previous {
             self.write(&next)?;
             *state = Arc::new(next);

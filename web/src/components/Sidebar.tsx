@@ -9,9 +9,10 @@ import { selectThreadRange } from '../thread-selection'
 import { groupRows, visibleRows, MAX_ROWS, VISIBLE_ROWS } from '../task-rows'
 import { threadMarkdown } from '../thread-transcript'
 import { ConfirmDialog, Modal } from './Modal'
+import { ProjectColorDialog } from './ProjectColorDialog'
 import type { CodexTaskSummary, TerminalSummary, ThreadSummary, Turn } from '../types'
 import { copyText, parseModel, relativeTime, workspaceLabel } from '../util'
-import { PROJECT_HUES, projectColor } from '../projectColors'
+import { PROJECT_COLORS, projectColor } from '../projectColors'
 import { Dropdown, MenuItem } from './Popover'
 import { openProjectDialog } from './ProjectDialog'
 import { teamNeedsUser, useLedTeam } from './TeamPanel'
@@ -442,21 +443,17 @@ function TaskGroup({ group, collapsed, onToggle, expanded, onExpand, draftHere, 
   const [startingCodex, setStartingCodex] = useState(false)
   const [colorOpen, setColorOpen] = useState(false)
   const [hiding, setHiding] = useState(false)
-  const [savingColor, setSavingColor] = useState(false)
   const [name, setName] = useState(group.label)
-  const saveColor = async (color: number) => {
-    setSavingColor(true)
-    const result = await act('project.color', { path: group.path, color })
-    setSavingColor(false)
-    if (result !== null) setColorOpen(false)
-  }
   const saveName = async () => {
     setRenaming(false)
     if (name.trim() && name.trim() !== group.label) await act('project.rename', { path: group.path, name: name.trim() })
   }
   const Icon = group.pc ? Monitor : open && hasRows ? FolderOpen : Folder
   const color = group.color
-  const tint = color >= 0 ? { '--group-hue': PROJECT_HUES[color] } as CSSProperties : undefined
+  const chosen = color >= 0 ? PROJECT_COLORS[color] : undefined
+  const tint = chosen
+    ? { '--group-hue': chosen.hue, '--group-saturation': `${chosen.saturation}%`, '--group-lightness': `${chosen.lightness}%` } as CSSProperties
+    : undefined
   return (
     <section className={`task-group ${tint ? 'tinted' : ''}`} style={tint}>
       <div className="task-group-head">
@@ -552,19 +549,8 @@ function TaskGroup({ group, collapsed, onToggle, expanded, onExpand, draftHere, 
         document.body,
       )}
       {colorOpen && createPortal(
-        <Modal title={`${group.label}の色変更`} onClose={() => setColorOpen(false)} width={320}>
-          <div className="modal-body project-color-palette" aria-label="プロジェクトの色">
-            {PROJECT_HUES.map((hue, index) => (
-              <button key={hue} type="button" className="project-color-swatch"
-                style={{ '--swatch-hue': hue } as CSSProperties}
-                aria-label={['青', '緑', 'オレンジ', '紫', 'ピンク', '青緑', '黄', '赤', '藍', '黄緑', '赤紫', '水色'][index]}
-                aria-pressed={color === index} disabled={savingColor}
-                onClick={() => void saveColor(index)} />
-            ))}
-            <button type="button" className="button project-color-none" aria-pressed={color === -1}
-              disabled={savingColor} onClick={() => void saveColor(-1)}>色なし</button>
-          </div>
-        </Modal>, document.body,
+        <ProjectColorDialog path={group.path} label={group.label} selected={color} onClose={() => setColorOpen(false)} />,
+        document.body,
       )}
       {open && hasRows && (
         <ul>

@@ -93,7 +93,7 @@
 | `codexDefaults` | `null` | GP の前回の選択 |
 | `usageFallbackRoutes` | `null` | `[{model, effort}]` 順の利用上限フォールバック |
 | `workspaces` / `hiddenProjects` / `lastWorkspace` | `[]` / `[]` / `null` | 絶対パス。`workspaces` は 30 件まで |
-| `projectNames` / `projectColors` | `{}` / `{}` | キーは絶対パス。色は番号、`-1` は色なし。起動時に未割り当てへ割り当てる |
+| `projectNames` / `projectColors` | `{}` / `{}` | キーは絶対パス。色は番号（0〜23）、`-1` は色なし。起動時とプロジェクトが一覧に加わるときに、未割り当てへ使われていない色を割り当てる（全色が使用中なら最も少ない色）。画面は他のプロジェクトの色を選べなくする（全色が使用中なら選べる） |
 | `notifications` | `true` | |
 | `anthropicWorkspaceId` | `null` | |
 | `modelVisibility` | `{}` | 選択欄での表示だけ |

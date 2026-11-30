@@ -431,3 +431,31 @@ fn team_choices_of_a_retired_provider_stay_as_saved() {
         .unwrap_err();
     assert!(fresh.contains("廃止"));
 }
+
+#[test]
+fn listed_projects_get_colors_no_other_one_has() {
+    let home = tempfile::tempdir().unwrap();
+    let (store, _) = open(home.path());
+    let paths: Vec<String> = (1..24).map(|n| format!("C:/work/{n}")).collect();
+    store
+        .mutate(|settings| {
+            settings.workspaces = paths.clone();
+            Ok(())
+        })
+        .unwrap();
+    // "My PC" and 23 projects take all 24 colors once.
+    let mut used: Vec<i64> = store.get().project_colors.values().copied().collect();
+    used.sort_unstable();
+    assert_eq!(used, (0..24).collect::<Vec<_>>());
+
+    // A hidden project holds no color, so the next one takes it.
+    let freed = store.get().project_colors[&paths[0]];
+    store
+        .mutate(|settings| {
+            settings.hidden_projects.push(paths[0].clone());
+            settings.workspaces[0] = "C:/work/new".into();
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(store.get().project_colors["C:/work/new"], freed);
+}

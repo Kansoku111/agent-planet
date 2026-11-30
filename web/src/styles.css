@@ -956,12 +956,19 @@ select:focus {
   aspect-ratio: 1;
   border: 2px solid transparent;
   border-radius: 50%;
-  background: hsl(var(--swatch-hue) 65% 55%);
+  background: var(--swatch-color);
 }
 
-.project-color-swatch:is(:hover, :focus-visible, [aria-pressed="true"]) {
+.project-color-swatch:is(:hover:enabled, :focus-visible, [aria-pressed="true"]) {
   outline: 2px solid var(--text);
   outline-offset: 2px;
+}
+
+/* Another project's color: faded and struck through. */
+.project-color-swatch[data-taken] {
+  cursor: default;
+  opacity: 0.3;
+  background: linear-gradient(135deg, transparent calc(50% - 1.5px), var(--text) 0 calc(50% + 1.5px), transparent 0), var(--swatch-color);
 }
 
 .project-color-none { grid-column: 1 / -1; }
@@ -970,11 +977,11 @@ select:focus {
 /* A project's own faint color, chosen from its actions menu. */
 .task-group.tinted {
   border-radius: 10px;
-  background: hsl(var(--group-hue) 75% 55% / var(--group-tint));
+  background: hsl(var(--group-hue) calc(var(--group-saturation) + 10%) var(--group-lightness) / var(--group-tint));
 }
 
 .task-group.tinted .task-group-toggle svg {
-  color: hsl(var(--group-hue) 65% var(--group-icon-lightness));
+  color: hsl(var(--group-hue) var(--group-saturation) calc(var(--group-icon-lightness) + (var(--group-lightness) - 55%) * 0.6));
 }
 
 .task-group-head {

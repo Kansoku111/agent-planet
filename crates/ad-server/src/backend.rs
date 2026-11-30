@@ -104,6 +104,14 @@ impl Backend {
     pub fn open(paths: &AppPaths, options: BackendOptions) -> anyhow::Result<Arc<Self>> {
         let (settings, recovery) =
             SettingsStore::open(&paths.home, Settings::for_new_install(&paths.my_pc))?;
+        // Saved settings may list projects that never got a color.
+        let my_pc = paths.my_pc.to_string_lossy();
+        if let Err(error) = settings.mutate(|settings| {
+            settings.assign_project_color(&my_pc);
+            Ok(())
+        }) {
+            tracing::warn!(%error, "project colors were not saved");
+        }
         let credentials = Arc::new(CredentialFile::new(&paths.home));
         let mut catalog = Catalog::new(&paths.home);
         if let Some(lists) = options.lists {

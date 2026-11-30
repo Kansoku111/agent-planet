@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use ad_config::Settings;
-use ad_config::settings::SettingsError;
+use ad_config::settings::{PROJECT_COLOR_COUNT, SettingsError};
 use anyhow::bail;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -15,8 +15,6 @@ use crate::tasks::resolve_workspace;
 
 /// The old app kept this many recent folders.
 const WORKSPACES_MAX: usize = 30;
-/// The project colors the UI offers; -1 is none.
-const PROJECT_HUES: i64 = 12;
 const NAME_MAX: usize = 80;
 
 #[derive(Deserialize)]
@@ -106,6 +104,14 @@ pub(super) async fn add_workspace(
         settings.workspaces.retain(|entry| *entry != added);
         settings.workspaces.insert(0, added.clone());
         settings.workspaces.truncate(WORKSPACES_MAX);
+        // Another project may have taken the color while this one was hidden.
+        if settings.hidden_projects.contains(&added)
+            && let Some(&color) = settings.project_colors.get(&added)
+            && color >= 0
+            && settings.project_color_uses(&added, color) > 0
+        {
+            settings.project_colors.remove(&added);
+        }
         settings.hidden_projects.retain(|entry| *entry != added);
         settings.last_workspace = Some(added.clone());
         if let Some(name) = project {
@@ -161,7 +167,7 @@ pub fn register(router: &mut Router) {
             .color
             .as_ref()
             .and_then(Value::as_i64)
-            .filter(|color| (-1..PROJECT_HUES).contains(color))
+            .filter(|color| (-1..PROJECT_COLOR_COUNT).contains(color))
         else {
             bail!("この色は選べません");
         };
