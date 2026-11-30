@@ -156,6 +156,47 @@ pub(crate) fn spawn(
     Ok(Some((Process { child: Mutex::new(child), group, released: AtomicBool::new(false) }, output)))
 }
 
+/// The host's ends of a long-running program's three pipes.
+pub(crate) struct Pipes {
+    pub(crate) stdin: std::io::PipeWriter,
+    pub(crate) stdout: PipeReader,
+    pub(crate) stderr: PipeReader,
+}
+
+/// Starts a long-running program with its three streams piped to the host. Blocking.
+pub(crate) fn spawn_process(spec: &LaunchSpec, _store: &GrantStore) -> Result<(Process, Pipes)> {
+    let (program, args) = match &spec.confinement {
+        Some(confinement) => confined(confinement, &spec.cwd, &spec.argv)?,
+        None => (spec.argv[0].clone(), spec.argv[1..].to_vec()),
+    };
+    let (stdin_read, stdin) = std::io::pipe().context("create the input pipe")?;
+    let (stdout, stdout_write) = std::io::pipe().context("create the output pipe")?;
+    let (stderr, stderr_write) = std::io::pipe().context("create the error pipe")?;
+    let mut command = Command::new(&program);
+    command
+        .args(args)
+        .current_dir(&spec.cwd)
+        .env_clear()
+        .envs(spec.env.iter())
+        .stdin(stdin_read)
+        .stdout(stdout_write)
+        .stderr(stderr_write);
+    // SAFETY: setsid is async-signal-safe.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let child = command.spawn().with_context(|| format!("起動できませんでした: {program}"))?;
+    drop(command);
+    let group = child.id() as libc::pid_t;
+    let process = Process { child: Mutex::new(child), group, released: AtomicBool::new(false) };
+    Ok((process, Pipes { stdin, stdout, stderr }))
+}
+
 /// Nothing is written to folders on these systems.
 pub(crate) fn revoke_all(_store: &GrantStore) -> Result<RevokeReport> {
     Ok(RevokeReport::default())

@@ -234,6 +234,40 @@ pub struct CommandResult {
 /// that outlives the call, and runners could not pass strings they build.
 pub type OutputCallback = Box<dyn Fn(&str) + Send + Sync>;
 
+/// A program that keeps running and talks over its standard streams (the PTC engine), started
+/// with the same limits as a command in the same mode.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct ProcessRequest {
+    /// The executable itself; no shell is involved.
+    pub program: PathBuf,
+    #[serde(default)]
+    pub args: Vec<String>,
+    pub cwd: PathBuf,
+    #[serde(default)]
+    pub env: Vec<(String, String)>,
+    /// Extra writable roots besides `cwd` under WorkspaceWrite.
+    #[serde(default)]
+    pub writable_roots: Vec<PathBuf>,
+}
+
+/// Ends or waits for a [`SpawnedProcess`]. Both work from any thread at the same time.
+pub trait ProcessControl: Send + Sync {
+    /// Ends the process and everything it started. Safe to call more than once.
+    fn kill(&self);
+    /// Blocks until the process itself exits, and returns its exit code.
+    fn wait(&self) -> anyhow::Result<i32>;
+}
+
+/// A started [`ProcessRequest`]: the host's ends of its three pipes. Its tree is killed when
+/// the last `control` is dropped, but a thread blocked in `wait` holds one, so owners call
+/// [`ProcessControl::kill`] when they are done.
+pub struct SpawnedProcess {
+    pub stdin: Box<dyn std::io::Write + Send>,
+    pub stdout: Box<dyn std::io::Read + Send>,
+    pub stderr: Box<dyn std::io::Read + Send>,
+    pub control: Arc<dyn ProcessControl>,
+}
+
 /// Runs shell commands under a permission mode (OS sandbox where available).
 #[async_trait]
 pub trait CommandRunner: Send + Sync {
@@ -244,6 +278,13 @@ pub trait CommandRunner: Send + Sync {
         cancel: CancellationToken,
         on_output: Option<OutputCallback>,
     ) -> anyhow::Result<CommandResult>;
+
+    /// Starts a long-running program under `mode`. Runners that only run commands (test
+    /// doubles) keep this default, which refuses.
+    async fn spawn(&self, request: ProcessRequest, mode: PermissionMode) -> anyhow::Result<SpawnedProcess> {
+        let _ = (request, mode);
+        anyhow::bail!("this command runner cannot start long-running programs")
+    }
 }
 
 #[derive(Clone)]
