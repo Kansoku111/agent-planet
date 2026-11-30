@@ -130,6 +130,10 @@ struct TestHost {
     leased: Arc<AtomicUsize>,
     turns_ended: AtomicUsize,
     events: Mutex<Vec<Event>>,
+    /// Lets a team leader pass the check; otherwise it refuses, as by default.
+    cleared: AtomicBool,
+    /// The folders asked about before leaders started.
+    checked: Mutex<Vec<PathBuf>>,
 }
 
 /// Counts itself out when the manager drops it.
@@ -158,6 +162,34 @@ impl Host for TestHost {
             servers,
             lease: Some(Box::new(Counted(self.leased.clone()))),
         }
+    }
+    fn team_launch(
+        &self,
+        task: &str,
+        team: &Value,
+        _workspace: &Path,
+    ) -> anyhow::Result<TeamLaunch> {
+        if team["id"] == "gone" {
+            anyhow::bail!("このリーダーは切り替え済みです");
+        }
+        self.leases.fetch_add(1, Ordering::SeqCst);
+        self.leased.fetch_add(1, Ordering::SeqCst);
+        let mut servers = Map::new();
+        servers.insert("agent-team".into(), json!({ "type": "http", "url": task }));
+        Ok(TeamLaunch {
+            instructions: "あなたはリーダーです".into(),
+            mcp: TaskMcp {
+                servers,
+                lease: Some(Box::new(Counted(self.leased.clone()))),
+            },
+            allowed_tools: vec!["mcp__agent-team".into()],
+            bypass: true,
+        })
+    }
+    fn team_preflight(&self, _claude: PathBuf, cwd: PathBuf, env: Env) -> Refusal {
+        self.checked.lock().unwrap().push(cwd);
+        let allowed = self.cleared.load(Ordering::SeqCst) && env.get("CLAUDECODE").is_none();
+        Box::pin(async move { (!allowed).then(|| "確認が必要です".to_string()) })
     }
     fn turn_ended(&self) {
         self.turns_ended.fetch_add(1, Ordering::SeqCst);
@@ -1692,4 +1724,159 @@ async fn a_switchs_new_task_stays_hidden_until_it_is_shown() {
 
     t.manager.reveal(&id).await.unwrap();
     assert_eq!(t.manager.list().len(), 1);
+}
+
+#[tokio::test]
+async fn a_team_leader_starts_only_after_the_check_and_with_its_own_flags() {
+    let t = setup();
+    *t.env.lock().unwrap() = Env::from_pairs([("CLAUDECODE", "1"), ("PATH", "p")]);
+    t.host.settings.lock().unwrap().instructions = "いつも日本語で".into();
+    t.host.settings.lock().unwrap().subagents = Subagents {
+        native_off: true,
+        model: Some("haiku".into()),
+        effort: Some("low".into()),
+    };
+    let workspace = t.workspace.to_string_lossy().into_owned();
+    let leader = |cleared| NewTask {
+        team: Some((json!({ "id": "t1", "role": "leader" }), cleared)),
+        ..t.new_task()
+    };
+
+    // Refused unless the check passes.
+    let refused = t.manager.clear_leader(&workspace).await;
+    assert_eq!(error(refused), "確認が必要です");
+    t.host.cleared.store(true, Ordering::SeqCst);
+    let cleared = t.manager.clear_leader(&workspace).await.unwrap();
+    let id = t.manager.create(leader(cleared)).unwrap().id;
+    assert_eq!(
+        t.manager.summary(&id).unwrap().team,
+        json!({ "id": "t1", "role": "leader" })
+    );
+    assert!(t.manager.side_source(&id).is_none());
+    let process = t.process(0);
+    assert_eq!(
+        process.arg_after("--permission-mode"),
+        Some("bypassPermissions")
+    );
+    assert_eq!(process.arg_after("--allowedTools"), Some("mcp__agent-team"));
+    let mcp: Value =
+        serde_json::from_slice(&std::fs::read(process.arg_after("--mcp-config").unwrap()).unwrap())
+            .unwrap();
+    assert_eq!(mcp["mcpServers"]["agent-team"]["url"], id.as_str());
+    let prompt = std::fs::read_to_string(process.arg_after("--append-system-prompt-file").unwrap());
+    // The leader's own instructions, not the user's standing ones.
+    assert_eq!(prompt.unwrap(), "あなたはリーダーです");
+    let settings_file = process.arg_after("--settings").unwrap();
+    assert_eq!(process.command.args.last().unwrap(), settings_file);
+    let settings: Value = serde_json::from_slice(&std::fs::read(settings_file).unwrap()).unwrap();
+    assert_eq!(settings["skipDangerousModePermissionPrompt"], true);
+    assert!(settings["hooks"].get("PreToolUse").is_none());
+    assert!(process.arg_after("--disallowedTools").is_none());
+    for gone in [
+        "CLAUDECODE",
+        "CLAUDE_CODE_SUBAGENT_MODEL",
+        "AGENT_DESK_SUBAGENT_EFFORT",
+    ] {
+        assert_eq!(process.env(gone), None, "{gone}");
+    }
+    assert_eq!(
+        *t.host.checked.lock().unwrap(),
+        [t.workspace.clone(), t.workspace.clone()]
+    );
+
+    // Every later start of it passes the check again.
+    process.exit(0);
+    eventually("it ended", || {
+        t.manager.status(&id).unwrap().state == RunState::Exited
+    })
+    .await;
+    assert_eq!(error(t.manager.restart(&id, None, None, None)), NOT_CLEARED);
+    let (window, _) = viewer(1);
+    t.host.cleared.store(false, Ordering::SeqCst);
+    assert_eq!(error(t.manager.clear_start(&id).await), "確認が必要です");
+    t.host.cleared.store(true, Ordering::SeqCst);
+    let cleared = t.manager.clear_start(&id).await.unwrap();
+    assert!(cleared.is_some());
+    t.manager
+        .restart_cleared(&id, None, None, Some("go on"), cleared)
+        .unwrap();
+    assert_eq!(t.count(), 2);
+    // A resume of the app finds it stopped: showing it needs the check too.
+    t.manager.flush().await;
+    let reloaded = Manager::load(options(t.dir.path(), &t.pty, &t.host, &t.env, quick())).unwrap();
+    assert!(error(reloaded.attach(&id, window.clone(), size(80, 24))).contains("支払い方法"));
+    let cleared = reloaded.clear_start(&id).await.unwrap();
+    reloaded
+        .attach_cleared(&id, window, size(80, 24), cleared)
+        .unwrap();
+    assert_eq!(t.count(), 3);
+    reloaded.stop(&id).unwrap();
+
+    // A refused check leaves a running leader as it was.
+    t.host.cleared.store(false, Ordering::SeqCst);
+    let refused = t
+        .manager
+        .configure(&id, None, Some(Some("haiku".into())), None)
+        .await;
+    assert_eq!(error(refused), "確認が必要です");
+    assert_eq!(t.manager.status(&id).unwrap().state, RunState::Running);
+    assert_eq!(t.manager.summary(&id).unwrap().model, None);
+
+    // A task of its own needs no check.
+    assert!(t.manager.clear_start(&t.task().0).await.unwrap().is_none());
+    // A leader whose team moved on is not started, and nothing stays granted.
+    t.host.cleared.store(true, Ordering::SeqCst);
+    let cleared = t.manager.clear_leader(&workspace).await.unwrap();
+    let gone = NewTask {
+        team: Some((json!({ "id": "gone", "role": "leader" }), cleared)),
+        ..t.new_task()
+    };
+    assert!(error(t.manager.create(gone)).contains("切り替え済み"));
+}
+
+#[tokio::test]
+async fn hooks_tell_what_a_prompt_carried_and_how_a_turn_ended() {
+    let t = setup();
+    let (id, process, secret) = t.task();
+    let status = t.manager.status(&id).unwrap();
+    assert_eq!(status.state, RunState::Running);
+    assert!(!status.ready, "no session reported yet");
+    t.hook(&id, &secret, json!({ "hook_event_name": "SessionStart" }));
+    eventually("ready", || t.manager.status(&id).unwrap().ready).await;
+    t.events();
+    t.hook(
+        &id,
+        &secret,
+        json!({ "hook_event_name": "UserPromptSubmit", "team_marks": ["abcdef01"],
+            "task_preset_marks": [] }),
+    );
+    let events = t.events();
+    // Told before the change it makes.
+    assert!(
+        matches!(&events[0], Event::Hook { report: HookReport::Prompt { team_marks, preset_marks }, .. }
+            if team_marks == &["abcdef01"] && preset_marks.is_empty()),
+        "{events:?}"
+    );
+    assert!(
+        matches!(&events[1], Event::Terminal(summary) if summary.activity == Activity::Running)
+    );
+    assert_eq!(t.manager.status(&id).unwrap().activity, Activity::Running);
+    t.hook(
+        &id,
+        &secret,
+        json!({ "hook_event_name": "StopFailure", "error": "rate_limit" }),
+    );
+    let events = t.events();
+    assert!(
+        matches!(&events[0], Event::Hook { report: HookReport::Stopped { error: Some(error) }, .. }
+            if error.contains("rate_limit")),
+        "{events:?}"
+    );
+    // What the app types is not the user's typing.
+    t.manager.press_enter(&id).unwrap();
+    assert_eq!(process.written().last().map(String::as_str), Some("\r"));
+    assert_eq!(t.manager.status(&id).unwrap().user_input_ms, 0);
+    t.manager.input(&id, 1, "x", false);
+    assert!(t.manager.status(&id).unwrap().user_input_ms > 0);
+    assert!(t.manager.status("unknown").is_none());
 }

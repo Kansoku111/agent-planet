@@ -1,10 +1,9 @@
 //! Agent teams (TM; the old teams.js): a leader that splits work between child agents.
 //!
-//! The leader is an ordinary task or a Codex task; its children are ordinary tasks, Claude
-//! Code runs without a terminal, or Codex tasks. The leader steers them through the
-//! `agent-team` tools ([`tools`]); their reports come back to its conversation by
-//! themselves ([`deliver`]). A Claude Code terminal cannot lead yet: ad-claude gives a
-//! terminal no flags of its own to start with.
+//! The leader is an ordinary task, a Codex task or Claude Code in its terminal; its
+//! children are ordinary tasks, Claude Code runs without a terminal, or Codex tasks. The
+//! leader steers them through the `agent-team` tools ([`tools`]); their reports come back
+//! to its conversation by themselves ([`deliver`], and [`terminal`] for a terminal).
 //!
 //! One std lock guards the teams and is held only for short changes: nothing of Tasks,
 //! Codex or Claude Code is called while it is held. What awaits checks again afterwards,
@@ -18,6 +17,7 @@ mod fallback;
 pub mod model;
 pub mod prompts;
 mod report;
+mod terminal;
 mod tools;
 mod user;
 
@@ -27,6 +27,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
 use ad_claude::headless::{Runner as ClaudeRunner, RunnerEvent, RunnerOptions, Waits};
+use ad_claude::manager::RunState;
 use ad_codex::runner::Event as CodexEvent;
 use anyhow::{Context as _, anyhow};
 use futures::future::BoxFuture;
@@ -45,6 +46,7 @@ use crate::tasks::owner::{self, Heard};
 use model::{Child, ChildKind, LeaderKind, QueueItem, Team};
 
 pub(crate) use fallback::workflow_effort;
+pub use terminal::TerminalReport;
 pub(crate) use tools::{effort_supported, levels_in};
 pub use user::{CreateRequest, LeaderChange};
 
@@ -65,6 +67,19 @@ pub struct Timing {
     pub resume_delay: Duration,
     /// How long a child's approval waits for the leader before the user hears of it.
     pub approval_wait: Duration,
+    /// How long the user must have stopped typing before a report is typed into a
+    /// terminal leader.
+    pub typing_quiet: Duration,
+    /// How long after one was typed the leader should have started on it; then Enter is
+    /// pressed once more, and it gets `delivery_give_up` before the report is taken back.
+    pub delivery_check: Duration,
+    pub delivery_give_up: Duration,
+    /// A terminal leader busy this long has its conversation checked, as a turn can end
+    /// without its Stop hook; `settle_quiet` is how long the conversation must be still.
+    pub leader_settle: Duration,
+    pub settle_quiet: Duration,
+    /// The wait before looking again at a terminal leader not ready for a message.
+    pub retry: Duration,
 }
 
 impl Default for Timing {
@@ -73,6 +88,12 @@ impl Default for Timing {
             gather: Duration::from_secs(30),
             resume_delay: Duration::from_secs(60),
             approval_wait: Duration::from_secs(840),
+            typing_quiet: Duration::from_secs(4),
+            delivery_check: Duration::from_secs(20),
+            delivery_give_up: Duration::from_secs(120),
+            leader_settle: Duration::from_secs(60),
+            settle_quiet: Duration::from_secs(30),
+            retry: Duration::from_secs(1),
         }
     }
 }
@@ -80,6 +101,13 @@ impl Default for Timing {
 /// Reports being handed to the leader.
 struct Delivery {
     items: Vec<QueueItem>,
+    /// Tells this delivery from a later one of the same team.
+    number: u64,
+    /// For a terminal leader: when typing began (milliseconds since the epoch), whether
+    /// it went in, and whether Enter was pressed once more.
+    since: i64,
+    sent: bool,
+    entered: bool,
 }
 
 /// A child's call waiting for the leader (or the user) to allow it.
@@ -100,6 +128,7 @@ struct State {
     /// Saved entries this version cannot read, written back as they were.
     unread: Vec<Value>,
     delivering: HashMap<String, Delivery>,
+    next_delivery: u64,
     approvals: Vec<Approval>,
     timers: HashMap<String, (u64, AbortHandle)>,
     next_timer: u64,
@@ -155,6 +184,7 @@ impl State {
 enum Event {
     Task(Heard),
     Codex(CodexEvent),
+    Terminal(TerminalReport),
 }
 
 pub struct Teams {
@@ -265,6 +295,7 @@ impl Teams {
                 match next {
                     Next::Event(Event::Task(heard)) => teams.on_task(heard).await,
                     Next::Event(Event::Codex(event)) => teams.on_codex(event).await,
+                    Next::Event(Event::Terminal(report)) => teams.on_terminal(report).await,
                     Next::Claude(event) => teams.on_claude(event).await,
                 }
             }
@@ -463,10 +494,19 @@ impl Teams {
                 .collect();
             (team, state.delivering.contains_key(id), approvals)
         };
+        let leader_stopped = team.leader_kind == LeaderKind::Terminal
+            && !team.queue.is_empty()
+            && self.app().is_ok_and(|app| {
+                app.claude
+                    .status(&team.leader_id)
+                    .is_some_and(|status| status.state == RunState::Exited)
+            });
         let delivery = if delivering {
             "delivering"
         } else if team.delivery_failed {
             "failed"
+        } else if leader_stopped {
+            "leader-stopped"
         } else if !team.queue.is_empty() {
             "waiting"
         } else {
@@ -536,22 +576,30 @@ impl Teams {
 
     /// Keeps what each member's task has cost, which stays after the task is removed.
     fn capture_scores(&self, id: &str) {
-        let members: Vec<(ChildKind, String)> = {
+        let (members, terminal) = {
             let state = self.lock();
             let Some(team) = state.team(id) else { return };
             let leader = (team.leader_kind == LeaderKind::Codex)
                 .then(|| (ChildKind::Codex, team.leader_id.clone()));
-            team.children
+            let members: Vec<(ChildKind, String)> = team
+                .children
                 .iter()
                 .filter(|child| child.kind != ChildKind::Thread)
                 .filter_map(|child| Some((child.kind, child.task_id.clone()?)))
                 .chain(leader)
-                .collect()
+                .collect();
+            let terminal =
+                (team.leader_kind == LeaderKind::Terminal).then(|| team.leader_id.clone());
+            (members, terminal)
         };
-        let scores: Vec<(String, Value)> = members
+        let mut scores: Vec<(String, Value)> = members
             .into_iter()
             .filter_map(|(kind, task)| Some((task.clone(), self.score_of(kind, &task)?)))
             .collect();
+        scores.extend(terminal.and_then(|task| {
+            let score = self.app().ok()?.claude.summary(&task).ok()?.score?;
+            Some((task, serde_json::to_value(score).ok()?))
+        }));
         let mut state = self.lock();
         if let Some(team) = state.team_mut(id) {
             for (task, score) in scores {
@@ -635,7 +683,11 @@ impl Teams {
                 .children
                 .iter()
                 .map(|child| format!("resume:{}", child.id))
-                .chain([format!("gather:{id}")])
+                .chain([
+                    format!("gather:{id}"),
+                    format!("delivery:{id}"),
+                    format!("settle:{id}"),
+                ])
                 .collect();
             for key in keys {
                 if let Some((_, timer)) = state.timers.remove(&key) {
@@ -661,9 +713,10 @@ impl Teams {
             }
         }
         for retired in &team.retired_leaders {
-            self.remove_leader(retired.kind, &retired.id).await;
+            self.remove_leader(id, retired.kind, &retired.id).await;
         }
-        self.remove_leader(team.leader_kind, &team.leader_id).await;
+        self.remove_leader(id, team.leader_kind, &team.leader_id)
+            .await;
         let folder = self.team_folder(id);
         if folder.is_dir()
             && let Err(error) = std::fs::remove_dir_all(&folder)
@@ -676,16 +729,28 @@ impl Teams {
         Ok(true)
     }
 
-    async fn remove_leader(&self, kind: LeaderKind, task: &str) {
+    async fn remove_leader(&self, team_id: &str, kind: LeaderKind, task: &str) {
         let kind = match kind {
             LeaderKind::Thread => ChildKind::Thread,
             LeaderKind::Codex => ChildKind::Codex,
-            // A terminal of an imported team: the user's own Claude Code task stays.
-            LeaderKind::Terminal => return,
+            LeaderKind::Terminal => return self.remove_terminal_leader(team_id, task),
         };
         if self.task_exists(kind, task)
             && let Err(error) = self.remove_task(kind, task).await
         {
+            tracing::warn!("removing a team's leader: {error:#}");
+        }
+    }
+
+    /// Only a Claude Code task this team made goes: an imported team can name one of the
+    /// user's own, which stays.
+    fn remove_terminal_leader(&self, team_id: &str, task: &str) {
+        let Ok(app) = self.app() else { return };
+        let ours = app
+            .claude
+            .summary(task)
+            .is_ok_and(|summary| summary.team["id"] == team_id);
+        if ours && let Err(error) = app.claude.remove(task) {
             tracing::warn!("removing a team's leader: {error:#}");
         }
     }

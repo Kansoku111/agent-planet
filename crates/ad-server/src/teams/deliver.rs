@@ -33,8 +33,8 @@ const REPORTS_KEPT: usize = 6;
 
 pub const RESUME_TEXT: &str = "[Agent Desk] 一時的なエラーで作業が止まったため、自動で再開しました。止まったところから続けてください。";
 const BUSY: &str = "このタスクはまだ作業中です";
-/// A Codex leader's call to the team may start a child, which takes a while.
-const TOOL_LIMIT: std::time::Duration = std::time::Duration::from_secs(300);
+/// A CLI leader's call to the team may start a child, which takes a while.
+pub(super) const TOOL_LIMIT: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// What a queued report carries besides its text.
 #[derive(Clone, Debug, Default)]
@@ -290,7 +290,7 @@ impl Teams {
                 app.gp.runner.get(&team.leader_id).is_some()
                     && !app.gp.runner.running(&team.leader_id)
             }
-            // A Claude Code terminal cannot lead yet.
+            // Pumped apart: what it takes depends on how its terminal is.
             LeaderKind::Terminal => false,
         }
     }
@@ -300,27 +300,41 @@ impl Teams {
         if self.closing() {
             return;
         }
-        let Ok(app) = self.app() else { return };
         let Some(team) = self.team(team_id) else {
             return;
         };
-        if team.is_retired_eco()
-            || team.delivery_failed
-            || team.leader_fallback_error.is_some()
-            || !self.leader_idle(&team)
-        {
+        if team.is_retired_eco() || team.delivery_failed || team.leader_fallback_error.is_some() {
             return;
         }
-        let batch = app.backend.settings.get().agent_teams.batch_reports;
-        let gather = if batch {
-            self.timing().gather
-        } else {
-            std::time::Duration::ZERO
+        if team.leader_kind == LeaderKind::Terminal {
+            return self.pump_terminal(team_id);
+        }
+        if !self.leader_idle(&team) || !self.reports_ready(team_id) {
+            return;
+        }
+        let Some((items, _, version)) = self.take_delivery(team_id) else {
+            return;
         };
-        let taken = {
+        self.emit(team_id);
+        tokio::spawn(self.clone().deliver(team_id.to_string(), items, version));
+    }
+
+    fn batches_reports(&self) -> bool {
+        self.app()
+            .is_ok_and(|app| app.backend.settings.get().agent_teams.batch_reports)
+    }
+
+    /// Whether reports wait that can go now: nothing is being handed over or switched,
+    /// and with batched reports no more are gathered first (then it is pumped again).
+    pub(super) fn reports_ready(self: &Arc<Self>, team_id: &str) -> bool {
+        let gather = match self.batches_reports() {
+            true => self.timing().gather,
+            false => std::time::Duration::ZERO,
+        };
+        let wait = {
             let mut state = self.lock();
             if state.delivering.contains_key(team_id) || state.switching.contains(team_id) {
-                return;
+                return false;
             }
             let open: HashSet<String> = state
                 .approvals
@@ -328,7 +342,7 @@ impl Teams {
                 .map(|approval| approval.id.clone())
                 .collect();
             let Some(team) = state.team_mut(team_id) else {
-                return;
+                return false;
             };
             // An approval decided while it waited needs no message any more.
             team.queue.retain(|item| {
@@ -339,34 +353,41 @@ impl Teams {
                         .is_some_and(|id| open.contains(id))
             });
             if team.queue.is_empty() {
-                return;
+                return false;
             }
-            let wait = gather_wait(team, gather, now_ms());
-            if wait.is_zero() {
-                let items = take(&mut team.queue, batch);
-                let version = team.stop_version;
-                state.delivering.insert(
-                    team_id.to_string(),
-                    Delivery {
-                        items: items.clone(),
-                    },
-                );
-                Ok((items, version))
-            } else {
-                Err(wait)
-            }
+            gather_wait(team, gather, now_ms())
         };
-        let id = team_id.to_string();
-        match taken {
-            Err(wait) => self.later(format!("gather:{id}"), wait, move |teams| {
-                async move { teams.pump(&id) }.boxed()
-            }),
-            Ok((items, version)) => {
-                self.emit(team_id);
-                let teams = self.clone();
-                tokio::spawn(teams.deliver(id, items, version));
-            }
+        if !wait.is_zero() {
+            self.pump_later(team_id, wait);
         }
+        wait.is_zero()
+    }
+
+    /// Takes the next reports off the queue, marked as being handed over: the reports,
+    /// the delivery's number and the team's stop version.
+    pub(super) fn take_delivery(&self, team_id: &str) -> Option<(Vec<QueueItem>, u64, u64)> {
+        let batch = self.batches_reports();
+        let mut state = self.lock();
+        if state.delivering.contains_key(team_id) || state.switching.contains(team_id) {
+            return None;
+        }
+        state.next_delivery += 1;
+        let number = state.next_delivery;
+        let team = state.team_mut(team_id)?;
+        let items = take(&mut team.queue, batch);
+        if items.is_empty() {
+            return None;
+        }
+        let version = team.stop_version;
+        let delivery = Delivery {
+            items: items.clone(),
+            number,
+            since: now_ms() as i64,
+            sent: false,
+            entered: false,
+        };
+        state.delivering.insert(team_id.to_string(), delivery);
+        Some((items, number, version))
     }
 
     fn deliver(
@@ -405,12 +426,7 @@ impl Teams {
             }
             self.changed(&team_id).await;
             if busy {
-                let id = team_id.clone();
-                self.later(
-                    format!("gather:{team_id}"),
-                    std::time::Duration::from_secs(1),
-                    move |teams| async move { teams.pump(&id) }.boxed(),
-                );
+                self.pump_later(&team_id, self.timing().retry);
             } else if result.is_ok() {
                 self.pump(&team_id);
             }
@@ -448,7 +464,7 @@ impl Teams {
                     .send(&team.leader_id, &message, Vec::new())
                     .await?;
             }
-            LeaderKind::Terminal => bail!("Claude Code のリーダーにはまだ対応していません"),
+            LeaderKind::Terminal => bail!("端末のリーダーには入力欄から渡します"),
         }
         Ok(())
     }
@@ -597,20 +613,8 @@ impl Teams {
                     self.save().await;
                     return;
                 }
-                if team.leader_fallback_used {
-                    let message =
-                        if fallback::is_usage_limit(&error_text.clone().unwrap_or_default()) {
-                            "切り替え先も利用上限に達しました".to_string()
-                        } else {
-                            ended
-                                .error
-                                .clone()
-                                .unwrap_or_else(|| "切り替え先でエラーが発生しました".into())
-                        };
-                    if let Some(team) = self.lock().team_mut(&team_id) {
-                        team.leader_fallback_error = Some(message);
-                    }
-                }
+                let text = error_text.as_deref().unwrap_or_default();
+                self.note_fallback_failed(&team_id, text, ended.error.as_deref());
             }
             self.on_leader_finished(&team_id).await;
             return;

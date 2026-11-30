@@ -425,6 +425,14 @@ impl Auth {
         self.judge(&descriptor)
     }
 
+    /// Why `claude` must not start in `cwd` with `env` now; None when it may. It asks
+    /// about exactly what would start.
+    pub async fn start_problem(&self, claude: PathBuf, cwd: &Path, env: &Env) -> Option<String> {
+        let asked = Asked::new(claude, cwd, env);
+        let status = self.check(&asked).await;
+        self.judge(&describe(status.as_ref()))
+    }
+
     /// The check before each turn of a [`crate::headless::Runner`]: it asks about the very
     /// claude, folder and environment the turn would start with.
     pub fn preflight(self: &Arc<Self>) -> Preflight {
@@ -432,9 +440,9 @@ impl Auth {
         Arc::new(move |request: PreflightRequest| {
             let auth = auth.clone();
             Box::pin(async move {
-                let asked = Asked::new(request.claude, &request.cwd, &request.env);
-                let status = auth.check(&asked).await;
-                Ok(auth.judge(&describe(status.as_ref())))
+                Ok(auth
+                    .start_problem(request.claude, &request.cwd, &request.env)
+                    .await)
             })
         })
     }

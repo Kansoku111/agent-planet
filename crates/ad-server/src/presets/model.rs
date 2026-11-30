@@ -212,6 +212,10 @@ pub struct Run {
     pub delivery_error: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cancelled: bool,
+    /// A parent in a Claude Code terminal: its UserPromptSubmit hook said it took the
+    /// request. Without it no worker starts, whatever the conversation file shows.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub submitted: bool,
     /// What an old record carries besides.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -266,6 +270,7 @@ impl Run {
                 "verification",
                 "baseline",
                 "replying",
+                "submitted",
             ] {
                 view.remove(private);
             }

@@ -435,6 +435,7 @@ impl Presets {
             delivery_waiting: false,
             delivery_error: None,
             cancelled: false,
+            submitted: false,
             extra: Map::new(),
         };
         run.prepare_prompt = Some(protocol::prepare_prompt(&run));
@@ -534,8 +535,11 @@ impl Presets {
             run.source_session = run.source_session.take().or(parent.session);
         });
         let turn = self.answer_of(&run).await?;
+        // Read again: the hook may have reported while the answer was looked for.
+        let submitted = run.source.kind != SourceKind::Terminal
+            || self.get_run(id).is_some_and(|run| run.submitted);
         let turn = match turn {
-            Some(turn) if !failed && turn.done => turn,
+            Some(turn) if !failed && turn.done && submitted => turn,
             _ => bail!(NO_ANSWER),
         };
         self.edit(id, |run| {

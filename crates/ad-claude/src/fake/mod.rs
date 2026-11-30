@@ -91,7 +91,7 @@ impl Flags {
                 | "--tools" => {
                     value();
                 }
-                "--mcp-config" | "--disallowedTools" => {
+                "--mcp-config" | "--disallowedTools" | "--allowedTools" => {
                     value();
                 }
                 other if other.starts_with('-') => {}

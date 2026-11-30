@@ -3,7 +3,7 @@
 use anyhow::anyhow;
 use serde_json::{Value, json};
 
-use super::{Manager, State, Viewer, not_found, now_ms};
+use super::{Cleared, Manager, State, Viewer, not_found, now_ms};
 use crate::dialog::{asks_for_trust, join_screen_rows};
 use crate::hooks::Activity;
 use crate::launch;
@@ -142,6 +142,18 @@ impl Manager {
     /// run since the app started, and returns the current screen. From here on
     /// the window gets the output (`termData`).
     pub fn attach(&self, id: &str, viewer: Viewer, size: Size) -> anyhow::Result<Value> {
+        self.attach_cleared(id, viewer, size, None)
+    }
+
+    /// [`Manager::attach`] for a team's leader that is to be started, which needs what
+    /// [`Manager::clear_start`] gave.
+    pub fn attach_cleared(
+        &self,
+        id: &str,
+        viewer: Viewer,
+        size: Size,
+        cleared: Option<Cleared>,
+    ) -> anyhow::Result<Value> {
         let mut guard = self.state();
         let state: &mut State = &mut guard;
         state.record(id).ok_or_else(not_found)?;
@@ -149,7 +161,7 @@ impl Manager {
         if !state.live.contains_key(id) {
             // A task whose work moved on is not started again.
             state.refuse_handed_over(id)?;
-            self.start(state, id, size, None)?;
+            self.start(state, id, size, None, cleared)?;
             self.changed(state, id);
         }
         let key = viewer.key;
@@ -271,6 +283,7 @@ impl Manager {
             }
         } else {
             live.input_ms = now_ms();
+            live.user_input_ms = live.input_ms;
             live.dialog_revision += 1;
             if live.controller != Some(viewer) {
                 self.control(state, id, viewer);

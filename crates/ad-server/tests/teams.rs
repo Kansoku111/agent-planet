@@ -280,6 +280,21 @@ impl Setup for ScriptSetup {
     }
 }
 
+fn test_timing() -> Timing {
+    Timing {
+        gather: Duration::from_millis(200),
+        resume_delay: Duration::from_millis(100),
+        approval_wait: Duration::from_secs(60),
+        typing_quiet: Duration::from_millis(100),
+        // The fake's hooks start a process each.
+        delivery_check: Duration::from_secs(5),
+        delivery_give_up: Duration::from_secs(10),
+        leader_settle: Duration::from_secs(1),
+        settle_quiet: Duration::from_millis(100),
+        retry: Duration::from_millis(100),
+    }
+}
+
 /// What a test needs besides the scripted model.
 #[derive(Default)]
 struct Extras {
@@ -301,11 +316,7 @@ async fn start_with(folder: &Folder, script: &Arc<Script>, extras: &Extras) -> (
     }
     let running = common::start_config(config).await;
     // The old app's pauses are too long for a test.
-    running.app.teams.set_timing(Timing {
-        gather: Duration::from_millis(200),
-        resume_delay: Duration::from_millis(100),
-        approval_wait: Duration::from_secs(60),
-    });
+    running.app.teams.set_timing(test_timing());
     let window = Window::open(&running).await;
     (running, window)
 }
@@ -347,7 +358,7 @@ async fn create_team(window: &mut Window, params: Value) -> Team {
     let team = &created["team"];
     assert_eq!(team["config"]["toolMode"], "native", "{team}");
     let leader = team["leaderId"].as_str().unwrap().to_string();
-    for key in ["thread", "codex"] {
+    for key in ["thread", "codex", "terminal"] {
         if created[key].is_object() {
             assert_eq!(created[key]["id"], leader.as_str());
         }
@@ -988,14 +999,18 @@ async fn leader_tools(log: &Path) -> McpServer {
     .await;
     let server = &params["config"]["mcp_servers"]["agent-team"];
     assert_eq!(server["tool_timeout_sec"], 300, "{server}");
-    let headers = server["http_headers"]
+    connect_tools(&server["url"], &server["http_headers"]).await
+}
+
+async fn connect_tools(url: &Value, headers: &Value) -> McpServer {
+    let headers = headers
         .as_object()
         .unwrap()
         .iter()
         .map(|(name, value)| (name.clone(), value.as_str().unwrap().to_string()))
         .collect();
     let transport = McpTransport::Http {
-        url: server["url"].as_str().unwrap().to_string(),
+        url: url.as_str().unwrap().to_string(),
         headers,
     };
     let mut config = McpServerConfig::new("agent-team", transport);
@@ -1098,5 +1113,206 @@ async fn a_codex_leader_runs_its_team_over_mcp() {
         .await;
     assert!(running.app.teams.list().is_empty());
     assert!(!running.app.tasks.exists(&task));
+    running.stop().await.unwrap();
+}
+
+// ------------------------------------------------------------- a Claude Code terminal leads
+
+/// The arguments of each start of the fake claude in a terminal.
+#[cfg(windows)]
+fn terminal_starts(folder: &Folder) -> Vec<Vec<String>> {
+    entries(&folder.0.join("starts.jsonl"))
+        .into_iter()
+        .filter_map(|start| serde_json::from_value::<Vec<String>>(start["args"].clone()).ok())
+        .filter(|args| {
+            args.first().is_some_and(|first| first != "auth") && !args.iter().any(|arg| arg == "-p")
+        })
+        .collect()
+}
+
+#[cfg(windows)]
+fn after<'a>(args: &'a [String], flag: &str) -> &'a str {
+    let at = args.iter().position(|arg| arg == flag).unwrap();
+    &args[at + 1]
+}
+
+/// Until the terminal's conversation has a message with `part`; its text.
+#[cfg(windows)]
+async fn terminal_heard(window: &mut Window, terminal: &str, part: &str) -> String {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let read = window
+            .ok("terminal.conversation", json!({ "terminalId": terminal }))
+            .await;
+        let heard = read["turns"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|turn| turn["user"]["text"].as_str())
+            .find(|text| text.contains(part));
+        if let Some(text) = heard {
+            return text.to_string();
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the leader never heard {part}: {read}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[cfg(windows)]
+fn terminal_status(running: &Running, team: &Team) -> ad_claude::manager::Status {
+    running.app.claude.status(&team.leader).unwrap()
+}
+
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_claude_code_terminal_leads_its_team() {
+    use ad_claude::manager::RunState;
+
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let script = Script::new();
+    script.push("alpha", [Step::Text("数えました")]);
+    let extras = Extras {
+        claude: Some(fake_claude()),
+        ..Extras::default()
+    };
+    let (running, mut window) = start_with(&folder, &script, &extras).await;
+    let leader = choices(json!({ "leaderProvider": "claude",
+        "leader": { "model": "haiku", "effort": "low" } }));
+
+    // Its Claude Code does not start on a sign-in nobody confirmed.
+    let refused = window
+        .request(
+            "team.create",
+            json!({ "workspace": work, "choices": leader }),
+        )
+        .await
+        .unwrap_err();
+    assert!(refused.contains("確認"), "{refused}");
+    assert!(running.app.teams.list().is_empty());
+    assert!(terminal_starts(&folder).is_empty());
+    let shown = window
+        .ok("team.claudeAuth", json!({ "workspace": work }))
+        .await;
+    let team = create_team(
+        &mut window,
+        json!({ "workspace": work, "choices": leader,
+            "authConfirmation": { "challenge": shown["challenge"] } }),
+    )
+    .await;
+    let now = summary(&running, &team);
+    assert_eq!(now["leaderKind"], "terminal", "{now}");
+
+    let args = eventually("the leader starting", || terminal_starts(&folder).pop()).await;
+    assert_eq!(after(&args, "--model"), "haiku");
+    assert_eq!(after(&args, "--effort"), "low");
+    assert_eq!(after(&args, "--permission-mode"), "bypassPermissions");
+    assert_eq!(after(&args, "--allowedTools"), "mcp__agent-team");
+    let instructions =
+        std::fs::read_to_string(after(&args, "--append-system-prompt-file")).unwrap();
+    assert!(
+        instructions.contains("you are the leader"),
+        "{instructions}"
+    );
+    let mcp = std::fs::read(after(&args, "--mcp-config")).unwrap();
+    let mcp: Value = serde_json::from_slice(&mcp).unwrap();
+    let server = &mcp["mcpServers"]["agent-team"];
+    assert_eq!(server["timeout"], 300_000, "{server}");
+    let tools = connect_tools(&server["url"], &server["headers"]).await;
+    let call = |name: &'static str, arguments: Value| {
+        let tools = &tools;
+        async move {
+            tools
+                .call_tool(name, arguments, &CancellationToken::new())
+                .await
+                .unwrap()
+        }
+    };
+    eventually("the leader ready", || {
+        terminal_status(&running, &team).ready.then_some(())
+    })
+    .await;
+    call(
+        "spawn",
+        json!({ "name": "alpha", "title": "数える", "task": "数を数えて" }),
+    )
+    .await;
+    // The report is typed into the terminal, whose hook says it took it.
+    let heard = terminal_heard(&mut window, &team.leader, "数えました").await;
+    assert!(heard.starts_with("[Agent Desk チーム] #"), "{heard}");
+    let now = settled(&running, &team).await;
+    assert_eq!(now["queue"], json!([]), "{now}");
+
+    // The user's own message answers the leader's questions.
+    call("ask_user", json!({ "message": "どちらにしますか" })).await;
+    eventually("the question", || {
+        let asks = summary(&running, &team)["asks"].clone();
+        (asks.as_array().unwrap().len() == 1).then_some(())
+    })
+    .await;
+    window
+        .ok(
+            "terminal.send",
+            json!({ "terminalId": team.leader, "text": "左でお願いします" }),
+        )
+        .await;
+    eventually("the question answered", || {
+        (summary(&running, &team)["asks"] == json!([])).then_some(())
+    })
+    .await;
+    tools.shutdown().await;
+
+    // A report waits for a leader the user ended.
+    window
+        .ok("terminal.stop", json!({ "terminalId": team.leader }))
+        .await;
+    eventually("the leader ending", || {
+        (terminal_status(&running, &team).state == RunState::Exited).then_some(())
+    })
+    .await;
+    let child = child_of(&summary(&running, &team), "alpha")["taskId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    script.push("alpha", [Step::Text("もう一度数えました")]);
+    window
+        .ok(
+            "thread.send",
+            json!({ "threadId": child, "messageId": uuid::Uuid::new_v4().to_string(),
+                "text": "もう一度", "images": [] }),
+        )
+        .await;
+    eventually("the report waiting", || {
+        (summary(&running, &team)["delivery"] == "leader-stopped").then_some(())
+    })
+    .await;
+    running.stop().await.unwrap();
+
+    // After a restart of the app, the leader resumes its conversation on the report.
+    let (running, mut window) = start_with(&folder, &script, &extras).await;
+    let arrived = "arrived while this session was stopped";
+    let heard = terminal_heard(&mut window, &team.leader, arrived).await;
+    assert!(heard.contains("[Agent Desk チーム] #"), "{heard}");
+    let file = heard.rsplit("act on it: ").next().unwrap().trim();
+    let report = std::fs::read_to_string(file).unwrap();
+    assert!(report.contains("もう一度数えました"), "{report}");
+    let now = settled(&running, &team).await;
+    assert_eq!(now["queue"], json!([]), "{now}");
+    let args = terminal_starts(&folder).pop().unwrap();
+    assert!(args.iter().any(|arg| arg == "--resume"), "{args:?}");
+    assert_eq!(after(&args, "--allowedTools"), "mcp__agent-team");
+
+    // Removing the leader removes the team.
+    window
+        .ok("terminal.remove", json!({ "terminalId": team.leader }))
+        .await;
+    eventually("the team going", || {
+        running.app.teams.list().is_empty().then_some(())
+    })
+    .await;
+    assert!(running.app.claude.status(&team.leader).is_none());
     running.stop().await.unwrap();
 }

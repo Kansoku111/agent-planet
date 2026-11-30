@@ -10,7 +10,8 @@ use serde_json::Value;
 
 /// What Agent Desk types into the leader starts with this, so it can tell it from the
 /// user's own messages.
-pub const PREFIX: &str = "[Agent Desk チーム]";
+/// The hooks look for it in the leader's prompts, to say which reports they carry.
+pub const PREFIX: &str = ad_claude::hook_client::TEAM_PREFIX;
 
 const TIERS: [&str; 2] = ["low", "mid"];
 

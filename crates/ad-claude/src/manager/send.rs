@@ -201,6 +201,21 @@ impl Manager {
         }
     }
 
+    /// Presses Enter, for a pasted message Claude Code did not take.
+    pub fn press_enter(&self, id: &str) -> anyhow::Result<()> {
+        self.take_up(id)?;
+        let mut state = self.state();
+        if let Some(live) = state
+            .live
+            .get_mut(id)
+            .filter(|live| live.alive && !live.trust_required)
+        {
+            live.dialog_revision += 1;
+            live.process.write(b"\r")?;
+        }
+        Ok(())
+    }
+
     /// Types a file's path into Claude Code (an image from the window).
     pub async fn insert_path(&self, id: &str, file: &str) -> anyhow::Result<()> {
         self.take_up(id)?;

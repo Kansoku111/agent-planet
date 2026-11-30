@@ -157,8 +157,15 @@ pub fn register(router: &mut Router) {
     router.add("terminal.attach", |ctx, params| async move {
         // Only a task not started since the app started is started by showing it.
         consented(&ctx, id(&params), |state| state == RunState::Stopped).await?;
+        // A team's leader passes its own check before such a start.
+        let status = claude(&ctx).status(id(&params));
+        let cleared = match status.is_some_and(|status| status.state == RunState::Stopped) {
+            true => claude(&ctx).clear_start(id(&params)).await?,
+            false => None,
+        };
         let viewer = viewer_after_reply(&ctx.client, &ctx.after_reply);
-        claude(&ctx).attach(id(&params), viewer, clamp_size(params.get("size")))
+        let size = clamp_size(params.get("size"));
+        claude(&ctx).attach_cleared(id(&params), viewer, size, cleared)
     });
     router.add("terminal.detach", |ctx, params| async move {
         claude(&ctx).detach(id(&params), ctx.client.id);
@@ -248,7 +255,9 @@ pub fn register(router: &mut Router) {
             .filter(|size| !size.is_null())
             .map(|size| clamp_size(Some(size)));
         consented(&ctx, id(&params), |_| true).await?;
-        task(claude(&ctx).restart(id(&params), Some(ctx.client.id), size, None)?)
+        let cleared = claude(&ctx).clear_start(id(&params)).await?;
+        let viewer = Some(ctx.client.id);
+        task(claude(&ctx).restart_cleared(id(&params), viewer, size, None, cleared)?)
     });
     router.add("terminal.configure", |ctx, params| async move {
         let model = choice(&params, "model", "このモデルは指定できません")?;

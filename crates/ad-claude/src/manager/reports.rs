@@ -3,9 +3,9 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
-use super::{Event, Manager, State, now_ms, same_secret};
+use super::{Event, HookReport, Manager, State, now_ms, same_secret};
 use crate::hooks::{self, Activity};
 use crate::transcript::TurnStatus;
 
@@ -48,6 +48,34 @@ fn still_for(file: &Path, quiet: Duration) -> bool {
             .ok()
             .and_then(|modified| SystemTime::now().duration_since(modified).ok())
             .is_some_and(|still| still >= quiet)
+}
+
+/// What a hook's report says of a turn, if it says anything of one.
+fn turn_report(event: &str, input: &Value) -> Option<HookReport> {
+    let marks = |name: &str| -> Vec<String> {
+        input[name]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect()
+    };
+    match event {
+        "UserPromptSubmit" => Some(HookReport::Prompt {
+            team_marks: marks("team_marks"),
+            preset_marks: marks("task_preset_marks"),
+        }),
+        "Stop" => Some(HookReport::Stopped { error: None }),
+        "StopFailure" => {
+            let error = json!({ "error": input["error"],
+                "error_details": input["error_details"], "message": input["message"] });
+            Some(HookReport::Stopped {
+                error: Some(error.to_string()),
+            })
+        }
+        _ => None,
+    }
 }
 
 /// What a check of one turn started from; a turn begun meanwhile is another.
@@ -163,6 +191,14 @@ impl Manager {
         }
         if save {
             self.save(state);
+        }
+        // Told first: a team tells a report its leader took from a prompt of the user's
+        // own, and hears of a failed turn before the idle leader takes the next report.
+        if !hidden && let Some(report) = turn_report(event, input) {
+            self.options().host.event(Event::Hook {
+                id: id.to_string(),
+                report,
+            });
         }
         if save || reported || background_changed || cleared_trust || before != activity {
             self.changed(state, id);

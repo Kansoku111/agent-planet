@@ -68,7 +68,16 @@ pub(crate) fn no_window(command: &mut tokio::process::Command) {
 
 /// What the Claude Code tasks report of one that may be a parent.
 pub enum TerminalSignal {
-    TurnFinished(String),
+    /// `failed`: on an API error.
+    TurnFinished {
+        id: String,
+        failed: bool,
+    },
+    /// Claude Code took a prompt; `marks` name the runs whose request it carries.
+    Submitted {
+        id: String,
+        marks: Vec<String>,
+    },
     Changed(Box<TerminalSummary>),
     Removed(String),
 }
@@ -480,14 +489,30 @@ impl Presets {
                 self.source_removed(SourceKind::Codex, &id);
             }
             Signal::Codex(_) => {}
-            // Whether it failed is read from the conversation.
-            Signal::Terminal(TerminalSignal::TurnFinished(id)) => {
-                self.parent_turn_ended(SourceKind::Terminal, &id, false);
+            Signal::Terminal(TerminalSignal::TurnFinished { id, failed }) => {
+                self.parent_turn_ended(SourceKind::Terminal, &id, failed);
+            }
+            Signal::Terminal(TerminalSignal::Submitted { id, marks }) => {
+                self.terminal_submitted(&id, &marks);
             }
             Signal::Terminal(TerminalSignal::Changed(task)) => self.terminal_changed(&task),
             Signal::Terminal(TerminalSignal::Removed(id)) => {
                 self.source_removed(SourceKind::Terminal, &id);
             }
+        }
+    }
+
+    fn terminal_submitted(&self, task: &str, marks: &[String]) {
+        let carried = self.runs_where(|run| {
+            run.phase == Phase::Preparing
+                && run.source.kind == SourceKind::Terminal
+                && run.source.id == task
+                && !run.submitted
+                && marks.contains(&run.id)
+        });
+        for id in carried {
+            self.edit(&id, |run| run.submitted = true);
+            self.save_soon(None);
         }
     }
 

@@ -8,17 +8,43 @@ use std::time::Instant;
 use anyhow::{anyhow, bail};
 use serde_json::{Value, json};
 
-use super::{Event, Lease, Live, Manager, State, Summary, io, not_found, now_ms};
+use super::{Event, Lease, Live, Manager, State, Summary, TaskMcp, io, not_found, now_ms};
 use crate::hook_client::{HOOK_URL_ENV, ID_ENV, SECRET_ENV, SUBAGENT_EFFORT_ENV};
 use crate::hooks::{self, Activity, Background, HookOptions};
-use crate::launch::{self, CODE_MODE_ENV, SUBAGENT_MODEL_ENV, SUBAGENT_MODEL_FORCE_ENV};
+use crate::launch::{self, CODE_MODE_ENV, Env, SUBAGENT_MODEL_ENV, SUBAGENT_MODEL_FORCE_ENV};
 use crate::pty::PtyCommand;
 use crate::screen::{Mirror, Size};
 use crate::store::{Record, write_atomic};
 
 const SETTINGS_FILE: &str = "claude-terminal-settings.json";
+/// Apart from the tasks' own, so that a task starting at the same moment never takes it.
+const LEADER_SETTINGS_FILE: &str = "claude-team-leader-settings.json";
 const INSTRUCTIONS_FILE: &str = "claude-instructions.md";
+const LEADER_INSTRUCTIONS_FOLDER: &str = "claude-team-leaders";
 const TASK_MCP_FOLDER: &str = "claude-task-mcp";
+
+pub const NOT_CLEARED: &str =
+    "チームのリーダーは、Claude Code の支払い方法を確認してから起動します";
+
+/// That a team leader's Claude Code may start in a folder, as the check just made said
+/// ([`Manager::clear_leader`]). It holds the `claude` and environment that were checked,
+/// and is good for one start.
+pub struct Cleared {
+    workspace: String,
+    claude: PathBuf,
+    env: Env,
+}
+
+/// The environment can hold keys.
+impl std::fmt::Debug for Cleared {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Cleared")
+            .field("workspace", &self.workspace)
+            .finish_non_exhaustive()
+    }
+}
+
+const CLAUDE_MISSING: &str = "Claude Code（claude コマンド）が見つかりません。Claude Code をインストールしてから開き直してください。";
 
 /// A new random ID or secret.
 fn random_hex(bytes: usize) -> anyhow::Result<String> {
@@ -47,6 +73,8 @@ pub struct NewTask {
     pub effort: Option<Option<String>>,
     /// Set for a switch's new task.
     pub switch: Option<SwitchTarget>,
+    /// Set for a team's leader: its mark (`{id, role}`), and the check it passed.
+    pub team: Option<(Value, Cleared)>,
 }
 
 /// The task a switch makes: hidden until [`Manager::reveal`].
@@ -85,7 +113,8 @@ impl Manager {
             Some(switch) => (launch::user_title(&switch.title), Some(switch.from)),
             None => (None, None),
         };
-        let record = Record {
+        let (team, cleared) = task.team.unzip();
+        let mut record = Record {
             id: id.clone(),
             workspace: task.workspace.clone(),
             renamed: title.is_some(),
@@ -100,8 +129,12 @@ impl Manager {
             code_mode,
             ..Record::default()
         };
+        if let Some(team) = team {
+            record.extra.insert("team".into(), team);
+        }
         state.records.push(record);
-        if let Err(error) = self.start(&mut state, &id, task.size.unwrap_or(FIRST_SIZE), None) {
+        let size = task.size.unwrap_or(FIRST_SIZE);
+        if let Err(error) = self.start(&mut state, &id, size, None, cleared) {
             state.records.retain(|record| record.id != id);
             return Err(error);
         }
@@ -111,10 +144,48 @@ impl Manager {
         Ok(self.summary_of(&state, record))
     }
 
+    /// The check a team leader passes before its Claude Code starts in `workspace`.
+    pub async fn clear_leader(&self, workspace: &str) -> anyhow::Result<Cleared> {
+        let options = self.options();
+        let mut env = (options.environment)();
+        let Some(claude) = (options.find_claude)(&env) else {
+            bail!(CLAUDE_MISSING);
+        };
+        env.remove_session_markers();
+        let refusal = options
+            .host
+            .team_preflight(claude.clone(), PathBuf::from(workspace), env.clone())
+            .await;
+        if let Some(why) = refusal {
+            bail!(why);
+        }
+        Ok(Cleared {
+            workspace: workspace.to_string(),
+            claude,
+            env,
+        })
+    }
+
+    /// As [`Manager::clear_leader`] for a start of the task `id`: `None` for a task of
+    /// its own, which needs none.
+    pub async fn clear_start(&self, id: &str) -> anyhow::Result<Option<Cleared>> {
+        let workspace = {
+            let state = self.state();
+            let record = state.record(id).ok_or_else(not_found)?;
+            super::team_of(record).map(|_| record.workspace.clone())
+        };
+        match workspace {
+            Some(workspace) => self.clear_leader(&workspace).await.map(Some),
+            None => Ok(None),
+        }
+    }
+
     /// Writes the MCP servers of one start of a task, if it gets any.
-    fn task_mcp_file(&self, record: &Record) -> anyhow::Result<(Option<PathBuf>, Option<Lease>)> {
-        let host = &self.options().host;
-        let given = host.task_mcp(&record.id, Path::new(&record.workspace));
+    fn task_mcp_file(
+        &self,
+        record: &Record,
+        given: TaskMcp,
+    ) -> anyhow::Result<(Option<PathBuf>, Option<Lease>)> {
         if given.servers.is_empty() {
             return Ok((None, given.lease));
         }
@@ -141,7 +212,8 @@ impl Manager {
     }
 
     /// Starts Claude Code for a task, resuming its session when there is one.
-    /// `prompt`: a first message it starts working on.
+    /// `prompt`: a first message it starts working on. `cleared`: needed for a team's
+    /// leader.
     ///
     /// The lock stays held: the spawner never calls the sink from inside
     /// `spawn`, and the output waits until the process is recorded.
@@ -151,42 +223,87 @@ impl Manager {
         id: &str,
         size: Size,
         prompt: Option<&str>,
+        cleared: Option<Cleared>,
     ) -> anyhow::Result<()> {
         let options = self.options();
         let record = state.record(id).ok_or_else(not_found)?.clone();
-        let mut env = (options.environment)();
-        let Some(claude) = (options.find_claude)(&env) else {
-            bail!(
-                "Claude Code（claude コマンド）が見つかりません。Claude Code をインストールしてから開き直してください。"
-            );
+        let team = super::team_of(&record);
+        let (mut env, claude) = match (team, cleared) {
+            // Exactly what the check saw.
+            (Some(_), Some(cleared)) if cleared.workspace == record.workspace => {
+                (cleared.env, cleared.claude)
+            }
+            (Some(_), _) => bail!(NOT_CLEARED),
+            (None, _) => {
+                let env = (options.environment)();
+                let Some(claude) = (options.find_claude)(&env) else {
+                    bail!(CLAUDE_MISSING);
+                };
+                (env, claude)
+            }
         };
         if !Path::new(&record.workspace).is_dir() {
             bail!("作業フォルダが見つかりません: {}", record.workspace);
         }
+        let leader = match team {
+            Some(team) => Some(
+                options
+                    .host
+                    .team_launch(id, team, Path::new(&record.workspace))?,
+            ),
+            None => None,
+        };
         let resume = self
             .transcript_file(record.transcript_path.as_deref(), &record.session_id)
             .is_some();
         let settings = options.host.settings();
-        // Written at each start, so a resume takes what the settings say now.
-        let standing = launch::instructions_section(&settings.instructions);
-        let instructions_file = options.data_dir.join(INSTRUCTIONS_FILE);
+        // Written at each start, so a resume takes what the settings say now. A team's
+        // leader has its own instructions, which carry the user's where the team says so.
+        let (standing, instructions_file) = match &leader {
+            Some(leader) => (
+                leader.instructions.clone(),
+                options
+                    .data_dir
+                    .join(LEADER_INSTRUCTIONS_FOLDER)
+                    .join(format!("{id}.md")),
+            ),
+            None => (
+                launch::instructions_section(&settings.instructions),
+                options.data_dir.join(INSTRUCTIONS_FILE),
+            ),
+        };
         if !standing.is_empty() {
             write_atomic(&instructions_file, standing.as_bytes())?;
         }
         // The user's agents can change between starts.
         let denied = launch::unrouted_agents(&options.claude_home, &env);
-        let subagents = settings.subagents;
+        // A team's leader hands its work to its children instead.
+        let subagents = match leader {
+            Some(_) => Default::default(),
+            None => settings.subagents,
+        };
         let hook_settings = hooks::settings(
             &options.hook_program,
             &HookOptions {
                 denied_agents: &denied,
                 subagent_effort: subagents.effort.is_some(),
-                team_leader: false,
+                team_leader: leader.is_some(),
             },
         );
-        let settings_file = options.data_dir.join(SETTINGS_FILE);
+        let settings_file = options.data_dir.join(match leader {
+            Some(_) => LEADER_SETTINGS_FILE,
+            None => SETTINGS_FILE,
+        });
         write_atomic(&settings_file, &serde_json::to_vec_pretty(&hook_settings)?)?;
-        let (task_mcp, lease) = self.task_mcp_file(&record)?;
+        let (mcp, bypass, allowed_tools) = match leader {
+            Some(leader) => (leader.mcp, leader.bypass, leader.allowed_tools),
+            None => (
+                options.host.task_mcp(id, Path::new(&record.workspace)),
+                false,
+                Vec::new(),
+            ),
+        };
+        let (task_mcp, lease) = self.task_mcp_file(&record, mcp)?;
 
         let text = |path: &Path| path.to_string_lossy().into_owned();
         let session = if resume { "--resume" } else { "--session-id" };
@@ -199,19 +316,26 @@ impl Manager {
         if let Some(effort) = &record.effort {
             args.extend(["--effort".into(), effort.clone()]);
         }
-        if !standing.is_empty() {
-            args.extend([
-                "--append-system-prompt-file".into(),
-                text(&instructions_file),
-            ]);
+        if bypass {
+            args.extend(["--permission-mode".into(), "bypassPermissions".into()]);
         }
-        // Some flags take a list (--mcp-config, --disallowedTools), so the
-        // single-value --settings comes last: a prompt after it stays one.
+        // Some flags take a list (--mcp-config, --disallowedTools, --allowedTools), so a
+        // flag with one value follows them and the single-value --settings comes last: a
+        // prompt after it stays one.
         if let Some(file) = &task_mcp {
             args.extend(["--mcp-config".into(), text(file)]);
         }
         if subagents.native_off {
             args.extend(["--disallowedTools".into(), "Agent,Task".into()]);
+        }
+        if !allowed_tools.is_empty() {
+            args.extend(["--allowedTools".into(), allowed_tools.join(",")]);
+        }
+        if !standing.is_empty() {
+            args.extend([
+                "--append-system-prompt-file".into(),
+                text(&instructions_file),
+            ]);
         }
         args.extend(["--settings".into(), text(&settings_file)]);
         args.extend(prompt.map(str::to_string));
@@ -285,6 +409,7 @@ impl Manager {
                 started_ms,
                 session: None,
                 input_ms: 0,
+                user_input_ms: 0,
                 running_ms: if prompt.is_some() { started_ms } else { 0 },
                 send_blocked: false,
                 prompt_pending: prompt.is_some(),
@@ -317,6 +442,19 @@ impl Manager {
         size: Option<Size>,
         prompt: Option<&str>,
     ) -> anyhow::Result<Summary> {
+        self.restart_cleared(id, viewer, size, prompt, None)
+    }
+
+    /// [`Manager::restart`] for a team's leader, which needs what
+    /// [`Manager::clear_start`] gave.
+    pub fn restart_cleared(
+        &self,
+        id: &str,
+        viewer: Option<u64>,
+        size: Option<Size>,
+        prompt: Option<&str>,
+        cleared: Option<Cleared>,
+    ) -> anyhow::Result<Summary> {
         let mut state = self.state();
         state.record(id).ok_or_else(not_found)?;
         state.refuse_handed_over(id)?;
@@ -333,7 +471,7 @@ impl Manager {
             let size = size
                 .or_else(|| state.live.get(id).map(|live| live.size))
                 .unwrap_or(FIRST_SIZE);
-            self.start(&mut state, id, size, prompt)?;
+            self.start(&mut state, id, size, prompt, cleared)?;
             if let (Some(viewer), Some(live)) = (viewer, state.live.get_mut(id)) {
                 live.sizes.insert(viewer, size);
             }
@@ -354,6 +492,12 @@ impl Manager {
         model: Option<Option<String>>,
         effort: Option<Option<String>>,
     ) -> anyhow::Result<Summary> {
+        // Checked before the running one is ended: a refusal leaves it as it is.
+        let running = self.state().live.get(id).is_some_and(|live| live.alive);
+        let cleared = match running {
+            true => self.clear_start(id).await?,
+            false => None,
+        };
         let (generation, size, mut exited) = {
             let mut state = self.state();
             state.refuse_handed_over(id)?;
@@ -429,7 +573,7 @@ impl Manager {
                 Some(_) => {}
             }
         }
-        match self.restart(id, viewer, Some(size), None) {
+        match self.restart_cleared(id, viewer, Some(size), None, cleared) {
             Ok(summary) => Ok(summary),
             Err(error) => {
                 self.changed(&self.state(), id);

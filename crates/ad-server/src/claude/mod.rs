@@ -14,13 +14,14 @@ use ad_builtin_mcp::ServerSpec;
 use ad_claude::auth::Auth;
 use ad_claude::launch::{self, Env};
 use ad_claude::manager::{
-    Environment, Event, FindClaude, Host, Lease, LimitedTurn, Manager, Options, TaskMcp,
-    TaskSettings, Timing,
+    Environment, Event, FindClaude, HookReport, Host, Lease, LimitedTurn, Manager, Options,
+    Refusal, TaskMcp, TaskSettings, TeamLaunch, Timing,
 };
 use ad_claude::pty::NativePty;
 use ad_claude::usage::{Pricer, Rates};
 use ad_config::pricing::Pricing;
 use ad_config::{Accounts, Snapshot};
+use anyhow::Context as _;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
@@ -31,6 +32,7 @@ use crate::gp;
 use crate::hub::Hub;
 use crate::presets::TerminalSignal;
 use crate::tasks::TERMINAL;
+use crate::teams::TerminalReport;
 
 /// The `claude` to run instead of the one on the PATH: for trying the app with a stand-in.
 pub const CLAUDE_ENV: &str = "AGENT_DESK_PI_CLAUDE";
@@ -70,6 +72,8 @@ enum Report {
     Removed(String),
     /// What task presets hear of a task that may be their parent.
     Preset(TerminalSignal),
+    /// What teams hear of a task that may be their leader.
+    Team(TerminalReport),
     TurnEnded,
     /// A usage limit stopped a task's turn.
     UsageLimit(String, Box<LimitedTurn>),
@@ -90,9 +94,9 @@ struct ServerHost {
 }
 
 /// A server one start of Claude Code was given.
-struct Grant {
-    builtin_mcp: Arc<BuiltinMcp>,
-    id: String,
+pub(crate) struct Grant {
+    pub(crate) builtin_mcp: Arc<BuiltinMcp>,
+    pub(crate) id: String,
 }
 
 impl Drop for Grant {
@@ -157,6 +161,38 @@ impl Host for ServerHost {
         TaskMcp { servers, lease }
     }
 
+    /// What a team's leader starts with. The manager's lock is held: nothing of it may be
+    /// called from here.
+    fn team_launch(
+        &self,
+        task: &str,
+        team: &Value,
+        workspace: &Path,
+    ) -> anyhow::Result<TeamLaunch> {
+        let app = self
+            .app
+            .get()
+            .and_then(Weak::upgrade)
+            .context("アプリを終了しています")?;
+        app.teams.leader_launch(task, team, workspace)
+    }
+
+    /// A leader starts only when how its Claude Code is paid is what the user agreed to,
+    /// as with the runs without a terminal.
+    fn team_preflight(&self, claude: PathBuf, cwd: PathBuf, env: Env) -> Refusal {
+        let auth = self
+            .app
+            .get()
+            .and_then(Weak::upgrade)
+            .map(|app| app.claude_auth.clone());
+        Box::pin(async move {
+            match auth {
+                Some(auth) => auth.start_problem(claude, &cwd, &env).await,
+                None => Some("アプリを終了しています".to_string()),
+            }
+        })
+    }
+
     fn turn_ended(&self) {
         let _ = self.reports.send(Report::TurnEnded);
     }
@@ -165,7 +201,12 @@ impl Host for ServerHost {
         if let Some(signal) = preset_signal(&event) {
             let _ = self.reports.send(Report::Preset(signal));
         }
+        if let Some(report) = team_report(&event) {
+            let _ = self.reports.send(Report::Team(report));
+        }
         let message = match event {
+            // Only the teams and presets follow it.
+            Event::Hook { .. } => return,
             Event::UsageLimit { id, turn } => {
                 let _ = self.reports.send(Report::UsageLimit(id, turn));
                 return;
@@ -197,8 +238,40 @@ fn preset_signal(event: &Event) -> Option<TerminalSignal> {
     Some(match event {
         Event::Terminal(terminal) => TerminalSignal::Changed(terminal.clone()),
         Event::Removed { id } => TerminalSignal::Removed(id.clone()),
-        Event::TurnFinished { id, .. } => TerminalSignal::TurnFinished(id.clone()),
+        Event::TurnFinished { id, failed, .. } => TerminalSignal::TurnFinished {
+            id: id.clone(),
+            failed: *failed,
+        },
+        Event::Hook { id, report } => match report {
+            HookReport::Prompt { preset_marks, .. } if !preset_marks.is_empty() => {
+                TerminalSignal::Submitted {
+                    id: id.clone(),
+                    marks: preset_marks.clone(),
+                }
+            }
+            HookReport::Prompt { .. } => return None,
+            // As the old app, from the hook too: a turn that ends while the task already
+            // shows idle is not announced.
+            HookReport::Stopped { error } => TerminalSignal::TurnFinished {
+                id: id.clone(),
+                failed: error.is_some(),
+            },
+        },
         Event::ApprovalNeeded { .. } | Event::UsageLimit { .. } => return None,
+    })
+}
+
+fn team_report(event: &Event) -> Option<TerminalReport> {
+    Some(match event {
+        Event::Terminal(terminal) => TerminalReport::Changed(terminal.clone()),
+        Event::Removed { id } => TerminalReport::Removed(id.clone()),
+        Event::Hook { id, report } => TerminalReport::Hook {
+            id: id.clone(),
+            report: report.clone(),
+        },
+        Event::ApprovalNeeded { .. } | Event::TurnFinished { .. } | Event::UsageLimit { .. } => {
+            return None;
+        }
     })
 }
 
@@ -303,6 +376,11 @@ pub fn start(
                 Report::Preset(signal) => {
                     if let Some(app) = slot.get().and_then(Weak::upgrade) {
                         app.presets.terminal_event(signal);
+                    }
+                }
+                Report::Team(report) => {
+                    if let Some(app) = slot.get().and_then(Weak::upgrade) {
+                        app.teams.terminal_report(report);
                     }
                 }
                 Report::TurnEnded => gp.ordinary_turn_ended(),

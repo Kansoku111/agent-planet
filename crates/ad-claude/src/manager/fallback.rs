@@ -130,7 +130,7 @@ impl Manager {
             return;
         };
         // A team moves its own work.
-        if record.extra.get("team").is_some_and(|team| !team.is_null())
+        if super::team_of(record).is_some()
             || record.fallback_to.is_some()
             || record.usage_fallback_pending
         {
