@@ -405,6 +405,7 @@ impl Teams {
             model: target.to_string(),
             effort: effort.to_string(),
             mode,
+            tool_mode: team.tool_mode(),
             mark: ("team", mark),
         };
         let made = app.tasks.create_owned(task, SWITCHED_TITLE).await?;

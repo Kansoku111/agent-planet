@@ -9,6 +9,7 @@ import { ChatGptLimits } from './ChatGptUsage'
 import { ConfirmDialog, Modal } from './Modal'
 import { TeamConfigDialog } from './TeamSettings'
 import { claudeModelName } from './TerminalPickers'
+import { PtcToggle, ptcUnavailable } from './PtcToggle'
 
 const STATE_LABEL: Record<TeamChildState, string> = {
   running: '作業中',
@@ -308,7 +309,11 @@ export const TeamPanel = memo(function TeamPanel({ team }: { team: TeamSummary }
               <Square size={13} /> 全停止
             </button>
           </div>
-          {!team.retiredEco && <Notices team={team} />}
+          {!team.retiredEco && <>
+            <PtcToggle mode={team.config?.toolMode} disabled={team.toolModeBusy} unavailable={ptcUnavailable(server)}
+              onChange={(toolMode) => act('team.update', { teamId: team.id, patch: { toolMode } })} />
+            <Notices team={team} />
+          </>}
           {team.leaderFallbackUsed && <p role="status" className="muted">利用上限のためリーダーを切り替えました{leader ? `（${leaderModel(server, leader, team.leaderKind)}）` : ''}。</p>}
           {team.leaderFallbackError && <p role="alert" className="error-text">切り替えできませんでした: {team.leaderFallbackError}</p>}
           <button

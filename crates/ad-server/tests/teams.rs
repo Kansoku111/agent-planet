@@ -339,8 +339,8 @@ fn choices(patch: Value) -> Value {
         "local": { "enabled": true,
             "low": { "enabled": true, "model": "scripted", "effort": "medium" },
             "mid": { "enabled": false } },
-        // The windows' drafts still name it.
-        "toolMode": "ptc",
+        // The team's own tasks follow it; PTC has a test of its own.
+        "toolMode": "native",
     });
     if let Value::Object(patch) = patch {
         choices.as_object_mut().unwrap().extend(patch);
@@ -354,9 +354,10 @@ struct Team {
 }
 
 async fn create_team(window: &mut Window, params: Value) -> Team {
+    let asked = params["choices"]["toolMode"].clone();
     let created = window.ok("team.create", params).await;
     let team = &created["team"];
-    assert_eq!(team["config"]["toolMode"], "native", "{team}");
+    assert_eq!(team["config"]["toolMode"], asked, "{team}");
     let leader = team["leaderId"].as_str().unwrap().to_string();
     for key in ["thread", "codex", "terminal"] {
         if created[key].is_object() {
@@ -533,6 +534,103 @@ async fn a_leader_hears_its_childs_report_and_answers_its_approval() {
     );
     let reopened = Window::open(&running).await;
     assert_eq!(reopened.hello["teams"][0]["id"], team.id.as_str());
+    running.stop().await.unwrap();
+}
+
+/// As in the old app, the team's `toolMode` is that of its own tasks: the leader that is a task
+/// and its task children get `js`; it changes from the team only, and not while they work.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_team_set_to_ptc_runs_its_tasks_with_js() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let script = Script::new();
+    script.push(
+        LEAD,
+        [
+            spawn("alpha", "local", "low"),
+            Step::Text("alpha を待ちます"),
+            // The report's turn stays open until stopped.
+            Step::Hang,
+        ],
+    );
+    script.push("alpha", [Step::Text("3 個でした")]);
+    let (running, mut window) = start(&folder, &script).await;
+    if window.hello["app"]["ptc"]["available"] != true {
+        eprintln!("skipped: {}", window.hello["app"]["ptc"]["reason"]);
+        running.stop().await.unwrap();
+        return;
+    }
+    let team = create_team(
+        &mut window,
+        json!({ "workspace": work, "choices": choices(json!({ "toolMode": "ptc" })) }),
+    )
+    .await;
+    let leader = window
+        .ok("thread.get", json!({ "threadId": team.leader }))
+        .await;
+    assert_eq!(leader["thread"]["toolMode"], "ptc");
+    tell_leader(&mut window, &team, "数えて").await;
+    script.lead_heard("3 個でした").await;
+    let first = &script.requests(LEAD)[0];
+    assert!(first.tools.contains(&"js".to_string()), "{:?}", first.tools);
+    assert!(
+        first.tools.contains(&format!("{TOOL}spawn")),
+        "{:?}",
+        first.tools
+    );
+    assert!(
+        !first.tools.contains(&"read".to_string()),
+        "{:?}",
+        first.tools
+    );
+    let child = &script.requests("alpha")[0];
+    assert!(child.tools.contains(&"js".to_string()), "{:?}", child.tools);
+    let task = child_of(&summary(&running, &team), "alpha")["taskId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let thread = window.ok("thread.get", json!({ "threadId": task })).await;
+    assert_eq!(thread["thread"]["toolMode"], "ptc");
+    let refused = window
+        .request(
+            "thread.update",
+            json!({ "threadId": task, "toolMode": "native" }),
+        )
+        .await
+        .unwrap_err();
+    assert!(refused.contains("チームの設定"), "{refused}");
+
+    // The leader is still in its turn: the change waits.
+    eventually("the leader working", || {
+        (summary(&running, &team)["toolModeBusy"] == true).then_some(())
+    })
+    .await;
+    let busy = window
+        .request(
+            "team.update",
+            json!({ "teamId": team.id, "patch": { "toolMode": "native" } }),
+        )
+        .await
+        .unwrap_err();
+    assert!(busy.contains("実行中"), "{busy}");
+    window
+        .ok("thread.cancel", json!({ "threadId": team.leader }))
+        .await;
+    eventually("the team being quiet", || {
+        (summary(&running, &team)["toolModeBusy"] == false).then_some(())
+    })
+    .await;
+    let updated = window
+        .ok(
+            "team.update",
+            json!({ "teamId": team.id, "patch": { "toolMode": "native" } }),
+        )
+        .await;
+    assert_eq!(updated["team"]["config"]["toolMode"], "native");
+    for id in [&team.leader, &task] {
+        let thread = window.ok("thread.get", json!({ "threadId": id })).await;
+        assert_eq!(thread["thread"]["toolMode"], "native", "{thread}");
+    }
     running.stop().await.unwrap();
 }
 

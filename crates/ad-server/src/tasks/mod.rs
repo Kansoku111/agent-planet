@@ -1178,6 +1178,10 @@ impl Tasks {
                 if thread.side_chat_of.is_some() || preset {
                     bail!("このタスクでは PTC を切り替えられません");
                 }
+                // A team's tasks follow the team (`team.update`), as in the old app.
+                if owner::team_of(&thread).is_some() {
+                    bail!("PTCはチームの設定から変更してください");
+                }
                 Some(self.tool_mode(Some(name))?)
             }
             _ => None,
@@ -1248,7 +1252,7 @@ impl Tasks {
 
     /// The `toolMode` a request asks for, as saved. PTC needs Node: without it the request
     /// fails with the reason rather than quietly running native (docs/ptc.md).
-    fn tool_mode(&self, requested: Option<&str>) -> anyhow::Result<&'static str> {
+    pub fn tool_mode(&self, requested: Option<&str>) -> anyhow::Result<&'static str> {
         match requested {
             None | Some(model::NATIVE) => Ok(model::NATIVE),
             Some(model::PTC) => match self.ptc.setup() {

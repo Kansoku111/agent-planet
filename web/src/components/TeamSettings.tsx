@@ -18,6 +18,7 @@ import { workflowEffortSupported, workflowLevels } from '../../shared/workflow-e
 import { usageFallbackChoice } from '../../shared/usage-fallback.js'
 import { MAX_CHILDREN_LIMIT, MAX_TEAM_MODELS } from '../../shared/team-limits.js'
 import { usesClaudeApi } from '../subagent-routes'
+import { PtcToggle, ptcUnavailable } from './PtcToggle'
 
 const PROVIDERS: TeamProvider[] = ['gpt', 'codex', 'claude', 'claudeApi', 'deepseek', 'opencodeGo', 'commandCode', 'commandCodeClaude', 'local']
 const PROVIDER_NAME: Record<TeamProvider, string> = { gpt: 'GPT', codex: 'Codex', claude: 'Claude', claudeApi: 'Claude（API）', deepseek: 'DeepSeek', opencodeGo: 'OpenCode Go', commandCode: 'Command Code', commandCodeClaude: 'Command Code（Claude）', local: 'ローカル LLM' }
@@ -581,6 +582,8 @@ export function TeamStartDialog({ workspace }: { workspace: string }) {
           <ChildCount config={draft} onChange={change} />
           <LeanChildrenSwitch config={draft} onChange={change} />
           <TeamPersonalizeSlider value={draft.personalizeMode ?? 'all'} disabled={starting} onChange={(personalizeMode) => change({ personalizeMode })} />
+          {/* As in the old app: the team's own tasks (a task leader, task children) use it. */}
+          <PtcToggle mode={draft.toolMode} disabled={starting} unavailable={ptcUnavailable(server)} onChange={(toolMode) => change({ toolMode })} />
         </section>
         <RetiredOn config={draft} onChange={change} />
         <ChildModels server={server} config={draft} onChange={change} />
@@ -641,8 +644,10 @@ export function TeamConfigDialog({ team, onClose }: { team: TeamSummary; onClose
   const teamFallbackEffort = teamTarget?.effort ?? (team.sharedFallbackPolicy && Array.isArray(team.usageFallbackRoutes) && !team.leaderFallbackUsed ? '' : draft.fallbackEffort ?? '')
   // Removed settings the team cannot run with are cleared before saving, so the leader does not switch while the rest is refused.
   const retiredBlock = retiredChildBlock(draft)
+  // The server refuses a PTC change while the team's tasks work.
+  const toolModeBlocked = Boolean(team.toolModeBusy) && draft.toolMode !== team.config?.toolMode
   const save = async () => {
-    if (retiredBlock || (needsAuth && !auth.ready)) return
+    if (toolModeBlocked || retiredBlock || (needsAuth && !auth.ready)) return
     setSaving(true)
     const confirmation = showAuth && auth.ready ? auth.confirmation : undefined
     // A confirmation authorizes one action: the leader's Claude Code launch takes it when there is one.
@@ -651,7 +656,7 @@ export function TeamConfigDialog({ team, onClose }: { team: TeamSummary; onClose
       if (showAuth) { setAuth({ ready: false }); setAuthRevision((value) => value + 1) }
       return
     }
-    const result = await act('team.update', { teamId: team.id, authConfirmation: leaderToClaude ? undefined : confirmation, patch: { modelMode: draft.modelMode, freeModels: draft.freeModels, gpt: draft.gpt, codex: draft.codex, claude: draft.claude, claudeApi: draft.claudeApi, deepseek: draft.deepseek, opencodeGo: draft.opencodeGo, commandCode: draft.commandCode, commandCodeClaude: draft.commandCodeClaude, local: draft.local, maxChildren: draft.maxChildren, retiredProviders: draft.retiredProviders } })
+    const result = await act('team.update', { teamId: team.id, authConfirmation: leaderToClaude ? undefined : confirmation, patch: { modelMode: draft.modelMode, freeModels: draft.freeModels, gpt: draft.gpt, codex: draft.codex, claude: draft.claude, claudeApi: draft.claudeApi, deepseek: draft.deepseek, opencodeGo: draft.opencodeGo, commandCode: draft.commandCode, commandCodeClaude: draft.commandCodeClaude, local: draft.local, maxChildren: draft.maxChildren, toolMode: draft.toolMode, retiredProviders: draft.retiredProviders } })
     setSaving(false)
     if (result) onClose()
     else if (showAuth) { setAuth({ ready: false }); setAuthRevision((value) => value + 1) }
@@ -669,6 +674,7 @@ export function TeamConfigDialog({ team, onClose }: { team: TeamSummary; onClose
         </p>
         <section className="account-card">
           <ChildCount config={draft} onChange={change} />
+          <PtcToggle mode={draft.toolMode} disabled={saving || team.toolModeBusy} unavailable={ptcUnavailable(server)} onChange={(toolMode) => change({ toolMode })} />
           <div className="setting compact">
             <div>
               <h3>パーソナライズ</h3>
@@ -688,7 +694,7 @@ export function TeamConfigDialog({ team, onClose }: { team: TeamSummary; onClose
       </div>
       <div className="modal-actions">
         <button type="button" className="button" onClick={onClose}>キャンセル</button>
-        <button type="button" className="button primary" disabled={saving || retiredBlock || !anyChildOn(draft) || (needsAuth && !auth.ready)} onClick={() => void save()}>保存</button>
+        <button type="button" className="button primary" disabled={saving || toolModeBlocked || retiredBlock || !anyChildOn(draft) || (needsAuth && !auth.ready)} onClick={() => void save()}>保存</button>
       </div>
     </Modal>
   )

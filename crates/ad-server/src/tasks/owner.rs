@@ -9,6 +9,7 @@
 use std::sync::Arc;
 
 use ad_core::Tool;
+use anyhow::Context as _;
 use serde_json::{Map, Value, json};
 
 use super::Tasks;
@@ -115,6 +116,9 @@ pub struct OwnedTask {
     pub model: String,
     pub effort: String,
     pub mode: ad_core::PermissionMode,
+    /// `native` or `ptc`: a team's tasks follow the team's setting (as in the old app), a
+    /// preset's worker is native. PTC is checked to be available by whoever asks for it.
+    pub tool_mode: &'static str,
     /// Whose it is, in the saved record: `team` of an agent team, `preset` of a run.
     pub mark: (&'static str, Value),
 }
@@ -181,6 +185,37 @@ impl Tasks {
         self.closing.is_cancelled()
     }
 
+    /// Sets the `toolMode` of an owner's tasks (a team's, when the team's changes); the
+    /// owner has checked that none of them runs. The next turn uses it.
+    pub async fn set_tool_mode(
+        self: &Arc<Self>,
+        ids: &[String],
+        tool_mode: &'static str,
+    ) -> anyhow::Result<()> {
+        let mut changed = Vec::new();
+        for id in ids {
+            let before = self.edit(id, |thread| {
+                std::mem::replace(&mut thread.tool_mode, tool_mode.into())
+            });
+            if before.is_some_and(|before| before != tool_mode) {
+                changed.push(id);
+            }
+        }
+        if changed.is_empty() {
+            return Ok(());
+        }
+        self.save_index()
+            .await
+            .context("変更を保存できませんでした")?;
+        for id in changed {
+            if tool_mode == model::NATIVE {
+                self.ptc.close(id);
+            }
+            self.publish_thread(id);
+        }
+        Ok(())
+    }
+
     /// Makes a task without a message; returns its ID.
     pub async fn create_owned(
         self: &Arc<Self>,
@@ -203,7 +238,7 @@ impl Tasks {
             model: Some(new.model),
             effort: new.effort,
             permission_mode: new.mode,
-            tool_mode: model::TOOL_MODE.into(),
+            tool_mode: new.tool_mode.into(),
             session_id: None,
             created_at: now,
             updated_at: now,

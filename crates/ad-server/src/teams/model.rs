@@ -246,6 +246,11 @@ impl Team {
         TeamSettings::from_saved(&self.config)
     }
 
+    /// The `toolMode` of the team's own tasks.
+    pub fn tool_mode(&self) -> &'static str {
+        tool_mode(&self.settings())
+    }
+
     pub fn child(&self, child_id: &str) -> Option<&Child> {
         self.children.iter().find(|child| child.id == child_id)
     }
@@ -257,6 +262,16 @@ impl Team {
 
 /// The teams a saved file holds. A team this version cannot read is left out of memory but
 /// kept in `unread`, so that saving does not lose it.
+/// The `toolMode` of a team's own tasks under these settings.
+pub fn tool_mode(settings: &TeamSettings) -> &'static str {
+    use crate::tasks::model::{NATIVE, PTC};
+    if settings.tool_mode == PTC {
+        PTC
+    } else {
+        NATIVE
+    }
+}
+
 pub fn restore(saved: &Value) -> (Vec<Team>, Vec<Value>) {
     let mut teams = Vec::new();
     let mut unread = Vec::new();

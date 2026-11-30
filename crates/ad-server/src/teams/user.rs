@@ -53,6 +53,7 @@ fn changeable(patch: &Value) -> Value {
         "retiredProviders",
         "leaderFallback",
         "fallbackEffort",
+        "toolMode",
     ]);
     let mut allowed = Map::new();
     for key in keys {
@@ -61,14 +62,6 @@ fn changeable(patch: &Value) -> Value {
         }
     }
     Value::Object(allowed)
-}
-
-/// The windows still send `toolMode: "ptc"` in their drafts; this app runs every child
-/// with its native tools.
-fn without_tool_mode(choices: &Value) -> Map<String, Value> {
-    let mut choices = choices.as_object().cloned().unwrap_or_default();
-    choices.remove("toolMode");
-    choices
 }
 
 fn leader_label(config: &TeamSettings, catalog: &Value) -> String {
@@ -138,7 +131,7 @@ impl Teams {
             .into_owned();
         let settings = app.backend.settings.get();
         let saved = &settings.agent_teams;
-        let mut patch = without_tool_mode(&request.choices);
+        let mut patch = request.choices.as_object().cloned().unwrap_or_default();
         patch
             .entry("modelMode")
             .or_insert_with(|| saved.default_model_mode.clone().into());
@@ -146,6 +139,8 @@ impl Teams {
             .merged(&Value::Object(patch))
             .map_err(|reason| anyhow!(reason))?;
         config.check_children().map_err(|reason| anyhow!(reason))?;
+        // PTC without Node is refused with the reason, as for a task (docs/ptc.md).
+        app.tasks.tool_mode(Some(&config.tool_mode))?;
         if RETIRED.contains(&config.leader_provider.as_str()) {
             bail!(retired_message(&config.leader_provider));
         }
@@ -305,6 +300,7 @@ impl Teams {
                     model,
                     effort,
                     mode,
+                    tool_mode: super::model::tool_mode(config),
                     mark: ("team", json!({ "id": team_id, "role": "leader" })),
                 },
                 LEADER_TITLE,
@@ -487,6 +483,15 @@ impl Teams {
             }
         }
         next.check_children().map_err(|reason| anyhow!(reason))?;
+        let tool_mode_changed = next.tool_mode != current.tool_mode;
+        if tool_mode_changed {
+            // As the old app: a turn already running keeps its tools, so the change waits
+            // until the team's own tasks are quiet.
+            if self.tool_mode_busy(&team) {
+                bail!("実行中はPTCを変更できません");
+            }
+            self.app()?.tasks.tool_mode(Some(&next.tool_mode))?;
+        }
         let catalog = self.app()?.catalog();
         let before = leader_label(&current, &catalog);
         let saved = serde_json::to_value(&next)?;
@@ -495,6 +500,13 @@ impl Teams {
             team.updated_at = now_ms();
         }
         self.save().await;
+        if tool_mode_changed {
+            let tasks = self.own_tasks(&team);
+            self.app()?
+                .tasks
+                .set_tool_mode(&tasks, super::model::tool_mode(&next))
+                .await?;
+        }
         self.emit(team_id);
         if leader_label(&next, &catalog) != before {
             let mut lines = vec![format!(

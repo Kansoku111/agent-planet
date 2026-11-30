@@ -296,7 +296,8 @@ fn an_old_save_is_moved_to_the_current_keys() {
         settings.codex_defaults.as_ref().unwrap().permission_mode,
         PermissionMode::ReadOnly
     );
-    assert_eq!(settings.agent_teams.tool_mode, "native");
+    // The old app ran a team's own tasks with PTC when its settings said so; so does this one.
+    assert_eq!(settings.agent_teams.tool_mode, "ptc");
     assert_eq!(settings.agent_teams.retired_providers, ["openscale"]);
     assert_eq!(settings.agent_teams.leader.model.as_deref(), Some("sonnet"));
     assert_eq!(settings.agent_teams.max_children, 6);
