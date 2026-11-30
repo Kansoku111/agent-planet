@@ -55,10 +55,10 @@ impl Runner {
                     bail!("アプリを終了しています");
                 }
                 if state.live.contains_key(id) {
-                    return Err(Busy.into());
+                    return Err(Busy::Running.into());
                 }
                 if state.configuring.contains(id) {
-                    bail!("設定の変更が終わってから送信してください");
+                    return Err(Busy::Configuring.into());
                 }
                 if text.trim().is_empty() && images.is_empty() {
                     bail!("メッセージが空です");

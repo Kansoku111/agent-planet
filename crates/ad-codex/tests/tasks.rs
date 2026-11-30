@@ -360,10 +360,10 @@ async fn steering_stopping_and_late_requests() {
             },
         )
         .await;
-    assert_eq!(
-        busy.unwrap_err().to_string(),
-        "作業が終わってから設定を変更してください"
-    );
+    let busy = busy.unwrap_err();
+    assert_eq!(busy.to_string(), "作業が終わってから設定を変更してください");
+    // A team's hand-over retries on the type.
+    assert!(busy.is::<ad_codex::runner::Busy>());
     let after = setup.gp.runner.stop(&task).await.unwrap().unwrap();
     assert_eq!(after["state"], "idle");
     assert_eq!(after["status"], "stopped");

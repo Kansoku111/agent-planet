@@ -297,14 +297,25 @@ enum Phase {
     Going,
 }
 
-/// A new turn for a task whose turn is still running. Callers that retry match this type;
-/// its text is only what the user reads.
+/// The task cannot take this yet: a turn or a settings change is under way. Callers that retry
+/// match this type; its text is only what the user reads.
 #[derive(Debug)]
-pub struct Busy;
+pub enum Busy {
+    /// A turn is running: a message goes to it as more instructions.
+    Running,
+    /// The settings are being changed: a turn waits for it.
+    Configuring,
+    /// A settings change waits for the turn, or for the other change, to end.
+    Settings,
+}
 
 impl std::fmt::Display for Busy {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("作業中です。追加指示として送ってください")
+        f.write_str(match self {
+            Busy::Running => "作業中です。追加指示として送ってください",
+            Busy::Configuring => "設定の変更が終わってから送信してください",
+            Busy::Settings => "作業が終わってから設定を変更してください",
+        })
     }
 }
 
@@ -976,7 +987,7 @@ impl Runner {
             }
             if config_change {
                 if state.live.contains_key(id) || state.configuring.contains(id) {
-                    bail!("作業が終わってから設定を変更してください");
+                    return Err(Busy::Settings.into());
                 }
                 state.configuring.insert(id.to_string());
             }

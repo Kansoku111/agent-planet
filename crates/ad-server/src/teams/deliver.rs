@@ -27,8 +27,9 @@ const REPORTS_KEPT: usize = 6;
 /// A CLI leader's call to the team may start a child, which takes a while.
 pub(super) const TOOL_LIMIT: std::time::Duration = std::time::Duration::from_secs(300);
 
-/// The leader started a turn of its own between the idle check and the hand-over: the
-/// reports wait for it to end instead of counting as undeliverable.
+/// The leader started a turn of its own, or its settings are being changed, between the idle
+/// check and the hand-over: the reports wait for it to end instead of counting as
+/// undeliverable.
 fn is_busy(error: &anyhow::Error) -> bool {
     error
         .chain()
@@ -364,9 +365,11 @@ impl Teams {
                 self.mount_codex_leader(&team).await?;
                 guard.check(self)?;
                 self.preset_guard(&team.workspace, Some(&team.leader_id))?;
+                // Not `send`: a turn the user started in the meantime would take the reports as
+                // more instructions. Started as a turn of their own, they wait for it instead.
                 app.gp
                     .runner
-                    .send(&team.leader_id, &message, Vec::new())
+                    .run_to_start(&team.leader_id, &message, Vec::new(), "")
                     .await?;
             }
             LeaderKind::Terminal => bail!("端末のリーダーには入力欄から渡します"),
@@ -456,7 +459,7 @@ mod tests {
     fn a_busy_leader_is_told_by_type_whatever_the_text() {
         assert!(is_busy(&anyhow::Error::new(crate::tasks::Busy)));
         assert!(is_busy(
-            &anyhow::Error::new(ad_codex::runner::Busy).context("送れません")
+            &anyhow::Error::new(ad_codex::runner::Busy::Settings).context("送れません")
         ));
         assert!(!is_busy(&anyhow::anyhow!("このタスクはまだ作業中です")));
     }
