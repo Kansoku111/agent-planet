@@ -107,6 +107,10 @@ fn ops_options(
             args: args.to_vec(),
             repository: env(update::release::REPOSITORY_ENV),
             claude: Some(ClaudeOptions::system(exe.to_path_buf())),
+            source: ad_server::ops::source::source_run(&options.home, exe),
+            cargo: env(update::CARGO_ENV)
+                .filter(|value| !value.is_empty())
+                .map_or_else(|| PathBuf::from("cargo"), PathBuf::from),
             ..UpdateOptions::default()
         },
         ..OpsOptions::default()
@@ -139,8 +143,9 @@ async fn serve(
     exe: PathBuf,
 ) -> anyhow::Result<()> {
     let paths = AppPaths::new(&options.home);
-    let profile = paths.browser_profile.clone();
-    let open = move |url: &str| browser::open_app_window(url, &profile);
+    // Not AppPaths::browser_profile: the window has a profile of its own name (src/browser.rs).
+    let home = paths.home.clone();
+    let open = move |url: &str| browser::open_app_window(url, &browser::app_profile(&home));
     let launch = Launch {
         paths: &paths,
         code_stamp: &stamp,

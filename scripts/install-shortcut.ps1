@@ -2,23 +2,59 @@
 # scripts\launch.vbs. Pin it to the taskbar from the Start menu: right-click > Pin to taskbar.
 # The old app's "Agent Desk" shortcut is left alone.
 #
-#   powershell -ExecutionPolicy Bypass -File scripts\install-shortcut.ps1 [-Desktop]
+#   powershell -ExecutionPolicy Bypass -File scripts\install-shortcut.ps1 [-Desktop] [-Build]
+#   npm run shortcut   (the same with -Build)
 #
 # -OutDir makes the shortcut in that folder only (the Start menu, the desktop and the taskbar
 # are not touched).
 #
-# The shortcut carries the AppUserModelID of the app window (Edge --app with the app's own
-# profile folder, browser-profile), so the running window groups under the pinned icon instead
-# of appearing as a separate Edge button.
+# In a source checkout the shortcut starts target\release\ad-server.exe (through launch.vbs).
+# Without that build the script stops and says how to make it; -Build makes it (and the UI, when
+# web\dist is missing) first.
+#
+# The shortcut carries the AppUserModelID of the app window, so the running window groups under
+# the pinned icon instead of appearing as a separate Edge button. Edge derives it from the
+# window's profile folder in the data folder, agent-desk-pi (crates/ad-server/src/browser.rs,
+# whose test checks this value). The old app's profile folder is browser-profile
+# (MSEdge.127.0.0.1_/.browserprole.Default): this app used it at first, and its windows then
+# grouped with the old app's.
 param(
-  [string]$AppUserModelId = 'MSEdge.127.0.0.1_/.browserprole.Default',
+  [string]$AppUserModelId = 'MSEdge.127.0.0.1_/.agentdeskpi.Default',
   [switch]$Desktop,
+  [switch]$Build,
   [string]$OutDir
 )
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $name = 'Agent Desk Pi'
+
+# ------------------------------------------------------------------ program
+# As launch.vbs looks for it: an install's program, else a checkout's release build.
+$installed = Join-Path $root 'agent-desk-pi.exe'
+$built = Join-Path $root 'target\release\ad-server.exe'
+$checkout = (Test-Path -LiteralPath (Join-Path $root 'Cargo.toml')) -and
+  (Test-Path -LiteralPath (Join-Path $root 'crates\ad-server\Cargo.toml'))
+if (-not (Test-Path -LiteralPath $installed) -and $checkout) {
+  if ($Build) {
+    if (-not (Test-Path -LiteralPath (Join-Path $root 'web\dist\index.html'))) {
+      Write-Output 'building the UI (npm run build)'
+      Push-Location $root
+      try { & npm run build; if ($LASTEXITCODE -ne 0) { throw 'npm run build failed' } } finally { Pop-Location }
+    }
+    if (-not (Test-Path -LiteralPath $built)) {
+      Write-Output 'building the program (cargo build --release -p ad-server)'
+      # Into target\ even when CARGO_TARGET_DIR points elsewhere: the shortcut starts it there.
+      & cargo build --release -p ad-server --bin ad-server --manifest-path (Join-Path $root 'Cargo.toml') --target-dir (Join-Path $root 'target')
+      if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
+    }
+  }
+  if (-not (Test-Path -LiteralPath $built)) {
+    throw "The release build was not found: $built`nBuild it first (cargo build --release -p ad-server), or run: npm run shortcut"
+  }
+} elseif (-not (Test-Path -LiteralPath $installed)) {
+  throw "Agent Desk Pi was not found in $root"
+}
 
 # ------------------------------------------------------------------ icon
 $picture = @('web\dist\apple-touch-icon.png', 'web\public\apple-touch-icon.png') |

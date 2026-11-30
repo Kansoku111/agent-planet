@@ -114,6 +114,60 @@ fn find_chromium() -> Option<PathBuf> {
     candidates.into_iter().find(|candidate| candidate.is_file())
 }
 
+/// The app window's browser profile, in the data folder. Its name decides the window's
+/// AppUserModelID ([`app_user_model_id`]), which the taskbar groups windows and pinned
+/// shortcuts by. The old app's profile folder is `browser-profile`, as this app's was at first,
+/// so both apps' windows grouped together; this one has a name of its own.
+pub const PROFILE_FOLDER: &str = "agent-desk-pi";
+/// Where this app kept the profile before (sign-ins and the page's own storage are in it).
+const OLD_PROFILE_FOLDER: &str = "browser-profile";
+
+/// The profile to open the window with. The earlier `browser-profile` is moved to its new name
+/// once. While a window still has it open it cannot be moved, and is used as it is: a new,
+/// empty profile would lose what the user signed in to.
+pub fn app_profile(home: &Path) -> PathBuf {
+    let (new, old) = (home.join(PROFILE_FOLDER), home.join(OLD_PROFILE_FOLDER));
+    if new.exists() || !old.is_dir() {
+        return new;
+    }
+    match std::fs::rename(&old, &new) {
+        Ok(()) => new,
+        Err(error) => {
+            tracing::warn!("cannot move {} to {PROFILE_FOLDER}: {error}", old.display());
+            old
+        }
+    }
+}
+
+/// The AppUserModelID Edge gives an `--app` window of `url_app_name` (host + "_" + path, without
+/// the port) with this profile folder: Chromium's ShellUtil::BuildAppUserModelId over
+/// ("MSEdge", app name, profile id), where the profile id is the folder's name and the profile's
+/// ("Default") without anything but letters, digits and dots, and each part longer than 20
+/// characters keeps its first 10 and last 10. scripts/install-shortcut.ps1 gives the shortcut
+/// this value.
+pub fn app_user_model_id(url_app_name: &str, profile_folder: &str) -> String {
+    const MAX: usize = 64;
+    let profile: String = format!("{profile_folder}.Default")
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '.')
+        .collect();
+    let parts = ["MSEdge", url_app_name, profile.as_str()];
+    let longest = (MAX - (parts.len() - 1)) / parts.len();
+    let shortened: Vec<String> = parts
+        .iter()
+        .map(|part| {
+            let chars: Vec<char> = part.chars().collect();
+            if chars.len() <= longest {
+                return part.to_string();
+            }
+            let head: String = chars[..longest / 2].iter().collect();
+            let tail: String = chars[chars.len() - (longest + 1) / 2..].iter().collect();
+            head + &tail
+        })
+        .collect();
+    shortened.join(".").replace(' ', "_")
+}
+
 /// Opens the UI as a window of its own (`--app`, with its own browser profile), else in the
 /// default browser. A failure is only logged: the address is printed too.
 pub fn open_app_window(url: &str, profile: &Path) {
@@ -138,6 +192,41 @@ pub fn open_app_window(url: &str, profile: &Path) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_window_is_grouped_apart_from_the_old_app_s() {
+        // What Edge gives the old app's window (and this app's first one): seen on the taskbar.
+        assert_eq!(
+            super::app_user_model_id("127.0.0.1_/", "browser-profile"),
+            "MSEdge.127.0.0.1_/.browserprole.Default"
+        );
+        let id = super::app_user_model_id("127.0.0.1_/", super::PROFILE_FOLDER);
+        assert_eq!(id, "MSEdge.127.0.0.1_/.agentdeskpi.Default");
+        // The shortcut must carry the same value.
+        let script = include_str!("../../../scripts/install-shortcut.ps1");
+        assert!(script.contains(&format!("'{id}'")), "install-shortcut.ps1");
+    }
+
+    #[test]
+    fn the_earlier_profile_is_moved_with_what_is_in_it() {
+        let home = std::env::temp_dir().join(format!("ad-profile-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let old = home.join("browser-profile").join("Default");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("Cookies"), "signed in").unwrap();
+        let profile = super::app_profile(&home);
+        assert_eq!(profile, home.join(super::PROFILE_FOLDER));
+        let moved = profile.join("Default").join("Cookies");
+        assert_eq!(std::fs::read_to_string(moved).unwrap(), "signed in");
+        assert!(!home.join("browser-profile").exists());
+        // Once there, a new one stays and nothing else is moved.
+        std::fs::create_dir_all(home.join("browser-profile")).unwrap();
+        assert_eq!(super::app_profile(&home), profile);
+        assert!(home.join("browser-profile").exists());
+        std::fs::remove_dir_all(&home).unwrap();
+        // A first start makes the new one.
+        assert_eq!(super::app_profile(&home), home.join(super::PROFILE_FOLDER));
+    }
+
     /// As the server starts a window that stays open: the pipes it was started with must end
     /// with it, or whoever reads them waits as long as the window does.
     #[cfg(windows)]

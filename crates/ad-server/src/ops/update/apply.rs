@@ -120,6 +120,10 @@ pub struct Plan {
     pub handoff: Handoff,
     /// None restarts only.
     pub replace: Option<Replace>,
+    /// A restart into a new build of a source checkout: the program it ran before (a copy),
+    /// started instead when the new one does not start.
+    #[serde(default)]
+    pub fallback: Option<PathBuf>,
 }
 
 /// An update that did not happen.
@@ -130,6 +134,9 @@ pub struct Failure {
     pub to: String,
     pub error: String,
     pub at: i64,
+    /// A new build that did not start, not a release.
+    #[serde(default)]
+    pub restart: bool,
 }
 
 /// The port and token left for this start by the one before it; good once.
@@ -374,6 +381,10 @@ async fn wait_for_exit(pid: u32, log: &Log) -> anyhow::Result<()> {
 
 /// Starts the app, which exits once it serves.
 async fn launch(plan: &Plan, log: &Log) -> anyhow::Result<()> {
+    launch_program(plan, &plan.program, log).await
+}
+
+async fn launch_program(plan: &Plan, program: &Path, log: &Log) -> anyhow::Result<()> {
     let handoff = Handoff {
         at: ad_core::now_ms(),
         ..plan.handoff.clone()
@@ -381,11 +392,11 @@ async fn launch(plan: &Plan, log: &Log) -> anyhow::Result<()> {
     write_json(&Files::new(&plan.home).handoff(), &handoff)?;
     log.line("starting Agent Desk Pi");
     let output = || -> anyhow::Result<Stdio> { Ok(log.0.try_clone()?.into()) };
-    let mut command = tokio::process::Command::new(&plan.program);
+    let mut command = tokio::process::Command::new(program);
     command
         .arg("launch")
         .args(&plan.args)
-        .current_dir(plan.program.parent().unwrap_or(&plan.home))
+        .current_dir(program.parent().unwrap_or(&plan.home))
         .stdin(Stdio::null())
         .stdout(output()?)
         .stderr(output()?)
@@ -484,6 +495,22 @@ pub async fn run(plan_file: &Path) -> anyhow::Result<()> {
         exited?;
         let started = launch(&plan, &log).await;
         log.line(if started.is_ok() { "done" } else { "failed" });
+        if let (Err(error), Some(fallback)) = (&started, &plan.fallback) {
+            let failure = Failure {
+                from: plan.from.clone(),
+                to: plan.to.clone(),
+                error: format!("{error:#}"),
+                at: ad_core::now_ms(),
+                restart: true,
+            };
+            if let Err(error) = write_json(&files.result(), &failure) {
+                log.line(&format!("{error:#}"));
+            }
+            match launch_program(&plan, fallback, &log).await {
+                Ok(()) => log.line("done: kept the previous build"),
+                Err(failure) => log.line(&format!("launch (previous build): {failure:#}")),
+            }
+        }
         return started;
     };
     let outcome = match exited {
@@ -501,6 +528,7 @@ pub async fn run(plan_file: &Path) -> anyhow::Result<()> {
         to: plan.to.clone(),
         error: format!("{error:#}"),
         at: ad_core::now_ms(),
+        restart: false,
     };
     if let Err(error) = write_json(&files.result(), &failure) {
         log.line(&format!("{error:#}"));

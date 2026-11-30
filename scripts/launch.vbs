@@ -1,6 +1,7 @@
 ' Starts Agent Desk Pi for the Start menu / taskbar shortcut, without a console window.
 ' In an install the program is beside this folder; in a source checkout it is the release
-' build.
+' build; launch runs a copy of it from the data folder, so that "build and restart" can
+' rebuild it (docs/operations.md).
 Option Explicit
 Dim shell, fso, root, program, code
 Set shell = CreateObject("WScript.Shell")
@@ -9,7 +10,9 @@ root = fso.GetParentFolderName(fso.GetParentFolderName(WScript.ScriptFullName))
 program = root & "\agent-desk-pi.exe"
 If Not fso.FileExists(program) Then program = root & "\target\release\ad-server.exe"
 If Not fso.FileExists(program) Then
-  MsgBox "Agent Desk Pi was not found in " & root, vbExclamation, "Agent Desk Pi"
+  MsgBox "Agent Desk Pi was not found in " & root & vbCrLf & vbCrLf & _
+    "In a source checkout, build it first: cargo build --release -p ad-server", _
+    vbExclamation, "Agent Desk Pi"
   WScript.Quit 1
 End If
 shell.CurrentDirectory = root

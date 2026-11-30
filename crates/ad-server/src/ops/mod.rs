@@ -4,6 +4,7 @@
 pub mod launch;
 pub mod models;
 pub mod remote;
+pub mod source;
 pub mod update;
 pub mod usage;
 
