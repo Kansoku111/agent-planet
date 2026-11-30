@@ -39,6 +39,7 @@ use crate::tasks::owner::{self, Heard, TurnEnded, TurnPolicy};
 pub(crate) use guard::workspaces_overlap;
 pub use lifecycle::StartRequest;
 use lifecycle::WorkerEnd;
+pub(crate) use lifecycle::{validate_model, worker_levels};
 use model::{Phase, Run, Source, SourceKind, WorkerKind};
 
 const NOT_FOUND: &str = "委託が見つかりません";

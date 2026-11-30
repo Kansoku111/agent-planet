@@ -1316,3 +1316,243 @@ async fn a_claude_code_terminal_leads_its_team() {
     assert!(running.app.claude.status(&team.leader).is_none());
     running.stop().await.unwrap();
 }
+
+/// A team led by the fake claude, with the user's consent to how it is paid.
+#[cfg(windows)]
+async fn terminal_team(window: &mut Window, work: &Path, patch: Value) -> Team {
+    let mut leader = choices(json!({ "leaderProvider": "claude",
+        "leader": { "model": "haiku", "effort": "low" } }));
+    if let Value::Object(patch) = patch {
+        leader.as_object_mut().unwrap().extend(patch);
+    }
+    let shown = window
+        .ok("team.claudeAuth", json!({ "workspace": work }))
+        .await;
+    create_team(
+        window,
+        json!({ "workspace": work, "choices": leader,
+            "authConfirmation": { "challenge": shown["challenge"] } }),
+    )
+    .await
+}
+
+/// Until the team has a leader of `kind` other than `old`, not switching any more.
+#[cfg(windows)]
+async fn new_leader(running: &Running, team: &Team, old: &str, kind: &str) -> Value {
+    eventually("the new leader", || {
+        let now = summary(running, team);
+        (now["leaderKind"] == kind && now["leaderId"] != old).then_some(now)
+    })
+    .await
+}
+
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_user_moves_the_leader_to_claude_code_and_back() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let script = Script::new();
+    script.push(LEAD, [Step::Text("数えておきます")]);
+    let extras = Extras {
+        claude: Some(fake_claude()),
+        ..Extras::default()
+    };
+    let (running, mut window) = start_with(&folder, &script, &extras).await;
+    let mut team = create_team(
+        &mut window,
+        json!({ "workspace": work, "choices": choices(json!({})) }),
+    )
+    .await;
+    tell_leader(&mut window, &team, "まず挨拶して").await;
+    window.turn_ended(&team.leader).await;
+    let first = team.leader.clone();
+
+    // Claude Code starts only on a sign-in confirmed for this team.
+    let change = json!({ "teamId": team.id, "model": "claude:haiku", "effort": "low" });
+    let refused = window.request("team.changeLeader", change.clone()).await;
+    assert!(refused.unwrap_err().contains("確認"));
+    assert_eq!(summary(&running, &team)["leaderId"], first.as_str());
+    let shown = window
+        .ok(
+            "team.claudeAuth",
+            json!({ "workspace": work, "teamId": team.id }),
+        )
+        .await;
+    let mut change = change;
+    change["authConfirmation"] = json!({ "challenge": shown["challenge"] });
+    window.ok("team.changeLeader", change).await;
+    let now = new_leader(&running, &team, &first, "terminal").await;
+    assert_eq!(now["leaderFallbackUsed"], Value::Null, "{now}");
+    team.leader = now["leaderId"].as_str().unwrap().to_string();
+    let heard = terminal_heard(
+        &mut window,
+        &team.leader,
+        "ユーザーがリーダーをあなたに切り替えました",
+    )
+    .await;
+    assert!(heard.contains("まず挨拶して"), "{heard}");
+    assert!(
+        heard.contains("the user switched the leader to another model and runtime"),
+        "{heard}"
+    );
+    let made = running.app.claude.summary(&team.leader).unwrap();
+    assert_eq!(made.title, "リーダー（切り替え後）");
+    assert!(running.app.tasks.record(&first).unwrap().archived);
+    // The old leader does not run the team again.
+    let params = json!({ "threadId": first, "messageId": uuid::Uuid::new_v4().to_string(),
+        "text": "続けて", "images": [] });
+    let refused = window.request("thread.send", params).await;
+    assert!(refused.unwrap_err().contains("切り替え済み"));
+
+    // Claude Code takes another model where it is.
+    eventually("the leader at rest", || {
+        let status = terminal_status(&running, &team);
+        (status.ready && status.activity == ad_claude::hooks::Activity::Idle).then_some(())
+    })
+    .await;
+    let change = json!({ "teamId": team.id, "model": "claude:sonnet", "effort": "low" });
+    window.ok("team.changeLeader", change).await;
+    assert_eq!(summary(&running, &team)["leaderId"], team.leader.as_str());
+    eventually("the restart", || {
+        let args = terminal_starts(&folder).pop()?;
+        (after(&args, "--model") == "sonnet").then_some(())
+    })
+    .await;
+
+    // Back to this app's own agent, which gets what the terminal did.
+    eventually("the leader at rest", || {
+        let status = terminal_status(&running, &team);
+        (status.ready && status.activity == ad_claude::hooks::Activity::Idle).then_some(())
+    })
+    .await;
+    let second = team.leader.clone();
+    script.push(LEAD, [Step::Text("引き継ぎました")]);
+    let change = json!({ "teamId": team.id, "model": MODEL, "effort": "medium" });
+    window.ok("team.changeLeader", change).await;
+    let now = new_leader(&running, &team, &second, "thread").await;
+    team.leader = now["leaderId"].as_str().unwrap().to_string();
+    let heard = script
+        .lead_heard("ユーザーがリーダーをあなたに切り替えました")
+        .await;
+    assert!(heard.last().contains("echo:"), "{}", heard.last());
+    assert!(running.app.claude.summary(&second).unwrap().archived);
+    let restart = window
+        .request("terminal.restart", json!({ "terminalId": second }))
+        .await;
+    assert!(restart.unwrap_err().contains("切り替え済み"));
+    settled(&running, &team).await;
+
+    // Removing the team takes the old leaders with it.
+    window
+        .ok("thread.remove", json!({ "threadId": team.leader }))
+        .await;
+    eventually("the team going", || {
+        running.app.teams.list().is_empty().then_some(())
+    })
+    .await;
+    eventually("the old leaders going", || {
+        (running.app.claude.status(&second).is_none() && !running.app.tasks.exists(&first))
+            .then_some(())
+    })
+    .await;
+    running.stop().await.unwrap();
+}
+
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_usage_limit_moves_a_claude_code_leader_to_the_users_fallback() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let script = Script::new();
+    script.push(LEAD, [Step::Text("続けます")]);
+    let extras = Extras {
+        claude: Some(fake_claude()),
+        ..Extras::default()
+    };
+    let (running, mut window) = start_with(&folder, &script, &extras).await;
+    let fallback = json!({ "leaderFallback": MODEL, "fallbackEffort": "medium" });
+    let mut team = terminal_team(&mut window, &work, fallback).await;
+    let first = team.leader.clone();
+    eventually("the leader ready", || {
+        terminal_status(&running, &team).ready.then_some(())
+    })
+    .await;
+    window
+        .ok(
+            "terminal.send",
+            json!({ "terminalId": first, "text": "limit まで数えて" }),
+        )
+        .await;
+    let now = new_leader(&running, &team, &first, "thread").await;
+    team.leader = now["leaderId"].as_str().unwrap().to_string();
+    let heard = script
+        .lead_heard("利用上限のためリーダーが切り替わりました")
+        .await;
+    assert!(
+        heard.last().contains("limit まで数えて"),
+        "{}",
+        heard.last()
+    );
+    assert!(
+        heard
+            .last()
+            .contains("the leader model and runtime changed after a usage limit"),
+        "{}",
+        heard.last()
+    );
+    let now = settled(&running, &team).await;
+    assert_eq!(now["leaderFallbackUsed"], true, "{now}");
+    assert_eq!(now["leaderFallbackError"], Value::Null, "{now}");
+    assert!(running.app.claude.summary(&first).unwrap().archived);
+    assert_ne!(
+        running.app.claude.status(&first).unwrap().state,
+        ad_claude::manager::RunState::Running
+    );
+    running.stop().await.unwrap();
+}
+
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_usage_limit_moves_the_leader_to_claude_code() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let script = Script::new();
+    script.push(LEAD, [Step::Error("You've hit your usage limit.")]);
+    let extras = Extras {
+        claude: Some(fake_claude()),
+        ..Extras::default()
+    };
+    let (running, mut window) = start_with(&folder, &script, &extras).await;
+    let fallback = json!({ "leaderFallback": "claude:haiku", "fallbackEffort": "low" });
+    let shown = window
+        .ok("team.claudeAuth", json!({ "workspace": work }))
+        .await;
+    let mut team = create_team(
+        &mut window,
+        json!({ "workspace": work, "choices": choices(fallback),
+            "authConfirmation": { "challenge": shown["challenge"] } }),
+    )
+    .await;
+    let first = team.leader.clone();
+    tell_leader(&mut window, &team, "数えて").await;
+    let now = new_leader(&running, &team, &first, "terminal").await;
+    team.leader = now["leaderId"].as_str().unwrap().to_string();
+    let heard = terminal_heard(
+        &mut window,
+        &team.leader,
+        "利用上限のためリーダーが切り替わりました",
+    )
+    .await;
+    assert!(heard.contains("数えて"), "{heard}");
+    let args = terminal_starts(&folder).pop().unwrap();
+    assert_eq!(after(&args, "--model"), "haiku");
+    assert_eq!(after(&args, "--effort"), "low");
+    eventually("the switch ending", || {
+        let now = summary(&running, &team);
+        (now["leaderFallbackUsed"] == true && now["leaderFallbackError"] == Value::Null)
+            .then_some(())
+    })
+    .await;
+    assert!(running.app.tasks.record(&first).unwrap().archived);
+    running.stop().await.unwrap();
+}

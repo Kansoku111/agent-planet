@@ -516,8 +516,13 @@ impl Teams {
         change: LeaderChange,
     ) -> anyhow::Result<Value> {
         self.require(team_id)?;
-        self.change_leader_model(team_id, &change.model, change.effort.as_deref())
-            .await?;
+        self.change_leader_model(
+            team_id,
+            &change.model,
+            change.effort.as_deref(),
+            change.auth.as_ref(),
+        )
+        .await?;
         self.changed(team_id).await;
         self.reply(team_id)
     }

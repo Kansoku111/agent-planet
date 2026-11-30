@@ -148,7 +148,7 @@ fn chosen_worker(
 }
 
 /// Refuses a model the pickers do not offer now.
-fn validate_model(app: &App, model: &str) -> anyhow::Result<()> {
+pub(crate) fn validate_model(app: &App, model: &str) -> anyhow::Result<()> {
     let Some(id) = model.strip_prefix("claude:") else {
         if app.setup.offers(model) {
             return Ok(());
@@ -179,7 +179,7 @@ fn validate_model(app: &App, model: &str) -> anyhow::Result<()> {
 }
 
 /// The reasoning levels of a worker's model; None when the catalog does not say.
-fn worker_levels(catalog: &Value, model: &str) -> Option<Vec<String>> {
+pub(crate) fn worker_levels(catalog: &Value, model: &str) -> Option<Vec<String>> {
     let Some(id) = model.strip_prefix("claude:") else {
         return levels_in(catalog, model);
     };
