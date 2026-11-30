@@ -26,12 +26,6 @@ type DshProvider = 'gpt' | 'codex' | 'claudeApi' | 'deepseek' | 'opencodeGo' | '
 const CATALOG_PROVIDER = { gpt: 'openai-codex', codex: 'codex', claudeApi: 'anthropic', deepseek: 'deepseek', opencodeGo: 'opencode-go', commandCode: 'command-code', commandCodeClaude: 'command-code-claude', local: 'local-llm' } as const
 const CATALOG_TO_TEAM: Record<string, DshProvider> = { 'openai-codex': 'gpt', codex: 'codex', anthropic: 'claudeApi', deepseek: 'deepseek', 'opencode-go': 'opencodeGo', 'command-code': 'commandCode', 'command-code-claude': 'commandCodeClaude', 'local-llm': 'local' }
 const teamModelGroups = (server: AppState) => modelGroups(server, true).filter((group) => group.id === 'claude-code' || CATALOG_TO_TEAM[group.id])
-/**
- * What may lead a team. The server cannot yet run a Claude Code terminal with the team's
- * tools, so Claude Code is not offered; it stays available for children.
- */
-const leaderModelGroups = (server: AppState) => teamModelGroups(server).filter((group) => group.id !== 'claude-code')
-const NO_CLAUDE_LEADER = 'Claude Code をリーダーにするチームは、このアプリではまだ使えません。リーダーを選び直してください。'
 // A removed provider's saved choice keeps its own provider name, so it is still shown and never sent to another route.
 const modelValue = (entry: { provider: TeamProvider; model: string }) => entry.provider === 'claude' ? `claude:${entry.model}` : entry.provider === 'codex' ? `codex:${entry.model}`
   : JSON.stringify([isRetiredProvider(entry.provider) ? entry.provider : CATALOG_PROVIDER[entry.provider], entry.model])
@@ -349,7 +343,7 @@ function LeaderSection({ server, config, onChange }: { server: AppState; config:
     : config.dshLeader?.model ?? null
   const effort = provider === 'claude' ? config.leader.effort : provider === 'gpt' ? config.gptLeader.effort : config.dshLeader?.effort ?? null
   const value = provider === 'claude' ? modelValue({ provider, model: model ?? '' }) : model ? modelValue({ provider, model }) : ''
-  const groups = leaderModelGroups(server)
+  const groups = teamModelGroups(server)
   if (value && !groups.some((group) => group.models.some((entry) => entry.value === value))) {
     const name = provider === 'claude' ? claudeModelName(server, model ?? null) ?? 'Claude Code の既定'
       : model ? savedName(server, { provider, model }) : ''
@@ -371,7 +365,6 @@ function LeaderSection({ server, config, onChange }: { server: AppState; config:
           onEffort={(next) => onChange(provider === 'claude' ? { leader: { effort: next || null } }
             : provider === 'gpt' ? { gptLeader: { effort: next || null } } : { dshLeader: { effort: next || null } })} />
         {isRetiredProvider(provider) && <p className="team-warning">OpenScale は廃止されました。リーダーを選び直してください。</p>}
-        {provider === 'claude' && <p className="team-warning">{NO_CLAUDE_LEADER}</p>}
         <p className="muted">{isRetiredProvider(provider) ? retiredLabel(provider) : PROVIDER_NOTE[provider]}{provider === 'gpt' && !server.accounts.chatgpt.signedIn && ' · 要サインイン'}</p>
       </div>
     </section>
@@ -380,7 +373,7 @@ function LeaderSection({ server, config, onChange }: { server: AppState; config:
 
 /** A running team's leader: Claude Code or a dsh model (Codex leaders are not switched). */
 function TeamLeaderField({ server, value, effort, disabled, onChange }: { server: AppState; value: string; effort: string; disabled: boolean; onChange: (model: string, effort: string) => void }) {
-  const groups = leaderModelGroups(server).filter((group) => group.id !== 'codex')
+  const groups = teamModelGroups(server).filter((group) => group.id !== 'codex')
   if (!groups.some((group) => group.models.some((entry) => entry.value === value))) {
     const name = value.startsWith('claude:') ? claudeModelName(server, value.slice(7) || null) ?? 'Claude Code の既定' : isRetiredModel(value) ? retiredModelName(value) : server.catalog.models.find((entry) => entry.value === value)?.name ?? value
     groups.unshift({ id: 'current', heading: '選択済み', note: '', models: [{ value, name }] })
@@ -563,8 +556,8 @@ export function TeamStartDialog({ workspace }: { workspace: string }) {
   const effort = shared ? target?.effort ?? '' : draft.fallbackEffort ?? ''
   const needsAuth = needsClaudeAuth({ ...draft, leaderFallback: fallback }) || Boolean(server.settings.usageFallbackRoutes?.some((route) => route.model.startsWith('claude:')))
   const fallbackReady = !fallback || (draft.leaderProvider !== 'codex' && !fallback.startsWith('codex:') && fallback !== leaderValue && teamModelGroups(server).some((group) => group.models.some((model) => model.value === fallback)) && workflowEffortSupported(effort, workflowLevels(server.catalog, fallback)))
-  // A retired leader, one that cannot lead yet, or the children's removed settings must be fixed first: nothing is started in its place.
-  const blocked = isRetiredProvider(draft.leaderProvider) || draft.leaderProvider === 'claude' || retiredChildBlock(draft)
+  // A retired leader, or the children's removed settings, must be fixed first: nothing is started in its place.
+  const blocked = isRetiredProvider(draft.leaderProvider) || retiredChildBlock(draft)
   const start = async () => {
     if (!fallbackReady || blocked || (needsAuth && !auth.ready)) return
     setStarting(true)
@@ -584,7 +577,6 @@ export function TeamStartDialog({ workspace }: { workspace: string }) {
         <LeaderSection server={server} config={draft} onChange={change} />
         {draft.leaderProvider === 'codex' ? <p className="muted">Codexリーダーのフォールバックには対応していません。{fallback && 'フォールバック設定を解除してください。'}</p>
           : <FallbackSummary server={server} value={fallback} effort={effort} shared={shared} sourceSelected={Boolean(leaderValue)} disabled={starting} />}
-        {draft.leaderProvider !== 'codex' && fallback.startsWith('claude:') && <p className="team-warning">Claude Code へのリーダーの切り替えは、このアプリではまだ使えません。利用上限に達した場合は切り替えずに止まります。</p>}
         <section className="account-card">
           <ChildCount config={draft} onChange={change} />
           <LeanChildrenSwitch config={draft} onChange={change} />
