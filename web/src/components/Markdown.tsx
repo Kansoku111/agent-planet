@@ -53,7 +53,7 @@ function CodeBlock({ className, children }: { className?: string; children?: Rea
   )
 }
 
-/** An image the answer shows: a web URL as is, a local path served by Agent Desk. */
+/** An image the answer shows: a web URL as is, a local path served by Agent Planet. */
 function AnswerImage({ src, alt, workspace }: { src?: string; alt?: string; workspace: string | null }) {
   const remote = !src || /^(https?:|data:|\/\/)/i.test(src)
   const info = useFileInfo(remote ? null : src, workspace)

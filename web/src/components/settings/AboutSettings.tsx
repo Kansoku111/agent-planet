@@ -62,7 +62,7 @@ function UpdatesCard({ updates }: { updates: Updates }) {
       <div className="update-list">
         {app && (
           <div className="update-row">
-            <span className="update-name">Agent Desk</span>
+            <span className="update-name">Agent Planet</span>
             <Versions installed={app.installed} available={app.available} url={app.url} />
             <span className="update-action">
               {app.available && app.method
@@ -219,7 +219,7 @@ export function AboutSettings() {
     <div className="settings-section">
       {server.updates && <UpdatesCard updates={server.updates} />}
       <dl className="about">
-        <dt>Agent Desk</dt><dd>{server.app.version}</dd>
+        <dt>Agent Planet</dt><dd>{server.app.version}</dd>
         <dt>データフォルダ</dt><dd><code>{server.app.dataDir}</code></dd>
       </dl>
       <p className="fine-print">サンドボックスは完全な隔離ではありません。重要なリポジトリはバックアップを取ってください。</p>

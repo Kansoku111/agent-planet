@@ -1,5 +1,5 @@
 //! The Codex sign-in (GP and image generation), on the account server. The sign-in files stay
-//! in `codex-home/`; Agent Desk never reads them. It is separate from the ChatGPT (SIWC)
+//! in `codex-home/`; Agent Planet never reads them. It is separate from the ChatGPT (SIWC)
 //! sign-in of ordinary tasks.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};

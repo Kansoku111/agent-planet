@@ -300,7 +300,7 @@ Parts of `crates/ad-builtin-mcp/` (the desktop helper script and the desktop, hi
 
 ## Programs started as separate processes
 
-These are not linked into Agent Desk Pi; it installs them through npm and runs them. Their licenses come with their packages.
+These are not linked into Agent Planet; it installs them through npm and runs them. Their licenses come with their packages.
 
 | Package | License | Used for |
 |---|---|---|

@@ -29,7 +29,7 @@ pub struct Record {
     pub archived: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub pinned: bool,
-    /// Chosen in Agent Desk; `None` leaves Claude Code's default.
+    /// Chosen in Agent Planet; `None` leaves Claude Code's default.
     pub model: Option<String>,
     pub effort: Option<String>,
     /// Decided when the task is made: Claude Code resumes a Code Mode session

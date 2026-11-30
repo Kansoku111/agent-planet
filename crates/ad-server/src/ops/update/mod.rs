@@ -539,7 +539,7 @@ impl Updates {
         if self.options.source.as_ref().is_some_and(|run| run.direct) {
             // cargo cannot replace the program while it runs from it.
             bail!(
-                "ビルドした本体から直接起動しているので、作り直せません。AgentDeskPi.cmd かショートカットから起動し直してください"
+                "ビルドした本体から直接起動しているので、作り直せません。AgentPlanet.cmd かショートカットから起動し直してください"
             );
         }
         {

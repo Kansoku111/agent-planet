@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, bail};
 
-/// Features Agent Desk turns off.
+/// Features Agent Planet turns off.
 pub const DISABLED_FEATURES: [&str; 19] = [
     "apps",
     "browser_use",
@@ -37,7 +37,7 @@ pub const DISABLED_FEATURES: [&str; 19] = [
 /// What GP tasks keep on.
 const WORK_FEATURES: [&str; 3] = ["shell_tool", "unified_exec", "view_image"];
 
-const CONFIG: &str = "# Managed by Agent Desk; shared authentication configuration.\ncli_auth_credentials_store = \"file\"\n";
+const CONFIG: &str = "# Managed by Agent Planet; shared authentication configuration.\ncli_auth_credentials_store = \"file\"\n";
 
 const IMAGE_INSTRUCTIONS: &str = "You create images.\n\
 When asked, call the image generation tool exactly once with a detailed prompt, then reply with only: done\n";

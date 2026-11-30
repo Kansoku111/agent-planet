@@ -52,7 +52,7 @@
 | server | F:\Agent-Desk-Pi（main） | 段 2・3 と goal。crates/ad-server、crates/ad-agent、web/、scripts/ |
 | gp | F:\Agent-Desk-Pi-wt\gp（wave3/gp） | 段 4a。新クレート crates/ad-codex、ad-server の GP 用モジュールと登録、web の GP 画面、package.json（@openai/codex の追加） |
 | cl | F:\Agent-Desk-Pi-wt\cl（wave3/cl） | 段 4b。新クレート crates/ad-claude、ad-server の CL 用モジュールと登録、web の CL 画面 |
-| mcpsrv | F:\Agent-Desk-Pi-wt\mcpsrv（wave3/mcpsrv） | Agent Desk が外部エージェントに出す MCP の土台と、組み込み MCP（デスクトップ操作・会話履歴の検索・ブラウザー操作の起動）。新クレート crates/ad-builtin-mcp、ad-server の登録 |
+| mcpsrv | F:\Agent-Desk-Pi-wt\mcpsrv（wave3/mcpsrv） | Agent Planet が外部エージェントに出す MCP の土台と、組み込み MCP（デスクトップ操作・会話履歴の検索・ブラウザー操作の起動）。新クレート crates/ad-builtin-mcp、ad-server の登録 |
 worktree の担当は、終える前に main を取り込み（git merge main）、衝突を解いてテストを通してから報告する。main への取り込みはリーダーが行う。ad-core とルート Cargo.toml の変更は報告で依頼する。
 | ops | F:\Agent-Desk-Pi-wt\ops（wave3/ops） | 段 7: 使用量・料金の画面と記録、スマホ接続、更新と配布、Command Code などの一覧の自動更新。ad-server の該当モジュール、web の該当画面、scripts/ の配布用 |
 | import | F:\Agent-Desk-Pi-wt\import（wave3/import） | 段 8: 旧データの取り込み。新クレート crates/ad-import、ad-server の取り込み RPC、web の取り込み画面 |

@@ -167,7 +167,7 @@ fn parts(
     // Handed over before the app stopped: the leader may have taken it already.
     let mut all = Vec::new();
     if item.resent {
-        all.push("（Agent Desk の再起動の前に渡しかけた報告です。すでに受け取っていれば、この内容は無視してください。）".to_string());
+        all.push("（Agent Planet の再起動の前に渡しかけた報告です。すでに受け取っていれば、この内容は無視してください。）".to_string());
     }
     all.extend(lines);
     (all, next)

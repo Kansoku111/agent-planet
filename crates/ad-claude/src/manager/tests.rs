@@ -244,7 +244,7 @@ fn options(
         data_dir: dir.join("data"),
         claude_home: dir.join("claude"),
         claude_config: dir.join("claude.json"),
-        hook_program: PathBuf::from(r"C:\Program Files\Agent Desk\ad-server.exe"),
+        hook_program: PathBuf::from(r"C:\Program Files\Agent Planet\ad-server.exe"),
         spawner: Arc::new(pty.clone()),
         environment: Arc::new(move || env.lock().unwrap().clone()),
         find_claude: Arc::new(|env| env.get("NO_CLAUDE").is_none().then(|| "claude-exe".into())),
@@ -423,7 +423,7 @@ async fn a_task_starts_claude_with_its_session_and_hooks_and_no_parent_markers()
     let settings: Value = serde_json::from_slice(&std::fs::read(settings_file).unwrap()).unwrap();
     assert_eq!(
         settings["hooks"]["Stop"][0]["hooks"][0]["command"],
-        "\"C:/Program Files/Agent Desk/ad-server.exe\" claude-hook"
+        "\"C:/Program Files/Agent Planet/ad-server.exe\" claude-hook"
     );
     assert_eq!(process.env("AGENT_DESK_TERMINAL_ID"), Some(id.clone()));
     assert_eq!(

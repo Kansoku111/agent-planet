@@ -10,11 +10,11 @@ use crate::ops::remote;
 /// The old app uses 47130 (47131 for phones) and its lab copy 47140, so both can run beside this one.
 pub const DEFAULT_PORT: u16 = 47160;
 
-pub const HOME_ENV: &str = "AGENT_DESK_PI_HOME";
-pub const PORT_ENV: &str = "AGENT_DESK_PI_PORT";
-pub const WEB_DIST_ENV: &str = "AGENT_DESK_PI_WEB_DIST";
-pub const REMOTE_PORT_ENV: &str = "AGENT_DESK_PI_REMOTE_PORT";
-pub const REMOTE_ADDRESSES_ENV: &str = "AGENT_DESK_PI_REMOTE_ADDRESSES";
+pub const HOME_ENV: &str = "AGENT_PLANET_HOME";
+pub const PORT_ENV: &str = "AGENT_PLANET_PORT";
+pub const WEB_DIST_ENV: &str = "AGENT_PLANET_WEB_DIST";
+pub const REMOTE_PORT_ENV: &str = "AGENT_PLANET_REMOTE_PORT";
+pub const REMOTE_ADDRESSES_ENV: &str = "AGENT_PLANET_REMOTE_ADDRESSES";
 
 #[derive(Clone, Debug)]
 pub struct Options {
@@ -47,15 +47,16 @@ pub const HELP: &str =
     "ad-server [launch] [--port <n>] [--remote-port <n>] [--no-open] [--keep-alive] [--dev]
           [--web-dist <dir>] [--code-stamp]
   launch                  start in the background, and return once it serves
-  AGENT_DESK_PI_HOME      data folder (default: AgentDeskPi in the user's app data)
-  AGENT_DESK_PI_PORT      preferred port (default: 47160)
-  AGENT_DESK_PI_WEB_DIST  built UI (default: web/dist beside the program, or of the source tree)
-  AGENT_DESK_PI_CLAUDE    the claude to run (default: the one on the PATH)
-  AGENT_DESK_PI_CODEX     full path of a Codex to run instead of the bundled one
-  AGENT_DESK_PI_REMOTE_PORT       port for phones (default: 47161)
-  AGENT_DESK_PI_REMOTE_ADDRESSES  addresses for phones instead of Tailscale's, comma
+  AGENT_PLANET_HOME       data folder (default: AgentPlanet in the user's app data, or an
+                          existing AgentDeskPi, its former name)
+  AGENT_PLANET_PORT       preferred port (default: 47160)
+  AGENT_PLANET_WEB_DIST   built UI (default: web/dist beside the program, or of the source tree)
+  AGENT_PLANET_CLAUDE     the claude to run (default: the one on the PATH)
+  AGENT_PLANET_CODEX      full path of a Codex to run instead of the bundled one
+  AGENT_PLANET_REMOTE_PORT        port for phones (default: 47161)
+  AGENT_PLANET_REMOTE_ADDRESSES   addresses for phones instead of Tailscale's, comma
                                   separated; only this PC's loopback or Tailscale addresses
-  AGENT_DESK_PI_UPDATE_REPO       owner/name of the GitHub repository to take updates from
+  AGENT_PLANET_UPDATE_REPO        owner/name of the GitHub repository to take updates from
                                   (default: none, or the data folder's update-source.json)";
 
 pub fn parse(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> anyhow::Result<Command> {
@@ -143,30 +144,39 @@ fn absolute(path: &Path) -> anyhow::Result<PathBuf> {
     std::path::absolute(path).with_context(|| format!("cannot resolve {}", path.display()))
 }
 
+/// The folder this app used under its former name. It is used where it is, not moved: saved tasks,
+/// sandbox grants and Claude Code's transcripts are tied to the absolute paths inside it.
+fn keep_former(new: PathBuf, former: &str) -> PathBuf {
+    let old = new.with_file_name(former);
+    if !new.exists() && old.is_dir() {
+        old
+    } else {
+        new
+    }
+}
+
 /// A folder of its own: the old app keeps its data in `AgentDesk`.
 fn default_home(env: &dyn Fn(&str) -> Option<String>) -> anyhow::Result<PathBuf> {
     let user = || {
         env(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
             .map(PathBuf::from)
-            .context("cannot find the home folder; set AGENT_DESK_PI_HOME")
+            .context("cannot find the home folder; set AGENT_PLANET_HOME")
     };
     if cfg!(windows) {
         let roaming = match env("APPDATA") {
             Some(dir) => PathBuf::from(dir),
             None => user()?.join("AppData").join("Roaming"),
         };
-        Ok(roaming.join("AgentDeskPi"))
+        Ok(keep_former(roaming.join("AgentPlanet"), "AgentDeskPi"))
     } else if cfg!(target_os = "macos") {
-        Ok(user()?
-            .join("Library")
-            .join("Application Support")
-            .join("AgentDeskPi"))
+        let support = user()?.join("Library").join("Application Support");
+        Ok(keep_former(support.join("AgentPlanet"), "AgentDeskPi"))
     } else {
         let config = match env("XDG_CONFIG_HOME") {
             Some(dir) => PathBuf::from(dir),
             None => user()?.join(".config"),
         };
-        Ok(config.join("agent-desk-pi"))
+        Ok(keep_former(config.join("agent-planet"), "agent-desk-pi"))
     }
 }
 
@@ -315,7 +325,20 @@ mod tests {
             .unwrap()
             .to_string_lossy()
             .to_string();
-        assert!(last == "AgentDeskPi" || last == "agent-desk-pi", "{last}");
+        assert!(last == "AgentPlanet" || last == "agent-planet", "{last}");
+    }
+
+    #[test]
+    fn the_former_data_folder_is_kept_while_it_is_the_only_one() {
+        let base = std::env::temp_dir().join(format!("ad-former-home-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (new, old) = (base.join("AgentPlanet"), base.join("AgentDeskPi"));
+        assert_eq!(keep_former(new.clone(), "AgentDeskPi"), new);
+        std::fs::create_dir_all(&old).unwrap();
+        assert_eq!(keep_former(new.clone(), "AgentDeskPi"), old);
+        std::fs::create_dir_all(&new).unwrap();
+        assert_eq!(keep_former(new.clone(), "AgentDeskPi"), new);
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]

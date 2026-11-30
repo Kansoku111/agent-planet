@@ -1,4 +1,4 @@
-//! What an MCP server of Agent Desk offers. Features implement [`ToolServer`] or fill a
+//! What an MCP server of Agent Planet offers. Features implement [`ToolServer`] or fill a
 //! [`ToolSet`]; the protocol itself lives in [`crate::handler`] once, for both transports.
 
 use std::sync::Arc;

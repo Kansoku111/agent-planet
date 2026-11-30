@@ -131,7 +131,7 @@ impl ClaudeCost {
         let mut headers = HeaderMap::new();
         headers.insert("anthropic-version", HeaderValue::from_static("2023-06-01"));
         let mut client = reqwest::Client::builder()
-            .user_agent(concat!("AgentDeskPi/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("AgentPlanet/", env!("CARGO_PKG_VERSION")))
             .default_headers(headers)
             .timeout(TIMEOUT)
             // A redirect could take the key to another host.

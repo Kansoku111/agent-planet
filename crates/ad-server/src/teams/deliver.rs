@@ -153,7 +153,7 @@ pub(super) fn transient(message: &str) -> bool {
 /// How much longer the waiting reports hold for those of children still working.
 fn gather_wait(team: &Team, gather: std::time::Duration, now: u64) -> std::time::Duration {
     let zero = std::time::Duration::ZERO;
-    // A child held up on an approval, or word from Agent Desk itself, goes at once.
+    // A child held up on an approval, or word from Agent Planet itself, goes at once.
     if gather.is_zero()
         || team
             .queue
@@ -268,7 +268,7 @@ impl Teams {
         self.pump(team_id);
     }
 
-    /// Word from Agent Desk itself to the leader.
+    /// Word from Agent Planet itself to the leader.
     pub(super) fn notice(self: &Arc<Self>, team_id: &str, text: String) {
         if let Some(team) = self.lock().team_mut(team_id) {
             team.queue
@@ -697,7 +697,7 @@ impl Teams {
                 }
             };
             let resumed = if resumed && status == "error" {
-                "（一時的なエラーのあと、Agent Desk が自動で 1 回再開しましたが、また止まりました）"
+                "（一時的なエラーのあと、Agent Planet が自動で 1 回再開しましたが、また止まりました）"
             } else {
                 ""
             };

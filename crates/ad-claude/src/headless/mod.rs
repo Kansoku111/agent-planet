@@ -343,7 +343,7 @@ impl Runner {
         let mut guard = inner.lock();
         let state = &mut *guard;
         if state.closing {
-            bail!("Agent Desk を終了しています");
+            bail!("Agent Planet を終了しています");
         }
         let session = state
             .sessions

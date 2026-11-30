@@ -49,14 +49,14 @@ export function ChatGptConnections() {
         {busy && (
           <div>
             <p className="login-status">
-              <Loader2 size={14} className="spin" /> PC のブラウザで Agent Desk の登録とプラン使用を承認してください。
+              <Loader2 size={14} className="spin" /> PC のブラウザで Agent Planet の登録とプラン使用を承認してください。
             </p>
             <button type="button" className="button ghost" disabled={remote}
               onClick={() => void act('chatgpt.cancel')}>キャンセル</button>
           </div>
         )}
         {login.phase === 'error' && <p className="form-error">{login.message}</p>}
-        {remote && <p className="fine-print">接続操作は PC の Agent Desk で行ってください。</p>}
+        {remote && <p className="fine-print">接続操作は PC の Agent Planet で行ってください。</p>}
         <p className="fine-print">
           Using ChatGPT plan ·{' '}
           <a href="https://chatgpt.com/settings/usage" target="_blank" rel="noreferrer">Manage usage</a>

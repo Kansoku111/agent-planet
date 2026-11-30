@@ -83,7 +83,7 @@ pub struct Options {
     /// The user's custom instructions for Codex, for one task.
     pub instructions: runner::Instructions,
     pub price: Price,
-    /// MCP servers whose tool calls need no approval (Agent Desk's own).
+    /// MCP servers whose tool calls need no approval (Agent Planet's own).
     pub trusted_mcp: Vec<String>,
     /// Developer instructions added to a task that mounts the named MCP server.
     pub mcp_guidance: Vec<(String, String)>,

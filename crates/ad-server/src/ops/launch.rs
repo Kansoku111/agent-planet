@@ -1,4 +1,4 @@
-//! `launch [options]`, behind AgentDeskPi.cmd and the shortcut (the old scripts/launch.mjs):
+//! `launch [options]`, behind AgentPlanet.cmd and the shortcut (the old scripts/launch.mjs):
 //! starts the server in the background and returns once it serves, or says that it does not.
 //! The server's output goes to launcher.log in the data folder.
 
@@ -174,7 +174,7 @@ async fn start(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> anyhow:
     }
     Ok(match started {
         Started::Serving => {
-            println!("Agent Desk Pi を起動しました");
+            println!("Agent Planet を起動しました");
             0
         }
         Started::Waiting => {

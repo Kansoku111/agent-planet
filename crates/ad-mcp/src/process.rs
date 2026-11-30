@@ -207,7 +207,7 @@ impl ServerProcess {
             cmd.current_dir(dir);
         }
         let mut cmd = CommandWrap::from(cmd);
-        // On Windows the job also kills the tree if Agent Desk itself dies.
+        // On Windows the job also kills the tree if Agent Planet itself dies.
         cmd.wrap(KillOnDrop);
         #[cfg(windows)]
         {

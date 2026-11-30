@@ -12,7 +12,7 @@ export class RequestError extends Error {
 export function requestErrorMessage(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error)
   return message.startsWith('unknown request:')
-    ? 'Agent Desk が古いまま動いています。作業が終わってから Agent Desk を起動し直してください。'
+    ? 'Agent Planet が古いまま動いています。作業が終わってから Agent Planet を起動し直してください。'
     : message
 }
 

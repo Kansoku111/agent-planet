@@ -98,7 +98,7 @@ let provider = AnthropicProvider::new(config)?;
 ## 送るもの
 
 - `fallbacks` とそのベータは送らない（利用者に知らせずモデルが替わるため。`docs/spec/features.md`）。応答に `fallback` ブロックがあれば、再試行せずエラーにする。サーバーが要求と違うモデル名を返したときは `provider_state.response_model` に残す。
-- ヘッダーは `content-type`・`accept`・`user-agent`（`agent-desk-pi/<版>`）・`anthropic-version`・`x-api-key` と、必要な `anthropic-beta`・`anthropic-workspace-id`・設定した追加ヘッダー。セッションログ、プラグイン一覧、利用者 ID は送らない。`session_id` は使わない。
+- ヘッダーは `content-type`・`accept`・`user-agent`（`agent-planet/<版>`）・`anthropic-version`・`x-api-key` と、必要な `anthropic-beta`・`anthropic-workspace-id`・設定した追加ヘッダー。セッションログ、プラグイン一覧、利用者 ID は送らない。`session_id` は使わない。
 - リダイレクトはたどらない（キーと会話を設定外の宛先へ送らない）。ループバックの接続先にはプロキシを使わない。
 
 ## `StreamOptions::extra` と `provider_state`

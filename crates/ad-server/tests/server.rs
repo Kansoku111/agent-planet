@@ -58,7 +58,7 @@ async fn serves_the_ui_and_health() {
     let ping: Value = serde_json::from_str(&get(&running, "/api/ping").await.body).unwrap();
     assert_eq!(
         ping,
-        json!({ "app": "agent-desk-pi", "version": env!("CARGO_PKG_VERSION"), "codeStamp": "stamp-1",
+        json!({ "app": "agent-planet", "version": env!("CARGO_PKG_VERSION"), "codeStamp": "stamp-1",
                 "busy": false, "clients": 0, "remoteClients": 0 })
     );
 

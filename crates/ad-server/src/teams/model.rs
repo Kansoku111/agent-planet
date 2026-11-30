@@ -97,7 +97,7 @@ pub struct Child {
 #[serde(rename_all = "camelCase")]
 pub struct QueueItem {
     pub id: String,
-    /// None: word from Agent Desk itself.
+    /// None: word from Agent Planet itself.
     #[serde(default)]
     pub child_id: Option<String>,
     /// `report`, `error`, `cancelled`, `approval` or `notice`.

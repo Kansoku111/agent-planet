@@ -69,12 +69,12 @@ fn isolate(command: &mut std::process::Command, base: &Path) {
         .env("USERPROFILE", &user)
         .env("APPDATA", user.join("AppData").join("Roaming"))
         .env("LOCALAPPDATA", user.join("AppData").join("Local"))
-        .env("AGENT_DESK_PI_HOME", base.join("home"))
+        .env("AGENT_PLANET_HOME", base.join("home"))
         .env("CLAUDE_CONFIG_DIR", user.join(".claude"))
         .env("CODEX_HOME", user.join(".codex"))
-        .env("AGENT_DESK_PI_CLAUDE", base.join("no-claude.exe"))
-        .env("AGENT_DESK_PI_CODEX", base.join("no-codex.exe"))
-        .env("AGENT_DESK_PI_CARGO", base.join("cargo.cmd"));
+        .env("AGENT_PLANET_CLAUDE", base.join("no-claude.exe"))
+        .env("AGENT_PLANET_CODEX", base.join("no-codex.exe"))
+        .env("AGENT_PLANET_CARGO", base.join("cargo.cmd"));
 }
 
 fn server_info(home: &Path) -> Option<ServerInfo> {
@@ -338,7 +338,7 @@ fn the_shortcut_needs_the_release_build_and_groups_with_the_window() {
     assert!(!refused.status.success());
     let said = String::from_utf8_lossy(&refused.stderr);
     assert!(said.contains("npm run shortcut"), "{said}");
-    assert!(!out.join("Agent Desk Pi.lnk").exists());
+    assert!(!out.join("Agent Planet.lnk").exists());
 
     write(
         &root.join("target").join("release").join("ad-server.exe"),
@@ -351,7 +351,7 @@ fn the_shortcut_needs_the_release_build_and_groups_with_the_window() {
         String::from_utf8_lossy(&made.stderr)
     );
     let read = format!(
-        "(New-Object -ComObject Shell.Application).NameSpace('{}').ParseName('Agent Desk Pi.lnk').ExtendedProperty('System.AppUserModel.ID')",
+        "(New-Object -ComObject Shell.Application).NameSpace('{}').ParseName('Agent Planet.lnk').ExtendedProperty('System.AppUserModel.ID')",
         out.to_string_lossy().replace('\'', "''")
     );
     let id = powershell(&["-Command", &read]);

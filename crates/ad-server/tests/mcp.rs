@@ -136,7 +136,7 @@ async fn the_desktop_server_lists_its_tools_without_touching_the_screen() {
     let server = connect(stdio(
         "desktop",
         &["mcp", "desktop", "--home", &home.to_string_lossy()],
-        &[("AGENT_DESK_PI_AGENT_DESKTOP", &none)],
+        &[("AGENT_PLANET_AGENT_DESKTOP", &none)],
     ))
     .await;
     let names = tool_names(&server);
@@ -189,10 +189,10 @@ async fn the_browser_server_runs_devtools_against_the_shared_chrome() {
         ],
         &[
             (
-                "AGENT_DESK_PI_CHROME_DEVTOOLS_MCP",
+                "AGENT_PLANET_CHROME_DEVTOOLS_MCP",
                 &devtools.to_string_lossy(),
             ),
-            ("AGENT_DESK_PI_CHROME", &no_browser),
+            ("AGENT_PLANET_CHROME", &no_browser),
         ],
     ))
     .await;

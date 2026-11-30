@@ -1,9 +1,9 @@
-//! Built-in tools of Agent Desk Pi: `read`, `write`, `edit`, `ls`, `glob`,
+//! Built-in tools of Agent Planet: `read`, `write`, `edit`, `ls`, `glob`,
 //! `grep` and the platform shell (`pwsh` on Windows, `bash` elsewhere).
 //!
 //! Tool names, argument names, descriptions and model-facing result text follow
 //! the dsh tools the old Agent Desk used (`@deepseek-ai/dsh-tool-fs`,
-//! `-fs-search`, `-pwsh`, `-bash`, MIT), including Agent Desk's own patches to
+//! `-fs-search`, `-pwsh`, `-bash`, MIT), including Agent Planet's own patches to
 //! them. Models keep their habits, and the copied web UI (which reads
 //! `file_path`, `old_string`, `content`, `pattern`, `command`) shows calls as
 //! before. `ls` has no dsh counterpart and reuses the `read` envelope.

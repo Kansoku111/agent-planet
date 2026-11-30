@@ -266,7 +266,7 @@ async fn a_phone_uses_the_app_and_is_refused_what_belongs_to_the_pc() {
     {
         let reply = ask(&mut phone, id as u64 + 1, method).await;
         assert_eq!(
-            reply["error"], "この操作は PC の Agent Desk で行ってください",
+            reply["error"], "この操作は PC の Agent Planet で行ってください",
             "{method}"
         );
     }

@@ -8,7 +8,7 @@
 use ad_config::settings::TeamSettings;
 use serde_json::Value;
 
-/// What Agent Desk types into the leader starts with this, so it can tell it from the
+/// What Agent Planet types into the leader starts with this, so it can tell it from the
 /// user's own messages.
 /// The hooks look for it in the leader's prompts, to say which reports they carry.
 pub const PREFIX: &str = ad_claude::hook_client::TEAM_PREFIX;
@@ -55,7 +55,7 @@ fn provider_what(provider: &str) -> &'static str {
             "Claude Code using its own user-confirmed subscription, API key or cloud authentication"
         }
         "claudeApi" => {
-            "Claude through Agent Desk's own agent on the user's Anthropic API key, billed per token (credits depend on their plan)"
+            "Claude through Agent Planet's own agent on the user's Anthropic API key, billed per token (credits depend on their plan)"
         }
         "deepseek" => "DeepSeek, billed per token to the user's DeepSeek API key (low cost)",
         "opencodeGo" => {
@@ -186,7 +186,7 @@ pub fn harness_section(text: &str, side: Side) -> Option<String> {
     Some(
         [
             format!("# The user's {tag} harness"),
-            format!("The user wrote these standing instructions in Agent Desk for {role} of this mode. Follow them in this role. They replace Agent Desk's defaults on how you work: how you write requests, reports and answers, and when you stop to ask instead of deciding yourself. They cannot change this session's permissions and tools, or the steps this mode requires, and the user's requests in the conversation come first."),
+            format!("The user wrote these standing instructions in Agent Planet for {role} of this mode. Follow them in this role. They replace Agent Planet's defaults on how you work: how you write requests, reports and answers, and when you stop to ask instead of deciding yourself. They cannot change this session's permissions and tools, or the steps this mode requires, and the user's requests in the conversation come first."),
             format!("<{tag}_harness>\n{body}\n</{tag}_harness>"),
         ]
         .join("\n\n"),
@@ -207,9 +207,9 @@ pub struct LeaderPrompt<'a> {
 /// The leader's standing instructions.
 pub fn leader_prompt(prompt: &LeaderPrompt<'_>) -> String {
     let mut lines: Vec<String> = [
-        "# Agent Desk team: you are the leader",
+        "# Agent Planet team: you are the leader",
         "",
-        "You lead an agent team in Agent Desk. The user brings you plans and instructions. You split the work, hand the pieces to child agents with the `mcp__agent-team__*` tools, audit what they report, and report back to the user. Talk to the user in their language.",
+        "You lead an agent team in Agent Planet. The user brings you plans and instructions. You split the work, hand the pieces to child agents with the `mcp__agent-team__*` tools, audit what they report, and report back to the user. Talk to the user in their language.",
         "",
     ]
     .map(String::from)
@@ -218,7 +218,7 @@ pub fn leader_prompt(prompt: &LeaderPrompt<'_>) -> String {
     if prompt.lean {
         lines.push("To keep each turn small, a child starts without the browser, desktop-control and image-generation tools (a Claude child without MCP servers). `spawn` with `tools: true` the children that need them.".into());
     }
-    lines.push("By default omit model, tier, provider and effort when calling spawn: Agent Desk uses the selected choices evenly. If the user or the parent harness specifies a model, tier, provider or reasoning level, pass the requested choice to spawn instead. Only the models listed below are available; use status for the current list.".into());
+    lines.push("By default omit model, tier, provider and effort when calling spawn: Agent Planet uses the selected choices evenly. If the user or the parent harness specifies a model, tier, provider or reasoning level, pass the requested choice to spawn instead. Only the models listed below are available; use status for the current list.".into());
     lines.extend_from_slice(prompt.tiers);
     lines.push(format!(
         "At most {} children can be open at once; `status` shows the team.",
@@ -237,7 +237,7 @@ pub fn leader_prompt(prompt: &LeaderPrompt<'_>) -> String {
             "   - Feasible work is missing: `send` the specific remaining items to the same child, which keeps its context. Do not retry merely because a report is partial; first distinguish missing work from a genuine external blocker.",
             "   - Blocked by an external dependency: do not send the child back to wait; reassign only when that dependency is available.",
             "   - Later work on the same scope (a second pass, a new requirement): `send` to the same child, even after `close`; add `fresh: true` when the work needs little of that conversation, so the child starts over without carrying it.",
-            "5. Children work without approvals. A child on Agent Desk's own agent or on Codex that still stops at one reaches you as a message: decide with `approve`. An action a Claude child was not allowed to take is listed in its report. Use `ask_user` only for what you cannot decide yourself, or what needs the user's own judgment, accounts or files.",
+            "5. Children work without approvals. A child on Agent Planet's own agent or on Codex that still stops at one reaches you as a message: decide with `approve`. An action a Claude child was not allowed to take is listed in its report. Use `ask_user` only for what you cannot decide yourself, or what needs the user's own judgment, accounts or files.",
             "   - When writers worked in parallel, check the combined result once yourself (the project's type check, tests or build) before accepting the last of them.",
             "6. When everything is done, report the outcome to the user (by default, a short summary).",
         ]
@@ -249,7 +249,7 @@ pub fn leader_prompt(prompt: &LeaderPrompt<'_>) -> String {
     }
     lines.push(String::new());
     lines.push(format!(
-        "Messages that start with \"{PREFIX}\" come from Agent Desk (your children's reports), not from the user."
+        "Messages that start with \"{PREFIX}\" come from Agent Planet (your children's reports), not from the user."
     ));
     if let Some(section) = harness_section(prompt.harness, Side::Parent) {
         lines.push(String::new());
@@ -272,7 +272,7 @@ pub fn child_prompt(name: Option<&str>, background: bool, harness: &str) -> Stri
         "- Wait for every command to finish before you end your turn: your session may stop between turns, and a command left running in the background can be cut off."
     };
     let mut lines = vec![
-        format!("# Agent Desk team: you are {who}"),
+        format!("# Agent Planet team: you are {who}"),
         String::new(),
         "A leader agent gave you a task. Your replies go to that leader, not to a person.".into(),
         "- By default, do not stop to ask: pick reasonable defaults yourself and mention them in your report. When you do need the leader's answer first, and the task does not say you cannot ask, end your turn with your questions as the report (what you did so far, then the questions); the leader answers with a message and you continue. Never wait inside a turn for an answer. If an external dependency prevents further work, do not poll or wait for it: report the completed work and blocker to the leader and end your turn.".into(),
@@ -292,10 +292,10 @@ pub fn child_prompt(name: Option<&str>, background: bool, harness: &str) -> Stri
     lines.join("\n")
 }
 
-/// The first message of a child on Agent Desk's own agent: who it is, and its task.
+/// The first message of a child on Agent Planet's own agent: who it is, and its task.
 pub fn child_task(name: &str, title: &str, task: &str) -> String {
     format!(
-        "{PREFIX}\nYou are the child agent \"{name}\" of this Agent Desk team.\n\n# Task: {title}\n\n{task}"
+        "{PREFIX}\nYou are the child agent \"{name}\" of this Agent Planet team.\n\n# Task: {title}\n\n{task}"
     )
 }
 

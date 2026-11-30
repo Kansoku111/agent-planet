@@ -173,7 +173,7 @@ pub(crate) fn http_client(loopback: bool) -> reqwest::Result<reqwest::Client> {
         // A redirect could carry the key to another host.
         .redirect(reqwest::redirect::Policy::none())
         .timeout(TIMEOUT)
-        .user_agent(concat!("agent-desk-pi/", env!("CARGO_PKG_VERSION")));
+        .user_agent(concat!("agent-planet/", env!("CARGO_PKG_VERSION")));
     if loopback {
         builder = builder.no_proxy();
     }

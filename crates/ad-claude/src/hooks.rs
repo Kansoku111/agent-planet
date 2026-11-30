@@ -423,7 +423,7 @@ mod tests {
     #[test]
     fn the_settings_run_the_server_for_each_event() {
         let settings = settings(
-            Path::new(r"C:\Program Files\Agent Desk\ad-server.exe"),
+            Path::new(r"C:\Program Files\Agent Planet\ad-server.exe"),
             &HookOptions::default(),
         );
         assert_eq!(settings["wheelScrollAccelerationEnabled"], false);
@@ -432,7 +432,7 @@ mod tests {
         let stop = &hooks["Stop"][0]["hooks"][0];
         assert_eq!(
             stop["command"],
-            "\"C:/Program Files/Agent Desk/ad-server.exe\" claude-hook"
+            "\"C:/Program Files/Agent Planet/ad-server.exe\" claude-hook"
         );
         assert_eq!(stop["async"], false);
         assert_eq!(stop["timeout"], 10);

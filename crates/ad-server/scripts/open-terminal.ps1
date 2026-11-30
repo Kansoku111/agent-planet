@@ -1,4 +1,4 @@
-# Start a visible interactive shell even when Agent Desk has no console.
+# Start a visible interactive shell even when Agent Planet has no console.
 # Keep paths out of command-line parsing (spaces, quotes, brackets and & are literal).
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)

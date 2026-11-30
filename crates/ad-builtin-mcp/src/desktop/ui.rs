@@ -59,7 +59,7 @@ pub fn find_binary() -> Option<PathBuf> {
         _ => return None,
     };
     crate::external::package_file(
-        "AGENT_DESK_PI_AGENT_DESKTOP",
+        "AGENT_PLANET_AGENT_DESKTOP",
         &format!("agent-desktop/bin/{name}"),
     )
 }
@@ -70,7 +70,7 @@ pub struct UiCommand {
     pub program: PathBuf,
     /// Arguments before the command's own (a script, in tests).
     pub prefix: Vec<OsString>,
-    /// Where the CLI keeps its UI snapshots, which hold on-screen text: Agent Desk's own
+    /// Where the CLI keeps its UI snapshots, which hold on-screen text: Agent Planet's own
     /// folder, not the user's home. Never created here: the CLI makes it owner-only and
     /// refuses one whose permissions it did not set.
     pub state: Option<PathBuf>,

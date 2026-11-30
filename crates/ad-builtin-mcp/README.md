@@ -1,6 +1,6 @@
 # ad-builtin-mcp
 
-Agent Desk がエージェントに出す MCP サーバー。サーバーを作る土台と、組み込みの3つ（ブラウザー操作・デスクトップ操作・会話履歴の検索）がある。SDK は ad-mcp と同じ rmcp 3.12 で、使うのはサーバー側だけ。
+Agent Planet がエージェントに出す MCP サーバー。サーバーを作る土台と、組み込みの3つ（ブラウザー操作・デスクトップ操作・会話履歴の検索）がある。SDK は ad-mcp と同じ rmcp 3.12 で、使うのはサーバー側だけ。
 
 ## 出し方
 
@@ -95,10 +95,10 @@ ad-server（`src/builtin_mcp.rs`）は通常タスクに次のように登録す
 
 | プログラム | 探す場所 | 上書きする環境変数 |
 |---|---|---|
-| Node.js | `PATH` の絶対パス | `AGENT_DESK_PI_NODE` |
-| chrome-devtools-mcp 1.10.1 | アプリの `node_modules` | `AGENT_DESK_PI_CHROME_DEVTOOLS_MCP`（`build/src/bin/chrome-devtools-mcp.js`） |
-| Chrome / Edge | 既定のインストール先（Chrome を優先） | `AGENT_DESK_PI_CHROME` |
-| agent-desktop 1.0.2 | アプリの `node_modules` の実行ファイル（Windows の x64・arm64） | `AGENT_DESK_PI_AGENT_DESKTOP` |
+| Node.js | `PATH` の絶対パス | `AGENT_PLANET_NODE` |
+| chrome-devtools-mcp 1.10.1 | アプリの `node_modules` | `AGENT_PLANET_CHROME_DEVTOOLS_MCP`（`build/src/bin/chrome-devtools-mcp.js`） |
+| Chrome / Edge | 既定のインストール先（Chrome を優先） | `AGENT_PLANET_CHROME` |
+| agent-desktop 1.0.2 | アプリの `node_modules` の実行ファイル（Windows の x64・arm64） | `AGENT_PLANET_AGENT_DESKTOP` |
 
 どれもタスクの作業フォルダでは探さない。ワークスペースに置かれたプログラムを実行しないため。
 

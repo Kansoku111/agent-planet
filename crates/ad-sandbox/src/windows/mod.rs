@@ -68,6 +68,8 @@ impl Drop for LocalSid {
 fn capability_sid(purpose: &str, path: &Path) -> String {
     let key = comparison_key(path);
     let digest = Sha256::new()
+        // The former name stays: another seed would add a second entry to every folder already
+        // granted.
         .chain_update(b"agent-desk-pi sandbox\0")
         .chain_update(purpose)
         .chain_update(b"\0")

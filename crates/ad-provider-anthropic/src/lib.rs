@@ -108,7 +108,7 @@ impl AnthropicProvider {
             // A redirect would carry `x-api-key` to whatever host it names.
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(CONNECT_TIMEOUT)
-            .user_agent(concat!("agent-desk-pi/", env!("CARGO_PKG_VERSION")));
+            .user_agent(concat!("agent-planet/", env!("CARGO_PKG_VERSION")));
         if matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]")) {
             client = client.no_proxy();
         }

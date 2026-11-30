@@ -1,4 +1,4 @@
-//! Shared types for the Agent Desk Pi agent core.
+//! Shared types for the Agent Planet agent core.
 //!
 //! The model follows pi's agent-core: a conversation is a list of user,
 //! assistant and tool-result messages; providers turn a [`Context`] into a

@@ -16,20 +16,20 @@ use tokio::io::AsyncWriteExt as _;
 use super::version;
 
 /// `owner/name` of the GitHub repository to take releases from.
-pub const REPOSITORY_ENV: &str = "AGENT_DESK_PI_UPDATE_REPO";
+pub const REPOSITORY_ENV: &str = "AGENT_PLANET_UPDATE_REPO";
 /// The same in the data folder: `{"repository": "owner/name", "apiUrl": "..."}`; `apiUrl`
 /// (default: GitHub's) is for a server that answers like GitHub's releases API.
 pub const SOURCE_FILE: &str = "update-source.json";
 const GITHUB_API: &str = "https://api.github.com";
 
 /// The name in a release's `release.json`, so that nothing else is ever installed.
-pub const PACKAGE_NAME: &str = "agent-desk-pi";
+pub const PACKAGE_NAME: &str = "agent-planet";
 /// Marks an install made from a release, and says which version it is.
 pub const RELEASE_FILE: &str = "release.json";
 pub const PROGRAM_NAME: &str = if cfg!(windows) {
-    "agent-desk-pi.exe"
+    "agent-planet.exe"
 } else {
-    "agent-desk-pi"
+    "agent-planet"
 };
 
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(10 * 60);
@@ -39,7 +39,7 @@ const MAX_RETRIES: usize = 2;
 const MAX_ZIP: u64 = 1024 * 1024 * 1024;
 
 pub fn asset_name(version: &str) -> String {
-    format!("AgentDeskPi-{version}-windows-x64.zip")
+    format!("AgentPlanet-{version}-windows-x64.zip")
 }
 
 /// What `release.json` says.

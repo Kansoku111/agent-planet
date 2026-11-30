@@ -9,7 +9,7 @@
 - NOTICES: dsh (MIT) texts reused by ad-tools; distributed deps attribution (similar, encoding_rs, unicode-ident)
 - ad-core optional: error kind + retry_after structured; compaction marker; retry/compaction AgentEvents
 - flaky: ad-sandbox windows endless_output_does_not_starve_the_timeout failed once under heavy parallel build load
-- MCP resources tools (list_mcp_resources etc) for Agent Desk own server
+- MCP resources tools (list_mcp_resources etc) for Agent Planet own server
 - NOTICES: dsh mcp-client MIT behaviour reuse
 - openai gaps: hosted web_search, usage remaining display, image downscale, additional_tools, cache diagnostics
 

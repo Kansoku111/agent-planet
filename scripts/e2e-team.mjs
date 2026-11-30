@@ -31,7 +31,7 @@ const textOf = (message) => typeof message?.content === 'string'
 /** Who is asking, by what only their requests carry. */
 function agentOf(messages) {
   const system = messages.filter((message) => message.role === 'system').map(textOf).join('\n')
-  if (system.includes('# Agent Desk team: you are the leader')) return 'leader'
+  if (system.includes('# Agent Planet team: you are the leader')) return 'leader'
   if (system.includes('You are the worker for a human-started task preset')) return 'worker'
   if (messages.some((message) => textOf(message).includes('You are the child agent "alpha"'))) return 'child'
   return 'task'

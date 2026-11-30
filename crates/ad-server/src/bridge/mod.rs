@@ -59,7 +59,7 @@ const SHUTDOWN_WAIT: Duration = Duration::from_secs(5);
 /// "a subagent" the model picks them over an MCP tool, which skips the route the user chose
 /// (measured by the old app with gpt-6-luna, low). Naming the setting and the tool makes it
 /// call this one.
-pub const CODEX_GUIDANCE: &str = "Codex's own subagents (spawn_agent and the other collaboration tools) are turned off in the user's Agent Desk settings: never use them. To delegate work to a subagent, call the subagent tool of the agent_desk_subagent MCP server with the task in prompt (in exec: await tools.mcp__agent_desk_subagent__subagent({ prompt })). It runs on the model the user chose and returns its report.";
+pub const CODEX_GUIDANCE: &str = "Codex's own subagents (spawn_agent and the other collaboration tools) are turned off in the user's Agent Planet settings: never use them. To delegate work to a subagent, call the subagent tool of the agent_desk_subagent MCP server with the task in prompt (in exec: await tools.mcp__agent_desk_subagent__subagent({ prompt })). It runs on the model the user chose and returns its report.";
 
 const CHILD_NOTE: &str = "You are a subagent another agent started. Do the task you are given in the working folder and reply with your final report. You cannot start subagents or ask the user questions: finish with what you could do and say what blocked you.";
 const PROMPT_REQUIRED: &str = "prompt is required";
@@ -346,7 +346,7 @@ impl Bridge {
     /// The tool as the model sees it, for a task in `workspace` whose child is `child`.
     fn description(child: &Child, workspace: &Path) -> String {
         format!(
-            "Run a subagent on {}, the one the user set for this kind of task in Agent Desk ({}). Use it whenever you would delegate work to a subagent. It works in {} with its own tools, no wider than this task's permissions, starts with no memory of this conversation, and returns its final answer. Give it everything it needs in the prompt: the goal, the files or commits to look at, and what to report back.",
+            "Run a subagent on {}, the one the user set for this kind of task in Agent Planet ({}). Use it whenever you would delegate work to a subagent. It works in {} with its own tools, no wider than this task's permissions, starts with no memory of this conversation, and returns its final answer. Give it everything it needs in the prompt: the goal, the files or commits to look at, and what to report back.",
             child.label,
             child.note,
             workspace.display()

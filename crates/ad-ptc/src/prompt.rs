@@ -1,6 +1,6 @@
 //! The `js` tool's description and the instructions of a PTC task. The wording is ptc-zero's
 //! (docs/ptc.md, appendix), whose short text and single tool were what made it cheaper than
-//! dsh's PTC; only the parts that depend on the shell, the permission mode and Agent Desk are
+//! dsh's PTC; only the parts that depend on the shell, the permission mode and Agent Planet are
 //! changed.
 
 use std::path::Path;
@@ -101,7 +101,7 @@ pub fn instructions(info: &PromptInfo, cwd: &Path) -> String {
         }
     };
     format!(
-        "You are a coding agent in Agent Desk, working on the user's machine ({platform}, Node.js {}, {}). The task folder is {}. {place} Today's date: {date}. Reply in the language of the user's latest message.\n\
+        "You are a coding agent in Agent Planet, working on the user's machine ({platform}, Node.js {}, {}). The task folder is {}. {place} Today's date: {date}. Reply in the language of the user's latest message.\n\
          \n\
          You act mainly through the js tool, a persistent JavaScript REPL. Each call costs a full round trip, while work inside a call is cheap, so put everything a decision can depend on into one call: read every file you will need together, apply all the edits a step needs together, and run the tests in the same call as the edits when you already know what to change. Keep what you learn in variables and print only what you need to read; to inspect large data, compute summaries in code rather than printing it.\n\
          \n\

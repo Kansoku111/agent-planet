@@ -1,5 +1,5 @@
 //! Which sign-in a run without a terminal would use, and the user's consent to it (the old
-//! claude-auth.js). Agent Desk never reads Claude Code's credentials: it asks
+//! claude-auth.js). Agent Planet never reads Claude Code's credentials: it asks
 //! `claude auth status`, which calls no model. This is a warning and a confirmation, not a
 //! guaranteed cap on spending.
 //!

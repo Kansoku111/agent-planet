@@ -66,7 +66,7 @@ pub async fn run(args: &[String]) -> anyhow::Result<i32> {
             }
             let folder = options
                 .path("--home")
-                .unwrap_or_else(|| std::env::temp_dir().join("agent-desk-pi"));
+                .unwrap_or_else(|| std::env::temp_dir().join("agent-planet"));
             let folder = std::path::absolute(folder)?;
             crate::serve_stdio(Arc::new(DesktopServer::new(&folder)?)).await?;
         }

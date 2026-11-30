@@ -1,6 +1,6 @@
 # ad-claude
 
-利用者の `claude`（Claude Code の CLI）を Agent Desk から動かす。使い方は 2 つある。
+利用者の `claude`（Claude Code の CLI）を Agent Planet から動かす。使い方は 2 つある。
 端末で動かす CL タスクと、画面を持たない `claude -p`。旧版の `server/terminals.js`、
 `claude-*.js`、`conversation-watch.js` を移したもの。ad-server は `Manager` を持ち、RPC と
 通知、hook の受け口をつなぐだけにする。
@@ -38,7 +38,7 @@ Claude Code が知らせた利用上限（`RunnerEvent::RateLimits`）を使用�
 
 - 本物の `claude` はテストでも確認でも動かさない（利用者のアカウントを使うため）。
 - 利用者の Claude Code のフォルダは読むだけ。アプリが書くファイルはデータフォルダに置く。
-- Agent Desk を起動した側の Claude Code が持つセッション用の環境変数は、起動する
+- Agent Planet を起動した側の Claude Code が持つセッション用の環境変数は、起動する
   `claude` に引き継がない。
 - 支払い方法を確かめて同意されるまで、画面なしの実行は始めない。
 - 非 Windows では端末を開けない（未対応であることをエラーで伝える）。
@@ -119,6 +119,6 @@ ad-server が渡すのは次の 3 つで、どれも設定がそう指すとき�
 
 - `cargo test -p ad-claude`（偽の `claude` を本物の ConPTY と pipe で動かす）と、
   `cargo test -p ad-server`（`tests/claude.rs`）。
-- 画面で試すときは、環境変数 `AGENT_DESK_PI_CLAUDE` に偽の `claude` を指定する
+- 画面で試すときは、環境変数 `AGENT_PLANET_CLAUDE` に偽の `claude` を指定する
   （`cargo build -p ad-server --examples` でできる `fake-claude-server.exe`）。指定がなければ、
   PATH の `claude` を使う。

@@ -128,7 +128,7 @@ function ClaudeCostCard({ claude, loading, onRefresh }: { claude: ClaudeCostStat
       <div className="account-head">
         <div>
           <h3>Claude の請求額</h3>
-          <p className="muted">Agent Desk 以外の利用も含む実際の金額</p>
+          <p className="muted">Agent Planet 以外の利用も含む実際の金額</p>
         </div>
         {claude.status === 'ok' && <span className="badge success"><CheckCircle2 size={12} /> 取得済み</span>}
       </div>
@@ -213,7 +213,7 @@ function LocalUsageCard({ local }: { local: LocalUsage }) {
     <section className="account-card">
       <div className="account-head">
         <div>
-          <h3>Agent Desk での使用量（概算）</h3>
+          <h3>Agent Planet での使用量（概算）</h3>
           <p className="muted">通常のタスクの使用量から見積もった API 料金（GP・CL のタスクは含みません）</p>
         </div>
       </div>

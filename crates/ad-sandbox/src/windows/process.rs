@@ -1,7 +1,7 @@
 // Derived from OpenAI Codex, codex-rs/windows-sandbox-rs/src/{process.rs,
 // proc_thread_attr.rs, winutil.rs} and codex-rs/utils/pty (job object)
 // (Apache-2.0, commit 065e18b04021008e2e7d504db8dc50275f589f73).
-// Modified for Agent Desk Pi: one pipe for stdout and stderr, the same path
+// Modified for Agent Planet: one pipe for stdout and stderr, the same path
 // for restricted and unrestricted commands. See THIRD_PARTY_NOTICES.md.
 
 //! Starting a command in a job object with captured output.

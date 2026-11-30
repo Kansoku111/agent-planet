@@ -77,7 +77,7 @@ public static class Front {
   // This helper is a child of the server, not the foreground process, so a
   // plain SetForegroundWindow is refused by the foreground lock even right
   // after the user's click. Sharing the input queue of the window the user
-  // clicked in (the Agent Desk page) lets Windows treat the request as coming
+  // clicked in (the Agent Planet page) lets Windows treat the request as coming
   // from that click. Unlike a synthetic Alt key, it sends no input to the app.
   static bool Activate(IntPtr h) {
     uint ignored;

@@ -1,4 +1,4 @@
-//! Agent Desk Pi's server: serves the built UI and talks to it over one authenticated WebSocket,
+//! Agent Planet's server: serves the built UI and talks to it over one authenticated WebSocket,
 //! on 127.0.0.1 only, in the old app's protocol.
 
 pub mod app;

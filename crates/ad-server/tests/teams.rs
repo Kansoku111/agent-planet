@@ -134,7 +134,7 @@ impl Script {
 
 /// A leader's instructions say so; a child is named by its first message.
 fn agent_of(system: &str, messages: &[Message]) -> String {
-    if system.contains("# Agent Desk team: you are the leader") {
+    if system.contains("# Agent Planet team: you are the leader") {
         return LEAD.into();
     }
     let first = Request {
@@ -484,7 +484,7 @@ async fn a_leader_hears_its_childs_report_and_answers_its_approval() {
     assert!(
         child
             .system
-            .contains("# Agent Desk team: you are a child agent")
+            .contains("# Agent Planet team: you are a child agent")
     );
     assert!(child.has("# Task: alpha の仕事"));
     assert!(
@@ -782,7 +782,7 @@ async fn a_restart_reports_the_work_it_cut_off() {
     let script = Script::new();
     script.push(LEAD, [Step::Text("再起動の報告を受けました")]);
     let (running, _window) = start(&folder, &script).await;
-    let heard = script.lead_heard("Agent Desk が再起動したため").await;
+    let heard = script.lead_heard("Agent Planet が再起動したため").await;
     assert!(heard.last().contains("子「alpha」"), "{}", heard.last());
     let now = settled(&running, &team).await;
     assert_eq!(child_of(&now, "alpha")["awaiting"], false);

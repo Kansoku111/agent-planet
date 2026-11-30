@@ -43,7 +43,7 @@ pub const PC_ONLY: [&str; 16] = [
     "updates.installApp",
     "chatgpt.cancel",
 ];
-const PC_ONLY_REFUSAL: &str = "この操作は PC の Agent Desk で行ってください";
+const PC_ONLY_REFUSAL: &str = "この操作は PC の Agent Planet で行ってください";
 
 /// Whether a phone is refused `method`: [`PC_ONLY`], and everything that takes over the old
 /// app's data (it reads any folder of this PC).

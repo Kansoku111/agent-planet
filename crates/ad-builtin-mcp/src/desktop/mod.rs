@@ -276,7 +276,7 @@ pub struct DesktopServer {
 }
 
 impl DesktopServer {
-    /// `folder` is Agent Desk's own folder for the helper script and the UI tool's state
+    /// `folder` is Agent Planet's own folder for the helper script and the UI tool's state
     /// (the data folder, or a temporary one).
     pub fn new(folder: &Path) -> anyhow::Result<Self> {
         let work = folder.join("mcp-desktop");

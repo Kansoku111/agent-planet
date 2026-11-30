@@ -1,4 +1,4 @@
-//! GP tasks: Codex runs them and keeps their conversations; Agent Desk keeps what the windows
+//! GP tasks: Codex runs them and keeps their conversations; Agent Planet keeps what the windows
 //! show, who owns each task and when it was used. The old app's codex-runner.js.
 
 use std::collections::{HashMap, HashSet};
@@ -21,7 +21,7 @@ use crate::usage::{self, Accumulator, Price, Score};
 
 const NEW_TITLE: &str = "新しいタスク";
 const CUT_OFF: &str =
-    "Agent Desk が終了したため、作業が中断されました。履歴を確認してから再開してください。";
+    "Agent Planet が終了したため、作業が中断されました。履歴を確認してから再開してください。";
 const SIGN_IN_FIRST: &str = "設定 → アカウントで Codex にサインインしてください。";
 
 /// The old app's values.
@@ -68,7 +68,7 @@ pub struct RunnerOptions {
     /// its members. Called with no lock of the runner held.
     pub instructions: Instructions,
     pub price: Price,
-    /// MCP servers whose tool calls need no approval: Agent Desk's own, whose use the user
+    /// MCP servers whose tool calls need no approval: Agent Planet's own, whose use the user
     /// chose in the settings.
     pub trusted_mcp: Vec<String>,
     /// Developer instructions added to a task that mounts the named MCP server.
@@ -156,7 +156,7 @@ struct Live {
     /// The last trusted `tokenUsage`.
     usage: Option<Value>,
     context: String,
-    /// Why the turn was stopped by Agent Desk.
+    /// Why the turn was stopped by Agent Planet.
     refusal: Option<String>,
     publish_scheduled: bool,
 }
@@ -1799,7 +1799,7 @@ impl Runner {
                 events.push(Event::Approval { task_id: id });
                 return None;
             }
-            // Codex asks before an MCP tool call outside full access; Agent Desk's own tools
+            // Codex asks before an MCP tool call outside full access; Agent Planet's own tools
             // are already the user's choice.
             if method == "mcpServer/elicitation/request"
                 && params["_meta"]["codex_approval_kind"] == "mcp_tool_call"
@@ -1814,7 +1814,7 @@ impl Runner {
             let kind = match method {
                 "item/commandExecution/requestApproval" => Kind::Command,
                 "item/fileChange/requestApproval" => Kind::File,
-                _ => return Some(Err("Agent Desk does not expose this client operation")),
+                _ => return Some(Err("Agent Planet does not expose this client operation")),
             };
             let refused = !current
                 || meta.is_none_or(|meta| {

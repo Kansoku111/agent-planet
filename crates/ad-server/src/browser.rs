@@ -118,18 +118,23 @@ fn find_chromium() -> Option<PathBuf> {
 /// AppUserModelID ([`app_user_model_id`]), which the taskbar groups windows and pinned
 /// shortcuts by. The old app's profile folder is `browser-profile`, as this app's was at first,
 /// so both apps' windows grouped together; this one has a name of its own.
-pub const PROFILE_FOLDER: &str = "agent-desk-pi";
-/// Where this app kept the profile before (sign-ins and the page's own storage are in it).
-const OLD_PROFILE_FOLDER: &str = "browser-profile";
+pub const PROFILE_FOLDER: &str = "agent-planet";
+/// Where this app kept the profile before (sign-ins and the page's own storage are in it),
+/// newest first.
+const OLD_PROFILE_FOLDERS: [&str; 2] = ["agent-desk-pi", "browser-profile"];
 
-/// The profile to open the window with. The earlier `browser-profile` is moved to its new name
+/// The profile to open the window with. An earlier profile folder is moved to the new name
 /// once. While a window still has it open it cannot be moved, and is used as it is: a new,
 /// empty profile would lose what the user signed in to.
 pub fn app_profile(home: &Path) -> PathBuf {
-    let (new, old) = (home.join(PROFILE_FOLDER), home.join(OLD_PROFILE_FOLDER));
-    if new.exists() || !old.is_dir() {
+    let new = home.join(PROFILE_FOLDER);
+    let old = OLD_PROFILE_FOLDERS
+        .into_iter()
+        .find(|name| home.join(name).is_dir());
+    let Some(name) = old.filter(|_| !new.exists()) else {
         return new;
-    }
+    };
+    let old = home.join(name);
     match std::fs::rename(&old, &new) {
         Ok(()) => new,
         Err(error) => {
@@ -200,7 +205,7 @@ mod tests {
             "MSEdge.127.0.0.1_/.browserprole.Default"
         );
         let id = super::app_user_model_id("127.0.0.1_/", super::PROFILE_FOLDER);
-        assert_eq!(id, "MSEdge.127.0.0.1_/.agentdeskpi.Default");
+        assert_eq!(id, "MSEdge.127.0.0.1_/.agentplanet.Default");
         // The shortcut must carry the same value.
         let script = include_str!("../../../scripts/install-shortcut.ps1");
         assert!(script.contains(&format!("'{id}'")), "install-shortcut.ps1");

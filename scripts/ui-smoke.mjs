@@ -43,7 +43,7 @@ try {
   const env = isolatedEnv(path.join(scratch, 'user'))
   const fake = path.join(path.dirname(binary), 'examples', `fake-claude-server${path.extname(binary)}`)
   if (!fs.existsSync(fake)) throw new Error(`build the fake claude first (see the top of this file): ${fake} is missing`)
-  env.AGENT_DESK_PI_CLAUDE = fake
+  env.AGENT_PLANET_CLAUDE = fake
   server = await startServer({ binary, webDist, home: path.join(scratch, 'home'), env })
   browser = await openBrowser(scratch, problems)
   const { evaluate, settle, rpc, click } = browser

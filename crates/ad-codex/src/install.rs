@@ -13,7 +13,7 @@ pub const CODEX_VERSION: &str = "0.169.0";
 #[derive(Clone, Debug, PartialEq)]
 pub struct Program {
     pub path: PathBuf,
-    /// Arguments before Agent Desk's own (a test's script).
+    /// Arguments before Agent Planet's own (a test's script).
     pub args: Vec<String>,
 }
 
@@ -61,7 +61,7 @@ pub fn bundled_codex(roots: &[PathBuf]) -> anyhow::Result<PathBuf> {
         .map(|root| root.join("node_modules").join("@openai"))
         .find(|modules| modules.join("codex").join("package.json").is_file())
         .context(
-            "同梱の Codex が見つかりません。Agent Desk のフォルダで `npm install` を実行してください。",
+            "同梱の Codex が見つかりません。Agent Planet のフォルダで `npm install` を実行してください。",
         )?;
     let manifest = modules.join("codex").join("package.json");
     let version = std::fs::read(&manifest)
@@ -70,7 +70,7 @@ pub fn bundled_codex(roots: &[PathBuf]) -> anyhow::Result<PathBuf> {
         .and_then(|manifest| manifest["version"].as_str().map(str::to_string))
         .with_context(|| format!("cannot read {}", manifest.display()))?;
     if version != CODEX_VERSION {
-        bail!("Agent Desk requires bundled Codex {CODEX_VERSION}");
+        bail!("Agent Planet requires bundled Codex {CODEX_VERSION}");
     }
     let executable = if cfg!(windows) { "codex.exe" } else { "codex" };
     // npm puts the platform package beside the launcher, or inside it.

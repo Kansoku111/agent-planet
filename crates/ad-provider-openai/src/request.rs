@@ -17,7 +17,7 @@ use crate::state::{API, ProviderState};
 
 /// The namespace ChatGPT requires around local tools.
 pub const TOOL_NAMESPACE: &str = "agent_desk";
-const TOOL_NAMESPACE_DESCRIPTION: &str = "Agent Desk local tools";
+const TOOL_NAMESPACE_DESCRIPTION: &str = "Agent Planet local tools";
 /// The efforts ChatGPT models take, lowest first.
 const CHATGPT_EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 /// The service rejects a smaller `max_output_tokens`.

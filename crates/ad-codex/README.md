@@ -41,7 +41,7 @@ app-server は 2 つ。作業用（GP タスク。`work-state/` は残す）と�
   `run_to_start` で質問する。`gp.rs` は、サイドチャット用のタスクの更新を `sideChat` /
   `sideChatTurn` の通知にし、元のタスクを削除したらサイドチャットも削除する。
 - テストは `ad-server/tests/gp.rs`（同じ偽の app-server を使う）。
-- 実行ファイルは同梱のもの。差し替えるときは環境変数 `AGENT_DESK_PI_CODEX`、またはデータ
+- 実行ファイルは同梱のもの。差し替えるときは環境変数 `AGENT_PLANET_CODEX`、またはデータ
   フォルダの `settings.json` の `codexPath`（画面からは変えられない）に絶対パスを書く。
 - 通常タスクには、設定の画像生成がオンのとき `mcp__imagegen__generate_image` を出す。名前は
   旧版の dsh と同じ（画面はこの名前の呼び出しの画像を表示する）。旧版の MCP ツールと同じく、
@@ -53,7 +53,7 @@ app-server は 2 つ。作業用（GP タスク。`work-state/` は残す）と�
 - Codex に MCP サーバーを渡すときは、`gp::codex_mcp_entry` で `ServerSpec` を `mcp_servers` の
   1 項目にする。GP タスクの記録には `http_headers`（grant のトークン）を保存しないので、HTTP の
   サーバーはアプリを起動し直したら設定し直す。
-- GP タスクに渡す Agent Desk の MCP サーバーは、サブエージェントの橋渡し
+- GP タスクに渡す Agent Planet の MCP サーバーは、サブエージェントの橋渡し
   （`agent-desk-subagent`、`ad-server` の `bridge/`）だけ。Codex 自身のサブエージェント
   （`multi_agent`）はいつもオフなので、旧版と同じく同じ種類（Codex）の子も橋渡しで動かす。
   `codex.task.send` のたびに、いまの設定に合わせて付け外しする。付けたサーバーは承認なしで

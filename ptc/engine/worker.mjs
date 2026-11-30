@@ -36,7 +36,7 @@ export function clip(text, limit = OUTPUT_LIMIT) {
 let shellCalls = 0
 const shellReplies = new Map()
 // sandbox_permissions + justification: a wider mode for this one command and the reason shown to the
-// user, who must approve it (the escalation arguments of Agent Desk's shell tool). The host checks them.
+// user, who must approve it (the escalation arguments of Agent Planet's shell tool). The host checks them.
 const hostSh = (command, { timeout = 300, cwd, sandbox_permissions, justification } = {}) => new Promise((resolve) => {
   const callId = ++shellCalls
   shellReplies.set(callId, resolve)

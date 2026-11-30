@@ -18,7 +18,7 @@ const MAX_ROWS: u16 = 200;
 
 /// Switched on only after Claude Code recorded the user's consent itself: its
 /// first start asks, and a message typed into that screen would answer it.
-/// Agent Desk never writes the consent.
+/// Agent Planet never writes the consent.
 pub const CODE_MODE_ENV: &str = "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE";
 pub const SUBAGENT_MODEL_ENV: &str = "CLAUDE_CODE_SUBAGENT_MODEL";
 pub const SUBAGENT_MODEL_FORCE_ENV: &str = "CLAUDE_CODE_SUBAGENT_MODEL_FORCE";
@@ -31,7 +31,7 @@ const FIRST_BYTE_TIMEOUT_ENV: &str = "CLAUDE_STREAM_FIRST_BYTE_TIMEOUT_MS";
 const FIRST_BYTE_TIMEOUT_MS: &str = "30000";
 
 /// Set by a Claude Code that started this server (a child `claude` would think
-/// it is nested), and what Agent Desk gives its own Claude Code tasks.
+/// it is nested), and what Agent Planet gives its own Claude Code tasks.
 const SESSION_MARKERS: [&str; 14] = [
     "CLAUDECODE",
     "CLAUDE_CODE_ENTRYPOINT",
@@ -364,7 +364,7 @@ pub fn instructions_section(text: &str) -> String {
         return String::new();
     }
     format!(
-        "# User instructions\n\nThe user wrote these standing instructions in Agent Desk's settings. Read them before you start any task and follow them in every reply and action. A request the user makes in the conversation takes precedence when the two conflict.\n\n<user_instructions>\n{body}\n</user_instructions>"
+        "# User instructions\n\nThe user wrote these standing instructions in Agent Planet's settings. Read them before you start any task and follow them in every reply and action. A request the user makes in the conversation takes precedence when the two conflict.\n\n<user_instructions>\n{body}\n</user_instructions>"
     )
 }
 

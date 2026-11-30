@@ -665,7 +665,7 @@ mod claude_code {
             .as_str()
             .unwrap()
             .to_string();
-        assert!(said.starts_with("[Context from Agent Desk]"), "{said}");
+        assert!(said.starts_with("[Context from Agent Planet]"), "{said}");
         assert!(
             said.contains("User: もう一度\nAssistant: (error)"),
             "{said}"

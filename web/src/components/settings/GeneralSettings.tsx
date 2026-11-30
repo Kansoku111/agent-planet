@@ -67,7 +67,7 @@ export function GeneralSettings() {
             {browserUse && browserUse.status !== 'ready' && browserUse.installCommand && (
               <p className="muted" id="browser-use-install">
                 {browserUse.status === 'missing' ? 'Browser Use は未導入です。' : 'Browser Use 1.0.0 を確認できません。'}
-                <code>{browserUse.installCommand}</code> を実行し、Agent Desk を再起動してください。
+                <code>{browserUse.installCommand}</code> を実行し、Agent Planet を再起動してください。
               </p>
             )}
           </div>

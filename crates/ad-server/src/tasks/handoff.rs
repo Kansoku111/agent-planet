@@ -161,7 +161,7 @@ pub fn carryover_text(turns: &[Value]) -> String {
     }
     entries.reverse();
     format!(
-        "[Context from Agent Desk] This conversation continues in a new session (the model and runtime changed after a usage limit).\nEarlier turns, oldest first. Files in the workspace already reflect any changes made during them:\n<previous_conversation>\n{}\n</previous_conversation>\nContinue from here with the request below.",
+        "[Context from Agent Planet] This conversation continues in a new session (the model and runtime changed after a usage limit).\nEarlier turns, oldest first. Files in the workspace already reflect any changes made during them:\n<previous_conversation>\n{}\n</previous_conversation>\nContinue from here with the request below.",
         entries.join("\n\n")
     )
 }
@@ -500,7 +500,7 @@ mod tests {
             (the assistant used 1 tool call in this turn)\n\n\
             User: 次\nAssistant: (error)\n</previous_conversation>";
         assert!(text.contains(expected), "{text}");
-        assert!(text.starts_with("[Context from Agent Desk]"));
+        assert!(text.starts_with("[Context from Agent Planet]"));
         assert!(text.ends_with("Continue from here with the request below."));
         assert_eq!(carryover_text(&[]), "");
     }

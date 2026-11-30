@@ -306,7 +306,7 @@ pub struct Summary {
     pub exit_code: Option<i32>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub workspace_trust_required: bool,
-    /// Chosen in Agent Desk (`None`: Claude Code's default), and what Claude
+    /// Chosen in Agent Planet (`None`: Claude Code's default), and what Claude
     /// Code reports using.
     pub model: Option<String>,
     pub effort: Option<String>,

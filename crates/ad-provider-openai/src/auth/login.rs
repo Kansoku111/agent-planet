@@ -34,7 +34,7 @@ pub struct LoginOptions {
 impl Default for LoginOptions {
     fn default() -> Self {
         LoginOptions {
-            agent_name: "Agent Desk".into(),
+            agent_name: "Agent Planet".into(),
             timeout: Duration::from_secs(600),
         }
     }
@@ -334,7 +334,7 @@ fn answer(head: &str, expected: &Expected) -> (&'static str, &'static str, Outco
         {
             (
                 "200 OK",
-                "Authorization received. Return to Agent Desk for validation status. You may close this tab.",
+                "Authorization received. Return to Agent Planet for validation status. You may close this tab.",
                 Some(Ok(Callback { code, client_id })),
             )
         }

@@ -4,23 +4,23 @@
 
 ## 起動
 
-- `agent-desk-pi.exe launch`（ソースでは `ad-server launch`）はサーバーを窓なしの別プロセスで起動し、応答できるようになったら終わる。起動できなければ終了コード 1。サーバーの出力はデータフォルダの `launcher.log`、前回の分は `launcher.prev.log`（落ちたときに読むのはこちら）。
+- `agent-planet.exe launch`（ソースでは `ad-server launch`）はサーバーを窓なしの別プロセスで起動し、応答できるようになったら終わる。起動できなければ終了コード 1。サーバーの出力はデータフォルダの `launcher.log`、前回の分は `launcher.prev.log`（落ちたときに読むのはこちら）。
 - 同じ版が動いていれば、その窓を開いて終わる。古い版が作業中なら、作業が終わるのを待って入れ替わる。
-- `AgentDeskPi.cmd`（失敗すると画面に理由が残る）と `scripts/launch.vbs`（ショートカット用。コンソールを出さない）は `launch` を呼ぶ。
-- ソースから動かすとき（`target\<プロファイル>\ad-server.exe` の上に `Cargo.toml` と `crates/ad-server` がある）、`launch` はその exe をデータフォルダの `app-run/ad-server.exe` へ写して、写しを動かす。Windows では動いている exe を上書きできず、`cargo build` が失敗するため。元の exe とチェックアウトの場所は `app-run/source.json` に書く。画面は `AGENT_DESK_PI_WEB_DIST` でチェックアウトの `web/dist` を渡す。
+- `AgentPlanet.cmd`（失敗すると画面に理由が残る）と `scripts/launch.vbs`（ショートカット用。コンソールを出さない）は `launch` を呼ぶ。
+- ソースから動かすとき（`target\<プロファイル>\ad-server.exe` の上に `Cargo.toml` と `crates/ad-server` がある）、`launch` はその exe をデータフォルダの `app-run/ad-server.exe` へ写して、写しを動かす。Windows では動いている exe を上書きできず、`cargo build` が失敗するため。元の exe とチェックアウトの場所は `app-run/source.json` に書く。画面は `AGENT_PLANET_WEB_DIST` でチェックアウトの `web/dist` を渡す。
   - 写しの名前は固定。スマホ用のファイアウォールの規則と Claude Code に渡すフックが本体をパスで指すので、再起動のたびに変わらないようにした。古い版がまだその写しで動いているときだけ `ad-server-<時刻>.exe` に写し、次の `launch` が消す。再起動用の `previous-<時刻>.exe`（下の `app.restart`）も、新しい版が応答できるようになったら消す。使用中で消せないものは残り、次の機会に消える。
   - 規則は本体のパスごとなので、スマホ用の受け口を使っているなら、写しから動くようになった最初の一度だけファイアウォールの許可をやり直すことになる。
-- `scripts/install-shortcut.ps1` はスタートメニューに「Agent Desk Pi」を作る（`-Desktop` でデスクトップにも。`-OutDir <フォルダ>` ならそこだけに作る）。アイコンはインストール先の `icons/` に置く。旧版の「Agent Desk」には触れない。
+- `scripts/install-shortcut.ps1` はスタートメニューに「Agent Planet」を作る（`-Desktop` でデスクトップにも。`-OutDir <フォルダ>` ならそこだけに作る）。アイコンはインストール先の `icons/` に置く。旧版の「Agent Planet」には触れない。
   - ソースでは `target\release\ad-server.exe` を起動するので、それがなければ作り方を示して止まる。`-Build`（`npm run shortcut` はこれを付けて呼ぶ）なら、足りない `web/dist` と release ビルドを先に作る。cargo の出力先は、`CARGO_TARGET_DIR` があってもチェックアウトの `target\`。
-  - 窓とショートカットの AppUserModelID は `MSEdge.127.0.0.1_/.agentdeskpi.Default`。Edge は `--app` の窓の ID をプロファイルのフォルダ名から作る（計算は `browser.rs` の `app_user_model_id`）。初めはフォルダ名が旧版と同じ `browser-profile`（ID `MSEdge.127.0.0.1_/.browserprole.Default`）で、旧版の窓とタスクバーでまとまっていたので、`agent-desk-pi` に変えた。既存の `browser-profile` は窓を開くときに一度だけ `agent-desk-pi` へ移す（サインインなどを残すため）。窓が開いていて移せないときは、その回は古いフォルダのまま開く。
+  - 窓とショートカットの AppUserModelID は `MSEdge.127.0.0.1_/.agentplanet.Default`。Edge は `--app` の窓の ID をプロファイルのフォルダ名から作る（計算は `browser.rs` の `app_user_model_id`）。初めはフォルダ名が旧版と同じ `browser-profile`（ID `MSEdge.127.0.0.1_/.browserprole.Default`）で、旧版の窓とタスクバーでまとまっていたので、`agent-planet` に変えた。既存の `browser-profile` は窓を開くときに一度だけ `agent-planet` へ移す（サインインなどを残すため）。窓が開いていて移せないときは、その回は古いフォルダのまま開く。改名前の `agent-desk-pi` も同じように移す。
   - ID を変えたので、以前に作ったショートカットは作り直す（`npm run shortcut`。ピン留めしたものも、このスクリプトが同じ名前なら更新する）。
 - 次の処理はアプリ本体（`main.rs`）だけが始める。テストでは動かない: 更新の確認（起動の 15 秒後と 6 時間ごと）、Claude の請求額の読み直し（30 分より古いとき）、スマホ用の受け口（設定がオンのとき）。
 
 ## 配布
 
-`node scripts/pack-release.mjs` で `release/AgentDeskPi-<版>-windows-x64.zip` を作る（版は `Cargo.toml` の `[workspace.package]`）。`--skip-build`、`--exe <ad-server.exe>`、`--out <フォルダ>`、`--tag v<版>` がある。
+`node scripts/pack-release.mjs` で `release/AgentPlanet-<版>-windows-x64.zip` を作る（版は `Cargo.toml` の `[workspace.package]`）。`--skip-build`、`--exe <ad-server.exe>`、`--out <フォルダ>`、`--tag v<版>` がある。
 
-中身は `AgentDeskPi/` の下の `agent-desk-pi.exe`、`web/dist/`、`ptc/`（PTC の実行エンジン。テストは除く。使うパッケージ acorn は `package.json` の dependencies なので、起動時と更新時の `npm ci --omit=dev` で入る）、`scripts/launch.vbs`、`scripts/install-shortcut.ps1`、`AgentDeskPi.cmd`、`package.json`、`package-lock.json`、`README.md`、`THIRD_PARTY_NOTICES.md`、`release.json`（名前と版。配布版の目印）。
+中身は `AgentPlanet/` の下の `agent-planet.exe`、`web/dist/`、`ptc/`（PTC の実行エンジン。テストは除く。使うパッケージ acorn は `package.json` の dependencies なので、起動時と更新時の `npm ci --omit=dev` で入る）、`scripts/launch.vbs`、`scripts/install-shortcut.ps1`、`AgentPlanet.cmd`、`package.json`、`package-lock.json`、`README.md`、`THIRD_PARTY_NOTICES.md`、`release.json`（名前と版。配布版の目印）。
 
 npm のパッケージ（同梱の Codex と内蔵 MCP サーバー）は入れない。`launch` と更新が `npm ci --omit=dev` で入れる（`package-lock.json` が変わったときだけ。目印は `node_modules/.agent-desk-pi-lock`）。npm がなくてもアプリは起動するが、GP のタスクと一部の内蔵ツールは使えない。
 
@@ -30,10 +30,10 @@ npm のパッケージ（同梱の Codex と内蔵 MCP サーバー）は入れ�
 
 新版の公開リポジトリはまだないので、指定しない限りアプリ自身の更新は確認しない（画面にも行が出ない）。
 
-- 環境変数 `AGENT_DESK_PI_UPDATE_REPO=owner/name`（GitHub）
+- 環境変数 `AGENT_PLANET_UPDATE_REPO=owner/name`（GitHub）
 - またはデータフォルダの `update-source.json`: `{"repository": "owner/name", "apiUrl": "https://…"}`（`apiUrl` は省略できる。https か、この PC の `http://127.0.0.1`）
 
-GitHub の releases API の形を読む。下書きとプレリリースは除く。配布版では、名前が `AgentDeskPi-<版>-windows-x64.zip` で `digest`（sha256）を持つファイルがあるリリースだけを対象にする。
+GitHub の releases API の形を読む。下書きとプレリリースは除く。配布版では、名前が `AgentPlanet-<版>-windows-x64.zip` で `digest`（sha256）を持つファイルがあるリリースだけを対象にする。
 
 ### 入れ替え
 
@@ -52,19 +52,19 @@ GitHub の releases API の形を読む。下書きとプレリリースは除�
 - Claude Code の行は `claude --version` と npm の `@anthropic-ai/claude-code` の最新版を比べる（入っていなければ npm に問い合わせない）。「更新」は `claude update` を実行する。
 - 同梱の Codex は版を表示するだけ（アプリの更新で変わる）。dsh は新版にないので行を出さない。
 - `app.restart`（ビルドして再起動）: 旧版はサーバーをソースのまま動かしていたので再起動で変更が入った。同じ体験にするため、ソースから動かしているときは次の順に行う。実行中のタスクは止まる（確認と「ビルドして再起動しています…」の表示は旧版と同じ）。`--dev` では使えない。
-  1. `cargo build --release -p ad-server --bin ad-server --target-dir <元の exe の target>`（元の exe が debug などならそのプロファイル。`cargo` は PATH から、テストでは `AGENT_DESK_PI_CARGO`。30 分で打ち切り）。先に本体なのは、時間がかかり失敗しやすいほうを先にして、動いているサーバーが配る画面を本体のビルドが通ってから変えるため。
+  1. `cargo build --release -p ad-server --bin ad-server --target-dir <元の exe の target>`（元の exe が debug などならそのプロファイル。`cargo` は PATH から、テストでは `AGENT_PLANET_CARGO`。30 分で打ち切り）。先に本体なのは、時間がかかり失敗しやすいほうを先にして、動いているサーバーが配る画面を本体のビルドが通ってから変えるため。
   2. 動いている写しを `app-run/previous-<時刻>.exe` に写す。
   3. 画面のビルド（`web/dist` の隣に Vite があるとき）。
   4. 更新と同じ適用プログラムで、終了を待って `<元の exe> launch` を起動する（新しいビルドが `app-run/ad-server.exe` に写されて動く）。同じポートと token を引き継ぐ。
   - どこかのビルドに失敗したら今の版が動き続け、理由（cargo なら最初の `error` の行）がエラーの通知に出る。新しい本体が起動しなかったら `previous-<時刻>.exe` を起動し直し、設定の「情報」に「新しいビルドが起動しなかったので、元の版で動いています」と出る。
-  - `launch` を通さず `target\release\ad-server.exe` を直接動かしているときは、上書きできないので作り直さず、ショートカットか `AgentDeskPi.cmd` から起動し直すよう知らせる。配布版は本体をビルドしない（画面もビルドしない）。
+  - `launch` を通さず `target\release\ad-server.exe` を直接動かしているときは、上書きできないので作り直さず、ショートカットか `AgentPlanet.cmd` から起動し直すよう知らせる。配布版は本体をビルドしない（画面もビルドしない）。
 
 ## スマホから使う（Tailscale）
 
-- 受け口はポート 47161（`--remote-port` か `AGENT_DESK_PI_REMOTE_PORT`）で、Tailscale のアドレス（100.64.0.0/10）だけで待ち受ける。`AGENT_DESK_PI_REMOTE_ADDRESSES` で代わりのアドレスを指定できるが、この PC の loopback か tailnet のものだけ。
+- 受け口はポート 47161（`--remote-port` か `AGENT_PLANET_REMOTE_PORT`）で、Tailscale のアドレス（100.64.0.0/10）だけで待ち受ける。`AGENT_PLANET_REMOTE_ADDRESSES` で代わりのアドレスを指定できるが、この PC の loopback か tailnet のものだけ。
 - token は `remote.json`。「新しいリンクを作る」で作り直すと、つないでいるスマホは切断される。
 - PC だけの操作（`ws.rs` の `PC_ONLY` と `import.*`）はスマホから拒否する。サインインのコードとリモートのリンクはスマホに送らない。
-- Windows のファイアウォールの規則名は `AgentDeskPi-Remote-Tailscale`（旧版の規則には触れない）。
+- Windows のファイアウォールの規則名は `AgentPlanet-Remote-Tailscale`（旧版の規則には触れない）。改名前の `AgentDeskPi-Remote-Tailscale` は、許可し直すときに消す。
 - 旧版はスマホ向けの通信を permessage-deflate で圧縮していたが、使っている WebSocket の実装（axum）が対応していないので圧縮しない。
 
 ## 使用量
@@ -77,6 +77,8 @@ GitHub の releases API の形を読む。下書きとプレリリースは除�
 
 ## データフォルダに書くもの
 
+データフォルダの既定は `%APPDATA%\AgentPlanet`。改名前の `%APPDATA%\AgentDeskPi` があって `AgentPlanet` がないときは、`AgentDeskPi` をそのまま使う。移さないのは、タスクの記録、サンドボックスの権限、Claude Code の会話記録が中の絶対パスにひも付くため（macOS・Linux も同じ扱い）。
+
 | ファイル | 中身 |
 |---|---|
 | `usage-history.json` | 日ごと・モデルごとの使用量（version 2）。壊れていたら `.corrupt-<時刻>` に退避して知らせる。新しい版が書いたものは書き換えない |
@@ -88,4 +90,4 @@ GitHub の releases API の形を読む。下書きとプレリリースは除�
 | `app-update/` | 更新の作業（ダウンロード、plan、適用プログラム、引き継ぎ、結果、ログ） |
 | `launcher.log`, `launcher.prev.log` | `launch` で起動したサーバーの出力 |
 | `app-run/` | ソースから動かすときの本体の写しと `source.json`、再起動の前の版の写し |
-| `agent-desk-pi/` | アプリの窓（Edge `--app`）のプロファイル。以前は `browser-profile` |
+| `agent-planet/` | アプリの窓（Edge `--app`）のプロファイル。以前は `agent-desk-pi`、その前は `browser-profile` |

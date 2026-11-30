@@ -101,7 +101,7 @@ function Checks({ state }: { state: PcState }) {
           <div>
             <p>
               {state.firewall === 'denied'
-                ? 'Windows のファイアウォールに Agent Desk Pi をブロックするルールがあり、スマホからの接続が届きません。'
+                ? 'Windows のファイアウォールに Agent Planet をブロックするルールがあり、スマホからの接続が届きません。'
                 : 'Windows のファイアウォールが、スマホからの接続を止めています。'}
             </p>
             <button type="button" className="button" disabled={allowing} onClick={() => void allow()}>
@@ -134,7 +134,7 @@ function Link({ state }: { state: PcState }) {
         <div className="remote-qr" role="img" aria-label="スマホ用リンクの QR コード" dangerouslySetInnerHTML={{ __html: state.qrSvg }} />
       )}
       <div className="remote-link-text">
-        <p>スマホのカメラでこの QR コードを読み取ると、Agent Desk が開きます。</p>
+        <p>スマホのカメラでこの QR コードを読み取ると、Agent Planet が開きます。</p>
         <div className="remote-url">
           <code>{state.url}</code>
           <CopyButton text={state.url} label="リンクをコピー" />
@@ -173,7 +173,7 @@ export function RemotePanel() {
   if (state.viewer) {
     return (
       <div className="settings-section">
-        <p className="notice"><CheckCircle2 size={14} />このスマホは Tailscale 経由で PC の Agent Desk に接続しています。</p>
+        <p className="notice"><CheckCircle2 size={14} />このスマホは Tailscale 経由で PC の Agent Planet に接続しています。</p>
         <p className="fine-print">この設定とサインインは PC で変更します。</p>
       </div>
     )

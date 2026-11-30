@@ -22,7 +22,7 @@ use crate::config::AppPaths;
 use crate::tasks::{CODEX, Extensions};
 
 /// Names a replacement for the bundled Codex executable, by its full path.
-pub const CODEX_ENV: &str = "AGENT_DESK_PI_CODEX";
+pub const CODEX_ENV: &str = "AGENT_PLANET_CODEX";
 /// The same in `settings.json`, which only the user edits (`settings.update` does not take it).
 const CODEX_SETTING: &str = "codexPath";
 /// The name a dsh session gave the old app's tool (server `imagegen`): the UI shows the

@@ -1,4 +1,4 @@
-//! The [`CommandRunner`] for Agent Desk Pi: shell commands under an OS sandbox.
+//! The [`CommandRunner`] for Agent Planet: shell commands under an OS sandbox.
 //!
 //! | mode | Windows | Linux | macOS |
 //! |---|---|---|---|
@@ -263,7 +263,7 @@ fn scratch_path(state_dir: &Path) -> Option<PathBuf> {
         .join("LocalLow");
     local_low.is_dir().then(|| {
         local_low
-            .join("AgentDeskPi-sandbox")
+            .join("AgentPlanet-sandbox")
             .join(folder_name(state_dir))
     })
 }

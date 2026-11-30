@@ -44,7 +44,7 @@ pub const MAX_RUNNING: usize = 8;
 /// The name of the task's own agent.
 pub const LEAD: &str = "lead";
 /// The old app's refusal once the user turned subagents off.
-pub const DISABLED: &str = "Subagents are disabled in Agent Desk settings.";
+pub const DISABLED: &str = "Subagents are disabled in Agent Planet settings.";
 /// How long a spawn waits for the item of its call to appear in the turn.
 const ITEM_PATIENCE: Duration = Duration::from_secs(2);
 

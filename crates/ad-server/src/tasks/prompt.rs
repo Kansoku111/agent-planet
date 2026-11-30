@@ -14,7 +14,7 @@ pub fn user_instructions(body: &str) -> Option<String> {
     (!body.is_empty()).then(|| {
         format!(
             "# User instructions\n\n\
-             The user wrote these standing instructions in Agent Desk's settings. Read them before you start any task and follow them in every reply and action. A request the user makes in the conversation takes precedence when the two conflict.\n\n\
+             The user wrote these standing instructions in Agent Planet's settings. Read them before you start any task and follow them in every reply and action. A request the user makes in the conversation takes precedence when the two conflict.\n\n\
              <user_instructions>\n{body}\n</user_instructions>"
         )
     })
@@ -51,7 +51,7 @@ pub fn system_prompt(
     let asking = if can_ask { asking } else { "" };
     let date = chrono::Local::now().format("%Y-%m-%d");
     let mut prompt = format!(
-        "You are a coding agent in Agent Desk, a desktop app. You work in the user's workspace with the tools provided.\n\
+        "You are a coding agent in Agent Planet, a desktop app. You work in the user's workspace with the tools provided.\n\
          - Reply in the language of the user's latest message.\n\
          - Keep going until the task is done, and check your work with the tools before saying it is done.\n\
          - Report what you did and what you could not do. Never claim a step succeeded without seeing it succeed.\n\

@@ -19,7 +19,7 @@ use crate::transcript::{Item, ToolStatus, Turn, TurnError, TurnStatus, spends_el
 use crate::usage::{Pricer, SavedScore, Score, TurnUsage, response_usage};
 
 /// Saved with a turn the app's own end cut off.
-pub(super) const CUT_OFF: &str = "Agent Desk が終了したため、作業が途中で止まりました。";
+pub(super) const CUT_OFF: &str = "Agent Planet が終了したため、作業が途中で止まりました。";
 
 /// How long a run waits before it closes Claude Code's input.
 #[derive(Debug, Clone, Copy)]

@@ -87,7 +87,7 @@ fn own_server(program: &Path, name: &str, args: Vec<String>) -> ServerSpec {
 /// The outside programs the browser tool needs.
 pub(crate) fn browser_programs() -> anyhow::Result<(PathBuf, PathBuf)> {
     let script = chrome::find_devtools_mcp().context(
-        "chrome-devtools-mcp が見つかりません。Agent Desk Pi のフォルダーで npm install を実行してください",
+        "chrome-devtools-mcp が見つかりません。Agent Planet のフォルダーで npm install を実行してください",
     )?;
     let node = crate::external::node().context("Node.js が見つかりません")?;
     Ok((node, script))

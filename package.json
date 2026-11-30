@@ -1,9 +1,9 @@
 {
-  "name": "agent-desk-pi",
+  "name": "agent-planet",
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Web UI of Agent Desk Pi (the server and agent core are Rust crates under crates/)",
+  "description": "Web UI of Agent Planet (the server and agent core are Rust crates under crates/)",
   "license": "MIT",
   "scripts": {
     "build": "vite build --config web/vite.config.ts",

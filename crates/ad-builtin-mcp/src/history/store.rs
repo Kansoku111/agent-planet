@@ -1,4 +1,4 @@
-//! A read-only, on-demand view of the conversations Agent Desk saved (the old
+//! A read-only, on-demand view of the conversations Agent Planet saved (the old
 //! history.js). It never returns tool inputs or outputs or thoughts, and never opens a
 //! path the model supplies: sessions are found through the app's own lists.
 //!

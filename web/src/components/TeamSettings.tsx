@@ -621,7 +621,7 @@ export function TeamConfigDialog({ team, onClose }: { team: TeamSummary; onClose
   if (!draft) {
     return (
       <Modal title="このチームの設定" onClose={onClose}>
-        <p className="muted">Agent Desk を起動し直すと使えます。</p>
+        <p className="muted">Agent Planet を起動し直すと使えます。</p>
       </Modal>
     )
   }
@@ -705,7 +705,7 @@ export function TeamSettings() {
   const server = useStore((state) => state.server)
   if (!server) return null
   const saved = server.settings.agentTeams
-  if (!saved) return <div className="settings-section"><p className="muted">Agent Desk を起動し直すと使えます。</p></div>
+  if (!saved) return <div className="settings-section"><p className="muted">Agent Planet を起動し直すと使えます。</p></div>
   const config = fullConfig(saved)
   const save: Change = (patch) => void act('settings.update', { patch: { agentTeams: patch } })
   const apiSubagent = usesClaudeApi(server.settings)

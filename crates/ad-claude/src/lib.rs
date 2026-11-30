@@ -1,4 +1,4 @@
-//! The user's own `claude` CLI, run by Agent Desk: in a terminal (CL tasks) and
+//! The user's own `claude` CLI, run by Agent Planet: in a terminal (CL tasks) and
 //! headless (`claude -p`).
 
 pub mod auth;

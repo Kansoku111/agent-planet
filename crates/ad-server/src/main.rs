@@ -33,7 +33,7 @@ async fn main() -> anyhow::Result<()> {
     if args.first().is_some_and(|arg| arg == "mcp") {
         serve_mcp(&args[1..], &env).await;
     }
-    // What AgentDeskPi.cmd and the shortcut run, and an update once it is in place.
+    // What AgentPlanet.cmd and the shortcut run, and an update once it is in place.
     if args.first().is_some_and(|arg| arg == "launch") {
         std::process::exit(ad_server::ops::launch::run(&args[1..], &env).await);
     }
@@ -209,7 +209,7 @@ async fn serve(
     tracing::info!("data: {}", paths.home.display());
     if options.dev {
         tracing::info!(
-            "dev UI: http://127.0.0.1:5173/?t={token} (set AGENT_DESK_PI_PORT={} for vite)",
+            "dev UI: http://127.0.0.1:5173/?t={token} (set AGENT_PLANET_PORT={} for vite)",
             running.port
         );
     } else {

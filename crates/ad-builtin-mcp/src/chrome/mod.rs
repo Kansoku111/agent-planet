@@ -1,5 +1,5 @@
 //! The browser tool (the old chrome-mcp.js): chrome-devtools-mcp, run as an outside Node
-//! program, connected to one Chrome that Agent Desk shares across sessions. Chrome has a
+//! program, connected to one Chrome that Agent Planet shares across sessions. Chrome has a
 //! profile of its own (sign-ins stay apart from the user's own Chrome) and remote
 //! debugging on 127.0.0.1. It starts only when a browser tool is first called, so
 //! starting a task never opens a window by itself. Several sessions may start it at once;
@@ -42,11 +42,11 @@ pub fn profile_dir(home: &Path) -> PathBuf {
     home.join("chrome-tool-profile")
 }
 
-/// Where chrome-devtools-mcp is: `AGENT_DESK_PI_CHROME_DEVTOOLS_MCP`, else the npm
+/// Where chrome-devtools-mcp is: `AGENT_PLANET_CHROME_DEVTOOLS_MCP`, else the npm
 /// package beside the app.
 pub fn find_devtools_mcp() -> Option<PathBuf> {
     crate::external::package_file(
-        "AGENT_DESK_PI_CHROME_DEVTOOLS_MCP",
+        "AGENT_PLANET_CHROME_DEVTOOLS_MCP",
         "chrome-devtools-mcp/build/src/bin/chrome-devtools-mcp.js",
     )
 }

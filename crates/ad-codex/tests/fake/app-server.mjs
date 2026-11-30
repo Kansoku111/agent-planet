@@ -1,7 +1,7 @@
 // A scripted stand-in for `codex app-server`: the same JSON-RPC over stdio, no model and no
 // network. The first word of a turn's text picks the script.
 //
-//   node app-server.mjs --log <file> --control <file> <Agent Desk's own arguments...>
+//   node app-server.mjs --log <file> --control <file> <Agent Planet's own arguments...>
 //
 // Every message in both directions goes to the log, which the tests check against the
 // protocol schemas in ../../schema. The control file (JSON) sets the account and may be

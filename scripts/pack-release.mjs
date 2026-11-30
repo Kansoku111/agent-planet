@@ -1,4 +1,4 @@
-// Packs release/AgentDeskPi-<version>-windows-x64.zip: what an install holds, as the app's
+// Packs release/AgentPlanet-<version>-windows-x64.zip: what an install holds, as the app's
 // own update takes it (crates/ad-server/src/ops/update). The release build and the UI are made
 // first. The npm packages (the bundled Codex and two MCP servers) are not included: `launch`
 // and the update install them from package-lock.json.
@@ -48,11 +48,11 @@ const dist = path.join(root, 'web', 'dist')
 if (!fs.existsSync(path.join(dist, 'index.html'))) fail('web/dist is missing; build the UI first')
 
 const stage = path.join(options.out, 'stage')
-const app = path.join(stage, 'AgentDeskPi')
+const app = path.join(stage, 'AgentPlanet')
 fs.rmSync(stage, { recursive: true, force: true })
 fs.mkdirSync(path.join(app, 'scripts'), { recursive: true })
 const copy = (from, to) => fs.cpSync(from, path.join(app, to), { recursive: true, preserveTimestamps: true })
-copy(exe, 'agent-desk-pi.exe')
+copy(exe, 'agent-planet.exe')
 copy(dist, path.join('web', 'dist'))
 // The PTC engine (docs/ptc.md): found beside the program (crates/ad-ptc's Locator). Its one
 // package, acorn, is in package.json's dependencies, so the install's `npm ci --omit=dev` brings
@@ -63,21 +63,21 @@ fs.cpSync(path.join(root, 'ptc'), path.join(app, 'ptc'), {
   filter: (source) => !source.endsWith('.test.mjs'),
 })
 for (const file of [
-  'AgentDeskPi.cmd', 'README.md', 'THIRD_PARTY_NOTICES.md', 'package.json', 'package-lock.json',
+  'AgentPlanet.cmd', 'README.md', 'THIRD_PARTY_NOTICES.md', 'package.json', 'package-lock.json',
   path.join('scripts', 'launch.vbs'), path.join('scripts', 'install-shortcut.ps1'),
 ]) {
   copy(path.join(root, file), file)
 }
 fs.writeFileSync(
   path.join(app, 'release.json'),
-  `${JSON.stringify({ name: 'agent-desk-pi', version, builtAt: new Date().toISOString() }, null, 2)}\n`,
+  `${JSON.stringify({ name: 'agent-planet', version, builtAt: new Date().toISOString() }, null, 2)}\n`,
 )
 
-const zip = path.join(options.out, `AgentDeskPi-${version}-windows-x64.zip`)
+const zip = path.join(options.out, `AgentPlanet-${version}-windows-x64.zip`)
 fs.rmSync(zip, { force: true })
 // bsdtar (Windows 10 and later) writes a zip when the name ends in .zip.
 const tar = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe')
-execFileSync(tar, ['-a', '-c', '-f', zip, '-C', stage, 'AgentDeskPi'], { stdio: 'inherit' })
+execFileSync(tar, ['-a', '-c', '-f', zip, '-C', stage, 'AgentPlanet'], { stdio: 'inherit' })
 fs.rmSync(stage, { recursive: true, force: true })
 
 const hash = createHash('sha256').update(fs.readFileSync(zip)).digest('hex')

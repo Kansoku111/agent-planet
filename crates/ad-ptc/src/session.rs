@@ -422,7 +422,7 @@ impl Session {
                         lock(&self.flags).stop(false);
                         *slot = None;
                         if ended_from_outside {
-                            return ToolOutput::error("[the REPL was ended by Agent Desk]");
+                            return ToolOutput::error("[the REPL was ended by Agent Planet]");
                         }
                         return ToolOutput::error(format!(
                             "Error: REPL process exited{}; variables were lost{stderr}",

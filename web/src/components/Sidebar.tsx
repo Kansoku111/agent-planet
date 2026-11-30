@@ -745,7 +745,7 @@ export function Sidebar() {
       <div className="sidebar-top">
         <div className="brand">
           <img className="brand-mark" src="/favicon.png" alt="" />
-          <span>Agent Desk</span>
+          <span>Agent Planet</span>
         </div>
         <button type="button" className="icon-button" title="サイドバーを閉じる (Ctrl+B)" aria-label="サイドバーを閉じる" onClick={() => setState({ sidebarOpen: false })}>
           <PanelLeftClose size={16} />

@@ -1,4 +1,4 @@
-//! Agent Desk Pi のエージェントループ。構造は pi の agent-core
+//! Agent Planet のエージェントループ。構造は pi の agent-core
 //! (MIT, Earendil Inc.) が元で、要約・再試行・繰り返し対策は旧版の挙動に
 //! 合わせている。出典は `NOTICE.md`。
 //!

@@ -390,7 +390,7 @@ async fn the_account_server_refuses_every_request_to_the_client() {
     };
     assert_eq!(
         answer["error"],
-        json!({ "code": -32601, "message": "Agent Desk image runtime does not allow this operation" })
+        json!({ "code": -32601, "message": "Agent Planet image runtime does not allow this operation" })
     );
     setup.gp.shutdown().await;
 }

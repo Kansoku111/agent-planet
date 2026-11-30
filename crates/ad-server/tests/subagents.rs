@@ -712,7 +712,7 @@ async fn turned_off_subagents_are_not_offered_and_cannot_start() {
     let turn = window.turn_ended(&thread).await;
     assert_eq!(
         tools_of(&turn)[0]["output"],
-        "Subagents are disabled in Agent Desk settings."
+        "Subagents are disabled in Agent Planet settings."
     );
     assert!(subagents(&mut window, &thread).await.is_empty());
 

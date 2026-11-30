@@ -45,7 +45,7 @@ pub struct RemoteOptions {
 
 impl RemoteOptions {
     pub fn system(port: u16) -> RemoteOptions {
-        let program = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("agent-desk-pi"));
+        let program = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("agent-planet"));
         RemoteOptions {
             port,
             tailscale: Arc::new(tailscale::System),

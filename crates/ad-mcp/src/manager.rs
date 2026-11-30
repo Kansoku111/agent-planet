@@ -12,7 +12,7 @@ use serde_json::Value;
 use crate::naming::hashed_tool_name;
 use crate::{McpError, McpServer, McpServerConfig, McpToolInfo, normalize_server_name, result};
 
-/// Agent Desk's own servers have disjoint namespaces and no start-order side
+/// Agent Planet's own servers have disjoint namespaces and no start-order side
 /// effects, so a list made only of them starts concurrently. Custom and team
 /// servers start one after another, in order, as in the old app.
 const BUILT_IN_SERVERS: [&str; 4] = ["chrome", "desktop", "history", "imagegen"];

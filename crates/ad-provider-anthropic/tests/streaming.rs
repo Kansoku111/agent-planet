@@ -143,7 +143,7 @@ async fn text_reply_with_headers_and_usage() {
     assert_eq!(request.headers["anthropic-version"], "2023-06-01");
     assert_eq!(request.headers["anthropic-workspace-id"], "wrkspc_1");
     assert_eq!(request.headers["content-type"], "application/json");
-    assert!(request.headers["user-agent"].starts_with("agent-desk-pi/"));
+    assert!(request.headers["user-agent"].starts_with("agent-planet/"));
     assert!(!request.headers.contains_key("authorization"));
     assert!(!request.headers.contains_key("anthropic-beta"));
 }

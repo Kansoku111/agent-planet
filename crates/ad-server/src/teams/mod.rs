@@ -126,7 +126,7 @@ struct Approval {
 /// Whose call waits, which tells how to answer it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Asked {
-    /// A call of a child on Agent Desk's own agent.
+    /// A call of a child on Agent Planet's own agent.
     Call,
     /// A command or file change of a Codex child.
     CodexCall,
@@ -330,7 +330,7 @@ impl Teams {
                     // There is no conversation to go on with, so the child is dropped.
                     if child.awaiting && !child.closed {
                         let text = format!(
-                            "子「{}」の業務: {}\nAgent Desk が再起動したため、子の作業を始める前に止まりました。必要なら spawn で任せ直してください。",
+                            "子「{}」の業務: {}\nAgent Planet が再起動したため、子の作業を始める前に止まりました。必要なら spawn で任せ直してください。",
                             child.name, child.title
                         );
                         self.report(&id, &child.id, "error", &text, deliver::Extra::no_task());
@@ -351,7 +351,7 @@ impl Teams {
                     &id,
                     &child.id,
                     "error",
-                    "Agent Desk が再起動したため、作業が途中で止まりました。続けるなら send で「続けて」と送ってください（それまでの文脈は残っています）。",
+                    "Agent Planet が再起動したため、作業が途中で止まりました。続けるなら send で「続けて」と送ってください（それまでの文脈は残っています）。",
                     deliver::Extra::default(),
                 );
             }

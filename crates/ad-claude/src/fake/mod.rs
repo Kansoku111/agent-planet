@@ -1,5 +1,5 @@
 //! A stand-in for the `claude` CLI, for tests. The real one is never run in
-//! tests: it would use the user's account. This one plays the parts Agent Desk
+//! tests: it would use the user's account. This one plays the parts Agent Planet
 //! relies on: a terminal that runs the hooks passed with `--settings` and
 //! writes a conversation file, `-p` with stream-json, and `auth status`.
 //!

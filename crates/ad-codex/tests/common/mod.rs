@@ -139,7 +139,7 @@ pub fn open_with(folder: &Folder, timing: Timing) -> Setup {
             (model == "gpt-6-luna").then_some(usage.input as f64 + 2.0 * usage.output as f64)
         }),
         trusted_mcp: vec!["agent_desk".into()],
-        mcp_guidance: vec![("agent_desk".into(), "Use the Agent Desk tools.".into())],
+        mcp_guidance: vec![("agent_desk".into(), "Use the Agent Planet tools.".into())],
         sink: Arc::new(move |event| {
             let _ = sender.send(event);
         }),

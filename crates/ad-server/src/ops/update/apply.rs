@@ -338,7 +338,7 @@ impl Swap {
 fn check(replace: &Replace, home: &Path) -> anyhow::Result<()> {
     if release::release_info(&replace.root).is_none() {
         bail!(
-            "{} は Agent Desk Pi の配布版ではないので、置き換えません",
+            "{} は Agent Planet の配布版ではないので、置き換えません",
             replace.root.display()
         );
     }
@@ -376,7 +376,7 @@ async fn wait_for_exit(pid: u32, log: &Log) -> anyhow::Result<()> {
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
-    bail!("前の Agent Desk が終了しません")
+    bail!("前の Agent Planet が終了しません")
 }
 
 /// Starts the app, which exits once it serves.
@@ -390,7 +390,7 @@ async fn launch_program(plan: &Plan, program: &Path, log: &Log) -> anyhow::Resul
         ..plan.handoff.clone()
     };
     write_json(&Files::new(&plan.home).handoff(), &handoff)?;
-    log.line("starting Agent Desk Pi");
+    log.line("starting Agent Planet");
     let output = || -> anyhow::Result<Stdio> { Ok(log.0.try_clone()?.into()) };
     let mut command = tokio::process::Command::new(program);
     command
@@ -615,7 +615,7 @@ mod tests {
         write(
             &replace.root,
             release::RELEASE_FILE,
-            r#"{"name":"agent-desk-pi","version":"0.1.0"}"#,
+            r#"{"name":"agent-planet","version":"0.1.0"}"#,
         );
         check(&replace, &home).unwrap();
         let inside = replace.root.join("web").join("data");

@@ -35,7 +35,7 @@ use crate::tasks::TERMINAL;
 use crate::teams::TerminalReport;
 
 /// The `claude` to run instead of the one on the PATH: for trying the app with a stand-in.
-pub const CLAUDE_ENV: &str = "AGENT_DESK_PI_CLAUDE";
+pub const CLAUDE_ENV: &str = "AGENT_PLANET_CLAUDE";
 
 /// How long a price list is used before the catalog is asked again.
 const PRICES_FOR: Duration = Duration::from_secs(60);

@@ -19,7 +19,7 @@ use common::{Folder, Socket, next_frame, open, send};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
-const PROGRAM: &str = "agent-desk-pi.exe";
+const PROGRAM: &str = "agent-planet.exe";
 
 fn write(file: &Path, content: &[u8]) {
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -35,15 +35,12 @@ fn release_files(folder: &Path, version: &str, program: Option<&[u8]>) {
     }
     write(
         &folder.join("release.json"),
-        json!({ "name": "agent-desk-pi", "version": version })
+        json!({ "name": "agent-planet", "version": version })
             .to_string()
             .as_bytes(),
     );
     write(&folder.join("web/dist/index.html"), version.as_bytes());
-    write(
-        &folder.join("package.json"),
-        b"{\"name\":\"agent-desk-pi\"}",
-    );
+    write(&folder.join("package.json"), b"{\"name\":\"agent-planet\"}");
 }
 
 /// What the stand-in serves: its releases, and their zips by name.
@@ -85,8 +82,8 @@ async fn serve_github(published: Shared) -> String {
 /// Zips a release as scripts/pack-release.mjs does, and publishes it.
 fn publish(published: &Shared, origin: &str, base: &Path, version: &str, program: Option<&[u8]>) {
     let stage = base.join(format!("stage-{version}"));
-    release_files(&stage.join("AgentDeskPi"), version, program);
-    let name = format!("AgentDeskPi-{version}-windows-x64.zip");
+    release_files(&stage.join("AgentPlanet"), version, program);
+    let name = format!("AgentPlanet-{version}-windows-x64.zip");
     let zip = base.join(&name);
     let tar = Path::new(&std::env::var_os("SystemRoot").unwrap()).join("System32/tar.exe");
     let packed = std::process::Command::new(tar)
@@ -94,7 +91,7 @@ fn publish(published: &Shared, origin: &str, base: &Path, version: &str, program
         .arg(&zip)
         .arg("-C")
         .arg(&stage)
-        .arg("AgentDeskPi")
+        .arg("AgentPlanet")
         .status()
         .unwrap();
     assert!(packed.success());
@@ -164,11 +161,11 @@ fn isolate(command: &mut std::process::Command, base: &Path) {
         .env("USERPROFILE", &user)
         .env("APPDATA", user.join("AppData").join("Roaming"))
         .env("LOCALAPPDATA", user.join("AppData").join("Local"))
-        .env("AGENT_DESK_PI_HOME", base.join("home"))
+        .env("AGENT_PLANET_HOME", base.join("home"))
         .env("CLAUDE_CONFIG_DIR", user.join(".claude"))
         .env("CODEX_HOME", user.join(".codex"))
-        .env("AGENT_DESK_PI_CLAUDE", base.join("no-claude.exe"))
-        .env("AGENT_DESK_PI_CODEX", base.join("no-codex.exe"));
+        .env("AGENT_PLANET_CLAUDE", base.join("no-claude.exe"))
+        .env("AGENT_PLANET_CODEX", base.join("no-codex.exe"));
 }
 
 fn server_info(home: &Path) -> Option<ServerInfo> {

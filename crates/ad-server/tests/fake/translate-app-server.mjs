@@ -1,7 +1,7 @@
 // A scripted stand-in for `codex app-server` with only what translating skill descriptions
 // asks of it (src/skills/translate.rs): no model and no network.
 //
-//   node translate-app-server.mjs --log <file> --control <file> <Agent Desk's arguments...>
+//   node translate-app-server.mjs --log <file> --control <file> <Agent Planet's arguments...>
 //
 // Every request goes to the log. The control file (JSON) may be rewritten while it runs:
 // `signedIn` (default true) and `models` (default two, listed one per page).

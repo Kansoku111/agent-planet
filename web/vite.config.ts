@@ -2,7 +2,7 @@ import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 
 // crates/ad-server's port (start it with --dev so it accepts this dev server's origin).
-const backend = `http://127.0.0.1:${process.env.AGENT_DESK_PI_PORT ?? 47160}`
+const backend = `http://127.0.0.1:${process.env.AGENT_PLANET_PORT ?? 47160}`
 
 export default defineConfig({
   root: __dirname,

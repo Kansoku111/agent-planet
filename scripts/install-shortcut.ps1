@@ -1,4 +1,4 @@
-# Creates the "Agent Desk Pi" Start menu shortcut (and its icon) that starts the app through
+# Creates the "Agent Planet" Start menu shortcut (and its icon) that starts the app through
 # scripts\launch.vbs. Pin it to the taskbar from the Start menu: right-click > Pin to taskbar.
 # The old app's "Agent Desk" shortcut is left alone.
 #
@@ -14,12 +14,12 @@
 #
 # The shortcut carries the AppUserModelID of the app window, so the running window groups under
 # the pinned icon instead of appearing as a separate Edge button. Edge derives it from the
-# window's profile folder in the data folder, agent-desk-pi (crates/ad-server/src/browser.rs,
+# window's profile folder in the data folder, agent-planet (crates/ad-server/src/browser.rs,
 # whose test checks this value). The old app's profile folder is browser-profile
 # (MSEdge.127.0.0.1_/.browserprole.Default): this app used it at first, and its windows then
 # grouped with the old app's.
 param(
-  [string]$AppUserModelId = 'MSEdge.127.0.0.1_/.agentdeskpi.Default',
+  [string]$AppUserModelId = 'MSEdge.127.0.0.1_/.agentplanet.Default',
   [switch]$Desktop,
   [switch]$Build,
   [string]$OutDir
@@ -27,11 +27,11 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$name = 'Agent Desk Pi'
+$name = 'Agent Planet'
 
 # ------------------------------------------------------------------ program
 # As launch.vbs looks for it: an install's program, else a checkout's release build.
-$installed = Join-Path $root 'agent-desk-pi.exe'
+$installed = Join-Path $root 'agent-planet.exe'
 $built = Join-Path $root 'target\release\ad-server.exe'
 $checkout = (Test-Path -LiteralPath (Join-Path $root 'Cargo.toml')) -and
   (Test-Path -LiteralPath (Join-Path $root 'crates\ad-server\Cargo.toml'))
@@ -53,7 +53,7 @@ if (-not (Test-Path -LiteralPath $installed) -and $checkout) {
     throw "The release build was not found: $built`nBuild it first (cargo build --release -p ad-server), or run: npm run shortcut"
   }
 } elseif (-not (Test-Path -LiteralPath $installed)) {
-  throw "Agent Desk Pi was not found in $root"
+  throw "Agent Planet was not found in $root"
 }
 
 # ------------------------------------------------------------------ icon
@@ -112,7 +112,7 @@ $sha = [System.Security.Cryptography.SHA256]::Create()
 $hash = [System.BitConverter]::ToString($sha.ComputeHash($iconBytes)).Replace('-', '').Substring(0, 8).ToLower()
 $icons = Join-Path $root 'icons'
 New-Item -ItemType Directory -Force $icons | Out-Null
-$icon = Join-Path $icons "agent-desk-pi-$hash.ico"
+$icon = Join-Path $icons "agent-planet-$hash.ico"
 if (-not (Test-Path -LiteralPath $icon)) { [System.IO.File]::WriteAllBytes($icon, $iconBytes) }
 
 # ------------------------------------------------------------------ shortcut
@@ -133,7 +133,7 @@ if ($OutDir) {
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
-public static class AgentDeskPiShortcut {
+public static class AgentPlanetShortcut {
   [StructLayout(LayoutKind.Sequential, Pack = 4)]
   struct PROPERTYKEY { public Guid fmtid; public uint pid; }
   [StructLayout(LayoutKind.Explicit, Size = 24)]
@@ -175,7 +175,7 @@ foreach ($path in $targets) {
   $link.IconLocation = "$icon,0"
   $link.Description = $name
   $link.Save()
-  [AgentDeskPiShortcut]::SetAppUserModelId($path, $AppUserModelId)
+  [AgentPlanetShortcut]::SetAppUserModelId($path, $AppUserModelId)
   Write-Output "shortcut: $path"
 }
 

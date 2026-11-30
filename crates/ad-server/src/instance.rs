@@ -15,7 +15,10 @@ use crate::config::AppPaths;
 use crate::server::window_url;
 
 /// What `/api/ping` calls this app. Not the old app's name, so neither takes the other over.
-pub const APP_NAME: &str = "agent-desk-pi";
+pub const APP_NAME: &str = "agent-planet";
+/// The name before the rename: an instance still running under it holds the same data folder, so
+/// it has to be recognised to be replaced.
+const FORMER_APP_NAME: &str = "agent-desk-pi";
 
 /// `server.json`: how to reach the instance serving a data folder.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -113,7 +116,7 @@ async fn ping(port: u16) -> Option<Ping> {
     let (_, body) = request(port, "GET", "/api/ping").await?;
     serde_json::from_str::<Ping>(&body)
         .ok()
-        .filter(|ping| ping.app == APP_NAME)
+        .filter(|ping| ping.app == APP_NAME || ping.app == FORMER_APP_NAME)
 }
 
 struct Existing {

@@ -1,6 +1,6 @@
 //! The outside programs the built-in tools use: Node, the npm packages of the browser and
 //! desktop tools, and Chrome. None is ever looked for in a task's working folder, which
-//! must not be able to plant a program that Agent Desk then runs.
+//! must not be able to plant a program that Agent Planet then runs.
 
 use std::path::{Path, PathBuf};
 
@@ -35,9 +35,9 @@ pub fn package_file(variable: &str, relative: &str) -> Option<PathBuf> {
         .find(|file| file.is_file())
 }
 
-/// Node from `AGENT_DESK_PI_NODE` or the absolute entries of `PATH`.
+/// Node from `AGENT_PLANET_NODE` or the absolute entries of `PATH`.
 pub fn node() -> Option<PathBuf> {
-    if let Some(file) = named("AGENT_DESK_PI_NODE") {
+    if let Some(file) = named("AGENT_PLANET_NODE") {
         return file.is_file().then_some(file);
     }
     let name = if cfg!(windows) { "node.exe" } else { "node" };
@@ -50,7 +50,7 @@ pub fn node() -> Option<PathBuf> {
 
 /// An installed Chromium browser; Chrome before Edge, as the old app's browser tool did.
 pub fn chrome() -> Option<PathBuf> {
-    if let Some(file) = named("AGENT_DESK_PI_CHROME") {
+    if let Some(file) = named("AGENT_PLANET_CHROME") {
         return file.is_file().then_some(file);
     }
     let candidates: Vec<PathBuf> = if cfg!(windows) {

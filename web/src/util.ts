@@ -303,7 +303,7 @@ export function summarizeTool(item: ToolItem, workspace?: string | null): ToolSu
 }
 
 /**
- * The fixed-model delegation tools Agent Desk adds to dsh (server/dsh-config.js SUBAGENT_TOOLS), by the model family they run.
+ * The fixed-model delegation tools Agent Planet adds to dsh (server/dsh-config.js SUBAGENT_TOOLS), by the model family they run.
  * `subagent_openscale` is no longer offered (OpenScale was removed); its label stays so older transcripts still name the tool.
  */
 const PINNED_SUBAGENTS: Record<string, string> = {

@@ -131,23 +131,23 @@ export function App() {
   })
 
   useEffect(() => {
-    document.title = title ? `${title} – Agent Desk` : 'Agent Desk'
+    document.title = title ? `${title} – Agent Planet` : 'Agent Planet'
   }, [title])
 
   if (connection === 'no-token' || connection === 'revoked') {
     return (
       <div className="splash">
         <div className="splash-card">
-          <h1>Agent Desk</h1>
+          <h1>Agent Planet</h1>
           {remoteHost
             ? (
               <p>
                 {connection === 'revoked' ? 'このリンクは使えなくなりました。' : ''}
-                PC の Agent Desk で「設定 → スマホ」を開き、表示される QR コードを読み取ってください。
+                PC の Agent Planet で「設定 → スマホ」を開き、表示される QR コードを読み取ってください。
               </p>
             )
             : connection === 'revoked'
-              ? <p>Agent Desk が再起動したため、この URL は使えません。スタートメニューの Agent Desk から開き直してください。</p>
+              ? <p>Agent Planet が再起動したため、この URL は使えません。スタートメニューの Agent Planet から開き直してください。</p>
               : (
                 <>
                   <p>このページは起動時に表示される URL から開いてください。</p>
@@ -163,7 +163,7 @@ export function App() {
       <div className="splash">
         <div className="splash-card">
           <Loader2 size={20} className="spin" />
-          <p>{connection === 'closed' ? 'サーバーに再接続しています…' : remoteHost ? 'PC の Agent Desk に接続しています…' : '起動しています…'}</p>
+          <p>{connection === 'closed' ? 'サーバーに再接続しています…' : remoteHost ? 'PC の Agent Planet に接続しています…' : '起動しています…'}</p>
           {connection === 'closed' && remoteHost && <p className="muted">PC が起動していて、PC とこの端末の Tailscale がオンになっているか確認してください。</p>}
         </div>
       </div>
@@ -177,7 +177,7 @@ export function App() {
       {sidebarOpen && <div className="sidebar-backdrop" aria-hidden="true" onClick={() => setState({ sidebarOpen: false })} />}
       <main className="main">
         {updating
-          ? <div className="banner"><Loader2 size={14} className="spin" /> Agent Desk を更新しています…</div>
+          ? <div className="banner"><Loader2 size={14} className="spin" /> Agent Planet を更新しています…</div>
           : (connection === 'closed' || connection === 'connecting') && (
             <div className="banner">
               <WifiOff size={14} /> {remoteHost ? 'PC との接続が切れました。再接続しています…' : 'サーバーとの接続が切れました。再接続しています…'}

@@ -1,4 +1,4 @@
-//! MCP client for Agent Desk: stdio and Streamable HTTP servers, their tools as
+//! MCP client for Agent Planet: stdio and Streamable HTTP servers, their tools as
 //! [`ad_core::Tool`]s. Behaviour follows the old app (see `README.md`).
 //!
 //! ```no_run

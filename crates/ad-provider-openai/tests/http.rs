@@ -169,7 +169,7 @@ async fn the_chatgpt_request_has_the_old_adjustments() {
     let namespace = &body["tools"][0];
     assert_eq!(namespace["type"], "namespace");
     assert_eq!(namespace["name"], "agent_desk");
-    assert_eq!(namespace["description"], "Agent Desk local tools");
+    assert_eq!(namespace["description"], "Agent Planet local tools");
     assert_eq!(namespace["tools"][0]["name"], "read");
     assert_eq!(namespace["tools"][0]["strict"], false);
 }

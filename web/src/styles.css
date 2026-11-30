@@ -1,4 +1,4 @@
-/* Agent Desk – Codex-style desktop UI. Tokens first, then layout, then parts. */
+/* Agent Planet – Codex-style desktop UI. Tokens first, then layout, then parts. */
 .team-observer-entry { margin-bottom: 12px; }
 .observer-modal { height: min(85dvh, 850px); }
 .observer-modal .modal-head { flex: none; }

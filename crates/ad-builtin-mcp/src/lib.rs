@@ -1,4 +1,4 @@
-//! The MCP servers Agent Desk offers to agents: the frame to build them, how they are
+//! The MCP servers Agent Planet offers to agents: the frame to build them, how they are
 //! served, and the built-in ones. See `README.md`.
 //!
 //! - A server implements [`ToolServer`], or is a [`ToolSet`] of tools.

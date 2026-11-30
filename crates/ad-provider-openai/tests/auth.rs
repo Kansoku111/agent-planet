@@ -383,7 +383,7 @@ async fn browser_sign_in_with_pkce() {
     );
     let query = query_of(&url);
     assert_eq!(query["client_id"], "dynamic_agent_client");
-    assert_eq!(query["agent_name_hint"], "Agent Desk");
+    assert_eq!(query["agent_name_hint"], "Agent Planet");
     assert_eq!(query["response_type"], "code");
     assert_eq!(
         query["scope"],

@@ -1,4 +1,4 @@
-// App state plus the WebSocket connection to the Agent Desk server.
+// App state plus the WebSocket connection to the Agent Planet server.
 import { useSyncExternalStore } from 'react'
 import type {
   TaskPresetSource, TaskPresetKind, AppState, Attachment, ClaudeAuthConfirmation, CodexPermission, CodexTaskSummary, LoginState, ModelUpdate, PermissionMode, SideChatKind, SideChatSummary, SubagentInfo, TeamSettings, TeamSummary, TerminalSummary, ThreadSummary, Turn,
@@ -565,7 +565,7 @@ function notify(frame: TaskNotification) {
   if (viewing) return
   const text = notificationText(frame)
   if (document.hidden && state.server?.settings.notifications && 'Notification' in window && Notification.permission === 'granted') {
-    const notification = new Notification('Agent Desk', { body: text, tag: route.id })
+    const notification = new Notification('Agent Planet', { body: text, tag: route.id })
     notification.onclick = () => {
       window.focus()
       navigate(route)

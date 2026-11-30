@@ -14,8 +14,10 @@ use async_trait::async_trait;
 use base64::Engine as _;
 use serde::Serialize;
 
-pub const RULE_NAME: &str = "AgentDeskPi-Remote-Tailscale";
-const RULE_TITLE: &str = "Agent Desk Pi (Tailscale remote access)";
+pub const RULE_NAME: &str = "AgentPlanet-Remote-Tailscale";
+/// The rule's name before the rename; allowing again replaces it.
+const FORMER_RULE_NAME: &str = "AgentDeskPi-Remote-Tailscale";
+const RULE_TITLE: &str = "Agent Planet (Tailscale remote access)";
 const CHECK_TIMEOUT: Duration = Duration::from_secs(20);
 const ALLOW_TIMEOUT: Duration = Duration::from_secs(120);
 /// Windows' "the operation was cancelled by the user": the admin prompt was refused.
@@ -106,6 +108,7 @@ pub fn allow_script(program: &str, port: u16, address: &str) -> String {
         "{rules}
 $rules | Where-Object {{ $_.Action.ToString() -eq 'Block' }} | Disable-NetFirewallRule
 Remove-NetFirewallRule -Name '{RULE_NAME}' -ErrorAction SilentlyContinue
+Remove-NetFirewallRule -Name '{FORMER_RULE_NAME}' -ErrorAction SilentlyContinue
 New-NetFirewallRule -Name '{RULE_NAME}' -DisplayName {title} -Direction Inbound -Action Allow -Profile Any -Program $program -Protocol TCP -LocalPort $port -RemoteAddress '100.64.0.0/10' | Out-Null
 ",
         rules = rules_script(program, port, address),
@@ -246,8 +249,8 @@ mod tests {
 
     #[test]
     fn the_rule_is_for_this_program_port_and_tailscale_only() {
-        let script = allow_script(r"C:\Apps\pi's\agent-desk-pi.exe", 47161, "100.70.0.1");
-        assert!(script.contains(r"$program = 'C:\Apps\pi''s\agent-desk-pi.exe'"));
+        let script = allow_script(r"C:\Apps\pi's\agent-planet.exe", 47161, "100.70.0.1");
+        assert!(script.contains(r"$program = 'C:\Apps\pi''s\agent-planet.exe'"));
         assert!(script.contains("$port = '47161'"));
         assert!(script.contains("-IPAddress '100.70.0.1'"));
         let add = script
@@ -255,7 +258,7 @@ mod tests {
             .find(|line| line.starts_with("New-NetFirewallRule"))
             .unwrap();
         for part in [
-            "-Name 'AgentDeskPi-Remote-Tailscale'",
+            "-Name 'AgentPlanet-Remote-Tailscale'",
             "-Direction Inbound -Action Allow",
             "-Program $program -Protocol TCP -LocalPort $port",
             "-RemoteAddress '100.64.0.0/10'",

@@ -1,4 +1,4 @@
-// Shapes shared with the Agent Desk server (see server/*.js).
+// Shapes shared with the Agent Planet server (see server/*.js).
 import type { UsageDisplay, UsageScore } from '../shared/usage-score.js'
 export type { UsageScore } from '../shared/usage-score.js'
 
@@ -82,7 +82,7 @@ export interface TerminalSummary {
   backgroundWork?: { label: string; since: number }[]
   exitCode: number | null
   workspaceTrustRequired?: boolean
-  /** Chosen in Agent Desk and passed as `claude --model` / `--effort`; null leaves Claude Code's own default. */
+  /** Chosen in Agent Planet and passed as `claude --model` / `--effort`; null leaves Claude Code's own default. */
   model: string | null
   effort: string | null
   /** What Claude Code reports using (its hooks), also after a `/model` typed in the terminal. */
@@ -516,7 +516,7 @@ interface ReleaseItem {
   prompt: string | null
 }
 
-/** Agent Desk's own newest release, and the update button's progress. */
+/** Agent Planet's own newest release, and the update button's progress. */
 export interface AppRelease {
   installed: string
   available: string | null
@@ -528,11 +528,11 @@ export interface AppRelease {
   error: string | null
 }
 
-/** Newer releases of Agent Desk, dsh, the bundled Codex and Claude Code. */
+/** Newer releases of Agent Planet, dsh, the bundled Codex and Claude Code. */
 export interface Updates {
   checking: boolean
   checkedAt: number | null
-  /** Agent Desk runs from a git checkout (an agent can change its code). */
+  /** Agent Planet runs from a git checkout (an agent can change its code). */
   source: boolean
   dsh: ReleaseItem
   codex: ReleaseItem
@@ -569,9 +569,9 @@ export interface ModelUpdate {
   error: string | null
   /** The models the last release to bring any added. */
   lastAdded: { at: number; source: string; models: AddedModel[] } | null
-  /** Every model Agent Desk adds to dsh's list now. */
+  /** Every model Agent Planet adds to dsh's list now. */
   models: (AddedModel & { source: 'bundled' | 'fetched' | 'account' | 'registry' })[]
-  /** The ChatGPT account's model list, which Agent Desk follows (adds from it, flags retired models). */
+  /** The ChatGPT account's model list, which Agent Planet follows (adds from it, flags retired models). */
   account: {
     /** 'ok'; 'signed-out' without a ChatGPT sign-in; 'error' when the list could not be read; null before the first try. */
     status: 'ok' | 'signed-out' | 'error' | null

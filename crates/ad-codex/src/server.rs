@@ -53,7 +53,7 @@ pub trait Handler: Send + Sync + 'static {
         let _ = server.reject(
             &id,
             -32601,
-            "Agent Desk image runtime does not allow this operation",
+            "Agent Planet image runtime does not allow this operation",
         );
     }
 
@@ -301,7 +301,7 @@ impl AppServer {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let mut command = CommandWrap::from(command);
-        // On Windows the job also ends the tree if Agent Desk itself dies.
+        // On Windows the job also ends the tree if Agent Planet itself dies.
         command.wrap(KillOnDrop);
         #[cfg(windows)]
         {
@@ -354,7 +354,7 @@ impl AppServer {
             json!({
                 "clientInfo": {
                     "name": "agent_desk",
-                    "title": "Agent Desk",
+                    "title": "Agent Planet",
                     "version": env!("CARGO_PKG_VERSION"),
                 }
             }),

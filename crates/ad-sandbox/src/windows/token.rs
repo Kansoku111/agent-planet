@@ -1,6 +1,6 @@
 // Derived from OpenAI Codex, codex-rs/windows-sandbox-rs/src/token.rs
 // (Apache-2.0, commit 065e18b04021008e2e7d504db8dc50275f589f73).
-// Modified for Agent Desk Pi: reduced to the unelevated backend, owned handle
+// Modified for Agent Planet: reduced to the unelevated backend, owned handle
 // and SID types, and an optional low integrity level. See THIRD_PARTY_NOTICES.md.
 
 //! The restricted token a sandboxed command runs under.

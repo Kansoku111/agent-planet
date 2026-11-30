@@ -16,7 +16,7 @@ const BUILD_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 /// A first release build of the workspace takes many minutes.
 const CARGO_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 /// Runs instead of `cargo` from PATH: for tests.
-pub const CARGO_ENV: &str = "AGENT_DESK_PI_CARGO";
+pub const CARGO_ENV: &str = "AGENT_PLANET_CARGO";
 
 /// The source checkout whose build `web_dist` serves; None for an install.
 pub fn checkout(web_dist: &Path) -> Option<PathBuf> {

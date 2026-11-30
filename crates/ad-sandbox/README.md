@@ -58,7 +58,7 @@ Codex の unelevated 方式（管理者権限は不要）です。
 - **作業フォルダ限定:** 書けるフォルダに、capability SID を許可する継承 ACE を付けます。トークンには今回書けるフォルダの SID だけを入れるので、以前に ACE を付けた別のフォルダには書けません。
 - **読み取り専用:** トークンの整合性レベルを Low にします。通常のファイルは Medium なので、Everyone が書けるフォルダも含めて書けません。
   - ただし、PowerShell は起動時に一時フォルダへ書けないと ConstrainedLanguage モードになり、.NET の呼び出しと UTF-8 出力が使えません。
-  - そのため `%USERPROFILE%\AppData\LocalLow\AgentDeskPi-sandbox\<state_dir ごと>` を、専用の一時フォルダにします。`LocalLow` の下は Low ラベルを継承するので、ラベル設定の権限は要りません。**読み取り専用で書けるのはここだけです。**
+  - そのため `%USERPROFILE%\AppData\LocalLow\AgentPlanet-sandbox\<state_dir ごと>` を、専用の一時フォルダにします。`LocalLow` の下は Low ラベルを継承するので、ラベル設定の権限は要りません。**読み取り専用で書けるのはここだけです。**
 - **job object:** コマンドは一時停止状態で起動し、job に入れてから再開します。job に入れられなければ、実行せずに終了させます。起動時に job を指定する方法（`PROC_THREAD_ATTRIBUTE_JOB_LIST`）は使いません。ほかに何が動いているかによって、Store 版の `pwsh` の起動が「アクセスが拒否されました」で失敗したためです。サンドボックスの job では、ログオフ、画面設定の変更、システム設定の変更も禁止します。
 
 ### `Modify` 権限しかないドライブ（F:\ など）
@@ -126,7 +126,7 @@ cargo test -p ad-sandbox
 
 `tests/windows.rs` は実際にコマンドを実行します。作成と権限変更は、Cargo の一時フォルダ（`target` の下）か `AD_SANDBOX_TEST_DIR`（絶対パス）の中だけで行います。例外は次の2つです。
 
-- 読み取り専用の一時フォルダ（`LocalLow\AgentDeskPi-sandbox`）は、テスト後に削除します。
+- 読み取り専用の一時フォルダ（`LocalLow\AgentPlanet-sandbox`）は、テスト後に削除します。
 - 「書けないこと」を確かめる書き込み先として、`%TEMP%` と `LocalLow` を使います。
 
 テストの場所を Everyone が書ける場合は、結果が意味を持たないので失敗させます。F ドライブの `Modify` 権限だけのフォルダと、`WRITE_DAC` がないフォルダは、テストの中で ACL を作って再現します。

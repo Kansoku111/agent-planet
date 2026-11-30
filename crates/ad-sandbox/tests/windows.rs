@@ -203,7 +203,7 @@ async fn read_only_reads_but_cannot_write() {
     let local_low = PathBuf::from(std::env::var("USERPROFILE").unwrap()).join(r"AppData\LocalLow");
     let scratch = PathBuf::from(temp.output.trim());
     assert!(
-        scratch.starts_with(local_low.join("AgentDeskPi-sandbox")),
+        scratch.starts_with(local_low.join("AgentPlanet-sandbox")),
         "{}",
         scratch.display()
     );
