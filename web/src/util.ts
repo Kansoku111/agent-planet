@@ -352,6 +352,15 @@ function computeSummary(item: ToolItem, workspace?: string | null): ToolSummary 
     return { icon: 'image', verb: '画像を生成', target: firstLine(str(input.prompt ?? '')), detail: text ? { kind: 'code', text } : null, images, savedPath }
   }
 
+  // PTC's js tool (crates/ad-ptc): the code, the data passed beside it, then what it printed.
+  // Its commands are items of their own (name "sh", parentCallId), shown by the branch below.
+  if (name === 'js') {
+    const code = str(input.code)
+    const data = input.data === undefined || input.data === null ? '' : JSON.stringify(input.data, null, 2)
+    const shownData = data.length > 20_000 ? `${data.slice(0, 20_000)}\n…` : data
+    const parts = [code, shownData && `// data\n${shownData}`, output && `// 出力\n${output}`].filter(Boolean)
+    return { icon: 'terminal', verb: 'JavaScript', target: firstLine(code), detail: { kind: 'code', text: parts.join('\n\n') } }
+  }
   if (['bash', 'pwsh', 'shell', 'powershell', 'terminal_send', 'terminal_open', 'run_code'].includes(name) || 'command' in input) {
     const command = str(input.command ?? input.code ?? input.input ?? input.text)
     return {

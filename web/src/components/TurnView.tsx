@@ -392,7 +392,8 @@ export const TurnView = memo(function TurnView({ turn, workspace, taskCost = nul
   const work = steps.filter((item) => item.type !== 'notice')
   const steers = steps.filter((item): item is SteerItem => item.type === 'steer')
   const pending = turn.items.filter((item): item is ToolItem => item.type === 'tool' && Boolean(item.permission))
-  const toolCount = turn.items.filter((item) => item.type === 'tool').length
+  // A PTC cell's commands are part of its js call, not calls of their own.
+  const toolCount = turn.items.filter((item) => item.type === 'tool' && !item.parentCallId).length
   const showSteps = running || !finalAnswer || expanded
   const foldable = finalAnswer && work.length > 0
   // Every finished turn shows how long it took, even with nothing to fold.

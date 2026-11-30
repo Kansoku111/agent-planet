@@ -5,8 +5,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-/// The oldest Node the engine supports (package.json `engines`).
-const MINIMUM: (u64, u64) = (22, 19);
+/// The Node versions the engine supports, as package.json's `engines` says:
+/// `^22.19.0 || >=24.0.0`.
+fn supported(major: u64, minor: u64) -> bool {
+    (major == 22 && minor >= 19) || major >= 24
+}
 /// How long a failed check is trusted before Node is looked for again (the user may install
 /// it while the app runs).
 const RECHECK_AFTER: Duration = Duration::from_secs(30);
@@ -84,7 +87,7 @@ impl Locator {
         let version = node_version(&node)?;
         if !new_enough(&version) {
             return Err(format!(
-                "Node.js {version} は古いため PTC を使えません。22.19 以上を入れてください（{}）。",
+                "Node.js {version} では PTC を使えません。22.19 以降の 22 か、24 以上を入れてください（{}）。",
                 node.display()
             ));
         }
@@ -142,7 +145,7 @@ fn new_enough(version: &str) -> bool {
     let mut parts = version.split('.').map(|part| part.parse::<u64>().unwrap_or(0));
     let major = parts.next().unwrap_or(0);
     let minor = parts.next().unwrap_or(0);
-    (major, minor) >= MINIMUM
+    supported(major, minor)
 }
 
 #[cfg(test)]
@@ -155,6 +158,7 @@ mod tests {
         assert!(new_enough("24.1.0"));
         assert!(!new_enough("22.18.9"));
         assert!(!new_enough("20.11.1"));
+        assert!(!new_enough("23.5.0"));
         assert!(!new_enough("garbage"));
     }
 
