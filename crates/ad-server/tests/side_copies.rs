@@ -57,8 +57,12 @@ fn saved_chats(folder: &Folder) -> Value {
 
 /// Asks, and returns the side chat's turn once it ended.
 async fn ask(window: &mut Window, kind: &str, task: &str, text: &str) -> Value {
+    answered(window, task, text, question(kind, task, text)).await
+}
+
+async fn answered(window: &mut Window, task: &str, text: &str, params: Value) -> Value {
     window.events.clear();
-    window.ok("sideChat.send", question(kind, task, text)).await;
+    window.ok("sideChat.send", params).await;
     let frame = window
         .wait_for("the side chat's answer", |frame| {
             frame["event"] == "sideChatTurn"
@@ -73,6 +77,26 @@ async fn ask(window: &mut Window, kind: &str, task: &str, text: &str) -> Value {
         })
         .await;
     frame["turn"].clone()
+}
+
+/// Asks with a model picked for the side chat, and returns the turn once it ended.
+async fn ask_on(window: &mut Window, kind: &str, task: &str, text: &str, choice: Value) -> Value {
+    let mut params = question(kind, task, text);
+    params["choice"] = choice;
+    answered(window, task, text, params).await
+}
+
+/// Sends a question the server must refuse, and returns why.
+async fn refused(window: &mut Window, kind: &str, task: &str, choice: Value) -> String {
+    let mut params = question(kind, task, "だめ");
+    params["choice"] = choice;
+    window.request("sideChat.send", params).await.unwrap_err()
+}
+
+/// The side chat's model and level.
+async fn side_choice(window: &mut Window, kind: &str, task: &str) -> (Value, Value) {
+    let got = window.ok("sideChat.get", of(kind, task)).await;
+    (got["chat"]["model"].clone(), got["chat"]["effort"].clone())
 }
 
 /// ad-codex's scripted app-server, writing what it is sent to `codex.log`.
@@ -201,6 +225,89 @@ async fn a_gp_side_chat_asks_a_read_only_copy_of_the_conversation() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_gp_side_chat_runs_on_the_model_picked_for_it() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let (running, mut window) = start_gp(&folder).await;
+    let task = codex_task(&mut window, &work).await;
+    codex_send(&mut window, &task, "hello").await;
+    let own = || {
+        let meta = running.app.gp.runner.meta(&task).unwrap();
+        (meta.model, meta.effort)
+    };
+    let task_own = own();
+    let turned = || {
+        let turn = sent(&folder, "turn/start").pop().unwrap();
+        (turn["model"].clone(), turn["effort"].clone())
+    };
+
+    // A pick Codex does not have makes no side chat and no copy.
+    let unknown = json!({ "model": "gpt-unknown", "effort": "low" });
+    let error = refused(&mut window, "codex", &task, unknown).await;
+    assert!(error.contains("利用できません"), "{error}");
+    assert!(sent(&folder, "thread/fork").is_empty());
+    assert_eq!(running.app.gp.runner.list().len(), 1);
+    assert_eq!(
+        window.ok("sideChat.get", of("codex", &task)).await,
+        json!({ "chat": null, "turns": [] })
+    );
+
+    // Picked before the first question: the copy is made for it.
+    let high = json!({ "model": "gpt-6.1-sol", "effort": "high" });
+    let turn = ask_on(&mut window, "codex", &task, "一", high.clone()).await;
+    assert_eq!(turn["status"], "done", "{turn}");
+    assert_eq!(sent(&folder, "thread/fork")[0]["model"], "gpt-6.1-sol");
+    let on_sol = (json!("gpt-6.1-sol"), json!("high"));
+    assert_eq!(turned(), on_sol);
+    assert_eq!(side_choice(&mut window, "codex", &task).await, on_sol);
+
+    // Without a pick it keeps it; changed midway, twice, the same conversation goes on.
+    ask(&mut window, "codex", &task, "二").await;
+    assert_eq!(turned(), on_sol);
+    let luna = json!({ "model": "gpt-6-luna", "effort": "medium" });
+    for text in ["三", "四"] {
+        let turn = ask_on(&mut window, "codex", &task, text, luna.clone()).await;
+        assert_eq!(turn["status"], "done", "{turn}");
+        assert_eq!(turned(), (json!("gpt-6-luna"), json!("medium")));
+    }
+    let got = window.ok("sideChat.get", of("codex", &task)).await;
+    assert_eq!(got["turns"].as_array().unwrap().len(), 4);
+    assert_eq!(sent(&folder, "thread/fork").len(), 1);
+
+    // A pick without a level takes the model's own; a refused one changes nothing.
+    let unset = json!({ "model": "gpt-6.1-sol", "effort": null });
+    let turn = ask_on(&mut window, "codex", &task, "五", unset).await;
+    assert_eq!(turn["status"], "done", "{turn}");
+    let on_default = (json!("gpt-6.1-sol"), json!("medium"));
+    assert_eq!(turned(), on_default);
+    for (choice, expected) in [
+        (
+            json!({ "model": "gpt-6-luna", "effort": "max" }),
+            "推論レベル",
+        ),
+        (
+            json!({ "model": null, "effort": "low" }),
+            "モデルを選択してください",
+        ),
+    ] {
+        let error = refused(&mut window, "codex", &task, choice).await;
+        assert!(error.contains(expected), "{error}");
+    }
+    assert_eq!(side_choice(&mut window, "codex", &task).await, on_default);
+    assert_eq!(own(), task_own);
+
+    // After a reset, a new copy follows the task unless a model is picked.
+    window.ok("sideChat.reset", of("codex", &task)).await;
+    ask(&mut window, "codex", &task, "六").await;
+    assert_eq!(turned(), (json!("gpt-6-luna"), json!("low")));
+    window.ok("sideChat.reset", of("codex", &task)).await;
+    ask_on(&mut window, "codex", &task, "七", high).await;
+    assert_eq!(turned(), on_sol);
+    assert_eq!(own(), task_own);
+    running.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_start_deletes_the_copies_no_side_chat_names() {
     let folder = Folder::new();
     let work = workspace(&folder);
@@ -319,6 +426,109 @@ mod claude_code {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         panic!("the task never replied");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_cl_side_chat_runs_on_the_model_picked_for_it() {
+        let folder = Folder::new();
+        let work = workspace(&folder);
+        let log = folder.0.join("starts.jsonl");
+        let (running, mut window) = start(&folder, &log).await;
+        let created = window
+            .ok(
+                "terminal.create",
+                json!({ "workspace": work.to_string_lossy() }),
+            )
+            .await;
+        let task = created["terminal"]["id"].as_str().unwrap().to_string();
+        let own = json!({ "terminalId": task, "model": "opus", "effort": "high" });
+        window.ok("terminal.configure", own).await;
+        window
+            .ok(
+                "terminal.send",
+                json!({ "terminalId": task, "text": "調べて" }),
+            )
+            .await;
+        conversation(&mut window, &task, 1).await;
+        let shown = window
+            .ok("team.claudeAuth", json!({ "workspace": work }))
+            .await;
+        let confirm = json!({ "workspace": work,
+            "confirmation": { "challenge": shown["challenge"] } });
+        window.ok("fallback.confirmClaude", confirm).await;
+        let flags = || {
+            let run = print_runs(&log).pop().unwrap();
+            (
+                after(&run, "--model").map(str::to_string),
+                after(&run, "--effort").map(str::to_string),
+            )
+        };
+        let given = |model: &str, effort: &str| (Some(model.to_string()), Some(effort.to_string()));
+
+        // What cannot be a flag's value never reaches the command line, and nothing is kept.
+        for (model, effort, expected) in [
+            (
+                "--dangerously-skip-permissions",
+                "low",
+                "このモデルは指定できません",
+            ),
+            ("a b", "low", "このモデルは指定できません"),
+            ("haiku", "huge", "この推論レベルは指定できません"),
+        ] {
+            let choice = json!({ "model": model, "effort": effort });
+            let error = refused(&mut window, "terminal", &task, choice).await;
+            assert_eq!(error, expected);
+        }
+        assert!(print_runs(&log).is_empty());
+        assert_eq!(sessions(&folder), 0);
+
+        // Picked before the first question.
+        let haiku = json!({ "model": "haiku", "effort": "low" });
+        let turn = ask_on(&mut window, "terminal", &task, "一", haiku).await;
+        assert_eq!(turn["status"], "done", "{turn}");
+        assert_eq!(flags(), given("haiku", "low"));
+        assert_eq!(
+            side_choice(&mut window, "terminal", &task).await,
+            (json!("haiku"), json!("low"))
+        );
+
+        // Kept without a pick; changed midway, twice, resuming the same conversation.
+        ask(&mut window, "terminal", &task, "二").await;
+        assert_eq!(flags(), given("haiku", "low"));
+        let second = print_runs(&log).pop().unwrap();
+        let copy = after(&second, "--resume").unwrap().to_string();
+        let sonnet = json!({ "model": "sonnet", "effort": "max" });
+        for text in ["三", "四"] {
+            ask_on(&mut window, "terminal", &task, text, sonnet.clone()).await;
+            assert_eq!(flags(), given("sonnet", "max"));
+            let run = print_runs(&log).pop().unwrap();
+            assert_eq!(after(&run, "--resume"), Some(copy.as_str()), "{run:?}");
+        }
+
+        // Claude Code's own default is a pick too: no flag.
+        let default = json!({ "model": null, "effort": null });
+        ask_on(&mut window, "terminal", &task, "五", default).await;
+        assert_eq!(flags(), (None, None));
+        let broken = json!({ "model": "a;b", "effort": null });
+        refused(&mut window, "terminal", &task, broken).await;
+        assert_eq!(
+            side_choice(&mut window, "terminal", &task).await,
+            (Value::Null, Value::Null)
+        );
+        assert_eq!(sessions(&folder), 1);
+
+        // The task keeps its own, and a new side chat follows it unless picked.
+        let reopened = Window::open(&running).await;
+        let own = &reopened.hello["terminals"][0];
+        assert_eq!(
+            (&own["model"], &own["effort"]),
+            (&json!("opus"), &json!("high"))
+        );
+        window.ok("sideChat.reset", of("terminal", &task)).await;
+        eventually("the side chat's record going", || sessions(&folder) == 0).await;
+        ask(&mut window, "terminal", &task, "六").await;
+        assert_eq!(flags(), given("opus", "high"));
+        running.stop().await.unwrap();
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

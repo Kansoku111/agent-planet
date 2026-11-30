@@ -44,7 +44,7 @@ use crate::usage::{Pricer, Score};
 use crate::watch::{CHECK_EVERY, Watchers};
 
 pub use fallback::LimitedTurn;
-pub use lifecycle::{Cleared, NOT_CLEARED, NewTask, SwitchTarget};
+pub use lifecycle::{Cleared, NOT_CLEARED, NewTask, SwitchTarget, check_choice};
 pub use prompts::{Answer, Dialog, QuestionTicket, Reply};
 
 /// The waits of the old app. Tests shorten them.

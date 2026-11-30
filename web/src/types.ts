@@ -329,6 +329,12 @@ export interface SideChatSummary {
   effort: string | null
 }
 
+/** A model and level picked for a side chat (`sideChat.send`). In a CL one, null is Claude Code's own default. */
+export interface SideChatChoice {
+  model: string | null
+  effort: string | null
+}
+
 export type SubagentStatus = 'starting' | 'running' | 'done' | 'error' | 'cancelled' | 'stopped'
 
 /** A subagent a task started, folded from its dsh log (server/subagents.js). */

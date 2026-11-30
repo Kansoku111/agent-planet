@@ -10,6 +10,8 @@ use ad_claude::auth::{AUTH_REQUIRED, Auth};
 use ad_claude::headless::{
     Extras, NewSession, Runner, RunnerEvent, RunnerOptions, Waits, side_chat_args,
 };
+use ad_claude::manager::check_choice;
+use ad_codex::Patch;
 use anyhow::{Context as _, bail};
 use futures::future::BoxFuture;
 use serde_json::{Value, json};
@@ -19,7 +21,7 @@ use crate::backend::Backend;
 use crate::claude::ClaudeOptions;
 use crate::gp;
 use crate::ops::usage::Usage;
-use crate::tasks::{CODEX, SideCopy, SideEngines, SideSeen, SideTarget, TERMINAL};
+use crate::tasks::{CODEX, SideChoice, SideCopy, SideEngines, SideSeen, SideTarget, TERMINAL};
 
 /// The records of CL side chats, apart from every other run without a terminal (the old
 /// app's folder).
@@ -124,9 +126,18 @@ impl SideCopies {
     }
 
     /// A read-only copy of a GP task. It ends with the last finished turn.
-    async fn copy_codex(&self, id: &str, turns: &[Value]) -> anyhow::Result<SideCopy> {
+    async fn copy_codex(
+        &self,
+        id: &str,
+        turns: &[Value],
+        choice: Option<&SideChoice>,
+    ) -> anyhow::Result<SideCopy> {
         let of = json!({ "kind": CODEX, "id": id });
-        let forked = self.app()?.gp.runner.fork(id, of).await?;
+        let picked = match choice {
+            Some(choice) => Some((choice.named_model()?, choice.effort.as_deref())),
+            None => None,
+        };
+        let forked = self.app()?.gp.runner.fork(id, of, picked).await?;
         let seen = match (forked.copied, forked.running) {
             // The turn it worked on is not in the copy.
             (true, true) => ids(&turns[..turns.len().saturating_sub(1)]),
@@ -143,15 +154,27 @@ impl SideCopies {
 
     /// A CL task's conversation as it is now, the running turn included. A Code Mode
     /// session cannot be continued without its terminal, so it gets an excerpt.
-    async fn copy_claude(&self, id: &str, turns: &[Value]) -> anyhow::Result<SideCopy> {
+    async fn copy_claude(
+        &self,
+        id: &str,
+        turns: &[Value],
+        choice: Option<&SideChoice>,
+    ) -> anyhow::Result<SideCopy> {
+        if let Some(choice) = choice {
+            check_choice(choice.model.as_deref(), choice.effort.as_deref())?;
+        }
         let app = self.app()?;
         let source = app.claude.side_source(id).context(GONE)?;
         let (_, file) = app.claude.conversation(id, None, 0, None).await?;
         let copy = !source.code_mode && file.is_some();
+        let (model, effort) = match choice {
+            Some(choice) => (choice.model.clone(), choice.effort.clone()),
+            None => (source.model, source.effort),
+        };
         let session = self.claude.create(NewSession {
             workspace: source.workspace,
-            model: source.model,
-            effort: source.effort,
+            model,
+            effort,
             args: side_chat_args(),
             fork_from: copy.then_some(source.session_id),
         });
@@ -211,13 +234,37 @@ impl SideEngines for SideCopies {
         kind: &'a str,
         id: &'a str,
         turns: &'a [Value],
+        choice: Option<&'a SideChoice>,
     ) -> BoxFuture<'a, anyhow::Result<SideCopy>> {
         Box::pin(async move {
             match kind {
-                CODEX => self.copy_codex(id, turns).await,
-                TERMINAL => self.copy_claude(id, turns).await,
+                CODEX => self.copy_codex(id, turns, choice).await,
+                TERMINAL => self.copy_claude(id, turns, choice).await,
                 _ => bail!(UNKNOWN),
             }
+        })
+    }
+
+    fn configure<'a>(
+        &'a self,
+        kind: &'a str,
+        target: &'a str,
+        choice: &'a SideChoice,
+    ) -> BoxFuture<'a, anyhow::Result<()>> {
+        Box::pin(async move {
+            if kind == CODEX {
+                let patch = Patch {
+                    model: Some(choice.named_model()?.to_string()),
+                    // Empty is the model's usual level; absent would keep the old model's.
+                    effort: Some(choice.effort.clone().unwrap_or_default()),
+                    ..Patch::default()
+                };
+                self.app()?.gp.runner.update(target, patch).await?;
+                return Ok(());
+            }
+            check_choice(choice.model.as_deref(), choice.effort.as_deref())?;
+            self.claude
+                .configure(target, choice.model.clone(), choice.effort.clone())
         })
     }
 

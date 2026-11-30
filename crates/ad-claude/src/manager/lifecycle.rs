@@ -53,7 +53,9 @@ fn random_hex(bytes: usize) -> anyhow::Result<String> {
     Ok(random.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
-fn check_choice(model: Option<&str>, effort: Option<&str>) -> anyhow::Result<()> {
+/// Refuses a model or level that must not become a flag of `claude`. Whatever takes either
+/// from a window checks it with this.
+pub fn check_choice(model: Option<&str>, effort: Option<&str>) -> anyhow::Result<()> {
     if model.is_some_and(|model| !launch::valid_model(model)) {
         bail!("このモデルは指定できません");
     }

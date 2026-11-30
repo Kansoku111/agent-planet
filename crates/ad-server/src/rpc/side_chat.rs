@@ -7,6 +7,7 @@
 use serde::Deserialize;
 
 use super::{Router, parse};
+use crate::tasks::SideChoice;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -21,6 +22,9 @@ struct Question {
     kind: String,
     task_id: String,
     text: String,
+    /// Absent: the side chat keeps what it runs on, or starts on the task's.
+    #[serde(default)]
+    choice: Option<SideChoice>,
 }
 
 pub fn register(router: &mut Router) {
@@ -33,8 +37,12 @@ pub fn register(router: &mut Router) {
             kind,
             task_id,
             text,
+            choice,
         } = parse(params)?;
-        ctx.app.tasks.side_chat_send(&kind, &task_id, &text).await
+        ctx.app
+            .tasks
+            .side_chat_send(&kind, &task_id, &text, choice)
+            .await
     });
     router.add("sideChat.stop", |ctx, params| async move {
         let Of { kind, task_id } = parse(params)?;

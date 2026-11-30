@@ -20,6 +20,7 @@ use futures::stream::BoxStream;
 use serde_json::{Value, json};
 
 const MODEL: &str = r#"["local-llm","scripted"]"#;
+const OTHER: &str = r#"["local-llm","other"]"#;
 const MARK: &str = "[Agent Desk side chat]";
 
 #[derive(Clone)]
@@ -32,6 +33,9 @@ enum Step {
 
 #[derive(Clone)]
 struct Request {
+    /// The model and level the request went to.
+    model: String,
+    effort: Option<String>,
     system: String,
     tools: Vec<String>,
     messages: Vec<Message>,
@@ -104,7 +108,7 @@ impl Provider for Script {
 
     async fn stream(
         &self,
-        _model: &ModelRef,
+        model: &ModelRef,
         context: &Context,
         _options: &StreamOptions,
         cancel: CancellationToken,
@@ -120,6 +124,8 @@ impl Provider for Script {
         let call = {
             let mut requests = requests.lock().unwrap();
             requests.push(Request {
+                model: model.id.clone(),
+                effort: model.reasoning.clone(),
                 system: context.system_prompt.clone(),
                 tools: context.tools.iter().map(|tool| tool.name.clone()).collect(),
                 messages: context.messages.clone(),
@@ -182,17 +188,24 @@ struct ScriptSetup(Arc<Script>);
 impl Setup for ScriptSetup {
     fn catalog(&self) -> Value {
         json!({ "providers": { "local-llm": "ローカル LLM" }, "effortsByModel": {},
-            "fallbackEfforts": [], "models": [{ "value": MODEL, "provider": "local-llm",
-            "id": "scripted", "name": "台本モデル", "description": null }] })
+            "fallbackEfforts": [], "models": [
+            { "value": MODEL, "provider": "local-llm", "id": "scripted",
+              "name": "台本モデル", "description": null },
+            { "value": OTHER, "provider": "local-llm", "id": "other",
+              "name": "別のモデル", "description": null }] })
     }
 
     fn select(&self, model: &str, effort: &str) -> anyhow::Result<Selection> {
-        anyhow::ensure!(model == MODEL, "このモデルは利用できません: {model}");
+        anyhow::ensure!(
+            model == MODEL || model == OTHER,
+            "このモデルは利用できません: {model}"
+        );
+        let id = if model == OTHER { "other" } else { "scripted" };
         Ok(Selection {
             provider: self.0.clone(),
             model: ModelRef {
                 provider: "local-llm".into(),
-                id: "scripted".into(),
+                id: id.into(),
                 reasoning: Some(effort.to_string()),
                 context_window: 100_000,
                 max_output: 0,
@@ -460,6 +473,130 @@ async fn a_side_chat_cannot_get_a_wider_mode_and_starts_over_after_a_reset() {
     let last = script.side_requests().pop().unwrap();
     assert!(last.asked().contains("<task_conversation>"));
     assert_eq!(last.messages.len(), 1);
+    running.stop().await.unwrap();
+}
+
+/// Asks with a model picked for the side chat.
+async fn ask_on(window: &mut Window, id: &str, text: &str, model: &str, effort: &str) -> Value {
+    let params = json!({ "kind": "thread", "taskId": id, "text": text,
+        "choice": { "model": model, "effort": effort } });
+    window.ok("sideChat.send", params).await["chat"].clone()
+}
+
+/// The task's own model and level, as a new window is told them.
+async fn task_choice(running: &Running) -> (Value, Value) {
+    let window = Window::open(running).await;
+    let thread = &window.hello["threads"][0];
+    (thread["model"].clone(), thread["effort"].clone())
+}
+
+#[tokio::test]
+async fn a_side_chat_runs_on_the_model_picked_for_it_and_leaves_the_task_on_its_own() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let script = Arc::new(Script::default());
+    script
+        .task
+        .lock()
+        .unwrap()
+        .push_back(Step::Text("できました"));
+    let (running, mut window) = start(&folder, &script).await;
+    let task = create(&mut window, &work, "挨拶して").await;
+    window.turn_ended(&task).await;
+    let own = (json!(MODEL), json!("medium"));
+    let last = |script: &Script| {
+        let request = script.side_requests().pop().unwrap();
+        (
+            request.model,
+            request.effort.unwrap(),
+            request.messages.len(),
+        )
+    };
+    let target =
+        |folder: &Folder| side_files(folder)["chats"][format!("thread:{task}")]["targetId"].clone();
+
+    // Picked before the first question: the side chat starts on it.
+    let chat = ask_on(&mut window, &task, "一", OTHER, "high").await;
+    assert_eq!(
+        (&chat["model"], &chat["effort"]),
+        (&json!(OTHER), &json!("high"))
+    );
+    answered(&mut window, &task, "一").await;
+    assert_eq!(last(&script), ("other".into(), "high".into(), 1));
+    assert_eq!(task_choice(&running).await, own);
+    let first_target = target(&folder);
+
+    // Without a pick it keeps its own model, not the task's.
+    ask(&mut window, &task, "二").await;
+    answered(&mut window, &task, "二").await;
+    assert_eq!(last(&script), ("other".into(), "high".into(), 3));
+
+    // Changed midway, then to the same again, then back: one conversation throughout.
+    for (question, model, effort, sent, messages) in [
+        ("三", MODEL, "low", "scripted", 5),
+        ("四", MODEL, "low", "scripted", 7),
+        ("五", OTHER, "high", "other", 9),
+    ] {
+        let chat = ask_on(&mut window, &task, question, model, effort).await;
+        assert_eq!(chat["model"], model, "{question}");
+        answered(&mut window, &task, question).await;
+        assert_eq!(last(&script), (sent.into(), effort.into(), messages));
+    }
+    assert_eq!(target(&folder), first_target);
+    assert_eq!(task_choice(&running).await, own);
+
+    // A model that cannot be used is refused, and nothing changes.
+    let asked = script.side_requests().len();
+    for (choice, expected) in [
+        (
+            json!({ "model": r#"["local-llm","gone"]"#, "effort": "low" }),
+            r#"このモデルは利用できません: ["local-llm","gone"]"#,
+        ),
+        (
+            json!({ "model": null, "effort": "low" }),
+            "モデルを選択してください",
+        ),
+    ] {
+        let params = json!({ "kind": "thread", "taskId": task, "text": "六", "choice": choice });
+        let error = window.request("sideChat.send", params).await.unwrap_err();
+        assert_eq!(error, expected);
+    }
+    let got = window.ok("sideChat.get", of(&task)).await;
+    assert_eq!(got["chat"]["model"], OTHER);
+    assert_eq!(got["turns"].as_array().unwrap().len(), 5);
+    assert_eq!(script.side_requests().len(), asked);
+
+    // The pick is the side chat's own record: it is there after a restart.
+    running.stop().await.unwrap();
+    let (running, mut window) = start(&folder, &script).await;
+    let got = window.ok("sideChat.get", of(&task)).await;
+    assert_eq!(
+        (&got["chat"]["model"], &got["chat"]["effort"]),
+        (&json!(OTHER), &json!("high"))
+    );
+
+    // A new side chat follows the task unless a model is picked, as often as it is reset.
+    window.ok("sideChat.reset", of(&task)).await;
+    let chat = ask(&mut window, &task, "七").await;
+    assert_eq!((&chat["model"], &chat["effort"]), (&own.0, &own.1));
+    answered(&mut window, &task, "七").await;
+    assert_eq!(last(&script), ("scripted".into(), "medium".into(), 1));
+    for question in ["八", "九"] {
+        window.ok("sideChat.reset", of(&task)).await;
+        ask_on(&mut window, &task, question, OTHER, "high").await;
+        answered(&mut window, &task, question).await;
+        assert_eq!(last(&script), ("other".into(), "high".into(), 1));
+    }
+
+    // A refused pick makes no side chat.
+    window.ok("sideChat.reset", of(&task)).await;
+    let params = json!({ "kind": "thread", "taskId": task, "text": "十",
+        "choice": { "model": r#"["local-llm","gone"]"#, "effort": "low" } });
+    window.request("sideChat.send", params).await.unwrap_err();
+    assert_eq!(side_files(&folder), json!({ "chats": {} }));
+    let got = window.ok("sideChat.get", of(&task)).await;
+    assert_eq!(got, json!({ "chat": null, "turns": [] }));
+    assert_eq!(task_choice(&running).await, own);
     running.stop().await.unwrap();
 }
 

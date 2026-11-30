@@ -841,15 +841,23 @@ impl Runner {
 
     /// A read-only task that starts from a copy of `source`'s conversation, for a side chat
     /// beside it. It never asks, and mounts no MCP server. A working task is copied up to its
-    /// last finished turn, since Codex cannot copy one in progress.
-    pub async fn fork(&self, source: &str, side_chat: Value) -> anyhow::Result<Forked> {
+    /// last finished turn, since Codex cannot copy one in progress. It runs on `picked`, a
+    /// model and a level (`None`: the model's usual one), or without one on the source's.
+    pub async fn fork(
+        &self,
+        source: &str,
+        side_chat: Value,
+        picked: Option<(&str, Option<&str>)>,
+    ) -> anyhow::Result<Forked> {
         if self.state().closing {
             bail!("アプリを終了しています");
         }
         let from = self.meta(source).context("Codex タスクが見つかりません")?;
-        let choice = self
-            .selection(from.model.as_deref(), from.effort.as_deref())
-            .await?;
+        let (model, effort) = match picked {
+            Some((model, effort)) => (Some(model), effort),
+            None => (from.model.as_deref(), from.effort.as_deref()),
+        };
+        let choice = self.selection(model, effort).await?;
         // The rule of a turn (`execute`): a conversation never moves to another account.
         if from.session_id.is_some()
             && (from.account_key.is_none() || choice.account_key != from.account_key)

@@ -9,7 +9,8 @@ import { useWheelSelect } from './useWheelSelect'
 interface Draft extends CodexChoice { picked: { model: boolean; effort: boolean } }
 
 export function CodexModelPicker({ task, models, disabled, onChange }: {
-  task: CodexTaskSummary
+  /** What is chosen now: a task's, or a side chat's. */
+  task: Pick<CodexTaskSummary, 'model' | 'effort'>
   models: CodexModel[]
   disabled: boolean
   onChange: (choice: CodexChoice) => Promise<boolean>

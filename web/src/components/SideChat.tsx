@@ -1,9 +1,12 @@
 import { memo, useEffect, useState } from 'react'
 import { ArrowDown, ArrowUp, MessageCircle, RotateCcw, Square, X } from 'lucide-react'
-import { act, isTouch, loadSideChat, setSideChatPanel, useStore } from '../store'
-import type { SideChatKind } from '../types'
+import { act, isTouch, loadSideChat, onHello, pickSideChatModel, setSideChatPanel, sideChatPickSent, useStore } from '../store'
+import type { SideChatChoice, SideChatKind } from '../types'
 import { getDraft, useDraft, useImeField } from '../drafts'
 import { TurnView } from './TurnView'
+import { EffortPicker, ModelPicker } from './Pickers'
+import { CodexModelPicker } from './CodexModelPicker'
+import { ClaudeModelPicker } from './TerminalPickers'
 import { ClaudeAuthConsent } from './ClaudeAuthConsent'
 import type { AuthConsentState } from '../team-auth-consent'
 import { useConversationScroll } from './useConversationScroll'
@@ -12,6 +15,9 @@ import { useConversationScroll } from './useConversationScroll'
 export function SideChatToggle({ kind, id }: { kind: SideChatKind; id: string }) {
   const open = useStore((state) => state.sideChatPanel)
   const running = useStore((state) => Boolean(state.sideChats[`${kind}:${id}`]?.chat?.running))
+  // A reconnect drops every side chat that was loaded. Read here, not by the panel: this
+  // button stays while the panel is closed, and its dot needs the side chat too.
+  useEffect(() => onHello(() => void loadSideChat(kind, id)), [kind, id])
   return (
     <button
       type="button"
@@ -25,6 +31,22 @@ export function SideChatToggle({ kind, id }: { kind: SideChatKind; id: string })
       {running && <span className="subagent-dot" aria-hidden="true" />}
     </button>
   )
+}
+
+/** The side chat's model and level, with its task's kind of picker. A pick applies from the next question. */
+function SideChatModel({ kind, shown, onPick }: { kind: SideChatKind; shown: SideChatChoice; onPick: (choice: SideChatChoice) => void }) {
+  const codexModels = useStore((state) => state.server?.codexModels)
+  if (kind === 'codex') {
+    return <CodexModelPicker task={shown} models={codexModels ?? []} disabled={false} onChange={async (choice) => { onPick(choice); return true }} />
+  }
+  if (kind === 'terminal') {
+    return <ClaudeModelPicker model={shown.model} effort={shown.effort} portal note="両方を選ぶか、外側を押すと反映します。"
+      onChange={(patch) => onPick({ ...shown, ...patch })} />
+  }
+  return <>
+    <ModelPicker portal value={shown.model} onChange={(model) => onPick({ ...shown, model })} />
+    <EffortPicker portal model={shown.model} value={shown.effort ?? ''} onChange={(effort) => onPick({ ...shown, effort })} />
+  </>
 }
 
 /** A read-only chat about the task beside it: it sees the task's conversation and what it is doing now. */
@@ -41,6 +63,14 @@ export const SideChatPanel = memo(function SideChatPanel({ kind, id, workspace }
   const [authRevision, setAuthRevision] = useState(0)
   const ready = !claude || auth.ready
   useEffect(() => { void loadSideChat(kind, id) }, [kind, id])
+  const own = useStore((state) => (kind === 'thread' ? state.server?.threads : kind === 'codex' ? state.server?.codexTasks : state.server?.terminals)
+    ?.find((task) => task.id === id))
+  const pick = useStore((state) => state.sideChatPicks[key])
+  // What the next question takes with it: a pick not sent yet, or, with no side chat (before the
+  // first question, or after a reset), the one made before. A side chat that exists keeps its own
+  // otherwise, which another window may have changed since.
+  const carried = pick && (pick.pending || (entry && !entry.chat)) ? pick : undefined
+  const shown: SideChatChoice = carried?.choice ?? entry?.chat ?? { model: own?.model ?? null, effort: own?.effort ?? null }
   const turns = entry?.turns ?? []
   const { scroller, stick, showJump, onScroll } = useConversationScroll(draftKey, Boolean(entry), turns)
   const running = Boolean(entry?.chat?.running) || turns.at(-1)?.status === 'running'
@@ -54,13 +84,15 @@ export const SideChatPanel = memo(function SideChatPanel({ kind, id, workspace }
       setAuthRevision((value) => value + 1)
       if (!confirmed) { setBusy(false); return }
     }
-    const result = await act('sideChat.send', { kind, taskId: id, text: sent.trim() })
+    const choice = carried && { model: carried.choice.model, effort: carried.choice.effort }
+    const result = await act('sideChat.send', { kind, taskId: id, text: sent.trim(), ...(choice && { choice }) })
     setBusy(false)
     if (!result) {
       // The sign-in may have changed since it was checked.
       if (claude && !auth.confirmation) setAuthRevision((value) => value + 1)
       return
     }
+    if (carried) sideChatPickSent(key, carried)
     if (getDraft(draftKey) === sent) setText('')
     stick.current = true
     // The first question creates the side chat; its turns arrive as events from then on.
@@ -109,7 +141,10 @@ export const SideChatPanel = memo(function SideChatPanel({ kind, id, workspace }
               if (event.key === 'Enter' && !event.shiftKey && !isTouch()) { event.preventDefault(); void send() }
             }} />
           <div className="composer-bar">
-            <div className="composer-left" />
+            <div className="composer-left">
+              {/* Not before it is loaded: it would name the task's model for a side chat on another. */}
+              {entry && <SideChatModel key={key} kind={kind} shown={shown} onPick={(choice) => pickSideChatModel(key, choice)} />}
+            </div>
             <div className="composer-right">
               {running
                 ? <button type="button" className="send-button stop" aria-label="停止" title="停止" onClick={() => void act('sideChat.stop', { kind, taskId: id })}><Square size={13} fill="currentColor" /></button>

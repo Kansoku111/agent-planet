@@ -38,7 +38,8 @@ export function byNewest(a: { id: string }, b: { id: string }) {
   return bm - am || bn - an || a.id.localeCompare(b.id)
 }
 
-export function ModelPicker({ value, onChange }: { value: string | null; onChange: (value: string) => void }) {
+/** `portal`: for a picker in a narrow panel, whose menu would otherwise leave the window. */
+export function ModelPicker({ value, onChange, portal }: { value: string | null; onChange: (value: string) => void; portal?: boolean }) {
   const server = useStore((state) => state.server)
   // Regrouped only when the server state changes, not on every render of the composer.
   const { groups, order, selectable } = useMemo(() => {
@@ -66,6 +67,7 @@ export function ModelPicker({ value, onChange }: { value: string | null; onChang
   return (
     <Dropdown
       width={300}
+      portal={portal}
       trigger={({ toggle, open }) => (
         <button
           ref={wheel.ref}
@@ -142,7 +144,7 @@ export function ModelPicker({ value, onChange }: { value: string | null; onChang
   )
 }
 
-export function EffortPicker({ model, value, onChange }: { model: string | null; value: string; onChange: (value: string) => void }) {
+export function EffortPicker({ model, value, onChange, portal }: { model: string | null; value: string; onChange: (value: string) => void; portal?: boolean }) {
   const catalog = useStore((state) => state.server?.catalog)
   const provider = parseModel(model)?.provider
   const command = ['command-code', 'command-code-claude'].includes(provider ?? '')
@@ -158,6 +160,7 @@ export function EffortPicker({ model, value, onChange }: { model: string | null;
   return (
     <Dropdown
       width={200}
+      portal={portal}
       trigger={({ toggle, open }) => (
         <button
           ref={wheel.ref}

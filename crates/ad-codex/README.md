@@ -38,7 +38,8 @@ app-server は 2 つ。作業用（GP タスク。`work-state/` は残す）と�
 - `ad-server/src/rpc/codex.rs`: `codex.*` と `chatgpt.usage`（Codex アカウントの利用上限。
   通常タスクの ChatGPT サインインとは別）。
 - `ad-server/src/side_copies.rs`: GP タスクのサイドチャット。`Runner::fork` で写し、
-  `run_to_start` で質問する。`gp.rs` は、サイドチャット用のタスクの更新を `sideChat` /
+  `run_to_start` で質問する。利用者がサイドチャットのモデルを後から変えたときは、
+  `Runner::update` でその写しだけを変える。`gp.rs` は、サイドチャット用のタスクの更新を `sideChat` /
   `sideChatTurn` の通知にし、元のタスクを削除したらサイドチャットも削除する。
 - テストは `ad-server/tests/gp.rs`（同じ偽の app-server を使う）。
 - 実行ファイルは同梱のもの。差し替えるときは環境変数 `AGENT_PLANET_CODEX`、またはデータ
@@ -75,6 +76,8 @@ app-server は 2 つ。作業用（GP タスク。`work-state/` は残す）と�
 `Runner::fork` は、GP タスクの会話を `thread/fork` で写した読み取り専用のタスクを作る
 （承認は求めず、MCP サーバーは付けない）。
 
+- モデルと推論の深さは、呼び出し元が選べばそれ（深さがなければモデルの標準）、選ばなければ
+  元のタスクと同じ。
 - 作業中のタスクは、終わった最後のターンまでを写す（Codex は途中のターンを写せない）。
   最初のターンがまだ終わっていなければ、何も写さず、新しい会話で始める。
 - 会話を始めたアカウントと違うか照合できなければ、写さない。

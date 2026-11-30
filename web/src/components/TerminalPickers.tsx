@@ -60,52 +60,67 @@ interface Draft {
   picked: { model: boolean; effort: boolean }
 }
 
-/**
- * One chip for the model and the reasoning level: its panel lists models on
- * the left and levels on the right, and choosing one of each applies both in
- * a single restart of Claude Code. The wheel over either half of the chip
- * steps that half on its own.
- */
 export function TerminalModelPicker({ terminal }: { terminal: TerminalSummary }) {
-  const server = useStore((state) => state.server)
-  const [draft, setDraft] = useState<Draft | null>(null)
-  const models = claudeModels(server)
   const busy = terminal.state !== 'running'
     ? null
     : terminal.activity !== 'idle'
       ? '作業中は変更できません'
       : terminal.background > 0 ? '裏で作業中は変更できません' : null
-  const efforts = claudeEfforts(server, terminal.model ?? terminal.modelInUse)
+  return <ClaudeModelPicker model={terminal.model} effort={terminal.effort} modelInUse={terminal.modelInUse} effortInUse={terminal.effortInUse}
+    busy={busy} note={NOTE} onChange={(patch) => configure(terminal, patch)} />
+}
+
+/**
+ * One chip for the model and the reasoning level of Claude Code: its panel lists
+ * models on the left and levels on the right, and choosing one of each applies
+ * both at once (for a terminal, in a single restart of it). The wheel over either
+ * half of the chip steps that half on its own. `onChange` gets only what changed.
+ */
+export function ClaudeModelPicker({ model, effort, modelInUse = null, effortInUse = null, busy = null, note, portal, onChange }: {
+  model: string | null
+  effort: string | null
+  modelInUse?: string | null
+  effortInUse?: string | null
+  /** Why it cannot be changed now. */
+  busy?: string | null
+  note: string
+  portal?: boolean
+  onChange: (patch: { model?: string | null; effort?: string | null }) => void
+}) {
+  const server = useStore((state) => state.server)
+  const [draft, setDraft] = useState<Draft | null>(null)
+  const models = claudeModels(server)
+  const efforts = claudeEfforts(server, model ?? modelInUse)
   // Nothing to step through while Claude Code is working.
-  const modelWheel = useWheelSelect<HTMLSpanElement>(busy ? [] : ['', ...models.map((model) => model.id)], terminal.model ?? '',
-    (value) => configure(terminal, { model: value || null }))
-  const effortWheel = useWheelSelect<HTMLSpanElement>(busy ? [] : ['', ...efforts], terminal.effort ?? '',
-    (value) => configure(terminal, { effort: value || null }))
-  const shownModel = modelWheel.pending ? modelWheel.shown : terminal.model ?? terminal.modelInUse
-  const shownEffort = effortWheel.pending ? effortWheel.shown : terminal.effort ?? terminal.effortInUse
+  const modelWheel = useWheelSelect<HTMLSpanElement>(busy ? [] : ['', ...models.map((entry) => entry.id)], model ?? '',
+    (value) => onChange({ model: value || null }))
+  const effortWheel = useWheelSelect<HTMLSpanElement>(busy ? [] : ['', ...efforts], effort ?? '',
+    (value) => onChange({ effort: value || null }))
+  const shownModel = modelWheel.pending ? modelWheel.shown : model ?? modelInUse
+  const shownEffort = effortWheel.pending ? effortWheel.shown : effort ?? effortInUse
 
   const apply = () => {
     if (!draft) return
     setDraft(null)
-    const model = draft.model || null
-    const effort = draft.effort || null
+    const chosen = { model: draft.model || null, effort: draft.effort || null }
     const patch = {
-      ...(model !== (terminal.model ?? null) ? { model } : null),
-      ...(effort !== (terminal.effort ?? null) ? { effort } : null),
+      ...(chosen.model !== model ? { model: chosen.model } : null),
+      ...(chosen.effort !== effort ? { effort: chosen.effort } : null),
     }
-    if (Object.keys(patch).length) configure(terminal, patch)
+    if (Object.keys(patch).length) onChange(patch)
   }
 
   return (
     <Dropdown
       width={420}
+      portal={portal}
       onClose={apply}
       trigger={({ toggle, open }) => (
         <button
           type="button"
           className={`chip terminal-picker ${open ? 'active' : ''} ${modelWheel.pending || effortWheel.pending ? 'wheeling' : ''}`}
           onClick={() => {
-            if (!open) setDraft({ model: terminal.model ?? '', effort: terminal.effort ?? '', picked: { model: false, effort: false } })
+            if (!open) setDraft({ model: model ?? '', effort: effort ?? '', picked: { model: false, effort: false } })
             toggle()
           }}
           disabled={Boolean(busy)}
@@ -122,11 +137,11 @@ export function TerminalModelPicker({ terminal }: { terminal: TerminalSummary })
     >
       {(close) => {
         if (!draft) return null
-        const levels = claudeEfforts(server, draft.model || terminal.modelInUse)
+        const levels = claudeEfforts(server, draft.model || modelInUse)
         const pick = (next: Partial<Pick<Draft, 'model' | 'effort'>>, column: 'model' | 'effort') => {
           const updated = { ...draft, ...next, picked: { ...draft.picked, [column]: true } }
           // A level the new model does not have falls back to Claude Code's default.
-          if (column === 'model' && updated.effort && !claudeEfforts(server, updated.model || terminal.modelInUse).includes(updated.effort)) {
+          if (column === 'model' && updated.effort && !claudeEfforts(server, updated.model || modelInUse).includes(updated.effort)) {
             updated.effort = ''
           }
           setDraft(updated)
@@ -139,16 +154,16 @@ export function TerminalModelPicker({ terminal }: { terminal: TerminalSummary })
                 <MenuHeading>モデル</MenuHeading>
                 <MenuItem
                   label="既定"
-                  description={terminal.modelInUse && !terminal.model ? `今は ${claudeModelName(server, terminal.modelInUse)}` : 'Claude Code の設定'}
+                  description={modelInUse && !model ? `今は ${claudeModelName(server, modelInUse)}` : 'Claude Code の設定'}
                   selected={!draft.model}
                   onSelect={() => pick({ model: '' }, 'model')}
                 />
-                {models.map((model) => (
+                {models.map((entry) => (
                   <MenuItem
-                    key={model.id}
-                    label={claudeModelName(server, model.id)}
-                    selected={model.id === draft.model}
-                    onSelect={() => pick({ model: model.id }, 'model')}
+                    key={entry.id}
+                    label={claudeModelName(server, entry.id)}
+                    selected={entry.id === draft.model}
+                    onSelect={() => pick({ model: entry.id }, 'model')}
                   />
                 ))}
               </div>
@@ -156,21 +171,21 @@ export function TerminalModelPicker({ terminal }: { terminal: TerminalSummary })
                 <MenuHeading>推論の深さ</MenuHeading>
                 <MenuItem
                   label="既定"
-                  description={terminal.effortInUse && !terminal.effort ? `今は ${effortLabel(terminal.effortInUse)}` : 'Claude Code の設定'}
+                  description={effortInUse && !effort ? `今は ${effortLabel(effortInUse)}` : 'Claude Code の設定'}
                   selected={!draft.effort}
                   onSelect={() => pick({ effort: '' }, 'effort')}
                 />
-                {levels.map((effort) => (
+                {levels.map((level) => (
                   <MenuItem
-                    key={effort}
-                    label={effortLabel(effort)}
-                    selected={effort === draft.effort}
-                    onSelect={() => pick({ effort }, 'effort')}
+                    key={level}
+                    label={effortLabel(level)}
+                    selected={level === draft.effort}
+                    onSelect={() => pick({ effort: level }, 'effort')}
                   />
                 ))}
               </div>
             </div>
-            <div className="menu-footnote">{NOTE}</div>
+            <div className="menu-footnote">{note}</div>
           </>
         )
       }}

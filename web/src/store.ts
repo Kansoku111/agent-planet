@@ -1,7 +1,7 @@
 // App state plus the WebSocket connection to the Agent Planet server.
 import { useSyncExternalStore } from 'react'
 import type {
-  TaskPresetSource, TaskPresetKind, AppState, Attachment, ClaudeAuthConfirmation, CodexPermission, CodexTaskSummary, LoginState, ModelUpdate, PermissionMode, SideChatKind, SideChatSummary, SubagentInfo, TeamSettings, TeamSummary, TerminalSummary, ThreadSummary, Turn,
+  TaskPresetSource, TaskPresetKind, AppState, Attachment, ClaudeAuthConfirmation, CodexPermission, CodexTaskSummary, LoginState, ModelUpdate, PermissionMode, SideChatChoice, SideChatKind, SideChatSummary, SubagentInfo, TeamSettings, TeamSummary, TerminalSummary, ThreadSummary, Turn,
 } from './types'
 import { Outbox, readQueues, type QueuedMessage } from './outbox'
 import { RpcClient, requestErrorMessage } from './rpc-client'
@@ -38,6 +38,8 @@ export interface State {
   teamPanel: boolean
   /** The side chats opened beside tasks, by `kind:id` (server/side-chat.js). */
   sideChats: Record<string, { chat: SideChatSummary | null; turns: Turn[] }>
+  /** The model picked for each side chat in this window, by `kind:id`. */
+  sideChatPicks: Record<string, SideChatPick>
   /** Whether the side chat shows beside an ordinary task (in place of the subagent panel). */
   sideChatPanel: boolean
   route: Route
@@ -173,6 +175,7 @@ let state: State = {
   subagentFocus: null,
   teamPanel: readTeamPanel(),
   sideChats: {},
+  sideChatPicks: {},
   sideChatPanel: false,
   route: readRoute(),
   settingsOpen: null,
@@ -965,6 +968,23 @@ export function useRemote() {
 /** Shows or hides the side chat; it takes the place of the subagent panel while open. */
 export function setSideChatPanel(open: boolean) {
   setState(open ? { sideChatPanel: true, subagentPanel: false } : { sideChatPanel: false })
+}
+
+export interface SideChatPick {
+  choice: SideChatChoice
+  /** No question has taken it to the side chat yet. */
+  pending: boolean
+}
+
+export function pickSideChatModel(key: string, choice: SideChatChoice) {
+  setState((current) => ({ sideChatPicks: { ...current.sideChatPicks, [key]: { choice, pending: true } } }))
+}
+
+/** A question took `pick` to the side chat. One made while it was on its way still waits. */
+export function sideChatPickSent(key: string, pick: SideChatPick) {
+  setState((current) => current.sideChatPicks[key] === pick
+    ? { sideChatPicks: { ...current.sideChatPicks, [key]: { ...pick, pending: false } } }
+    : {})
 }
 
 export async function loadSideChat(kind: SideChatKind, id: string) {

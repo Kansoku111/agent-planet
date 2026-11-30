@@ -1,10 +1,12 @@
 //! Side chats: a read-only conversation beside a task, to ask about it while it works,
 //! without adding to its conversation (the old side-chat.js). Each runs on the task's own
-//! kind of runtime, model and reasoning level.
+//! kind of runtime, and starts on the task's model and reasoning level unless the user
+//! picks others for it ([`SideChoice`]). A pick changes only the side chat, whose own
+//! conversation keeps it; it stays on that runtime and goes on where it was.
 //!
 //! The side chat of an ordinary task is a hidden task of its own (`Thread::side_chat_of`): it
-//! runs on the task's model and reasoning level, read-only, and is neither listed nor
-//! notified of. It cannot copy the task's conversation, so its first question carries an
+//! is read-only, and is neither listed nor notified of. It cannot copy the task's
+//! conversation, so its first question carries an
 //! excerpt of the finished turns, and every question the task's activity since the last one
 //! (log.rs). It lasts until it is reset or its task is deleted; the task is never changed.
 //!
@@ -28,7 +30,7 @@ use serde_json::{Map, Value, json};
 
 use self::log::{Cursor, Given};
 use super::model::{Payload, SideChatOf, Thread, Turn, now_ms};
-use super::{LiveTask, Origin, Tasks, blocking, handoff, lock, model};
+use super::{Changes, LiveTask, Origin, Tasks, blocking, handoff, lock, model};
 
 const MAX_QUESTION: usize = 20_000;
 /// The kinds of task, as the windows and `side-chats.json` name them: ordinary, GP and CL.
@@ -40,6 +42,26 @@ pub(super) const REFUSED: &str =
     "サイドチャットは読み取り専用のため、権限が必要な操作は拒否しました。";
 const ORDINARY_ONLY: &str = "サイドチャットは通常のタスクでだけ使えます";
 const UNAVAILABLE: &str = "この種類のタスクのサイドチャットは使えません";
+const NO_MODEL: &str = "モデルを選択してください";
+
+/// The model and reasoning level the user picked for a side chat, as one pair. What `None`
+/// means is the runtime's: Claude Code's own default (CL), the model's usual level (GP). An
+/// ordinary task's side chat and GP's need a model: one is never chosen for them.
+#[derive(Clone, Debug, Deserialize)]
+pub struct SideChoice {
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
+impl SideChoice {
+    /// The model, for a runtime that needs one.
+    pub fn named_model(&self) -> anyhow::Result<&str> {
+        self.model
+            .as_deref()
+            .filter(|model| !model.is_empty())
+            .context(NO_MODEL)
+    }
+}
 
 /// The side chats of GP and CL tasks: `kind` is the task's, [`CODEX`] or [`TERMINAL`].
 pub trait SideEngines: Send + Sync {
@@ -52,13 +74,23 @@ pub trait SideEngines: Send + Sync {
         kind: &'a str,
         id: &'a str,
     ) -> BoxFuture<'a, anyhow::Result<(Vec<Value>, bool)>>;
-    /// Makes a side chat of the task, whose conversation was `turns` just before.
+    /// Makes a side chat of the task, whose conversation was `turns` just before. It runs on
+    /// `choice`, or without one on what the task runs on.
     fn create<'a>(
         &'a self,
         kind: &'a str,
         id: &'a str,
         turns: &'a [Value],
+        choice: Option<&'a SideChoice>,
     ) -> BoxFuture<'a, anyhow::Result<SideCopy>>;
+    /// Changes what the later questions of an idle side chat run on. A refusal changes
+    /// nothing.
+    fn configure<'a>(
+        &'a self,
+        kind: &'a str,
+        target: &'a str,
+        choice: &'a SideChoice,
+    ) -> BoxFuture<'a, anyhow::Result<()>>;
     /// The side chat's own conversation; None when `target` is not one.
     fn target(&self, kind: &str, target: &str) -> Option<SideTarget>;
     fn turns(&self, kind: &str, target: &str) -> anyhow::Result<Vec<Value>>;
@@ -482,12 +514,14 @@ impl Tasks {
         Ok(json!({ "chat": self.side_summary(&entry), "turns": turns }))
     }
 
-    /// `sideChat.send`: asks one question, making the side chat with the first one.
+    /// `sideChat.send`: asks one question, making the side chat with the first one. It runs
+    /// on `choice` from this question on.
     pub async fn side_chat_send(
         self: &Arc<Self>,
         kind: &str,
         id: &str,
         text: &str,
+        choice: Option<SideChoice>,
     ) -> anyhow::Result<Value> {
         if text.trim().is_empty() {
             bail!("メッセージが空です");
@@ -507,9 +541,26 @@ impl Tasks {
         }
         let (turns, running) = self.source_conversation(kind, id).await?;
         let created = existing.is_none();
+        // A task takes any model it is given and only its turn fails on a bad one, so an
+        // ordinary pick is checked first: a refused one changes and makes nothing. The
+        // other runtimes check their own.
+        if kind == THREAD
+            && let Some(choice) = &choice
+        {
+            let effort = choice.effort.as_deref().unwrap_or_default();
+            self.setup.select(choice.named_model()?, effort)?;
+        }
         let mut entry = match existing {
-            Some((entry, _)) => entry,
-            None => self.create_side_chat(&key, kind, id, &turns).await?,
+            Some((entry, _)) => {
+                if let Some(choice) = &choice {
+                    self.choose_side(&entry, choice).await?;
+                }
+                entry
+            }
+            None => {
+                self.create_side_chat(&key, kind, id, &turns, choice.as_ref())
+                    .await?
+            }
         };
         let excerpt = match entry.asked || entry.copy {
             true => String::new(),
@@ -566,6 +617,26 @@ impl Tasks {
         Ok(())
     }
 
+    /// Puts an idle side chat on the user's pick. Its conversation stays.
+    async fn choose_side(
+        self: &Arc<Self>,
+        entry: &Entry,
+        choice: &SideChoice,
+    ) -> anyhow::Result<()> {
+        if entry.kind != THREAD {
+            let engines = self.side.engines()?;
+            return engines
+                .configure(&entry.kind, &entry.target_id, choice)
+                .await;
+        }
+        let changes = Changes {
+            model: choice.model.clone(),
+            effort: choice.effort.clone(),
+            ..Changes::default()
+        };
+        self.update(&entry.target_id, changes).await.map(drop)
+    }
+
     /// The conversation of a new side chat, and its entry.
     async fn create_side_chat(
         self: &Arc<Self>,
@@ -573,13 +644,14 @@ impl Tasks {
         kind: &str,
         id: &str,
         turns: &[Value],
+        choice: Option<&SideChoice>,
     ) -> anyhow::Result<Entry> {
         if kind == THREAD {
             let source = self.thread(id).context(ORDINARY_ONLY)?;
-            return self.create_hidden_task(key, &source, turns).await;
+            return self.create_hidden_task(key, &source, turns, choice).await;
         }
         let engines = self.side.engines()?;
-        let made = engines.create(kind, id, turns).await?;
+        let made = engines.create(kind, id, turns, choice).await?;
         let (cursor, copied_while_running) = match &made.seen {
             SideSeen::Turns(seen) => (Cursor::seeing(seen.iter().map(String::as_str)), false),
             SideSeen::Everything => (
@@ -615,6 +687,7 @@ impl Tasks {
         key: &str,
         source: &Thread,
         turns: &[Value],
+        choice: Option<&SideChoice>,
     ) -> anyhow::Result<Entry> {
         let now = now_ms();
         let target = uuid::Uuid::new_v4().to_string();
@@ -626,8 +699,13 @@ impl Tasks {
             id: target.clone(),
             title: "サイドチャット".into(),
             workspace: source.workspace.clone(),
-            model: source.model.clone(),
-            effort: source.effort.clone(),
+            model: match choice {
+                Some(choice) => choice.model.clone(),
+                None => source.model.clone(),
+            },
+            effort: choice
+                .and_then(|choice| choice.effort.clone())
+                .unwrap_or_else(|| source.effort.clone()),
             permission_mode: ad_core::PermissionMode::ReadOnly,
             tool_mode: model::TOOL_MODE.into(),
             session_id: None,

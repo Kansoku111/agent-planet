@@ -701,13 +701,13 @@ async fn a_side_chat_starts_from_a_read_only_copy_of_the_conversation() {
     let side = || json!({ "kind": "codex", "id": "source" });
 
     // Nothing has run: there is no conversation to copy.
-    let empty = setup.gp.runner.fork(&source, side()).await.unwrap();
+    let empty = setup.gp.runner.fork(&source, side(), None).await.unwrap();
     assert!(!empty.copied && !empty.running);
     assert!(folder.sent("thread/fork").is_empty());
 
     setup.send(&source, "hello").await;
     assert_eq!(setup.finished(&source).await, "done");
-    let copy = setup.gp.runner.fork(&source, side()).await.unwrap();
+    let copy = setup.gp.runner.fork(&source, side(), None).await.unwrap();
     assert!(copy.copied && !copy.running);
     assert_eq!(copy.task["permissionMode"], "read-only");
     assert_eq!(copy.task["title"], "サイドチャット");
@@ -753,20 +753,25 @@ async fn a_side_chat_starts_from_a_read_only_copy_of_the_conversation() {
     // A working task is copied up to its last finished turn.
     setup.send(&source, "wait here").await;
     setup.said(&source, "waiting").await;
-    let busy = setup.gp.runner.fork(&source, side()).await.unwrap();
+    let busy = setup.gp.runner.fork(&source, side(), None).await.unwrap();
     assert!(busy.copied && busy.running);
     assert_eq!(folder.sent("thread/fork")[1]["lastTurnId"], "turn-finished");
     assert_eq!(folder.sent("thread/turns/list")[0]["sortDirection"], "desc");
     // Its first turn has not finished: nothing to copy.
     folder.control(json!({ "listedTurns": [{ "id": "t", "items": [], "status": "inProgress" }] }));
-    let early = setup.gp.runner.fork(&source, side()).await.unwrap();
+    let early = setup.gp.runner.fork(&source, side(), None).await.unwrap();
     assert!(!early.copied && early.running);
     assert_eq!(folder.sent("thread/fork").len(), 2);
     setup.gp.runner.stop(&source).await.unwrap();
 
     // The conversation never moves to another account.
     folder.control(json!({ "email": "other@example.com" }));
-    let refused = setup.gp.runner.fork(&source, side()).await.unwrap_err();
+    let refused = setup
+        .gp
+        .runner
+        .fork(&source, side(), None)
+        .await
+        .unwrap_err();
     assert_eq!(
         refused.to_string(),
         "Codex のサインイン先が変わったため、このタスクの会話を写せません"

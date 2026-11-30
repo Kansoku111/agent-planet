@@ -346,10 +346,18 @@ eco（削除済み）のチームは、操作系がすべて `RETIRED_ECO` の�
 
 `terminal`（CL タスク）のサイドチャットは画面なしの Claude Code で動く。新版は、支払い方法が確認されていないと `sideChat.send` を断る（`team.claudeAuth` と `fallback.confirmClaude` で確認する。サイドチャット欄に同じ確認欄がある）。旧版は確かめていなかったが、`claude -p` は環境変数の API キーを確認なしで使うため。
 
+新版の `sideChat.send` は、任意の `choice: {model, effort}` でサイドチャットのモデルと推論の深さを選べる。
+
+- その質問から使い、サイドチャット側の会話に保存される。同じ会話が続き、タスクの選択は変わらない。
+- 省くと、既存のサイドチャットは今のまま、新しいサイドチャットはタスクと同じになる。
+- 使えない値は断り、何も作らず、何も変えない。
+- `thread` と `codex` は `model` が必須。`effort: null` は、`codex` ではモデルの標準、`thread` では今の値（新しいサイドチャットはタスクの値）。`terminal` の `null` は Claude Code の既定。
+- 画面は選んだ内容をウィンドウを開いている間だけ覚え、「新しく始める」の後のサイドチャットにも使う。
+
 | メソッド | 引数 | 戻り値 | 行 |
 |---|---|---|---|
 | `sideChat.get` | `{kind, id}` | `{chat: SideChatSummary \| null, turns}` | :4 |
-| `sideChat.send` | `{kind, id, text（20000 字まで）}` | `{chat}` | :5 |
+| `sideChat.send` | `{kind, id, text（20000 字まで）, choice?（新版で追加）}` | `{chat}` | :5 |
 | `sideChat.stop` | `{kind, id}` | `{chat}` | :6 |
 | `sideChat.reset` | `{kind, id}` | `{reset:true}` | :7 |
 

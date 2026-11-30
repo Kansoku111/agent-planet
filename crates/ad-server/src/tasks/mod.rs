@@ -61,7 +61,7 @@ use model::{
     TurnStatus, UserInput, mode_name, now_ms,
 };
 use run::{Ending, Job};
-pub use side_chat::{CODEX, SideCopy, SideEngines, SideSeen, SideTarget, TERMINAL};
+pub use side_chat::{CODEX, SideChoice, SideCopy, SideEngines, SideSeen, SideTarget, TERMINAL};
 use store::{CUT_OFF, Store};
 use transcript::Recorder;
 
