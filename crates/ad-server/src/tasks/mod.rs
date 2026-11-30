@@ -505,6 +505,23 @@ impl Tasks {
         );
     }
 
+    /// Changes the index and saves it in one step. A failed save undoes the change before
+    /// another save can read the index: otherwise that save could put the changed index on
+    /// disk, and nothing would put it back.
+    async fn change_and_save_index<C: Send + 'static>(
+        self: &Arc<Self>,
+        change: impl FnOnce(&mut Index) -> C + Send + 'static,
+        undo: impl FnOnce(&mut Index, C) + Send + 'static,
+    ) -> anyhow::Result<()> {
+        let tasks = self.clone();
+        blocking(move || {
+            change_and_save(&tasks.writing_index, &tasks.index, change, undo, |index| {
+                tasks.store.save_index(index)
+            })
+        })
+        .await
+    }
+
     async fn save_index(self: &Arc<Self>) -> anyhow::Result<()> {
         let tasks = self.clone();
         blocking(move || {
@@ -979,6 +996,26 @@ impl std::fmt::Display for Busy {
 
 impl std::error::Error for Busy {}
 
+fn change_and_save<C>(
+    writing: &Mutex<()>,
+    index: &Mutex<Index>,
+    change: impl FnOnce(&mut Index) -> C,
+    undo: impl FnOnce(&mut Index, C),
+    save: impl FnOnce(&Index) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    let _order = lock(writing);
+    let (changed, snapshot) = {
+        let mut index = lock(index);
+        let changed = change(&mut index);
+        (changed, index.clone())
+    };
+    if let Err(error) = save(&snapshot) {
+        undo(&mut lock(index), changed);
+        return Err(error);
+    }
+    Ok(())
+}
+
 /// Marks a task's creation receipts deleted: the keys of those this changed.
 fn mark_deleted(receipts: &mut [model::CreateReceipt], id: &str) -> Vec<String> {
     receipts
@@ -1054,6 +1091,33 @@ mod tests {
                 receipt("c1", "c", false),
             ]
         );
+    }
+
+    #[test]
+    fn a_save_during_a_failed_delete_writes_what_was_there() {
+        let writing = Arc::new(Mutex::new(()));
+        let index = Arc::new(Mutex::new(Index::default()));
+        lock(&index).create_receipts.push(receipt("a1", "a", false));
+        let other = std::sync::Mutex::new(None);
+        let result = change_and_save(
+            &writing,
+            &index,
+            |index| mark_deleted(&mut index.create_receipts, "a"),
+            |index, marked| unmark_deleted(&mut index.create_receipts, &marked),
+            |_| {
+                // Another save starts while this one fails; it reads the index after the undo.
+                let (writing, index) = (writing.clone(), index.clone());
+                *lock(&other) = Some(std::thread::spawn(move || {
+                    let _order = lock(&writing);
+                    lock(&index).clone()
+                }));
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                anyhow::bail!("disk full")
+            },
+        );
+        assert!(result.is_err());
+        let saved = lock(&other).take().unwrap().join().unwrap();
+        assert_eq!(saved.create_receipts, [receipt("a1", "a", false)]);
     }
 
     #[test]

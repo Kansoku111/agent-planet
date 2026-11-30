@@ -62,21 +62,23 @@ impl Tasks {
                 Vec::new()
             }
         };
-        let (entry, marked) = {
-            let mut index = lock(&self.index);
-            let position = index.threads.iter().position(|entry| entry.id == *id);
-            let entry = position.map(|position| (position, index.threads.remove(position)));
-            (entry, mark_deleted(&mut index.create_receipts, id))
-        };
-        if let Err(error) = self.save_index().await {
-            let mut index = lock(&self.index);
-            if let Some((position, entry)) = entry {
-                let position = position.min(index.threads.len());
-                index.threads.insert(position, entry);
-            }
-            unmark_deleted(&mut index.create_receipts, &marked);
-            return Err(error.context("削除を保存できませんでした"));
-        }
+        let removing = id.clone();
+        self.change_and_save_index(
+            move |index| {
+                let position = index.threads.iter().position(|entry| entry.id == removing);
+                let entry = position.map(|position| (position, index.threads.remove(position)));
+                (entry, mark_deleted(&mut index.create_receipts, &removing))
+            },
+            |index, (entry, marked)| {
+                if let Some((position, entry)) = entry {
+                    let position = position.min(index.threads.len());
+                    index.threads.insert(position, entry);
+                }
+                unmark_deleted(&mut index.create_receipts, &marked);
+            },
+        )
+        .await
+        .map_err(|error| error.context("削除を保存できませんでした"))?;
         let (store, dir) = (self.store.clone(), self.paths.attachments.clone());
         let (id_owned, session) = (id.clone(), thread.session_id.clone());
         blocking(move || {
