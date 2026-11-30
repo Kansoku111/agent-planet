@@ -106,7 +106,6 @@ dependencies = [
  "tracing",
  "uuid",
  "windows-sys 0.61.2",
- "yaml-rust2",
 ]
 
 [[package]]
@@ -120,22 +119,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio-util",
-]
-
-[[package]]
-name = "ad-import"
-version = "0.1.0"
-dependencies = [
- "ad-config",
- "ad-core",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tempfile",
- "thiserror",
- "tokio",
- "tracing",
- "uuid",
 ]
 
 [[package]]
@@ -265,7 +248,6 @@ dependencies = [
  "ad-codex",
  "ad-config",
  "ad-core",
- "ad-import",
  "ad-mcp",
  "ad-provider-openai",
  "ad-ptc",

@@ -3,7 +3,7 @@
 ## ゴール
 旧 Agent Desk の機能をなるべく引き継ぎ、見た目はほぼ同じまま、サーバーとエージェント基盤を Rust にする。
 
-対象外（入れない）: TM の観測者機能、Browser Use（旧版でも Chrome DevTools だけを使っていた）、GPT のキャッシュ調査用の記録、旧版の GP・CL・チームのタスクと使用量の履歴の取り込み（旧版を残せばそちらで見られる。2026-11-30 利用者が判断）。
+対象外（入れない）: TM の観測者機能、Browser Use（旧版でも Chrome DevTools だけを使っていた）、GPT のキャッシュ調査用の記録、旧データの取り込み（旧版を残せばそちらで見られる。2026-11-30 利用者が判断。一度作った設定の「取り込み」も外した）。
 
 後回し（公開や配布を決めたときに）: Linux・macOS 対応、MCP のリソース用ツール、配布用の依存ライブラリの帰属表示。
 
@@ -28,8 +28,7 @@
 1. 第1波（並行）: 仕様の書き出し（`docs/spec/`）、ad-agent、3 つのプロバイダー、ad-sandbox、ad-tools、ad-mcp、ad-server の骨格＋web コピー。各担当は自分のクレートだけを書く。
 2. 統合: ad-server にエージェントをつなぎ、通常タスクの「作る → 送る → 返事が流れる → 止める → 再開」を通す。
 3. 第2波以降: 仕様の機能一覧に沿って、設定・権限・履歴・MCP 設定・GP・CL・チーム・goal・TM・プリセットなどを順に移す。
-4. 旧データの取り込み。
-5. 実機での並行運用と乗り換えは利用者が行う。
+4. 実機での並行運用と乗り換えは利用者が行う。
 
 ## 担当範囲（第1波）
 | 担当 | 書いてよい場所 |
@@ -55,6 +54,6 @@
 | mcpsrv | F:\Agent-Planet-wt\mcpsrv（wave3/mcpsrv） | Agent Planet が外部エージェントに出す MCP の土台と、組み込み MCP（デスクトップ操作・会話履歴の検索・ブラウザー操作の起動）。新クレート crates/ad-builtin-mcp、ad-server の登録 |
 worktree の担当は、終える前に main を取り込み（git merge main）、衝突を解いてテストを通してから報告する。main への取り込みはリーダーが行う。ad-core とルート Cargo.toml の変更は報告で依頼する。
 | ops | F:\Agent-Planet-wt\ops（wave3/ops） | 段 7: 使用量・料金の画面と記録、スマホ接続、更新と配布、Command Code などの一覧の自動更新。ad-server の該当モジュール、web の該当画面、scripts/ の配布用 |
-| import | F:\Agent-Planet-wt\import（wave3/import） | 段 8: 旧データの取り込み。新クレート crates/ad-import、ad-server の取り込み RPC、web の取り込み画面 |
+| import | F:\Agent-Planet-wt\import（wave3/import） | 段 8: 旧データの取り込み（2026-11-30 機能ごと削除） |
 （2026-11-30 追記）server は main で段 5 のうち GP・CL に依存しない部分（同じ種類のサブエージェントとパネル、サイドチャット、通常タスクの利用上限フォールバック）を担当。
 （2026-11-30 追記）server は完了。チーム（TM）とプリセットは担当 team が main で行う。cl は wave3/cl でサブエージェントの橋渡し・CL と GP の上限切り替え・GP と CL のサイドチャット。ops は wave3/ops で段 7。ビルドは CARGO_INCREMENTAL=0（F: が一度満杯になった）。

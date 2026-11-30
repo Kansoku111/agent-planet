@@ -76,13 +76,6 @@ impl Usage {
         }
     }
 
-    /// Takes over the old app's `usage-history.json`; see [`History::import_old`].
-    pub fn import_old(&self, label: &str, old: &Value) -> anyhow::Result<usize> {
-        let days = lock(&self.history).import_old(label, old)?;
-        self.changed.notify_one();
-        Ok(days)
-    }
-
     /// `UsageState` in web/src/types.ts.
     pub fn state(&self) -> Value {
         json!({

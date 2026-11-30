@@ -55,7 +55,7 @@ OpenCode Go と Command Code には、Messages・Responses などの別の API �
 
 ## 旧版との違い
 
-- DeepSeek は、旧版では dsh 内蔵のアダプターで Anthropic 互換の Messages API（プロバイダー id `deepseek-official`）を使っていた。新版は Chat Completions で、id は `deepseek`。旧データの取り込みでは id を読み替える。
+- DeepSeek は、旧版では dsh 内蔵のアダプターで Anthropic 互換の Messages API（プロバイダー id `deepseek-official`）を使っていた。新版は Chat Completions で、id は `deepseek`。
 - キーのないローカルサーバーには `authorization` を送らない（旧版はライブラリの都合で `Bearer local` を送っていた）。
 - 推論レベルが未指定なら何も送らない（旧版が使っていた pi-ai は、DeepSeek 形式で未指定を「思考なし」として送る）。
 

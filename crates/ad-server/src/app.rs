@@ -15,7 +15,6 @@ use crate::config::AppPaths;
 use crate::desktop::Desktop;
 use crate::gp;
 use crate::hub::Hub;
-use crate::importing::ImportJob;
 use crate::ops::Ops;
 use crate::presets::Presets;
 use crate::setup::Setup;
@@ -55,8 +54,6 @@ pub struct App {
     pub side_copies: Arc<SideCopies>,
     /// The built-in MCP servers, and those the app serves itself.
     pub builtin_mcp: Arc<BuiltinMcp>,
-    /// Bringing the old app's data over, when the user asks.
-    pub import: ImportJob,
     /// Japanese descriptions of skills, made when the user asks.
     pub translator: Translator,
     /// The PC's dialogs and programs behind the file actions.
@@ -77,8 +74,7 @@ pub struct ConfigView {
 }
 
 impl App {
-    /// Whether an agent is working or an import runs: the app must not exit or be replaced
-    /// then.
+    /// Whether an agent is working: the app must not exit or be replaced then.
     pub fn busy(&self) -> bool {
         self.tasks.busy()
             || self.teams.busy()
@@ -87,7 +83,6 @@ impl App {
             || self.gp.busy()
             || self.bridge.busy()
             || self.side_copies.busy()
-            || self.import.running()
     }
 
     /// The hello frame's `accounts`.

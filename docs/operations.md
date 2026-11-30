@@ -64,7 +64,7 @@ GitHub の releases API の形を読む。下書きとプレリリースは除�
 
 - 受け口はポート 47161（`--remote-port` か `AGENT_PLANET_REMOTE_PORT`）で、Tailscale のアドレス（100.64.0.0/10）だけで待ち受ける。`AGENT_PLANET_REMOTE_ADDRESSES` で代わりのアドレスを指定できるが、この PC の loopback か tailnet のものだけ。
 - token は `remote.json`。「新しいリンクを作る」で作り直すと、つないでいるスマホは切断される。
-- PC だけの操作（`ws.rs` の `PC_ONLY` と `import.*`）はスマホから拒否する。サインインのコードとリモートのリンクはスマホに送らない。
+- PC だけの操作（`ws.rs` の `PC_ONLY`）はスマホから拒否する。サインインのコードとリモートのリンクはスマホに送らない。
 - Windows のファイアウォールの規則名は `AgentPlanet-Remote-Tailscale`（旧版の規則には触れない）。改名前の `AgentDeskPi-Remote-Tailscale` は、許可し直すときに消す。
 - 旧版はスマホ向けの通信を permessage-deflate で圧縮していたが、使っている WebSocket の実装（axum）が対応していないので圧縮しない。
 

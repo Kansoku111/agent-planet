@@ -6,7 +6,6 @@ import { UsagePanel } from './UsagePanel'
 import { AboutSettings } from './settings/AboutSettings'
 import { AccountsSettings } from './settings/AccountsSettings'
 import { GeneralSettings } from './settings/GeneralSettings'
-import { ImportSettings } from './settings/ImportSettings'
 import { ModelsSettings } from './settings/ModelsSettings'
 import { PersonalizeSettings } from './settings/PersonalizeSettings'
 import { SkillsSettings } from './settings/SkillsSettings'
@@ -24,7 +23,6 @@ export function SettingsDialog({ tab }: { tab: SettingsTab }) {
     { id: 'skills', label: 'Skills' },
     { id: 'usage', label: '使用量' },
     { id: 'remote', label: 'スマホ' },
-    { id: 'import', label: '取り込み' },
     { id: 'about', label: '情報' },
   ]
   return (
@@ -53,7 +51,6 @@ export function SettingsDialog({ tab }: { tab: SettingsTab }) {
           {tab === 'usage' && <UsagePanel />}
           {tab === 'general' && <GeneralSettings />}
           {tab === 'remote' && <RemotePanel />}
-          {tab === 'import' && <ImportSettings />}
           {tab === 'about' && <AboutSettings />}
         </div>
       </div>

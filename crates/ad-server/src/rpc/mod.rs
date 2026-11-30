@@ -8,7 +8,6 @@
 mod accounts;
 mod codex;
 mod files;
-mod import;
 mod models;
 mod presets;
 mod remote;
@@ -125,7 +124,6 @@ pub fn router() -> Router {
     accounts::register(&mut router);
     codex::register(&mut router);
     files::register(&mut router);
-    import::register(&mut router);
     models::register(&mut router);
     presets::register(&mut router);
     updates::register(&mut router);

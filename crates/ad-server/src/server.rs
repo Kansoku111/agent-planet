@@ -265,7 +265,6 @@ pub fn start(config: ServerConfig, listener: TcpListener) -> anyhow::Result<Runn
         bridge,
         side_copies: side_copies.clone(),
         builtin_mcp,
-        import: Default::default(),
         translator,
         desktop: config.desktop,
         shutdown,

@@ -5,8 +5,7 @@
 //! it arrives (the same place that fills a turn's usage line) and keeps the sums by local day and
 //! `provider/model` in `usage-history.json`, so they stay after a task is deleted.
 //!
-//! Sums taken over from the old app are kept apart under `imported`, one entry per source, so that
-//! importing the same source again replaces it instead of counting it twice.
+//! Sums from the old app's cache (a copied `usage-history.json`) are kept apart under `imported`.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -228,20 +227,6 @@ impl History {
     fn touch(&mut self) {
         self.dirty = true;
         self.updated_at = ad_core::now_ms();
-    }
-
-    /// Takes over the old app's `usage-history.json` (its parsed content) under `label`,
-    /// replacing what was taken over under that label before. Returns the number of days.
-    pub fn import_old(&mut self, label: &str, old: &Value) -> anyhow::Result<usize> {
-        anyhow::ensure!(
-            old["files"].is_object(),
-            "旧版の使用量の履歴の形式ではありません"
-        );
-        let days = from_old(old);
-        let count = days.len();
-        self.data.imported.insert(label.to_string(), days);
-        self.touch();
-        Ok(count)
     }
 
     /// Writes what changed since the last save.
@@ -590,8 +575,9 @@ mod tests {
     }
 
     #[test]
-    fn takes_over_the_old_apps_sums_once_per_source() {
+    fn old_sums_are_added_to_this_apps_own() {
         let home = folder("import");
+        std::fs::write(home.join(FILE), old_cache().to_string()).unwrap();
         let (mut history, _) = History::open(&home);
         history.record(&response(
             "deepseek",
@@ -599,10 +585,6 @@ mod tests {
             "2026-11-29",
             Some(1.0),
         ));
-        assert_eq!(history.import_old("a", &old_cache()).unwrap(), 1);
-        // Again: replaced, not added.
-        history.import_old("a", &old_cache()).unwrap();
-        assert!(history.import_old("b", &json!({})).is_err());
         let summary = history.summary(noon("2026-11-30"));
         assert_eq!(summary["all"]["requests"], 11);
         assert_eq!(summary["all"]["cost"], 1.5);

@@ -2,9 +2,6 @@
 //! readable by the current user only (see `fsio`). Every read goes to the file,
 //! so a change made elsewhere takes effect at once. Error messages never quote
 //! the file's content.
-//!
-//! The old app kept these in `dsh-home/.credentials.yaml`. They are brought over
-//! only when the user asks ([`crate::legacy`]).
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -378,47 +375,6 @@ impl CredentialFile {
                 .insert(kind.field().to_owned(), key.to_owned());
             true
         })
-    }
-
-    /// [`Self::set_local_llm_key`] unless a key is already there (for an
-    /// import); true when it was saved.
-    pub(crate) fn add_missing_local_llm_key(
-        &self,
-        base_url: &str,
-        key: &str,
-    ) -> Result<bool, CredentialError> {
-        let origin = server_origin(base_url).ok_or(CredentialError::NeedsServer)?;
-        let mut added = false;
-        self.change(|data| {
-            let field = ApiKeyKind::LocalLlm.field();
-            if !data.api_keys.contains_key(field) {
-                data.api_keys.insert(field.to_owned(), key.to_owned());
-                data.local_llm_key_origin = Some(origin);
-                added = true;
-            }
-            added
-        })?;
-        Ok(added)
-    }
-
-    /// Saves keys that are not there yet and returns which were saved (for an
-    /// import, which must not overwrite what the user set here). Not for the
-    /// local server's key.
-    pub(crate) fn add_missing_api_keys(
-        &self,
-        keys: &[(ApiKeyKind, String)],
-    ) -> Result<Vec<ApiKeyKind>, CredentialError> {
-        let mut added = Vec::new();
-        self.change(|data| {
-            for (kind, key) in keys {
-                if !data.api_keys.contains_key(kind.field()) {
-                    data.api_keys.insert(kind.field().to_owned(), key.clone());
-                    added.push(*kind);
-                }
-            }
-            !added.is_empty()
-        })?;
-        Ok(added)
     }
 
     pub fn remove_api_key(&self, kind: ApiKeyKind) -> Result<(), CredentialError> {

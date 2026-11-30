@@ -45,10 +45,9 @@ pub const PC_ONLY: [&str; 16] = [
 ];
 const PC_ONLY_REFUSAL: &str = "この操作は PC の Agent Planet で行ってください";
 
-/// Whether a phone is refused `method`: [`PC_ONLY`], and everything that takes over the old
-/// app's data (it reads any folder of this PC).
+/// Whether a phone is refused `method`.
 fn pc_only(method: &str) -> bool {
-    PC_ONLY.contains(&method) || method.starts_with("import.")
+    PC_ONLY.contains(&method)
 }
 
 /// Browsers let any page open a WebSocket to 127.0.0.1, so the page's origin must be the app's.
@@ -204,8 +203,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn taking_over_old_data_is_for_the_pc() {
-        for method in ["import.preview", "import.run", "remote.set", "folder.pick"] {
+    fn pc_only_methods_are_refused_to_phones() {
+        for method in ["remote.set", "folder.pick"] {
             assert!(pc_only(method), "{method}");
         }
         for method in ["thread.send", "app.restart", "usage.get"] {

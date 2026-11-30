@@ -23,8 +23,6 @@ uuid.workspace = true
 
 # MIT OR Apache-2.0. Model lists only; the same TLS setup as the providers.
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "http2", "stream", "system-proxy"] }
-# MIT OR Apache-2.0. Reads the old app's credential file (YAML), only on an explicit import.
-yaml-rust2 = { version = "0.10", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 # MIT OR Apache-2.0. Owner-only access to the credential file.

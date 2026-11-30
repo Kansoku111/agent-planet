@@ -5,7 +5,6 @@
 //! - The models, their limits, reasoning levels and prices: [`catalog::Catalog`].
 //! - The `ad_core::Provider` for a model: [`factory::ProviderFactory`].
 //! - The user's own server and the models it lists: [`local_llm`].
-//! - Importing from the old app, only when the user asks: [`legacy`].
 //!
 //! See the crate's README.
 
@@ -14,7 +13,6 @@ pub mod catalog;
 pub mod credentials;
 pub mod factory;
 mod fsio;
-pub mod legacy;
 pub mod local_llm;
 pub mod model_value;
 pub mod pricing;
