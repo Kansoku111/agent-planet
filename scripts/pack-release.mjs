@@ -54,6 +54,14 @@ fs.mkdirSync(path.join(app, 'scripts'), { recursive: true })
 const copy = (from, to) => fs.cpSync(from, path.join(app, to), { recursive: true, preserveTimestamps: true })
 copy(exe, 'agent-desk-pi.exe')
 copy(dist, path.join('web', 'dist'))
+// The PTC engine (docs/ptc.md): found beside the program (crates/ad-ptc's Locator). Its one
+// package, acorn, is in package.json's dependencies, so the install's `npm ci --omit=dev` brings
+// it. The tests stay behind.
+fs.cpSync(path.join(root, 'ptc'), path.join(app, 'ptc'), {
+  recursive: true,
+  preserveTimestamps: true,
+  filter: (source) => !source.endsWith('.test.mjs'),
+})
 for (const file of [
   'AgentDeskPi.cmd', 'README.md', 'THIRD_PARTY_NOTICES.md', 'package.json', 'package-lock.json',
   path.join('scripts', 'launch.vbs'), path.join('scripts', 'install-shortcut.ps1'),

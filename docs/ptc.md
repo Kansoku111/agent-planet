@@ -53,7 +53,7 @@ ad-agent ──(ツール js)──> ad-ptc の JsTool ──(stdio, JSON lines)
 
 ### 残っていること
 
-- 配布: `ptc/` と `node_modules/acorn` が入った状態で動く。配布用の zip を作るスクリプト（`scripts/pack-release.mjs`）はまだ旧版の形で、`ptc/` を含めていない。
+- 配布: `scripts/pack-release.mjs` が `ptc/` を含める。acorn は起動時・更新時の `npm ci --omit=dev` で入る（配布 zip を一時フォルダーに展開し、`npm ci` の前は「acorn が無い」、後は使える判定になることを確かめた）。
 - 実モデルでの比較（既定を `ptc` にするかの判断）はまだ。Claude・DeepSeek などで試していない。
 - `js` の中から MCP のツールを呼ぶ形は未検討（今は並べて渡す）。
 - Linux・macOS: ad-sandbox の Unix 側の `spawn` は未コンパイル。
