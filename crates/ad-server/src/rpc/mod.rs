@@ -3,7 +3,7 @@
 //! (web/src/rpc-client.ts).
 //!
 //! To add a feature: write a module with `pub fn register(router: &mut Router)`, call it from
-//! [`router`], and delete the methods it now implements from [`stubs`].
+//! [`router`].
 
 mod accounts;
 mod codex;
@@ -15,7 +15,6 @@ mod settings;
 mod side_chat;
 mod skills;
 mod state;
-pub mod stubs;
 mod subagents;
 mod system;
 mod teams;
@@ -89,7 +88,7 @@ impl Router {
         );
         assert!(
             previous.is_none(),
-            "{method} is registered twice: is it still listed in rpc/stubs.rs?"
+            "{method} is registered twice"
         );
     }
 
@@ -138,7 +137,6 @@ pub fn router() -> Router {
     terminals::register(&mut router);
     threads::register(&mut router);
     usage::register(&mut router);
-    stubs::register(&mut router);
     router
 }
 

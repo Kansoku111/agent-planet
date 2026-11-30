@@ -202,18 +202,8 @@ async fn build(
     if searching {
         system = format!("{system}\n\n{}", crate::web_search::GUIDANCE);
     }
-    if let Some(instructions) = &instructions {
-        system = instructions
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .system_prompt(&system);
-    }
-    if let Some(catalog) = catalog {
-        system = format!("{system}\n\n{catalog}");
-    }
-    if let Some(text) = prompt::user_instructions(&tasks.setup.custom_instructions()) {
-        system = format!("{system}\n\n{text}");
-    }
+    let personal = prompt::user_instructions(&tasks.setup.custom_instructions());
+    let system = prompt::finish(system, instructions.as_deref(), catalog, personal);
     let hooks = Arc::new(ChildHooks {
         inbox,
         instructions: instructions.clone(),

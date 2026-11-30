@@ -401,20 +401,12 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
     if let Some(text) = policy.as_ref().and_then(|policy| policy.prompt.as_ref()) {
         system = format!("{system}\n\n{text}");
     }
-    if let Some(instructions) = &instructions {
-        system = instructions
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .system_prompt(&system);
-    }
-    if let Some(catalog) = skills {
-        system = format!("{system}\n\n{catalog}");
-    }
-    if policy.as_ref().is_none_or(|policy| policy.personalize)
-        && let Some(text) = prompt::user_instructions(&tasks.setup.custom_instructions())
-    {
-        system = format!("{system}\n\n{text}");
-    }
+    let personal = policy
+        .as_ref()
+        .is_none_or(|policy| policy.personalize)
+        .then(|| prompt::user_instructions(&tasks.setup.custom_instructions()))
+        .flatten();
+    let system = prompt::finish(system, instructions.as_deref(), skills, personal);
 
     let has_image = job
         .content

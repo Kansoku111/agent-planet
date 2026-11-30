@@ -3,9 +3,31 @@
 //! more, and each tool's guidance. Project instruction files are added after it.
 
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
+use ad_agent::ProjectInstructions;
 use ad_core::{PermissionMode, Tool};
+
+/// The end every agent's prompt shares (a task's turn, a subagent, a one-shot run), in this
+/// order: the project's instruction files, the skill catalog, and `user` (the user's standing
+/// instructions as [`user_instructions`] words them) last.
+pub fn finish(
+    mut system: String,
+    instructions: Option<&Mutex<ProjectInstructions>>,
+    catalog: Option<String>,
+    user: Option<String>,
+) -> String {
+    if let Some(instructions) = instructions {
+        system = instructions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .system_prompt(&system);
+    }
+    for text in [catalog, user].into_iter().flatten() {
+        system = format!("{system}\n\n{text}");
+    }
+    system
+}
 
 /// The user's standing instructions, which come last so that nothing later restates over
 /// them. The wording is the old app's (instructions-plugin.js).
@@ -78,4 +100,17 @@ pub fn system_prompt(
         }
     }
     prompt
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_shared_end_keeps_the_user_instructions_last() {
+        let user = user_instructions("短く答えて");
+        let prompt = finish("base".into(), None, Some("# Skills".into()), user.clone());
+        assert_eq!(prompt, format!("base\n\n# Skills\n\n{}", user.unwrap()));
+        assert_eq!(finish("base".into(), None, None, None), "base");
+    }
 }

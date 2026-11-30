@@ -5,7 +5,7 @@
 //! history, as the old app's did through dsh's session logs.
 
 use std::path::PathBuf;
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 
 use ad_agent::{Agent, Event, RunOutcome, RunStatus};
 use ad_core::{
@@ -66,18 +66,8 @@ impl Tasks {
         if searching {
             system = format!("{system}\n\n{}", crate::web_search::GUIDANCE);
         }
-        if let Some(instructions) = &instructions {
-            system = instructions
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .system_prompt(&system);
-        }
-        if let Some(catalog) = catalog {
-            system = format!("{system}\n\n{catalog}");
-        }
-        if let Some(text) = prompt::user_instructions(&self.setup.custom_instructions()) {
-            system = format!("{system}\n\n{text}");
-        }
+        let personal = prompt::user_instructions(&self.setup.custom_instructions());
+        let system = prompt::finish(system, instructions.as_deref(), catalog, personal);
         // Names the model's session, which is closed after the run.
         let session = uuid::Uuid::new_v4().to_string();
         let context = ToolContext {
