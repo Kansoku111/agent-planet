@@ -201,8 +201,9 @@ async fn local_server_needs_no_key_and_opts_models_into_reasoning_effort() {
     assert!(requests[0].body.get("reasoning_effort").is_none());
     assert!(requests[0].body.get("thinking").is_none());
     assert_eq!(
-        requests[0].body["messages"][1]["content"],
-        "look\n(image omitted: model does not support images)"
+        requests[0].body["messages"][1]["content"][1]["image_url"]["url"],
+        "data:image/png;base64,AAAA",
+        "local servers get images by default"
     );
     assert_eq!(requests[1].body["reasoning_effort"], "low");
     assert_eq!(requests[2].body["reasoning_effort"], "none");

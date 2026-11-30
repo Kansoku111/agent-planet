@@ -630,7 +630,10 @@ fn local_models(settings: &Settings) -> Vec<ModelInfo> {
                 context_window: model.context_window_or_default(),
                 max_context_window: model.context_window_or_default(),
                 max_output: model.max_output(),
-                supports_images: false,
+                // Images are sent by default: current local models (qwen and
+                // others) read them, and a text-only server rejects the request
+                // visibly rather than silently losing the picture.
+                supports_images: true,
                 reasoning_efforts: efforts.iter().map(|l| (*l).to_owned()).collect(),
                 pricing: None,
                 listed: true,

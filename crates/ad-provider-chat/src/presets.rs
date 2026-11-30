@@ -66,17 +66,14 @@ pub fn openai_compatible(id: impl Into<String>, name: impl Into<String>, base_ur
     }
 }
 
-/// A local or self-hosted server. No key is needed. As in the previous app,
-/// neither `reasoning_effort` nor images are sent unless a model is set up for
-/// them with an entry in `ChatConfig::models` (see [`reasoning_effort_model`]).
+/// A local or self-hosted server. No key is needed. Images are sent (see
+/// `local_models` in ad-config); as in the previous app, `reasoning_effort`
+/// is not sent unless a model is set up for it with an entry in
+/// `ChatConfig::models` (see [`reasoning_effort_model`]).
 pub fn local_llm(base_url: impl Into<String>) -> ChatConfig {
     let base_url = base_url.into();
     let strata = crate::local::normalize_base_url(&base_url).is_ok_and(|url| url == STRATA_BASE_URL);
     let mut config = ChatConfig {
-        compat: Compat {
-            images: false,
-            ..Compat::default()
-        },
         retry: RetryPolicy {
             max_retries: 2,
             ..RetryPolicy::default()

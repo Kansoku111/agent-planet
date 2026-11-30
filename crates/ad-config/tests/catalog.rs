@@ -151,7 +151,7 @@ fn keys_and_a_local_server_add_their_models() {
         .find("local-llm", "gyro-gyro-s-abliterated-huihui")
         .unwrap();
     assert_eq!(local.reasoning_efforts, ["off", "low", "medium", "high"]);
-    assert!(!local.supports_images);
+    assert!(local.supports_images);
     assert_eq!(local.context_window, 8192);
 
     // Every OpenCode Go model speaks one of the three supported protocols.
