@@ -28,10 +28,12 @@ pub use claude::NPM_REGISTRY;
 pub(crate) use packages::{InstallError, install as install_packages, needed as packages_needed};
 pub(crate) use process::kill_tree;
 use release::{Release, Source};
+pub use restart::CARGO_ENV;
 
 use crate::app::App;
 use crate::claude::ClaudeOptions;
 use crate::hub::Hub;
+use crate::ops::source::{self, SourceRun};
 
 const FIRST_CHECK: Duration = Duration::from_secs(15);
 const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
@@ -52,6 +54,10 @@ pub struct UpdateOptions {
     pub repository: Option<String>,
     pub claude: Option<ClaudeOptions>,
     pub npm_registry: String,
+    /// The checkout the program was built from (src/ops/source.rs): a restart builds it anew.
+    pub source: Option<SourceRun>,
+    /// What builds it: `cargo` on PATH, or [`restart::CARGO_ENV`].
+    pub cargo: PathBuf,
 }
 
 impl Default for UpdateOptions {
@@ -62,6 +68,8 @@ impl Default for UpdateOptions {
             repository: None,
             claude: None,
             npm_registry: NPM_REGISTRY.to_string(),
+            source: None,
+            cargo: PathBuf::from("cargo"),
         }
     }
 }
@@ -181,11 +189,18 @@ impl Updates {
     ) -> Arc<Updates> {
         let install = options.program.as_deref().and_then(Install::of);
         let failed = apply::take_failure(home).map(|failure| {
-            format!(
-                "{} に更新できなかったので、元の版に戻しました: {}",
-                failure.to,
-                first_line(&failure.error)
-            )
+            if failure.restart {
+                format!(
+                    "新しいビルドが起動しなかったので、元の版で動いています: {}",
+                    first_line(&failure.error)
+                )
+            } else {
+                format!(
+                    "{} に更新できなかったので、元の版に戻しました: {}",
+                    failure.to,
+                    first_line(&failure.error)
+                )
+            }
         });
         let view = View {
             checking: false,
@@ -496,6 +511,7 @@ impl Updates {
                 root: install.root.clone(),
                 payload,
             }),
+            fallback: None,
         };
         self.edit(|state| {
             if let Some(item) = &mut state.view.app {
@@ -508,8 +524,9 @@ impl Updates {
         Ok(())
     }
 
-    /// `app.restart`: rebuilds a source checkout's UI, then starts again on the same port and
-    /// token. Running tasks stop.
+    /// `app.restart`: rebuilds a source checkout's program and UI, then starts again on the
+    /// same port and token, in the new program. Running tasks stop. A failed build leaves this
+    /// server running and says why.
     pub async fn restart(&self, app: &Arc<App>) -> anyhow::Result<()> {
         if self.options.args.iter().any(|arg| arg == "--dev") {
             bail!("開発サーバー（--dev）では使えません");
@@ -519,6 +536,12 @@ impl Updates {
             .program
             .clone()
             .context("この起動方法では再起動できません")?;
+        if self.options.source.as_ref().is_some_and(|run| run.direct) {
+            // cargo cannot replace the program while it runs from it.
+            bail!(
+                "ビルドした本体から直接起動しているので、作り直せません。AgentDeskPi.cmd かショートカットから起動し直してください"
+            );
+        }
         {
             // Under the lock install_app takes, so that only one of them goes on.
             let state = self.state();
@@ -531,19 +554,34 @@ impl Updates {
             }
         }
         let started = async {
+            let mut next = program.clone();
+            let mut fallback = None;
+            if let Some(run) = &self.options.source {
+                // The program first: it takes longer and fails more often, and the UI the
+                // running server serves changes only once it built.
+                restart::build_server(&self.options.cargo, run).await?;
+                let (home, current) = (self.home.clone(), program.clone());
+                fallback = Some(
+                    tokio::task::spawn_blocking(move || source::keep_previous(&home, &current))
+                        .await
+                        .context("今の版の本体を写せません")??,
+                );
+                next = run.program.clone();
+            }
             if let Some(root) = restart::checkout(&self.web_dist) {
                 restart::build_ui(&root).await?;
             }
             let installed = self.installed().to_string();
             let plan = apply::Plan {
                 home: self.home.clone(),
-                program: program.clone(),
+                program: next,
                 args: self.options.args.clone(),
                 pid: std::process::id(),
                 from: installed.clone(),
                 to: installed,
                 handoff: self.handoff(app),
                 replace: None,
+                fallback,
             };
             start_applier(plan, program).await
         }
@@ -554,6 +592,7 @@ impl Updates {
                 Ok(())
             }
             Err(error) => {
+                tracing::warn!("restart: {error:#}");
                 self.restarting.store(false, Ordering::SeqCst);
                 Err(error)
             }

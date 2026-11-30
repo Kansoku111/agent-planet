@@ -1,5 +1,6 @@
-//! What `app.restart` does before it starts again (the old server/app-restart.js): the UI of a
-//! source checkout is rebuilt. The program itself is not (that is `cargo build`'s work).
+//! What `app.restart` does before it starts again (the old server/app-restart.js): a source
+//! checkout's program (`cargo build`) and UI are built anew. The old app ran its server from
+//! the sources, so a restart took its changes too; this one has to build them.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -12,6 +13,10 @@ use super::process;
 const VITE: &str = "node_modules/vite/bin/vite.js";
 const CONFIG: &str = "web/vite.config.ts";
 const BUILD_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+/// A first release build of the workspace takes many minutes.
+const CARGO_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+/// Runs instead of `cargo` from PATH: for tests.
+pub const CARGO_ENV: &str = "AGENT_DESK_PI_CARGO";
 
 /// The source checkout whose build `web_dist` serves; None for an install.
 pub fn checkout(web_dist: &Path) -> Option<PathBuf> {
@@ -64,6 +69,57 @@ pub async fn build_ui(root: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The line that says why cargo failed: its first error, else the last line it wrote.
+fn cargo_said(stderr: &str, stdout: &str) -> Option<String> {
+    let lines = || stderr.lines().chain(stdout.lines()).map(str::trim);
+    lines()
+        .find(|line| line.starts_with("error"))
+        .or_else(|| lines().filter(|line| !line.is_empty()).last())
+        .map(|line| line.chars().take(300).collect())
+}
+
+/// `cargo build` of the checkout's program. A failed build leaves the app running.
+pub async fn build_server(cargo: &Path, run: &crate::ops::source::SourceRun) -> anyhow::Result<()> {
+    let mut command = tokio::process::Command::new(cargo);
+    command
+        .args(run.build_args())
+        .current_dir(&run.root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    command.creation_flags(crate::ops::CREATE_NO_WINDOW);
+    let child = command.spawn().map_err(|error| {
+        anyhow::anyhow!("本体のビルドに失敗しました: cargo を起動できません（{error}）")
+    })?;
+    let pid = child.id();
+    let Ok(output) = tokio::time::timeout(CARGO_TIMEOUT, child.wait_with_output()).await else {
+        if let Some(pid) = pid {
+            process::kill_tree(pid);
+        }
+        bail!("本体のビルドに失敗しました: 時間がかかりすぎます");
+    };
+    let output = output.context("本体のビルドに失敗しました")?;
+    if !output.status.success() {
+        let (stderr, stdout) = (
+            String::from_utf8_lossy(&output.stderr),
+            String::from_utf8_lossy(&output.stdout),
+        );
+        tracing::warn!("cargo build failed:
+{stderr}");
+        let said = cargo_said(&stderr, &stdout).unwrap_or_else(|| output.status.to_string());
+        bail!("本体のビルドに失敗しました: {said}");
+    }
+    if !run.program.is_file() {
+        bail!(
+            "本体のビルドに失敗しました: {} ができていません",
+            run.program.display()
+        );
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -84,5 +140,22 @@ mod tests {
         assert_eq!(checkout(&dist), Some(root.clone()));
         assert_eq!(checkout(&root.join("elsewhere")), None);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn cargo_s_first_error_is_shown() {
+        let stderr = "   Compiling ad-server v0.1.0
+error[E0425]: cannot find value `x`
+ --> src/a.rs:1:1
+error: could not compile `ad-server`
+";
+        assert_eq!(
+            cargo_said(stderr, "").as_deref(),
+            Some("error[E0425]: cannot find value `x`")
+        );
+        assert_eq!(cargo_said("", "something
+
+").as_deref(), Some("something"));
+        assert_eq!(cargo_said("", ""), None);
     }
 }

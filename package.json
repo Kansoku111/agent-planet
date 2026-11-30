@@ -10,7 +10,8 @@
     "typecheck": "tsc -p web/tsconfig.json",
     "ui:smoke": "node scripts/ui-smoke.mjs",
     "e2e:task": "node scripts/e2e-task.mjs",
-    "e2e:team": "node scripts/e2e-team.mjs"
+    "e2e:team": "node scripts/e2e-team.mjs",
+    "shortcut": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-shortcut.ps1 -Build"
   },
   "engines": {
     "node": "^22.19.0 || >=24.0.0"

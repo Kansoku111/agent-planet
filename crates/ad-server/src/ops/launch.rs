@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use anyhow::Context as _;
 use serde::Deserialize;
 
-use super::update;
+use super::{source, update};
 use crate::config::{self, AppPaths, Command};
 use crate::instance::{ServerInfo, read_json};
 
@@ -65,10 +65,19 @@ async fn install_packages(root: &Path, log: &mut std::fs::File) {
     eprintln!("{failure}");
 }
 
-fn spawn(program: &Path, args: &[String], log: &std::fs::File) -> anyhow::Result<Child> {
+fn spawn(
+    program: &Path,
+    args: &[String],
+    web_dist: Option<&Path>,
+    log: &std::fs::File,
+) -> anyhow::Result<Child> {
     let mut command = std::process::Command::new(program);
+    command.args(args);
+    // A copy in the data folder has no web/dist beside it: the checkout's is meant.
+    if let Some(web_dist) = web_dist {
+        command.env(config::WEB_DIST_ENV, web_dist);
+    }
     command
-        .args(args)
         .stdin(Stdio::null())
         .stdout(log.try_clone().context("cannot write launcher.log")?)
         .stderr(log.try_clone().context("cannot write launcher.log")?);
@@ -133,14 +142,37 @@ async fn start(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> anyhow:
     let paths = AppPaths::new(&options.home);
     std::fs::create_dir_all(&paths.home).context("cannot create the data folder")?;
     let mut log = open_log(&paths.home)?;
-    let program = std::env::current_exe().context("cannot find this executable")?;
+    let mut program = std::env::current_exe().context("cannot find this executable")?;
+    let mut web_dist = None;
+    let mut copied = false;
     if let Some(root) = program.parent()
         && update::release::release_info(root).is_some()
     {
         install_packages(root, &mut log).await;
+    } else if let Some(root) = source::checkout_of(&program) {
+        // So that `cargo build` can replace the build while the app runs (src/ops/source.rs).
+        match source::prepare(&paths.home, &program, &root) {
+            Ok(copy) => {
+                let built_ui = root.join("web").join("dist");
+                if env(config::WEB_DIST_ENV).is_none_or(|value| value.is_empty()) {
+                    web_dist = Some(built_ui);
+                }
+                program = copy;
+                copied = true;
+            }
+            // It still runs, only "build and restart" cannot build the program then.
+            Err(error) => {
+                let _ = writeln!(log, "cannot run a copy of the program: {error:#}");
+            }
+        }
     }
-    let mut child = spawn(&program, args, &log)?;
-    Ok(match wait(&paths, &mut child, START_PATIENCE).await {
+    let mut child = spawn(&program, args, web_dist.as_deref(), &log)?;
+    let started = wait(&paths, &mut child, START_PATIENCE).await;
+    if copied && !matches!(started, Started::Failed) {
+        // Not before: a restart starts the copy of the version before when this one fails.
+        source::remove_old_copies(&paths.home, &program);
+    }
+    Ok(match started {
         Started::Serving => {
             println!("Agent Desk Pi を起動しました");
             0
