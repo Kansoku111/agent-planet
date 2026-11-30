@@ -1,6 +1,6 @@
-# PTC（実装の準備）
+# PTC
 
-PTC は、モデルに `js` というツールを1つだけ渡すモードです。モデルは JavaScript を書き、ファイルの読み書きやコマンドの実行をまとめて1回で行います。プログラムの中で宣言した変数は、次の呼び出しにも残ります。旧版は dsh の PTC を使っていましたが、新版では別の場所で自作したもの（E:\ptc-zero）を組み込みます。
+PTC は、組み込みのファイル・シェルのツールの代わりに、モデルに `js` というツールを渡すモードです（MCP などアプリのほかのツールは並べたまま）。モデルは JavaScript を書き、ファイルの読み書きやコマンドの実行をまとめて1回で行います。プログラムの中で宣言した変数は、次の呼び出しにも残ります。旧版は dsh の PTC を使っていましたが、新版では別の場所で自作したもの（E:\ptc-zero）を組み込みました。切り替えは送信欄の「PTC」で、既定はオフ（`native`）です。
 
 ## 自作版の実測（E:\ptc-zero の RESULTS.md）
 
@@ -16,33 +16,47 @@ PTC は、モデルに `js` というツールを1つだけ渡すモードです
 ## 組み込みの形
 
 ```
-ad-agent ──(ツール js)──> PTC ツール（Rust、新規）──(stdio, JSON lines)──> エンジン（node ptc/engine/worker.mjs）
-                              │                                              │ セル内の sh(...)
-                              │<──────────── {call:"sh", ...} ───────────────┘
-                              └──> ad_core::CommandRunner（ad-sandbox）でタスクの権限のまま実行
+ad-agent ──(ツール js)──> ad-ptc の JsTool ──(stdio, JSON lines)──> エンジン（node ptc/engine/worker.mjs、タスクの権限で ad-sandbox の中）
+                              │                                       │ セル内の sh(...)
+                              │<────────── {call:"sh", ...} ──────────┘
+                              ├──> 昇格の要求があれば Host（ad-server: 承認カード）
+                              └──> ad_core::CommandRunner（ad-sandbox）でタスクの権限（承認されたらその1回だけ広い権限）で実行
 ```
 
 - **エンジンは常に `PTC_ENGINE_SHELL_HOST=1` で起動する。** セルの `sh` はエンジン自身では動かさず、ホストが `CommandRunner` で実行する。権限・タイムアウト・出力の扱いが通常のシェルツールと同じになり、全権限でも同じ経路を通る。
-- **エンジン自体もサンドボックスに入れる。** セルは `fs` などで直接ファイルを書けるので、コマンドだけを囲っても足りない。読み取り専用・作業フォルダ限定は、タスクの権限と同じにする。
+- **エンジン自体もサンドボックスに入れる。** セルは `fs` などで直接ファイルを書けるので、コマンドだけを囲っても足りない。`CommandRunner::spawn`（ad-core）で、コマンドと同じトークン・フォルダーの権限・一時フォルダー・job object のまま、標準入出力をホスト側のパイプにつないで起動する。
 - 囲われたプロセスは、子プロセスの出力をパイプで受け取れない（Windows の制限トークンが名前付きパイプを開けないため）。`sh` をホストに回すのはこのためでもある。
 
-## 実装の段取り
+## 実装（2026-11-30）
 
-1. **ad-sandbox: 長く動くプロセスを囲って起動する。** 今の `run` は1回で終わるコマンド用。エンジン用に、標準入力・出力をホスト側のパイプにつないだまま、job object・権限・一時フォルダは `run` と同じ扱いで起動し、止めるときは子孫ごと終了できる口が要る。`CommandRunner` に足すなら ad-core の変更（統合担当へ依頼）。
-2. **PTC ツール（Rust）。** 置き場所は新しいクレート（例: `crates/ad-ptc`）を想定。
-   - タスクごとにエンジンを1つ、最初の呼び出しで起動する。
-   - セルの時間切れ（既定 600 秒）やエンジンの異常終了では起動し直し、「変数が消えた」とモデルに伝える。
-   - タスクの停止・削除ではエンジンを終了する。
-   - 出力は 30,000 字を超えると中央を切る（エンジン側で実施）。
-   - `sh` の要求は `ToolContext` の `runner` と `mode` で実行し、結果を `{callId, output}` で返す。終了コードが 0 以外なら `[exit N]` を付ける。
-3. **権限の昇格。** 新版には dsh と同じ承認の仕組みがある（`crates/ad-server/src/tasks/approval.rs`: `sandbox_permissions` と `justification`、承認はその1回だけ）。エンジンの `sh(command, {unsandboxed: 理由})` は、ptc-zero で付けた仮の形。組み込むときは `{sandbox_permissions, justification}` に揃え、ホストからこの承認カードにつなぐ。セルの `write` や `fs` には昇格がないので、作業フォルダの外に書くには昇格つきの `sh` を使う。
-4. **指示文。** ツールの説明は `ShellInfo` から作る（PowerShell 7・Windows PowerShell 5.1・bash で文が違う）。ptc-zero の文を末尾に載せた。
-5. **ad-server。**
-   - `toolMode: "ptc"` のタスクは、組み込みツールの代わりに `js` を渡す。
-   - `ThreadSummary.toolMode` は実際のモードを返す（今は常に `native`）。
-   - サイドチャットは今のまま `native`。
-   - MCP のツールは `js` と並べて直接渡すか、`js` の中から呼べるようにするかを決める（dsh はすべてのツールを `js` の中から呼ぶ形、ptc-zero は MCP なし）。
-6. **画面。** PTC の切り替え（旧版の `components/PtcToggle.tsx`）を出す。`js` の呼び出しをコードと出力として表示する。
+| 段 | 場所 | 内容 |
+|---|---|---|
+| 1 | `crates/ad-core`（`ProcessRequest`・`SpawnedProcess`・`ProcessControl`・`CommandRunner::spawn`）、`crates/ad-sandbox`（`spawn`） | 長く動くプログラムを権限モードのまま起動する口。既定の実装は断る（テスト用の偽の runner はそのまま）。Unix 側は書いたが未コンパイル |
+| 2 | `crates/ad-ptc` | エンジンの起動・終了、`js` ツール（`JsTool`）、`sh` の中継、時間切れ・停止・異常終了、Node の検出（`Locator`）、説明文と指示文 |
+| 3 | `crates/ad-server/src/tasks/approval.rs`・`ptc.rs` | `sh(command, {sandbox_permissions, justification})` を通常のシェルツールと同じ規則で確かめ、そのコマンドの項目に承認カードを出す。承認はその1回だけ |
+| 4 | `crates/ad-ptc/src/prompt.rs` | ptc-zero の文（付録）をもとに、シェル（PowerShell 7・5.1・bash）、権限モード、昇格できるかで文を変える |
+| 5 | `crates/ad-server/src/tasks/run.rs`・`mod.rs`・`model.rs`、`hello.rs` | `toolMode` の保存・変更・報告、ターンのツールと指示文、再開時の通知、停止・削除・終了でのエンジンの終了。hello の `app.ptc` |
+| 6 | `web/src/components/PtcToggle.tsx`・`Composer.tsx`・`TurnView.tsx`、`web/src/util.ts` | 送信欄の切り替え、`js` の表示 |
+
+テスト: `npm run test:ptc`（エンジンの約束）、`cargo test -p ad-ptc`（本物のエンジンとサンドボックス。Node が無ければ飛ばす）、`cargo test -p ad-server --test ptc`（偽のモデルが `js` を呼ぶタスク: `sh` の中継と項目、承認カード、停止、再起動後の通知、切り替え）、`cargo test -p ad-sandbox --test windows spawned`。
+
+### 実装で決めたこと（ptc）
+
+- **渡すツール:** `js` が置き換えるのは組み込みのツール（read・write・edit・ls・glob・grep・シェル）だけ。MCP、スキル、goal、サブエージェント、Web 検索、拡張のツールは今までどおり並べる（MCP は決めたとおり。ほかもアプリの機能なので残した）。チームの方針で組み込みのツールが無いターンは `js` も無い。
+- **指示文:** PTC のターンは、通常タスクの基本の指示文の代わりに ptc-zero の文を使う（短さが安さの理由とみているため）。プロジェクトの指示ファイル・スキル一覧・goal・利用者の指示などは今までどおり後ろに足す。ptc-zero の「確認のために止まらない」は、Agent Desk の「壊す・戻せない操作の前は聞く」と両立するよう言い換えた。返事の言語の指定も足した。
+- **エンジンの寿命:** タスクごとに1つ、最初の `js` で起動し、ターンをまたいで残る（変数を残すため）。次のときに終わる: タスクの停止（セルが動いていないときも。停止したのに後で何か動き続けないように）、削除、アプリの終了、`native` への切り替え、権限モードか作業フォルダーの変更（次のターンの最初で）。同時に残すのは 8 個まで。超えたら一番長く使っていないものを終える（Node 1 つで約 40 MB のため）。
+- **時間切れ:** セルは既定 600 秒（ptc-zero と同じ）。呼び出しの `timeout` で 3,600 秒まで延ばせる。利用者の承認を待つ間は数えない。エンジンが起動を知らせるまでは 120 秒待つ（混んだ PC で Node の冷えた起動に約 1 分かかった実測があるため）。
+- **変数が消えたことの伝え方:** セルの時間切れ・異常終了はそのセルの結果で伝える。停止・アプリの再起動・権限の変更・数の上限で終えたときは、次のターンの最初の要求で利用者のメッセージの前に `[Agent Desk: the JavaScript REPL behind the js tool was restarted …]` を付ける（アプリの再起動後は、会話に `js` の呼び出しがあれば付ける）。どちらも1回だけ。
+- **`sh` の作業フォルダー:** 作業フォルダ限定では、`cwd` は作業フォルダーの中だけ（通常のシェルツールと同じ理由: サンドボックスは作業フォルダーを書き込み可にするので、外を指すと書ける範囲が広がる）。
+- **画面:** セルの各コマンドは `js` の項目の下に `sh` の項目（`parentCallId`、旧版の PTC の子呼び出しと同じ形）として出し、承認カードもそこに出す。ターンの「ツール N 回」には数えない。切り替えはチームのタスクとプリセットの担当には出さない（サーバーもプリセット・サイドチャットの切り替えを断る。チームの子は `teams/user.rs` が `toolMode` を外すので `native`）。
+- **Node の検出:** PATH の `node`（相対パスと Microsoft Store のエイリアスは除く）。`package.json` の `engines`（`^22.19.0 || >=24.0.0`）に合う版だけ。エンジンが使う `acorn` が無ければその理由を出す。見つからない結果は 30 秒覚え、その後は探し直す（起動中に Node を入れた場合のため）。
+
+### 残っていること
+
+- 配布: `ptc/` と `node_modules/acorn` が入った状態で動く。配布用の zip を作るスクリプト（`scripts/pack-release.mjs`）はまだ旧版の形で、`ptc/` を含めていない。
+- 実モデルでの比較（既定を `ptc` にするかの判断）はまだ。Claude・DeepSeek などで試していない。
+- `js` の中から MCP のツールを呼ぶ形は未検討（今は並べて渡す）。
+- Linux・macOS: ad-sandbox の Unix 側の `spawn` は未コンパイル。
 
 ## 決めたこと（2026-11-30、リーダー）
 
@@ -61,6 +75,8 @@ ad-agent ──(ツール js)──> PTC ツール（Rust、新規）──(stdi
 - 試したモデルは Luna だけ。Claude・DeepSeek などはまだ。
 
 ## 付録: ptc-zero の指示文（作業フォルダ限定、Windows PowerShell 5.1 のとき）
+
+ptc-zero の元の文。組み込んだ文は `crates/ad-ptc/src/prompt.rs`（`unsandboxed` は `sandbox_permissions` と `justification` に替えた）。
 
 ツールの説明（`js`）:
 

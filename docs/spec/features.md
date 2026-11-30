@@ -19,7 +19,7 @@
 
 | 項目 | 旧版に残るもの | 新版での扱い |
 |---|---|---|
-| **PTC**（後で入れる。`docs/ptc.md`） | `ptc*.js` 13 ファイル 531 行、`components/PtcToggle.tsx` | 旧版の dsh 版は移さず、自作版を後で組み込む。それまでは、画面が `toolMode:"ptc"` を既定で送るので、受け付けて `native` にする（protocol.md 0 章）。切り替え UI は隠す |
+| **PTC**（`docs/ptc.md`） | `ptc*.js` 13 ファイル 531 行、`components/PtcToggle.tsx` | 旧版の dsh 版は移さず、自作版（`ptc/engine`、`crates/ad-ptc`）を組み込んだ。切り替えは送信欄の PtcToggle。既定は `native` |
 | **TM の観測者**（対象外） | `team-observer-*.js` 4 ファイル 293 行と `teams.js` 内の observer 部分、`components/ObserverChat.tsx`、RPC `team.observer*`、`/api/team-observer`、設定 `observerModel` | 作らない。画面の観測者の欄は隠す |
 | Plan（削除済み） | 古い turn の `plan` 項目、`plan` 引数の拒否 | 過去の会話の表示だけ |
 | eco（削除済み） | `execution` を持つチーム（閲覧と削除だけ） | 取り込まない |
