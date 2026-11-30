@@ -51,6 +51,9 @@ fn isolate(command: &mut std::process::Command, base: &Path) {
     for (name, _) in std::env::vars_os() {
         let text = name.to_string_lossy().to_ascii_uppercase();
         if [
+            // A test run inside Agent Planet inherits its `AGENT_PLANET_WEB_DIST`: "build and
+            // restart" would then rebuild the UI of the real checkout.
+            "AGENT_PLANET",
             "AGENT_DESK",
             "CLAUDE",
             "CODEX",

@@ -53,7 +53,7 @@
 
 エラー文は `この操作は PC の Agent Desk で行ってください`。`app.restart` は両方の受け口で使える。
 
-新版はこの一覧に加えて `chatgpt.cancel` と、旧版のデータを読む `import.*` も拒否する（`crates/ad-server/src/ws.rs`）。
+新版はこの一覧に加えて `chatgpt.cancel` も拒否する（`crates/ad-server/src/ws.rs`）。
 
 ## 2. 画面側の約束事
 

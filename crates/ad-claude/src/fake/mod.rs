@@ -120,7 +120,9 @@ fn log_start(args: &[String]) {
         "env": env,
     });
     if let Ok(mut log) = OpenOptions::new().create(true).append(true).open(file) {
-        let _ = writeln!(log, "{line}");
+        // In one write: `writeln!` writes a value piece by piece, and two fakes running at
+        // once would mix their lines.
+        let _ = log.write_all(format!("{line}\n").as_bytes());
     }
 }
 

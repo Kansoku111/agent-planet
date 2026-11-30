@@ -28,7 +28,8 @@ fn translate(args: &[String]) -> i32 {
             .append(true)
             .open(file);
         if let Ok(mut log) = log {
-            let _ = writeln!(log, "{line}");
+            // In one write, so that the lines of two fakes do not mix.
+            let _ = log.write_all(format!("{line}\n").as_bytes());
         }
     }
     let list: Vec<String> = prompt
