@@ -204,7 +204,7 @@ impl ProviderError {
         let error_code = error["details"]["error_code"].as_str();
         let detail = match error["message"].as_str() {
             Some(text) => text.to_string(),
-            None => truncate(body.trim(), 2000),
+            None => ad_core::clip(body.trim(), 2000),
         };
         let detail = if detail.is_empty() {
             "(no body)".to_string()
@@ -244,7 +244,7 @@ impl ProviderError {
         let detail = error["message"]
             .as_str()
             .map(str::to_string)
-            .unwrap_or_else(|| truncate(&data.to_string(), 2000));
+            .unwrap_or_else(|| ad_core::clip(&data.to_string(), 2000));
         let kind = classify(None, error_type, &detail, error["details"]["error_code"].as_str());
         ProviderError::new(kind, format!("{error_type}: {detail}"))
     }
@@ -271,13 +271,6 @@ fn retry_after(headers: &HeaderMap) -> Option<Duration> {
     let date = chrono::DateTime::parse_from_rfc2822(value).ok()?;
     let wait = date.timestamp_millis() - ad_core::now_ms();
     Some(Duration::from_millis(wait.max(0) as u64))
-}
-
-pub(crate) fn truncate(text: &str, max_chars: usize) -> String {
-    match text.char_indices().nth(max_chars) {
-        Some((end, _)) => format!("{}…", &text[..end]),
-        None => text.to_string(),
-    }
 }
 
 #[cfg(test)]

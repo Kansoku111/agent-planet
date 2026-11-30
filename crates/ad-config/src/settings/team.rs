@@ -42,7 +42,8 @@ const TIERS: [&str; 2] = ["low", "mid"];
 const MODES: [&str; 2] = ["tiers", "free"];
 const PERSONALIZE_MODES: [&str; 3] = ["off", "leader", "all"];
 
-pub(crate) fn provider_name(key: &str) -> &str {
+/// A team provider's name in messages, the retired ones included.
+pub fn provider_name(key: &str) -> &str {
     match key {
         "gpt" => "GPT",
         "codex" => "Codex",

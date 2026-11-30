@@ -30,22 +30,7 @@ pub fn catalog_provider(provider: &str) -> &str {
     }
 }
 
-/// A team provider's name in messages.
-pub fn provider_name(provider: &str) -> &str {
-    match provider {
-        "gpt" => "GPT",
-        "codex" => "Codex",
-        "claude" => "Claude",
-        "claudeApi" => "Claude（API）",
-        "deepseek" => "DeepSeek",
-        "opencodeGo" => "OpenCode Go",
-        "commandCode" => "Command Code",
-        "commandCodeClaude" => "Command Code（Claude）",
-        "local" => "ローカル LLM",
-        "openscale" => "OpenScale",
-        other => other,
-    }
-}
+pub use ad_config::settings::provider_name;
 
 fn provider_what(provider: &str) -> &'static str {
     match provider {
@@ -70,12 +55,7 @@ fn provider_what(provider: &str) -> &'static str {
     }
 }
 
-pub fn clip(text: &str, max: usize) -> String {
-    match text.char_indices().nth(max) {
-        Some((at, _)) => format!("{}…", &text[..at]),
-        None => text.to_string(),
-    }
-}
+pub use ad_core::clip;
 
 pub fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")

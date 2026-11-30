@@ -142,10 +142,7 @@ fn describe(error: &Value) -> String {
 }
 
 fn truncate(text: &str) -> String {
-    match text.char_indices().nth(MAX_DETAIL_CHARS) {
-        Some((end, _)) => format!("{}…", &text[..end]),
-        None => text.to_owned(),
-    }
+    ad_core::clip(text, MAX_DETAIL_CHARS)
 }
 
 fn header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {

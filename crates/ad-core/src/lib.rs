@@ -22,6 +22,14 @@ pub fn now_ms() -> Timestamp {
     chrono::Utc::now().timestamp_millis()
 }
 
+/// The first `max` characters of `text`, ending in `…` when something was cut.
+pub fn clip(text: &str, max: usize) -> String {
+    match text.char_indices().nth(max) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text.to_string(),
+    }
+}
+
 // ---------------------------------------------------------------- messages
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]

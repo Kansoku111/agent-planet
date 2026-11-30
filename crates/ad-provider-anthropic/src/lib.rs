@@ -299,7 +299,7 @@ impl Run {
                 error::ErrorKind::MalformedResponse,
                 format!(
                     "{MALFORMED_PREFIX}expected an event stream, got JSON: {}",
-                    error::truncate(&body, 500)
+                    ad_core::clip(&body, 500)
                 ),
             ));
         }

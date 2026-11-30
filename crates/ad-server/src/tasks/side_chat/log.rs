@@ -257,13 +257,6 @@ fn within(text: String, budget: usize) -> String {
     )
 }
 
-fn clip_short(text: &str, max: usize) -> String {
-    match text.char_indices().nth(max) {
-        Some((at, _)) => format!("{}…", &text[..at]),
-        None => text.to_string(),
-    }
-}
-
 /// The finished turns as an excerpt: what a side chat without a copy of the conversation
 /// starts from (the old `conversationExcerpt`).
 pub fn excerpt(turns: &[Value]) -> String {
@@ -283,17 +276,17 @@ pub fn excerpt(turns: &[Value]) -> String {
             .filter(|text| !text.is_empty())
             .collect();
         let tools = items.iter().filter(|item| item["type"] == "tool").count();
-        let asked = clip_short(field(&turn["user"], "text"), 2000);
+        let asked = ad_core::clip(field(&turn["user"], "text"), 2000);
         let mut entry = vec![format!("User: {asked}")];
         let added = items
             .iter()
             .filter(|item| item["type"] == "steer" && !field(item, "text").is_empty());
         entry.extend(added.map(|item| {
-            let text = clip_short(field(item, "text"), 1000);
+            let text = ad_core::clip(field(item, "text"), 1000);
             format!("User (while the assistant worked): {text}")
         }));
         entry.push(match answer.is_empty() {
-            false => format!("Assistant: {}", clip_short(&answer.join("\n\n"), 3000)),
+            false => format!("Assistant: {}", ad_core::clip(&answer.join("\n\n"), 3000)),
             true => {
                 let status = match field(turn, "status") {
                     "done" => "no reply text",

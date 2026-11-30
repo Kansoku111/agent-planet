@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
+use ad_core::clip;
 use anyhow::{Context as _, anyhow, bail};
 use serde_json::{Map, Value, json};
 use tokio::sync::watch;
@@ -355,13 +356,6 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 fn now() -> i64 {
     chrono::Utc::now().timestamp_millis()
-}
-
-fn clip(text: &str, limit: usize) -> String {
-    match text.char_indices().nth(limit) {
-        Some((end, _)) => format!("{}…", &text[..end]),
-        None => text.to_string(),
-    }
 }
 
 /// A request ID as the windows send it back.

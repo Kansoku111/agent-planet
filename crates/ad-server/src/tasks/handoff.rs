@@ -98,13 +98,6 @@ pub trait ClaudeTargets: Send + Sync + 'static {
     fn stop(&self, id: &str);
 }
 
-fn clip(text: &str, max: usize) -> String {
-    match text.char_indices().nth(max) {
-        Some((end, _)) => format!("{}…", &text[..end]),
-        None => text.to_string(),
-    }
-}
-
 /// One turn (the JSON the windows get, of either kind of task) as the excerpt shows it.
 fn entry_of(turn: &Value) -> String {
     let items = turn["items"]
@@ -113,9 +106,9 @@ fn entry_of(turn: &Value) -> String {
         .unwrap_or_default();
     let of_type = |kind: &'static str| items.iter().filter(move |item| item["type"] == kind);
     let user = turn["user"]["text"].as_str().unwrap_or_default();
-    let mut lines = vec![format!("User: {}", clip(user, 2000))];
+    let mut lines = vec![format!("User: {}", ad_core::clip(user, 2000))];
     for steer in of_type("steer") {
-        let said = clip(steer["text"].as_str().unwrap_or_default(), 1000);
+        let said = ad_core::clip(steer["text"].as_str().unwrap_or_default(), 1000);
         lines.push(format!("User (while the assistant worked): {said}"));
     }
     // What the assistant said after its last tool call is its reply.
@@ -133,7 +126,7 @@ fn entry_of(turn: &Value) -> String {
     lines.push(match reply.trim() {
         "" if status == "done" => "Assistant: (no reply text)".into(),
         "" => format!("Assistant: ({status})"),
-        reply => format!("Assistant: {}", clip(reply, 3000)),
+        reply => format!("Assistant: {}", ad_core::clip(reply, 3000)),
     });
     match of_type("tool").count() {
         0 => {}
