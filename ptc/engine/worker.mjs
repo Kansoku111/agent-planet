@@ -3,6 +3,8 @@
 // JSON lines over stdin/stdout; see PROTOCOL.md. Its own stdout carries only the protocol, so
 // anything a cell writes to process.stdout/stderr is captured into the cell's output instead.
 import vm from 'node:vm'
+// Imported rather than the global, so that a cell's own `process` (const process = ...) cannot break sh.
+import process from 'node:process'
 import fs from 'node:fs'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
@@ -17,7 +19,12 @@ process.removeAllListeners('warning')
 // 12k made the model re-read files whose middle was cut (triage smoke); dsh spills at about 49k.
 const OUTPUT_LIMIT = Number(process.env.PTC_ENGINE_OUTPUT_LIMIT ?? 30_000)
 const protocolWrite = process.stdout.write.bind(process.stdout)
-const send = (message) => protocolWrite(JSON.stringify(message) + '\n')
+// A lone surrogate (a string cut inside an emoji) becomes a \udXXX escape that strict JSON parsers
+// reject, which lost the reply and hung the call; it is sent as U+FFFD instead. The leading newline
+// keeps a protocol line whole when something wrote to fd 1 directly (fs.writeSync(1, ...), a child
+// with stdio 'inherit'): the host gets that text as a line of its own.
+const wellFormed = (_key, value) => typeof value === 'string' ? value.toWellFormed() : value
+const send = (message) => protocolWrite('\n' + JSON.stringify(message, wellFormed) + '\n')
 
 let logs = []
 const show = (v) => typeof v === 'string' ? v : util.inspect(v, { depth: 6, maxArrayLength: 200, maxStringLength: 20000, breakLength: 120 })
@@ -48,11 +55,25 @@ const hostSh = (command, { timeout = 300, cwd, sandbox_permissions, justificatio
 })
 const sh = process.env.PTC_ENGINE_SHELL_HOST === '1' ? hostSh : localSh
 
+// Names a cell declares at top level become properties of globalThis (transform.js). Some globals are
+// getters (crypto, navigator), where `crypto = require('node:crypto')` was silently ignored, so they
+// are replaced by plain properties before they are assigned. Returns value, for transform.js.
+function declare(names, value) {
+  for (const name of names) {
+    const own = Object.getOwnPropertyDescriptor(globalThis, name)
+    if (own && own.configurable && (own.get || own.set || !own.writable)) Object.defineProperty(globalThis, name, { value: undefined, writable: true, enumerable: true, configurable: true })
+  }
+  return value
+}
+Object.defineProperty(globalThis, '__ptcDeclare', { value: declare })
+
 Object.assign(globalThis, { sh, read, write, edit, fs, fsp, path, require: createRequire(path.join(process.cwd(), 'repl.js')) })
 
 let cell = 0
 async function run({ id, code, data }) {
-  logs = []
+  // Printed between calls (a timer, a rejection noticed after the call returned): shown with this one.
+  const late = logs
+  logs = late.length ? ['[printed after the previous call returned:]', ...late, '[this call:]'] : []
   // Text passed beside the code reaches the cell without any JavaScript quoting.
   globalThis.data = data
   let value, error
@@ -67,10 +88,14 @@ async function run({ id, code, data }) {
   const parts = [...logs]
   if (value !== undefined) parts.push(show(value))
   if (error) parts.push(error)
+  logs = []
   send({ id, ok: !error, output: clip(parts.join('\n') || '(no output)') })
 }
 
 process.on('unhandledRejection', (e) => { logs.push('[unhandled rejection] ' + (e?.stack ?? e)) })
+// As in Node's own REPL, a throw from a timer or a callback is reported instead of ending the process
+// and every name with it.
+process.on('uncaughtException', (e) => { logs.push('[uncaught exception] ' + (e?.stack ?? e)) })
 // One cell at a time, in arrival order.
 let queue = Promise.resolve()
 readline.createInterface({ input: process.stdin }).on('line', (line) => {

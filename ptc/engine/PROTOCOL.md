@@ -4,6 +4,8 @@ Start: `node engine/worker.mjs` with the task folder as the working directory an
 
 The host writes one JSON object per line to stdin and reads one per line from stdout. stderr is diagnostic only.
 
+The engine starts every line it writes with a newline as well, so a protocol line stays whole when a cell wrote to fd 1 past the engine's capture (`fs.writeSync(1, ...)`, a child started with `stdio: 'inherit'`). The host skips empty lines and treats any other line that is not a JSON object as such text (Agent Planet shows it in the cell's result). Lone surrogates in strings are sent as U+FFFD, since strict JSON parsers reject their escapes (a lone `\uD83D`).
+
 | Direction | Message | Meaning |
 |---|---|---|
 | engine → host | `{"ready": true, "version": 2}` | once, at start |
@@ -12,7 +14,9 @@ The host writes one JSON object per line to stdin and reads one per line from st
 | engine → host | `{"call": "sh", "callId": 1, "command": "...", "timeout": 300, "cwd": "<absolute>", "sandbox_permissions": "danger-full-access", "justification": "<reason>"}` | only with `PTC_ENGINE_SHELL_HOST=1`: a cell's `sh` asks the host to run the command; `sandbox_permissions` and `justification` (optional, passed on as the cell gave them) ask to run it in a wider mode, which the host does only after the user approves. Agent Planet's shell tool takes the same two arguments (`crates/ad-server/src/tasks/approval.rs`); ptc-zero's provisional `unsandboxed: "<reason>"` is gone |
 | host → engine | `{"callId": 1, "output": "..."}` | the command's combined output, `[exit N]` appended on failure; may arrive while the cell runs |
 
-Cells run one at a time in arrival order. Names a cell declares at top level stay for later cells.
+Cells run one at a time in arrival order. Names a cell declares at top level stay for later cells. What is printed between cells (a timer, an unhandled rejection, an uncaught exception, which the engine reports instead of exiting) comes at the start of the next cell's output.
+
+A cell may return while its `sh` calls are still running. The host owes each of them a reply even so, or the cell's promise never settles: Agent Planet stops such commands and replies with their aborted result (`[aborted]`).
 
 The host owns:
 - the time limit: on timeout it ends the engine's process tree (see `proctree.js` on Windows), starts a new engine and tells the model its variables were lost;

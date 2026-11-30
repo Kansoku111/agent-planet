@@ -15,7 +15,7 @@ use futures::future::BoxFuture;
 use futures::stream::{FuturesUnordered, StreamExt};
 use serde_json::{Value, json};
 
-use crate::engine::{Engine, exit_text};
+use crate::engine::{Engine, STRAY, exit_text};
 use crate::locate::{EngineSetup, Locator};
 use crate::tool::{Host, ShCall};
 
@@ -27,6 +27,10 @@ const CELL_NOTE: &str = "[the JavaScript REPL was restarted before this call, so
 const SH_TIMEOUT_SECS: f64 = 300.0;
 /// How often a cell whose time limit is paused for an approval looks again.
 const PAUSE_CHECK: Duration = Duration::from_secs(1);
+/// How long the cancelled commands of a returned cell get to end (the runner's kill grace).
+const SETTLE_WITHIN: Duration = Duration::from_secs(5);
+/// How much of what was written straight to the engine's stdout a cell shows (its own limit).
+const STRAY_LIMIT: usize = 30_000;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -356,8 +360,12 @@ impl Session {
         let Some(engine) = slot.as_mut() else {
             return ToolOutput::error("Error: the JavaScript engine is not running");
         };
+        // Capped before the conversion: from_secs_f64 panics on a value like 1e30, which left the
+        // session marked busy.
         let timeout = timeout_secs
-            .map(Duration::from_secs_f64)
+            .map(|seconds| {
+                Duration::from_secs_f64(seconds.min(limits.max_cell_timeout.as_secs_f64()))
+            })
             .unwrap_or(limits.cell_timeout)
             .min(limits.max_cell_timeout);
         let id = engine.next_id();
@@ -375,6 +383,10 @@ impl Session {
         let pauses = Arc::new(Mutex::new(Pauses::default()));
         let mut shells: FuturesUnordered<BoxFuture<'static, (Value, String)>> =
             FuturesUnordered::new();
+        // The engine's numbers of the commands still running.
+        let mut pending: Vec<Value> = Vec::new();
+        // What reached the engine's stdout past its capture while the cell ran.
+        let mut stray = String::new();
         let commands = cancel.child_token();
         // The commands of a cell that ends any other way stop with it.
         let _commands = commands.clone().drop_guard();
@@ -408,6 +420,7 @@ impl Session {
                     ));
                 }
                 Some((call, output)) = shells.next(), if !shells.is_empty() => {
+                    pending.retain(|number| *number != call);
                     let Some(engine) = slot.as_ref() else { break };
                     // A closed input shows up as the engine's end below.
                     let _ = engine.send(&json!({ "callId": call, "output": output }));
@@ -430,10 +443,33 @@ impl Session {
                         ));
                     }
                     Some(message) if message["call"] == "sh" => {
+                        pending.push(message["callId"].clone());
                         shells.push(shell(message, call_id, ctx, host.clone(), pauses.clone(), commands.clone()));
                     }
+                    Some(message) if message.get(STRAY).is_some() => {
+                        if stray.len() < STRAY_LIMIT {
+                            stray.push_str(message[STRAY].as_str().unwrap_or_default());
+                            stray.push('\n');
+                        }
+                    }
                     Some(message) if message["id"] == id => {
-                        let text = message["output"].as_str().unwrap_or_default().to_string();
+                        let mut text = message["output"].as_str().unwrap_or_default().to_string();
+                        if !stray.is_empty() {
+                            if stray.len() >= STRAY_LIMIT {
+                                stray.push_str("[... more cut]\n");
+                            }
+                            text = format!("[written straight to stdout:]\n{stray}{text}");
+                        }
+                        if !shells.is_empty() {
+                            let stopped = shells.len();
+                            commands.cancel();
+                            if let Some(engine) = slot.as_ref() {
+                                settle(engine, &mut shells, &mut pending).await;
+                            }
+                            text.push_str(&format!(
+                                "\n[{stopped} sh command(s) were still running when this call returned, and were stopped; await every sh in the call that starts it]"
+                            ));
+                        }
                         let mut output = ToolOutput::text(text);
                         output.is_error = message["ok"] != true;
                         return output;
@@ -443,6 +479,26 @@ impl Session {
             }
         }
         ToolOutput::error("Error: the JavaScript engine is not running")
+    }
+}
+
+/// The commands of a cell that returned without awaiting them: they were cancelled, so each
+/// finishes as aborted (its item closes too), and the engine hears so, or its promise would
+/// never settle and a later `await` on it would hang the call to its time limit.
+async fn settle(
+    engine: &Engine,
+    shells: &mut FuturesUnordered<BoxFuture<'static, (Value, String)>>,
+    pending: &mut Vec<Value>,
+) {
+    let _ = tokio::time::timeout(SETTLE_WITHIN, async {
+        while let Some((call, output)) = shells.next().await {
+            pending.retain(|number| *number != call);
+            let _ = engine.send(&json!({ "callId": call, "output": output }));
+        }
+    })
+    .await;
+    for call in pending.drain(..) {
+        let _ = engine.send(&json!({ "callId": call, "output": "[aborted]" }));
     }
 }
 
@@ -518,7 +574,11 @@ async fn run_command(
     }
     let mode = if call.asks_for_more() {
         lock(pauses).begin();
-        let mode = host.escalate(call).await;
+        // Cancelled when the cell returns without awaiting the command: the card closes with it.
+        let mode = tokio::select! {
+            mode = host.escalate(call) => mode,
+            () = cancel.cancelled() => Err("aborted before the user answered".to_string()),
+        };
         lock(pauses).end();
         mode?
     } else {

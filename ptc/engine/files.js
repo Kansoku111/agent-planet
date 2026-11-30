@@ -52,6 +52,8 @@ function closest(lines, want) {
 }
 export async function edit(file, oldText, newText, { all = false } = {}) {
   if (typeof oldText !== 'string' || typeof newText !== 'string') throw new Error('edit: oldText and newText must be strings')
+  // An empty oldText matched blank lines in the whitespace-tolerant pass below and rewrote them.
+  if (!oldText) throw new Error('edit: oldText is empty; to add text, include the lines next to where it goes, or use write')
   const text = await fsp.readFile(file, 'utf8')
   const crlf = text.includes('\r\n')
   const body = crlf ? text.replace(/\r\n/g, '\n') : text
@@ -66,13 +68,15 @@ export async function edit(file, oldText, newText, { all = false } = {}) {
   if (process.env.PTC_ZERO_STRICT_EDIT === '1') throw new Error('edit: text not found in ' + file)
   const lines = body.split('\n')
   const want = oldText.replace(/\n$/, '').split('\n')
-  for (const [how, norm] of [['trailing spaces', (l) => l.trimEnd()], ['indentation', (l) => l.trim()]]) {
+  // Whitespace alone would match any blank lines once whitespace is ignored.
+  for (const [how, norm] of want.some((l) => l.trim()) ? [['trailing spaces', (l) => l.trimEnd()], ['indentation', (l) => l.trim()]] : []) {
     const hits = lineMatch(lines, want, norm)
     if (hits.length === 1) {
       // Re-indent the new lines by the difference between the file's indentation and the model's.
       const k = Math.max(0, want.findIndex((l) => l.trim()))
       const fileIndent = /^\s*/.exec(lines[hits[0] + k])[0], wantIndent = /^\s*/.exec(want[k])[0]
-      const replacement = newText.replace(/\n$/, '').split('\n').map((l) => !l.trim() ? l : l.startsWith(wantIndent) ? fileIndent + l.slice(wantIndent.length) : fileIndent + l.trimStart())
+      // These passes replace whole lines, so an empty newText removes them rather than leaving a blank one.
+      const replacement = newText === '' ? [] : newText.replace(/\n$/, '').split('\n').map((l) => !l.trim() ? l : l.startsWith(wantIndent) ? fileIndent + l.slice(wantIndent.length) : fileIndent + l.trimStart())
       lines.splice(hits[0], want.length, ...replacement)
       await save(lines.join('\n'))
       return 'edited ' + file + ' (matched lines ' + (hits[0] + 1) + '-' + (hits[0] + want.length) + ' ignoring ' + how + ')'

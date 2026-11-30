@@ -46,7 +46,7 @@ impl PromptInfo<'_> {
             ""
         };
         format!(
-            "- await sh(command, {{timeout?: seconds = 300, cwd?}}) runs a {} command ({syntax}; git, node and npm work{piped}) and resolves to its combined stdout+stderr; a non-zero exit adds \"[exit N]\" at the end; it never throws.",
+            "- await sh(command, {{timeout?: seconds = 300, cwd?}}) runs a {} command ({syntax}; git, node and npm work{piped}) and resolves to its combined stdout+stderr; a non-zero exit adds \"[exit N]\" at the end; it never throws. Await it in the same call: a command still running when the call returns is stopped.",
             self.shell_name
         )
     }
@@ -63,7 +63,7 @@ pub fn tool_description(info: &PromptInfo) -> String {
          - await read(file, fromLine?, lineCount?) returns the file's text (lines from fromLine, 1-based).\n\
          - await write(file, text) creates or replaces a file (folders are created).\n\
          - await edit(file, oldText, newText, {{all?}}) replaces exactly one occurrence of oldText (or every one with all: true); it throws if oldText is missing or ambiguous.\n\
-         - data: the optional data argument of this call, as parsed JSON (undefined when not given; replaced on every call).\n\
+         - data: the optional data argument of this call, as parsed JSON (undefined when not given; replaced on every call, so keep your own values under other names).\n\
          - fs, fsp (fs/promises), path, require, and every Node.js global.\n\
          Several independent steps belong in one call (Promise.all for parallel work). A thrown error ends the call; the variables set before it stay. Start other processes only through sh.",
         info.sh_line()

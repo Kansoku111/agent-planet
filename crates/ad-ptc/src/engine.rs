@@ -16,6 +16,9 @@ use crate::locate::EngineSetup;
 const VERSION: u64 = 2;
 /// How much of the engine's stderr is kept for an error message.
 const STDERR_TAIL: usize = 4_000;
+/// The key of a message the host makes of a line on the engine's stdout that is not protocol.
+/// The engine itself never sends it.
+pub(crate) const STRAY: &str = "stray";
 
 pub(crate) struct Engine {
     control: Arc<dyn ProcessControl>,
@@ -89,7 +92,7 @@ impl Engine {
             next_id: 0,
         };
         let first = tokio::select! {
-            message = engine.messages.recv() => message,
+            message = engine.first_message() => message,
             () = tokio::time::sleep(ready_within) => {
                 engine.kill();
                 bail!("the engine did not start within {} s", ready_within.as_secs());
@@ -114,6 +117,16 @@ impl Engine {
                     exit_text(code),
                     engine.stderr_text()
                 )
+            }
+        }
+    }
+
+    /// The first protocol message, past anything else on stdout.
+    async fn first_message(&mut self) -> Option<Value> {
+        loop {
+            let message = self.messages.recv().await?;
+            if message.get(STRAY).is_none() {
+                return Some(message);
             }
         }
     }
@@ -203,21 +216,30 @@ fn read_messages(
     sender: &mpsc::UnboundedSender<Value>,
     stderr: &Mutex<String>,
 ) {
-    for line in BufReader::new(stdout).lines() {
+    // Split on bytes: a line that is not UTF-8 (a child writing in the console's code page) must
+    // not end the reading, which `lines()` would do.
+    for line in BufReader::new(stdout).split(b'\n') {
         let Ok(line) = line else { break };
-        match serde_json::from_str::<Value>(&line) {
-            Ok(message) if message.is_object() => {
-                if sender.send(message).is_err() {
-                    break;
-                }
-            }
-            // Only the protocol belongs on stdout; anything else is a diagnostic.
+        let line = String::from_utf8_lossy(&line);
+        let line = line.trim_end_matches('\r');
+        // The engine starts each protocol line with a newline of its own (worker.mjs).
+        if line.is_empty() {
+            continue;
+        }
+        let message = match serde_json::from_str::<Value>(line) {
+            Ok(message) if message.is_object() => message,
+            // Written to fd 1 past the engine's capture (fs.writeSync(1, ...), a child started
+            // with stdio 'inherit'): the running cell shows it; it also helps explain a crash.
             _ => {
                 let mut text = stderr.lock().unwrap_or_else(PoisonError::into_inner);
-                text.push_str(&line);
+                text.push_str(line);
                 text.push('\n');
                 keep_tail(&mut text);
+                serde_json::json!({ STRAY: line })
             }
+        };
+        if sender.send(message).is_err() {
+            break;
         }
     }
 }

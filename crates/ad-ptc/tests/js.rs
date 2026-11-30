@@ -410,3 +410,56 @@ async fn a_missing_node_is_a_reason() {
         "{reason}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn odd_output_and_unawaited_commands_do_not_hang_the_call() {
+    let limits = Limits {
+        cell_timeout: Duration::from_secs(20),
+        ..Limits::default()
+    };
+    let Some(fixture) = Fixture::new(limits) else {
+        return;
+    };
+    let host = Arc::new(Recorder::default());
+    let tool = fixture.tool("t1", host.clone());
+    let ctx = fixture.ctx(PermissionMode::WorkspaceWrite);
+    let run = |code: &str| call(&tool, &ctx, json!({ "code": code }));
+
+    run("const kept = 1").await;
+    // A string cut inside an emoji used to make a reply the host could not parse.
+    let cut = run("'a\u{1F600}b'.slice(0, 2)").await;
+    assert_eq!(text(&cut), "a\u{FFFD}", "{cut:?}");
+    let long = run("console.log('x'.repeat(17999) + '\u{1F600}' + 'y'.repeat(40000))").await;
+    assert!(text(&long).contains("characters cut"), "{long:?}");
+
+    // Written past the engine's capture: shown, and the reply still arrives.
+    let direct = run("fs.writeSync(1, 'abc'); 'done'").await;
+    assert_eq!(text(&direct), "[written straight to stdout:]\nabc\ndone");
+    let child = run("require('child_process').spawnSync(process.execPath, ['-e', \"process.stdout.write('hi')\"], { stdio: 'inherit' }).status").await;
+    assert_eq!(
+        text(&child),
+        "[written straight to stdout:]\nhi\n0",
+        "{child:?}"
+    );
+
+    // A command the cell did not await is stopped and settled, so awaiting it later returns.
+    let started = std::time::Instant::now();
+    let left = run("const p = sh('Start-Sleep -Seconds 30'); 'started'").await;
+    assert!(
+        text(&left).starts_with("started\n[1 sh command(s) were still running"),
+        "{left:?}"
+    );
+    assert_eq!(text(&run("await p").await), "[aborted]");
+    assert!(started.elapsed() < Duration::from_secs(15));
+    // Its item was closed too.
+    let seen = host.seen.lock().unwrap().clone();
+    assert!(
+        seen.iter().any(|line| line == "end call-1/sh-1"),
+        "{seen:?}"
+    );
+
+    // A timeout too large for a Duration is capped instead of panicking.
+    let huge = call(&tool, &ctx, json!({ "code": "kept", "timeout": 1e30 })).await;
+    assert_eq!(text(&huge), "1");
+    assert_eq!(text(&run("kept").await), "1");
+}

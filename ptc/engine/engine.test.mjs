@@ -14,9 +14,14 @@ const engine = spawn(process.execPath, [path.join(import.meta.dirname, 'worker.m
 const lines = readline.createInterface({ input: engine.stdout })
 const waiting = []
 const shellCalls = []
+const stray = []
 let replyTo = (call) => ({ callId: call.callId, output: 'ran: ' + call.command })
 lines.on('line', (line) => {
-  const message = JSON.parse(line)
+  // Each protocol line starts with a newline of its own, so that text a cell wrote to fd 1 directly
+  // stays on a line apart, which the host shows as such.
+  if (!line) return
+  let message
+  try { message = JSON.parse(line) } catch { stray.push(line); return }
   if (message.call === 'sh') { shellCalls.push(message); engine.stdin.write(JSON.stringify(replyTo(message)) + '\n'); return }
   waiting.shift()(message)
 })
@@ -62,4 +67,40 @@ test('a request for a wider mode carries the mode and its reason as given', asyn
 test('files written by a cell land in the working directory', async () => {
   await run('await write("out/x.txt", "hi")')
   assert.equal(fs.readFileSync(path.join(dir, 'out', 'x.txt'), 'utf8'), 'hi')
+})
+test('a string cut inside an emoji still makes a parseable reply', async () => {
+  const reply = await run("'a\u{1F600}b'.slice(0, 2)")
+  assert.equal(reply.output, 'a�')
+})
+test('text written to fd 1 directly stays off the protocol line', async () => {
+  assert.equal((await run("fs.writeSync(1, 'abc'); 'done'")).output, 'done')
+  assert.deepEqual(stray.splice(0), ['abc'])
+})
+test('declarations keep their parentheses and win over getter globals', async () => {
+  assert.equal((await run('const x = (1, 2); x')).output, '2')
+  await run("const crypto = require('node:crypto'); const { a: [b] = [7] } = {}")
+  assert.equal((await run('[typeof crypto.createHash, b].join()')).output, 'function,7')
+  await run('function f() { return 1 } f = () => 2')
+  assert.equal((await run('f()')).output, '2')
+})
+test('a cell declaring process does not break sh', async () => {
+  replyTo = (call) => ({ callId: call.callId, output: call.cwd })
+  assert.equal((await run("const process = 1; await sh('cd')")).output, dir)
+  await run("globalThis.process = require('node:process')")
+})
+test('what a timer prints or throws after its call returned shows with the next call', async () => {
+  await run("setTimeout(() => { console.log('late'); throw new Error('later') }, 10); const alive = 1")
+  await new Promise((r) => setTimeout(r, 200))
+  const output = (await run('alive')).output
+  assert.match(output, /^\[printed after the previous call returned:\]\nlate\n\[uncaught exception\] Error: later/)
+  assert.match(output, /\[this call:\]\n1$/)
+})
+test('edit refuses an empty oldText and removes whole lines matched ignoring indentation', async () => {
+  fs.writeFileSync(path.join(dir, 'e.txt'), 'a\nb\n')
+  assert.match((await run("await edit('e.txt', '', 'x')")).output, /oldText is empty/)
+  assert.match((await run("await edit('e.txt', '  ', 'x')")).output, /text not found/)
+  assert.equal(fs.readFileSync(path.join(dir, 'e.txt'), 'utf8'), 'a\nb\n')
+  fs.writeFileSync(path.join(dir, 'd.txt'), 'f() {\n    one()\n    two()\n}\n')
+  assert.match((await run("await edit('d.txt', data.old, '')", { old: '\tone()\n' })).output, /ignoring indentation/)
+  assert.equal(fs.readFileSync(path.join(dir, 'd.txt'), 'utf8'), 'f() {\n    two()\n}\n')
 })
