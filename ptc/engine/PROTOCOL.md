@@ -9,7 +9,7 @@ The host writes one JSON object per line to stdin and reads one per line from st
 | engine → host | `{"ready": true, "version": 2}` | once, at start |
 | host → engine | `{"id": 1, "code": "...", "data": <any JSON>}` | run one cell; `data` optional |
 | engine → host | `{"id": 1, "ok": true, "output": "..."}` | the text to give the model; `ok` is false when the cell threw |
-| engine → host | `{"call": "sh", "callId": 1, "command": "...", "timeout": 300, "cwd": "<absolute>", "unsandboxed": "<reason>"}` | only with `PTC_ENGINE_SHELL_HOST=1`: a cell's `sh` asks the host to run the command; `unsandboxed` (optional) asks to run it outside the sandbox, which the host does only after the user approves |
+| engine → host | `{"call": "sh", "callId": 1, "command": "...", "timeout": 300, "cwd": "<absolute>", "sandbox_permissions": "danger-full-access", "justification": "<reason>"}` | only with `PTC_ENGINE_SHELL_HOST=1`: a cell's `sh` asks the host to run the command; `sandbox_permissions` and `justification` (optional, passed on as the cell gave them) ask to run it in a wider mode, which the host does only after the user approves. Agent Desk's shell tool takes the same two arguments (`crates/ad-server/src/tasks/approval.rs`); ptc-zero's provisional `unsandboxed: "<reason>"` is gone |
 | host → engine | `{"callId": 1, "output": "..."}` | the command's combined output, `[exit N]` appended on failure; may arrive while the cell runs |
 
 Cells run one at a time in arrival order. Names a cell declares at top level stay for later cells.

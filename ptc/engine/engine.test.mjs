@@ -48,12 +48,16 @@ test('sh goes to the host with an absolute cwd, and its reply returns into the r
   assert.equal(reply.output, 'RAN: GIT STATUS')
   const call = shellCalls.at(-1)
   assert.deepEqual({ command: call.command, timeout: call.timeout, cwd: call.cwd }, { command: 'git status', timeout: 9, cwd: path.join(dir, 'sub') })
-  assert.equal(call.unsandboxed, undefined)
+  assert.equal(call.sandbox_permissions, undefined)
+  assert.equal(call.justification, undefined)
 })
-test('a request to run outside the sandbox carries its reason', async () => {
+test('a request for a wider mode carries the mode and its reason as given', async () => {
   replyTo = (call) => ({ callId: call.callId, output: '[not run: refused]' })
-  assert.equal((await run('await sh("npm install", { unsandboxed: "cache outside the folder" })')).output, '[not run: refused]')
-  assert.equal(shellCalls.at(-1).unsandboxed, 'cache outside the folder')
+  const code = 'await sh("npm install", { sandbox_permissions: "danger-full-access", justification: "cache outside the folder" })'
+  assert.equal((await run(code)).output, '[not run: refused]')
+  const call = shellCalls.at(-1)
+  assert.equal(call.sandbox_permissions, 'danger-full-access')
+  assert.equal(call.justification, 'cache outside the folder')
 })
 test('files written by a cell land in the working directory', async () => {
   await run('await write("out/x.txt", "hi")')

@@ -35,11 +35,16 @@ export function clip(text, limit = OUTPUT_LIMIT) {
 // the host, which runs each command in a sandbox of its own.
 let shellCalls = 0
 const shellReplies = new Map()
-// unsandboxed: the reason to show the user, who must approve running this one command unconfined.
-const hostSh = (command, { timeout = 300, cwd, unsandboxed } = {}) => new Promise((resolve) => {
+// sandbox_permissions + justification: a wider mode for this one command and the reason shown to the
+// user, who must approve it (the escalation arguments of Agent Desk's shell tool). The host checks them.
+const hostSh = (command, { timeout = 300, cwd, sandbox_permissions, justification } = {}) => new Promise((resolve) => {
   const callId = ++shellCalls
   shellReplies.set(callId, resolve)
-  send({ call: 'sh', callId, command: String(command), timeout, cwd: path.resolve(cwd ?? process.cwd()), ...(unsandboxed ? { unsandboxed: String(unsandboxed) } : {}) })
+  const escalation = {
+    ...(sandbox_permissions !== undefined ? { sandbox_permissions } : {}),
+    ...(justification !== undefined ? { justification } : {}),
+  }
+  send({ call: 'sh', callId, command: String(command), timeout, cwd: path.resolve(cwd ?? process.cwd()), ...escalation })
 })
 const sh = process.env.PTC_ENGINE_SHELL_HOST === '1' ? hostSh : localSh
 
