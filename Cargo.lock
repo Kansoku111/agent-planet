@@ -223,6 +223,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "ad-ptc"
+version = "0.1.0"
+dependencies = [
+ "ad-core",
+ "ad-sandbox",
+ "anyhow",
+ "async-trait",
+ "chrono",
+ "dunce",
+ "futures",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "ad-sandbox"
 version = "0.1.0"
 dependencies = [
@@ -251,6 +268,7 @@ dependencies = [
  "ad-import",
  "ad-mcp",
  "ad-provider-openai",
+ "ad-ptc",
  "ad-sandbox",
  "ad-tools",
  "anyhow",
