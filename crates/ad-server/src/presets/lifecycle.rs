@@ -1,24 +1,24 @@
-//! What happens to a run, from the start screen to the report in the parent: the parent's
-//! brief, the worker's turns, the check, the diff, and what the user does to it.
+//! A run's start: the start screen's request, the parent's brief and the worker's launch.
+//! The rest of its life is in `finish` (the worker's end, the check and the diff),
+//! `delivery` (the report back to the parent) and `actions` (what the user does to it).
 
-use std::io::Read as _;
 use std::sync::Arc;
 use std::time::Duration;
 
 use ad_claude::auth::Confirmation;
 use ad_config::settings::TaskPreset;
 use ad_core::CancellationToken;
-use anyhow::{Context as _, anyhow, bail};
+use anyhow::{anyhow, bail};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sha2::{Digest as _, Sha256};
 
 use super::git::TooLarge;
-use super::model::{Baseline, Kind, Phase, Replying, Run, Source, SourceKind, WorkerKind};
-use super::protocol::{self, Status};
-use super::source::{BAD_SOURCE, Busy, ParentTurn, Unsent};
-use super::verify::{self, Check, SNAPSHOT_TIMEOUT, Verification};
-use super::{CLOSING, Presets, lock, source_key};
+use super::model::{Baseline, Kind, Phase, Run, Source, SourceKind, WorkerKind};
+use super::protocol;
+use super::source::{BAD_SOURCE, ParentTurn};
+use super::verify::{self, Check, SNAPSHOT_TIMEOUT};
+use super::{CLOSING, Presets, source_key};
 use crate::app::App;
 use crate::teams::{add_scores, effort_supported, levels_in, workflow_effort};
 
@@ -31,27 +31,8 @@ const NOT_INDEPENDENT: &str = "独立レビューには実装とは別のモデ�
 const SETTINGS_CHANGED: &str = "担当の設定が更新されました。表示を確認し、新しく開始してください。";
 const NO_ANSWER: &str = "対応する親の正常な最終回答を確認できません。自動起動しません。";
 const SESSION_CHANGED: &str = "元セッションが変更されました。起動しません。";
-const WORKER_FAILED: &str = "担当が正常に完了していないか、権限不足です。";
-const ONLY_CHECKS_LEFT: &str =
-    "登録コマンドだけの検証待ちではありません。担当の報告を確認してください。";
-const CHECK_FAILED: &str = "検証に失敗しました。結果を確認して「続ける」で同じ担当へ戻せます。";
-const CHANGED_AFTER_CHECK: &str = "検証後にソースが変更されました。再確認が必要です。";
-const NOT_STARTED: &str = "担当の開始前です。元タスクで条件を確認し、新しく開始してください。";
-const RESUMING: &str = "担当を再開中です。再開後にメッセージを送ってください。";
-const SENDING: &str = "結果を送信中です。送信完了後に再開してください。";
-const STILL_WORKING: &str = "担当が終了してから送信してください";
-const NO_REPORT: &str = "担当からの報告はまだありません。結果画面で開始状況を確認してください。";
-const SESSION_CHANGED_REPORT: &str = "元セッションが変更されました。結果を確認してください。";
-const DELIVERY_UNKNOWN: &str =
-    "前回の送信状態が不明です。元の会話を確認してください。自動では再送しません。";
-const WAITING_FOR_PARENT: &str = "元タスクの作業が終わりしだい、自動で返送します";
-const NO_EVIDENCE: &str = "資料が見つかりません";
-const BAD_MESSAGE: &str = "メッセージが不正です";
-
 const INSTRUCTION_MAX: usize = 8000;
 const COMMAND_MAX: usize = 4000;
-const MESSAGE_MAX: usize = 20_000;
-const EVIDENCE_BYTES: u64 = 128_000;
 /// How long the parent's answer is looked for: a conversation file may lag behind its
 /// turn's end.
 const ANSWER_WAITS_MS: [u64; 4] = [0, 100, 400, 1000];
@@ -108,7 +89,7 @@ fn sha(value: &Value) -> String {
         .collect()
 }
 
-fn units(text: &str) -> usize {
+pub(super) fn units(text: &str) -> usize {
     text.encode_utf16().count()
 }
 
@@ -193,7 +174,7 @@ pub(crate) fn worker_levels(catalog: &Value, model: &str) -> Option<Vec<String>>
     })
 }
 
-fn score_value(run_score: Option<&Value>, score: Score) -> Value {
+pub(super) fn score_value(run_score: Option<&Value>, score: Score) -> Value {
     match score {
         Score::Total(total) => total,
         Score::Turn(turn) => add_scores(run_score.into_iter().chain([&turn])),
@@ -208,7 +189,7 @@ impl Presets {
     }
 
     /// Claude Code runs only on a sign-in the user agreed to.
-    async fn authorize(
+    pub(super) async fn authorize(
         &self,
         workspace: &str,
         model: &str,
@@ -229,7 +210,7 @@ impl Presets {
     }
 
     /// Stops the move to another phase if the run was stopped meanwhile.
-    fn advance(&self, id: &str, change: impl FnOnce(&mut Run)) -> anyhow::Result<()> {
+    pub(super) fn advance(&self, id: &str, change: impl FnOnce(&mut Run)) -> anyhow::Result<()> {
         let mut state = self.lock();
         let closing = state.closing;
         match state.run_mut(id) {
@@ -559,7 +540,7 @@ impl Presets {
     }
 
     /// A snapshot of the folder; None, with why, when it is too large for one.
-    async fn capture(&self, id: &str, name: &str) -> anyhow::Result<Option<Baseline>> {
+    pub(super) async fn capture(&self, id: &str, name: &str) -> anyhow::Result<Option<Baseline>> {
         let run = self.require(id)?;
         let name = format!("{id}/{name}");
         match self.checkpoints.snapshot(&run.workspace, &name).await {
@@ -624,7 +605,12 @@ impl Presets {
     }
 
     /// Sends the worker back to unfinished work, unless nothing moved since the last time.
-    async fn retry_work(&self, id: &str, code: &str, reason: &str) -> anyhow::Result<()> {
+    pub(super) async fn retry_work(
+        &self,
+        id: &str,
+        code: &str,
+        reason: &str,
+    ) -> anyhow::Result<()> {
         let run = self.require(id)?;
         let folder = match run.snapshot_unavailable {
             Some(_) => None,
@@ -650,647 +636,12 @@ impl Presets {
         );
         self.send_worker(id, &message, false).await
     }
-
-    /// Whether the folder is as the user's reply found it.
-    async fn unchanged(&self, run: &Run) -> bool {
-        let before = run
-            .replying
-            .as_ref()
-            .and_then(|reply| reply.source_hash.as_ref());
-        match before {
-            Some(before) if run.snapshot_unavailable.is_none() => {
-                self.folder_hash(run).await.is_ok_and(|now| now == *before)
-            }
-            _ => false,
-        }
-    }
-
-    async fn write_record(&self, run: &Run, text: &str) -> anyhow::Result<()> {
-        let file = run.record.as_ref().context(NO_REPORT)?;
-        tokio::fs::write(file, text).await?;
-        Ok(())
-    }
-
-    pub(super) async fn worker_finished(&self, id: &str, end: WorkerEnd) -> anyhow::Result<()> {
-        let Some(before) = self.get_run(id) else {
-            return Ok(());
-        };
-        if before.phase != Phase::Running || before.cancelled {
-            return Ok(());
-        }
-        self.edit(id, |run| {
-            if let Some(score) = end.score {
-                run.score = Some(score_value(run.score.as_ref(), score));
-            }
-            run.report = end.text.clone();
-        });
-        self.write_record(&before, &end.text).await?;
-        if !end.done || end.denied {
-            bail!(
-                "{}",
-                end.error
-                    .filter(|error| !error.is_empty())
-                    .unwrap_or_else(|| WORKER_FAILED.into())
-            );
-        }
-        let run = self.require(id)?;
-        let result = match protocol::parse_result(&end.text, &run) {
-            Ok(result) => result,
-            Err(error) => {
-                // A reply that changed nothing is only talk: the result or the unfinished
-                // state before it stands.
-                if let Some(earlier) = run.replying.clone()
-                    && self.unchanged(&run).await
-                {
-                    self.advance(id, |run| {
-                        run.replying = None;
-                        run.phase = earlier.phase;
-                        run.error = earlier.error;
-                        run.report = before.report.clone();
-                    })?;
-                    self.write_record(&run, &before.report).await?;
-                    self.save(Some(id)).await?;
-                    // The parent may have become free while the worker answered.
-                    if run.delivery_waiting && earlier.phase == Phase::Completed {
-                        self.auto_deliver(id).await?;
-                    }
-                    return Ok(());
-                }
-                return self
-                    .retry_work(id, "invalid-result", &error.to_string())
-                    .await;
-            }
-        };
-        self.edit(id, |run| {
-            // The reply gave a new result, which can be delivered once more.
-            if run.replying.take().is_some() {
-                run.forget_delivery();
-            }
-            run.result = Some(result.clone());
-        });
-        match result.status {
-            Status::Blocked => {
-                let remaining = match result.remaining.is_empty() {
-                    true => String::new(),
-                    false => format!("\n{}", result.remaining),
-                };
-                bail!("{}{remaining}", result.blocker);
-            }
-            Status::Continue => {
-                let reason = match result.remaining.is_empty() {
-                    true => "未完了の修正と検証を続けてください",
-                    false => &result.remaining,
-                };
-                return self.retry_work(id, "unfinished", reason).await;
-            }
-            Status::Verify if run.checks.is_empty() || !result.blocker.is_empty() => {
-                bail!(ONLY_CHECKS_LEFT)
-            }
-            Status::Verify | Status::Complete => {}
-        }
-        let verification = self.verify(id).await?;
-        self.assert_live(id)?;
-        self.edit(id, |run| run.verification = Some(verification.clone()));
-        if verification.status == "failed" {
-            let failed = verification
-                .checks
-                .iter()
-                .find(|check| check.status != "passed");
-            return match failed {
-                Some(failed) if failed.check.auto_repair => {
-                    let exit = failed.exit_code.map(|code| code.to_string());
-                    let code = format!(
-                        "check:{}:{}",
-                        failed.check.id,
-                        exit.unwrap_or_else(|| "null".into())
-                    );
-                    let reason = format!(
-                        "アプリの検証が失敗しました。結果: {}\nログ: {}",
-                        verification.record, failed.log
-                    );
-                    self.retry_work(id, &code, &reason).await
-                }
-                _ => Err(anyhow!(CHECK_FAILED)),
-            };
-        }
-        if !["passed", "unverified"].contains(&verification.status.as_str()) {
-            let why = verification
-                .error
-                .map(|error| format!("\n{error}"))
-                .unwrap_or_default();
-            bail!("検証を確定できません: {}{why}", verification.status);
-        }
-        self.complete(id, verification.end_hash).await
-    }
-
-    /// Runs the check the user typed; without one, only the folder's fingerprint is noted.
-    async fn verify(&self, id: &str) -> anyhow::Result<Verification> {
-        let cancel = CancellationToken::new();
-        {
-            // Both under one lock: a stop either keeps this from starting or ends it.
-            let mut state = self.lock();
-            if state.closing || state.run(id).is_none_or(|run| run.cancelled) {
-                bail!(super::STOPPED);
-            }
-            if let Some(run) = state.run_mut(id) {
-                run.phase = Phase::Verifying;
-            }
-            state.verifying.insert(id.to_string(), cancel.clone());
-        }
-        let result = async {
-            self.save(Some(id)).await?;
-            let run = self.require(id)?;
-            if !run.checks.is_empty() {
-                let dir = self.dir.join("verification");
-                return verify::verify(&dir, id, &run.workspace, &run.checks, &cancel).await;
-            }
-            // With nothing to run there is no result that others' edits in a shared
-            // folder could spoil.
-            let hash = match run.snapshot_unavailable {
-                Some(_) => None,
-                None => Some(self.folder_hash(&run).await?),
-            };
-            let mut unverified = Verification::new(id, &run.workspace, "unverified");
-            unverified.source_hash = hash.clone();
-            unverified.end_hash = hash;
-            unverified.skipped_reason = run.snapshot_unavailable.clone();
-            unverified.record = self
-                .dir
-                .join("runs")
-                .join(id)
-                .join("verification.json")
-                .to_string_lossy()
-                .into_owned();
-            unverified.save().await?;
-            Ok(unverified)
-        }
-        .await;
-        self.lock().verifying.remove(id);
-        result
-    }
-
-    /// What the folder looks like now against how it was, and the end of the run.
-    async fn complete(&self, id: &str, verified: Option<String>) -> anyhow::Result<()> {
-        let run = self.require(id)?;
-        let after = match run.baseline {
-            Some(_) => self.capture(id, "after").await?,
-            None => None,
-        };
-        let mut warnings = Vec::new();
-        let mut changed = None;
-        if let (Some(baseline), Some(after)) = (&run.baseline, after) {
-            let mut omitted = baseline.omitted.clone();
-            omitted.extend(after.omitted.clone());
-            let diff = self
-                .checkpoints
-                .diff(&run.workspace, &baseline.commit, &after.commit, &omitted)
-                .await?;
-            let patch = self.dir.join("runs").join(id).join("changes.patch");
-            tokio::fs::write(&patch, &diff.patch).await?;
-            warnings.extend(diff.warning);
-            changed = Some((diff.files, patch.to_string_lossy().into_owned()));
-        }
-        self.edit(id, |run| {
-            match changed {
-                Some((files, patch)) => {
-                    run.changed_files = Some(files);
-                    run.patch = Some(patch);
-                    run.diff_unavailable = None;
-                }
-                None => {
-                    run.changed_files = None;
-                    run.patch = None;
-                }
-            }
-            warnings.insert(0, run.recording_warning());
-            warnings.retain(|warning| !warning.is_empty());
-            run.warning = Some(warnings.join("\n")).filter(|warning| !warning.is_empty());
-        });
-        let run = self.require(id)?;
-        if !run.checks.is_empty() && Some(self.folder_hash(&run).await?) != verified {
-            bail!(CHANGED_AFTER_CHECK);
-        }
-        self.advance(id, |run| {
-            if let Some(result) = &mut run.result
-                && result.status == Status::Verify
-            {
-                result.status = Status::Complete;
-                result.remaining = String::new();
-                result
-                    .summary
-                    .push_str("\n\n登録されたアプリの検証が成功しました。");
-            }
-            run.phase = Phase::Completed;
-            run.error = None;
-        })?;
-        self.save(Some(id)).await?;
-        if run.reads_only() && !run.source_gone {
-            self.auto_deliver(id).await?;
-        }
-        Ok(())
-    }
-
-    /// An opinion goes back by itself. A busy parent only postpones that, until its turn
-    /// ends; anything else is left to the user.
-    async fn auto_deliver(&self, id: &str) -> anyhow::Result<()> {
-        let Err(error) = self.deliver_to_parent(id, true).await else {
-            return Ok(());
-        };
-        let waiting = error.downcast_ref::<Busy>().is_some();
-        let note = match waiting {
-            true => WAITING_FOR_PARENT.to_string(),
-            false => format!("自動返送できませんでした: {error:#}"),
-        };
-        let changed = self.edit(id, |run| {
-            let new = run.delivery_error.as_ref() != Some(&note);
-            if new {
-                run.delivery_waiting = waiting;
-                run.delivery_error = Some(note);
-            }
-            new
-        });
-        match changed {
-            Some(true) => self.save(Some(id)).await,
-            _ => Ok(()),
-        }
-    }
-
-    /// The parent may be free again.
-    pub(super) fn retry_delivery(self: &Arc<Self>, kind: SourceKind, task: &str) {
-        let waiting = self.runs_where(|run| {
-            run.delivery_waiting && run.source.kind == kind && run.source.id == task
-        });
-        for id in waiting {
-            self.step(&id, |presets, id| async move {
-                let due = presets
-                    .get_run(&id)
-                    .is_some_and(|run| run.delivery_waiting && run.phase == Phase::Completed);
-                match due {
-                    true => presets.auto_deliver(&id).await,
-                    false => Ok(()),
-                }
-            });
-        }
-    }
-
-    fn delivery_gate(&self, id: &str) -> Arc<tokio::sync::Mutex<()>> {
-        self.lock()
-            .deliveries
-            .entry(id.to_string())
-            .or_default()
-            .clone()
-    }
-
-    /// `preset.deliver`: the user's own button.
-    pub async fn deliver(&self, id: &str) -> anyhow::Result<Value> {
-        self.deliver_to_parent(id, false).await
-    }
-
-    async fn deliver_to_parent(&self, id: &str, automatic: bool) -> anyhow::Result<Value> {
-        // A second click waits for the first and finds the report delivered.
-        let gate = self.delivery_gate(id);
-        let _one = gate.lock().await;
-        let run = self.require(id)?;
-        if run.phase.active() {
-            bail!(STILL_WORKING);
-        }
-        let summary = run.result.as_ref().map(|result| result.summary.as_str());
-        let reported = !run.report.trim().is_empty()
-            || summary.is_some_and(|summary| !summary.trim().is_empty());
-        if run.worker.is_none() || !reported {
-            bail!(NO_REPORT);
-        }
-        if run.delivered_at.is_some() {
-            return Ok(json!({ "sent": true }));
-        }
-        let parent = self.parent(&run.source)?;
-        parent.assert_free()?;
-        if automatic && run.source_session.is_some() && parent.session != run.source_session {
-            bail!(SESSION_CHANGED_REPORT);
-        }
-        // A report is one more message to the parent: refused only where the user's own
-        // would be, and before the attempt is noted.
-        self.guard_parent(&run.source)?;
-        if run.delivery_attempted && run.source.kind != SourceKind::Thread {
-            bail!(DELIVERY_UNKNOWN);
-        }
-        let message_id = run
-            .delivery_message_id
-            .clone()
-            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-        self.edit(id, |run| {
-            run.delivery_attempted = true;
-            run.delivery_message_id = Some(message_id.clone());
-        });
-        self.save(Some(id)).await?;
-        let sent = self
-            .send_report(&run.source, report_text(&run), &message_id, automatic)
-            .await;
-        if let Err(error) = sent {
-            // Nothing reached the parent, so sending again cannot repeat it.
-            if error.downcast_ref::<Unsent>().is_some() {
-                self.edit(id, |run| run.delivery_attempted = false);
-                self.save(Some(id)).await?;
-            }
-            return Err(error);
-        }
-        self.edit(id, |run| {
-            run.delivered_at = Some(crate::teams::now_ms());
-            run.delivery_error = None;
-            run.delivery_waiting = false;
-        });
-        self.save(Some(id)).await?;
-        Ok(json!({ "sent": true }))
-    }
-
-    /// `preset.stop`.
-    pub async fn stop(&self, id: &str) -> anyhow::Result<Value> {
-        let (preparing, worker, source) = {
-            let mut state = self.lock();
-            let run = state.run_mut(id).context(super::NOT_FOUND)?;
-            if !run.phase.active() || run.phase == Phase::Stopping {
-                return Ok(json!({ "run": run.summary() }));
-            }
-            let preparing = run.phase == Phase::Preparing;
-            run.cancelled = true;
-            run.phase = Phase::Stopping;
-            let stopping = (preparing, run.worker.clone(), run.source.clone());
-            if let Some(cancel) = state.verifying.get(id) {
-                cancel.cancel();
-            }
-            stopping
-        };
-        self.save(Some(id)).await?;
-        if let Some(worker) = &worker {
-            self.stop_worker(worker).await;
-        }
-        if preparing && let Err(error) = self.stop_parent(&source).await {
-            tracing::warn!("cannot stop the parent of a preset run: {error:#}");
-        }
-        // The step under way ends first.
-        drop(self.lane(id).lock().await);
-        self.edit(id, |run| run.phase = Phase::Stopped);
-        self.save(Some(id)).await?;
-        Ok(json!({ "run": self.require(id)?.summary() }))
-    }
-
-    /// `preset.message`: into the worker's running turn, or as a reply once it stopped.
-    pub async fn message(self: &Arc<Self>, id: &str, text: &str) -> anyhow::Result<Value> {
-        let body = text.trim();
-        if body.is_empty() || units(body) > MESSAGE_MAX {
-            bail!(BAD_MESSAGE);
-        }
-        let run = self.require(id)?;
-        if run.worker.is_some() && run.phase == Phase::Running {
-            if run.cancelled {
-                bail!(super::STOPPED);
-            }
-            self.steer_worker(&run, body).await?;
-            return Ok(json!({ "run": self.require(id)?.summary() }));
-        }
-        self.resume_with(id, Some(body.to_string())).await
-    }
-
-    /// `preset.resume`.
-    pub async fn resume(self: &Arc<Self>, id: &str) -> anyhow::Result<Value> {
-        self.resume_with(id, None).await
-    }
-
-    /// Whether a stopped worker may go on: to continue its work, or with the user's reply.
-    fn may_resume(&self, run: &Run, replying: bool) -> anyhow::Result<()> {
-        if run.phase == Phase::Running {
-            bail!(RESUMING);
-        }
-        // Only a reply may follow a finished result.
-        let allowed = matches!(run.phase, Phase::NeedsAttention | Phase::Stopped)
-            || replying && run.phase == Phase::Completed;
-        if !allowed || run.worker.is_none() {
-            bail!(NOT_STARTED);
-        }
-        Ok(())
-    }
-
-    async fn resume_with(
-        self: &Arc<Self>,
-        id: &str,
-        reply: Option<String>,
-    ) -> anyhow::Result<Value> {
-        let _claim = self.claiming.lock().await;
-        let run = self.require(id)?;
-        self.may_resume(&run, reply.is_some())?;
-        // A writer shares the parent's files, so going on waits for the parent; a reader
-        // does not, and a reply never does.
-        let waits_for_parent = reply.is_none() && !run.reads_only();
-        let parent_ready = || -> anyhow::Result<()> {
-            let parent = self.parent(&run.source)?;
-            match waits_for_parent {
-                true => parent.assert_free(),
-                false => Ok(()),
-            }
-        };
-        parent_ready()?;
-        self.room(&run.workspace, run.reads_only(), &run.source)?;
-        validate_model(&*self.app()?, &run.model)?;
-        self.authorize(&run.workspace, &run.model, None).await?;
-        // That took a while: looked at again.
-        parent_ready()?;
-        if self.lock().closing {
-            bail!(CLOSING);
-        }
-        let gate = self.delivery_gate(id);
-        let Ok(_no_delivery) = gate.try_lock() else {
-            bail!(SENDING);
-        };
-        self.room(&run.workspace, run.reads_only(), &run.source)?;
-        let run = self.require(id)?;
-        self.may_resume(&run, reply.is_some())?;
-        self.edit(id, |run| {
-            match &reply {
-                Some(_) => {
-                    run.replying = Some(Replying {
-                        phase: run.phase,
-                        error: run.error.clone(),
-                        source_hash: None,
-                    });
-                }
-                None => {
-                    run.replying = None;
-                    // A new attempt gives a new result, not the last delivery again.
-                    run.forget_delivery();
-                }
-            }
-            run.cancelled = false;
-            run.error = None;
-            run.last_retry_key = None;
-            run.phase = Phase::Running;
-        });
-        self.save(Some(id)).await?;
-        self.step(id, move |presets, id| async move {
-            if let Some(reply) = reply {
-                return presets.send_worker(&id, &reply, true).await;
-            }
-            let run = presets.require(&id)?;
-            let go_on = match run.reads_only() {
-                true => "依頼を途中から再開し、ファイルを変更せず意見の報告を完了してください。",
-                false => "依頼を途中から再開し、未完了の修正・検証を完了してください。",
-            };
-            let mut state = Map::new();
-            if let Some(result) = &run.result {
-                state.insert("error".into(), result.blocker.clone().into());
-                state.insert("remaining".into(), result.remaining.clone().into());
-            }
-            if let Some(verification) = &run.verification {
-                state.insert("verification".into(), json!(verification));
-            }
-            let message = format!(
-                "{}\n{go_on}前回の状態:\n{}",
-                protocol::worker_instructions(&run),
-                Value::Object(state)
-            );
-            presets.send_worker(&id, &message, false).await
-        });
-        Ok(json!({ "run": self.require(id)?.summary() }))
-    }
-
-    /// The parent is gone: its runs stop, and their results stay to be read.
-    pub(super) fn source_removed(self: &Arc<Self>, kind: SourceKind, task: &str) {
-        let found = self.runs_where(|run| run.source.kind == kind && run.source.id == task);
-        for id in found {
-            let active = self.edit(&id, |run| {
-                run.source_gone = true;
-                run.phase.active()
-            });
-            if active != Some(true) {
-                self.save_soon(Some(id));
-                continue;
-            }
-            let presets = self.clone();
-            tokio::spawn(async move {
-                if let Err(error) = presets.stop(&id).await {
-                    tracing::warn!("cannot stop a preset run: {error:#}");
-                }
-            });
-        }
-    }
-
-    /// `preset.get`.
-    pub async fn get(&self, id: &str) -> anyhow::Result<Value> {
-        let run = self.require(id)?;
-        let turns = self.worker_turns(&run).await;
-        Ok(json!({ "run": run.full(), "turns": turns }))
-    }
-
-    /// `preset.evidence`: the beginning of a run's report, diff or check log.
-    pub async fn evidence(
-        &self,
-        id: &str,
-        kind: &str,
-        index: Option<u64>,
-    ) -> anyhow::Result<Value> {
-        let run = self.require(id)?;
-        let file = match kind {
-            "report" => run.record.clone(),
-            "patch" => run.patch.clone(),
-            "original" => run
-                .extra
-                .get("originalPatch")
-                .and_then(Value::as_str)
-                .map(str::to_string),
-            "check" => run.verification.as_ref().and_then(|verification| {
-                let at = usize::try_from(index?).ok()?;
-                Some(verification.checks.get(at)?.log.clone())
-            }),
-            _ => None,
-        };
-        let file = file.filter(|file| !file.is_empty()).context(NO_EVIDENCE)?;
-        tokio::task::spawn_blocking(move || {
-            let open = std::fs::File::open(&file).context(NO_EVIDENCE)?;
-            let size = open.metadata()?.len();
-            let mut bytes = Vec::new();
-            open.take(EVIDENCE_BYTES).read_to_end(&mut bytes)?;
-            Ok(json!({
-                "text": String::from_utf8_lossy(&bytes),
-                "truncated": size > bytes.len() as u64,
-                "file": file,
-            }))
-        })
-        .await?
-    }
-
-    /// The runs of a test, as saved.
-    #[doc(hidden)]
-    pub fn saved_run(&self, id: &str) -> Option<Value> {
-        lock(&self.state)
-            .run(id)
-            .and_then(|run| serde_json::to_value(run).ok())
-    }
-}
-
-/// The message a run's report goes back to its parent as.
-fn report_text(run: &Run) -> String {
-    let opinion = run.reads_only();
-    let opinion_report = match opinion {
-        true => protocol::strip_blocks(&run.report).trim().to_string(),
-        false => String::new(),
-    };
-    let report = [
-        opinion_report.as_str(),
-        run.result
-            .as_ref()
-            .map_or("", |result| result.summary.as_str()),
-        &run.report,
-    ]
-    .into_iter()
-    .find(|text| !text.is_empty())
-    .unwrap_or_default();
-    let limit = if opinion { 12_000 } else { 5000 };
-    let shown: String = report.chars().take(limit).collect();
-    let more = match shown.len() < report.len() {
-        true => "\n（報告を省略。全文は資料を参照）",
-        false => "",
-    };
-    let status = run
-        .verification
-        .as_ref()
-        .map_or("未実行", |verification| &verification.status);
-    let warning = match &run.warning {
-        Some(warning) if !warning.is_empty() => format!("\n注意: {warning}"),
-        _ => String::new(),
-    };
-    let unfinished = [
-        run.error.as_deref(),
-        run.result.as_ref().map(|result| result.remaining.as_str()),
-    ]
-    .into_iter()
-    .flatten()
-    .find(|text| !text.is_empty())
-    .unwrap_or("なし");
-    let patch = match &run.patch {
-        Some(patch) if !opinion => format!("\n修正差分: {patch}"),
-        _ => String::new(),
-    };
-    let closing = match opinion {
-        true => {
-            "\nこれは別担当の意見です。会話の文脈に沿って検討し、利用者の明示的な依頼なく実装・修正を始めないでください。"
-        }
-        false => {
-            "\nこれは担当の報告です。未検証事項を成功とみなさず、必要に応じて確認してください。"
-        }
-    };
-    format!(
-        "[Agent Desk: {}の結果 / {}]\n状態: {}\n検証: {status}{warning}\n{shown}{more}\n未完了: {unfinished}\n資料: {}{patch}{closing}",
-        run.kind.label(),
-        run.id,
-        run.phase.name(),
-        run.record.as_deref().unwrap_or("担当開始前"),
-    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::presets::model::tests::run;
-    use crate::presets::protocol::Outcome;
+
     use std::collections::BTreeMap;
 
     fn preset(model: &str) -> TaskPreset {
@@ -1324,42 +675,5 @@ mod tests {
         saved.insert("reviewSelected".into(), preset("s"));
         assert_eq!(chosen(&saved, Kind::Review, Some("claude")), None);
         assert_eq!(chosen(&saved, Kind::Review, None).as_deref(), Some("s"));
-    }
-
-    #[test]
-    fn a_report_says_what_it_is_and_is_cut_when_long() {
-        let mut run = run(Kind::Delegate, None);
-        run.phase = Phase::Completed;
-        run.result = Some(Outcome {
-            status: Status::Complete,
-            summary: "あ".repeat(6000),
-            remaining: String::new(),
-            blocker: String::new(),
-        });
-        run.patch = Some("c.patch".into());
-        let text = report_text(&run);
-        assert!(text.starts_with(&format!(
-            "[Agent Desk: 子に委託の結果 / {}]\n状態: completed\n検証: 未実行\n",
-            run.id
-        )));
-        assert!(text.contains(&format!(
-            "{}\n（報告を省略。全文は資料を参照）",
-            "あ".repeat(5000)
-        )));
-        assert!(text.contains(
-            "\n未完了: なし\n資料: 担当開始前\n修正差分: c.patch\nこれは担当の報告です。"
-        ));
-
-        let mut opinion = super::tests::opinion();
-        opinion.report = "見解です。\n```task-preset\n{\"a\":1}\n```".into();
-        let text = report_text(&opinion);
-        assert!(text.contains("\n見解です。\n未完了: なし"), "{text}");
-        assert!(!text.contains("修正差分") && text.contains("これは別担当の意見です。"));
-    }
-
-    fn opinion() -> Run {
-        let mut opinion = run(Kind::Review, Some("opinion"));
-        opinion.patch = Some("c.patch".into());
-        opinion
     }
 }

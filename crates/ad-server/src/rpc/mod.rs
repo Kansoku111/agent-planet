@@ -86,10 +86,7 @@ impl Router {
             method,
             Box::new(move |ctx, params| Box::pin(handler(ctx, params))),
         );
-        assert!(
-            previous.is_none(),
-            "{method} is registered twice"
-        );
+        assert!(previous.is_none(), "{method} is registered twice");
     }
 
     pub fn call(&self, method: &str, ctx: Ctx, params: Value) -> BoxFuture<'static, Reply> {

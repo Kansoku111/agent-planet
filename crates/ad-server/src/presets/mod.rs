@@ -7,6 +7,9 @@
 //! Claude Code or the teams: they ask the presets from inside their own calls. What they
 //! report is only queued here, and each run takes one step at a time.
 
+mod actions;
+mod delivery;
+mod finish;
 pub mod git;
 mod guard;
 mod lifecycle;

@@ -11,12 +11,15 @@
 //! ([`Team::stop_version`](model::Team)). What the runners report is queued and handled by
 //! one task, in order.
 
+mod approvals;
 mod children;
 mod deliver;
+mod events;
 mod fallback;
 pub mod model;
 pub mod prompts;
 mod report;
+mod resume;
 mod terminal;
 mod tools;
 mod user;
