@@ -23,6 +23,12 @@ async-trait = "0.1"
 tracing = "0.1"
 uuid = { version = "1", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
+# MIT OR Apache-2.0: images, tokens and keys in base64. 0.22, as axum and reqwest use.
+base64 = "0.22"
+# MIT OR Apache-2.0
+regex = "1"
+# MIT OR Apache-2.0: the same version as rmcp's, so that one copy is built.
+sha2 = "0.11"
 
 # Full debug info made each worktree's target folder grow past 30 GB and once
 # filled the drive; line tables still give file:line in backtraces.

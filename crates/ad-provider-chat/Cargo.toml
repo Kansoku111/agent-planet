@@ -18,4 +18,4 @@ chrono.workspace = true
 # Provider-specific (MIT OR Apache-2.0). rustls with the OS certificate store, so
 # self-hosted servers with a locally trusted certificate keep working.
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "http2", "charset", "stream"] }
-regex = "1"
+regex.workspace = true

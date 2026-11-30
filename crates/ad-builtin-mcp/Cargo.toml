@@ -48,4 +48,4 @@ ad-mcp = { path = "../ad-mcp" }
 # MIT: a real listener for the HTTP tests.
 axum = "0.8"
 # MIT OR Apache-2.0: reading the images of tool results in tests.
-base64 = "0.22"
+base64.workspace = true

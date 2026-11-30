@@ -35,8 +35,8 @@ process-wrap = { version = "10", default-features = false, features = [
     "kill-on-drop",
     "process-group",
 ] }
-base64 = "0.22"
-sha2 = "0.11"
+base64.workspace = true
+sha2.workspace = true
 unicode-normalization = "0.1"
 
 [target.'cfg(windows)'.dependencies]

@@ -33,7 +33,7 @@ chrono.workspace = true
 # MIT OR Apache-2.0: skill frontmatter; the same version as ad-config.
 yaml-rust2 = { version = "0.10", default-features = false }
 # MIT OR Apache-2.0: attachments.
-base64 = "0.22"
+base64.workspace = true
 # MIT OR Apache-2.0: API key checks; the same version and TLS setup as ad-config.
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "http2", "system-proxy"] }
 # MIT OR Apache-2.0: the QR code of the phone link (src/ops/remote).
@@ -45,7 +45,7 @@ axum = { version = "0.8", features = ["ws"] }
 # MIT OR Apache-2.0: the access token.
 getrandom = "0.3"
 # MIT OR Apache-2.0: the code stamp.
-sha2 = "0.10"
+sha2.workspace = true
 # MIT OR Apache-2.0: decoding request paths.
 percent-encoding = "2"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

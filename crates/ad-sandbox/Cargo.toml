@@ -18,7 +18,7 @@ tokio-util.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 # Derives stable capability SIDs from folder paths (MIT OR Apache-2.0).
-sha2 = "0.10"
+sha2.workspace = true
 
 [target.'cfg(windows)'.dependencies.windows-sys]
 # MIT OR Apache-2.0

@@ -16,9 +16,9 @@ tracing.workspace = true
 uuid.workspace = true
 chrono.workspace = true
 # MIT OR Apache-2.0: the account identity of a conversation.
-sha2 = "0.10"
+sha2.workspace = true
 # MIT OR Apache-2.0: images returned inline.
-base64 = "0.22"
+base64.workspace = true
 # Apache-2.0 OR MIT: kills the whole app-server process tree (as in ad-mcp).
 process-wrap = { version = "10", default-features = false, features = [
     "tokio1",

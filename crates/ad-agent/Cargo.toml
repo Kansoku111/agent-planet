@@ -17,7 +17,7 @@ tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
 # プロバイダーのエラー文の分類にだけ使う (MIT OR Apache-2.0)。
-regex = "1"
+regex.workspace = true
 
 [dev-dependencies]
 # テスト用の一時フォルダ (MIT OR Apache-2.0)。
