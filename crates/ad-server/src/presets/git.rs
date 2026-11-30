@@ -91,7 +91,11 @@ fn nul_joined(values: &[String]) -> Vec<u8> {
 impl Repo {
     async fn git(&self, args: &[&str], input: Vec<u8>, literal: bool) -> anyhow::Result<Vec<u8>> {
         let mut command = tokio::process::Command::new("git");
-        command.args(["-c", "safe.directory=*"]).args(args);
+        command
+            .args(["-c", "safe.directory=*"])
+            .args(args)
+            // Started anywhere inside the work tree, git takes "." for that subfolder.
+            .current_dir(&self.workspace);
         for (name, _) in std::env::vars_os() {
             if name
                 .to_string_lossy()
@@ -398,6 +402,10 @@ impl Checkpoints {
         workspace: &str,
     ) -> anyhow::Result<(Repo, tokio::sync::OwnedMutexGuard<()>)> {
         let resolved = std::path::absolute(Path::new(workspace))?;
+        // Else starting git there fails with an error that reads as if git were missing.
+        if !resolved.is_dir() {
+            bail!("作業フォルダが見つかりません: {workspace}");
+        }
         let hash = Sha256::digest(key_of(&resolved.to_string_lossy()).as_bytes());
         let id: String = hash
             .iter()
@@ -489,6 +497,91 @@ mod tests {
         assert!(patch.contains("-one\r\n+two\r\n"), "{patch:?}");
         assert!(diff.warning.is_none());
         assert!(!work.join(".git").exists());
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    const STARTED_INSIDE: &str = "AD_TEST_SNAPSHOT_FOLDER";
+
+    fn changed_after_a_snapshot(folder: &Path) {
+        let work = folder.join("work");
+        let points = Checkpoints::new(folder.join("snapshots"));
+        let work_path = work.to_string_lossy().into_owned();
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let before = points.snapshot(&work_path, "r/before").await.unwrap();
+            for file in ["a.txt", "src/s.txt", "target/built"] {
+                std::fs::write(work.join(file), "two\n").unwrap();
+            }
+            let after = points.snapshot(&work_path, "r/after").await.unwrap();
+            let diff = points
+                .diff(&work_path, &before.commit, &after.commit, &[])
+                .await
+                .unwrap();
+            let listed: Vec<&str> = diff
+                .files
+                .iter()
+                .map(|file| file["path"].as_str().unwrap())
+                .collect();
+            assert_eq!(listed, ["a.txt", "src/s.txt"]);
+        });
+    }
+
+    /// A restart starts the app from its checkout's target/release, and the checkout is a
+    /// folder it works on. The test runs itself again, as only a process of its own can
+    /// start in such a folder.
+    #[test]
+    fn a_snapshot_is_whole_when_the_app_runs_from_inside_the_folder() {
+        if let Some(folder) = std::env::var_os(STARTED_INSIDE) {
+            changed_after_a_snapshot(Path::new(&folder));
+            return;
+        }
+        let (_, module) = module_path!().split_once("::").unwrap();
+        let name =
+            format!("{module}::a_snapshot_is_whole_when_the_app_runs_from_inside_the_folder");
+        // An ignored folder made git refuse; any other one silently saved only its own files.
+        for inside in ["target", "src"] {
+            let folder =
+                std::env::temp_dir().join(format!("ad-preset-cwd-{}", uuid::Uuid::new_v4()));
+            let work = folder.join("work");
+            for sub in ["src", "target"] {
+                std::fs::create_dir_all(work.join(sub)).unwrap();
+            }
+            std::fs::write(work.join(".gitignore"), "/target/\n").unwrap();
+            for file in ["a.txt", "src/s.txt", "target/built"] {
+                std::fs::write(work.join(file), "one\n").unwrap();
+            }
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([name.as_str(), "--exact", "--nocapture"])
+                .env(STARTED_INSIDE, &folder)
+                .current_dir(work.join(inside))
+                .output()
+                .unwrap();
+            let said = format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let _ = std::fs::remove_dir_all(&folder);
+            assert!(
+                output.status.success() && said.contains("1 passed"),
+                "from {inside}: {said}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_folder_that_is_gone_is_named() {
+        let folder = std::env::temp_dir().join(format!("ad-preset-gone-{}", uuid::Uuid::new_v4()));
+        let points = Checkpoints::new(folder.join("snapshots"));
+        let gone = folder.join("gone").to_string_lossy().into_owned();
+        let Err(error) = points.snapshot(&gone, "r/before").await else {
+            panic!("a folder that is gone was saved");
+        };
+        assert!(
+            error
+                .to_string()
+                .starts_with("作業フォルダが見つかりません"),
+            "{error:#}"
+        );
         let _ = std::fs::remove_dir_all(&folder);
     }
 }

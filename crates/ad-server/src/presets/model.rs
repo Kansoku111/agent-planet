@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use super::protocol::Outcome;
+use super::protocol::{self, Outcome};
 use super::verify::{Check, Verification};
 
 /// How much of a report the list of runs carries; `preset.get` has all of it.
@@ -304,7 +304,13 @@ impl Run {
         let mut view = self.summary();
         view["report"] = self.report.clone().into();
         view["brief"] = json!(self.brief);
-        view["parentReport"] = json!(self.parent_report);
+        // Once the brief is read, its block would only repeat it as raw JSON.
+        view["parentReport"] = json!(self.parent_report.as_ref().map(|report| {
+            match self.brief {
+                Some(_) => protocol::strip_blocks(report).trim().to_string(),
+                None => report.clone(),
+            }
+        }));
         view["result"] = json!(self.result);
         view
     }
@@ -317,6 +323,21 @@ fn clipped(text: &str) -> String {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+
+    #[test]
+    fn the_parents_answer_is_shown_without_the_block_the_brief_came_from() {
+        let mut run = run(Kind::Review, Some("opinion"));
+        let block = "```task-preset\n{\"version\":1}\n```";
+        // Not read as a brief: the answer as it is tells what went wrong.
+        run.parent_report = Some(block.into());
+        assert_eq!(run.full()["parentReport"], block);
+        run.brief = Some("指示".into());
+        assert_eq!(run.full()["parentReport"], "");
+        run.parent_report = Some(format!("まとめました。\n\n{block}"));
+        assert_eq!(run.full()["parentReport"], "まとめました。");
+        // The stored answer stays whole.
+        assert!(run.parent_report.unwrap().contains(block));
+    }
 
     pub fn run(kind: Kind, review_mode: Option<&str>) -> Run {
         serde_json::from_value(json!({
