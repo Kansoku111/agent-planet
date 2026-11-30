@@ -1,12 +1,13 @@
 //! Ordinary tasks, approvals and attachments (docs/spec/protocol.md §5.1).
 
+use ad_config::settings::ToolMode;
 use anyhow::{Context as _, bail};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{Ctx, Router, parse};
 use crate::attachments;
-use crate::tasks::model::{FileRef, Payload, parse_mode};
+use crate::tasks::model::{FileRef, PTC, Payload, parse_mode};
 use crate::tasks::{Changes, NewTask};
 
 const PLAN_REMOVED: &str = "「相談のみ」は廃止しました。通常のメッセージとして送り直してください";
@@ -129,6 +130,15 @@ struct Respond {
     option_id: Option<String>,
 }
 
+/// A requested `toolMode` as the settings save it. Only for names the tasks have accepted.
+fn saved_tool_mode(name: &str) -> ToolMode {
+    if name == PTC {
+        ToolMode::Ptc
+    } else {
+        ToolMode::Native
+    }
+}
+
 pub fn register(router: &mut Router) {
     router.add("thread.get", |ctx: Ctx, params| async move {
         let ThreadId { thread_id } = parse(params)?;
@@ -137,6 +147,7 @@ pub fn register(router: &mut Router) {
     router.add("thread.create", |ctx: Ctx, params| async move {
         let request: Create = parse(params)?;
         let mode = request.permission_mode.as_deref().and_then(parse_mode);
+        let tool_mode = request.tool_mode.as_deref().map(saved_tool_mode);
         let new = NewTask {
             workspace: request.workspace.unwrap_or_default(),
             model: request.model.clone(),
@@ -155,6 +166,7 @@ pub fn register(router: &mut Router) {
                 request.model.as_deref(),
                 request.effort.as_deref(),
                 mode,
+                tool_mode,
             );
             if let Err(error) = remembered {
                 tracing::warn!("cannot remember the new task's choices: {error:#}");
@@ -193,6 +205,7 @@ pub fn register(router: &mut Router) {
             Some(name) => Some(parse_mode(name).context("不明な権限モードです")?),
             None => None,
         };
+        let tool_mode = request.tool_mode.as_deref().map(saved_tool_mode);
         let changes = Changes {
             title: request.title,
             archived: request.archived,
@@ -209,6 +222,7 @@ pub fn register(router: &mut Router) {
             request.model.as_deref(),
             request.effort.as_deref(),
             permission_mode,
+            tool_mode,
         );
         if let Err(error) = remembered {
             tracing::warn!("cannot remember the task's choices: {error:#}");

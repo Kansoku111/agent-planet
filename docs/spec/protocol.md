@@ -10,7 +10,7 @@
 | 項目 | 内容 |
 |---|---|
 | 権限モードの名前 | 画面・旧データ・プロトコルは `read-only` / `workspace-write` / `danger-full-access`。`ad-core` の `PermissionMode::FullAccess` は今のままだと `full-access` に直列化される。`#[serde(rename = "danger-full-access")]` が必要（統合担当へ依頼）。 |
-| `toolMode` | `native`（組み込みのツール）か `ptc`（`js` ツール、`docs/ptc.md`）。`thread.create`・`thread.update` で指定し、`ThreadSummary.toolMode` は保存した値をそのまま返す（無い・不明な保存値は `native`）。`ptc` は Node.js が要り、無いときは作成・変更が理由つきのエラーになる（`native` に落とさない）。使えるかどうかは hello の `app.ptc`（`{available, nodeVersion?, reason?}`、新版で追加）。画面の下書きの既定は `native`。実行中は変えられない。サイドチャット・プリセットの担当は `native` のまま。チームのタスク（通常タスクのリーダーと子）はチーム設定の `toolMode` に従い、`thread.update` での変更は断る（`team.update` で変える。実行中は断る）。作成キーの指紋は旧版どおり `toolMode ?? "ptc"` で計算する。 |
+| `toolMode` | `native`（組み込みのツール）か `ptc`（`js` ツール、`docs/ptc.md`）。`thread.create`・`thread.update` で指定し、`ThreadSummary.toolMode` は保存した値をそのまま返す（無い・不明な保存値は `native`）。`ptc` は Node.js が要り、無いときは作成・変更が理由つきのエラーになる（`native` に落とさない）。使えるかどうかは hello の `app.ptc`（`{available, nodeVersion?, reason?}`、新版で追加）。画面の下書きの初期値は設定の `defaultToolMode`（新版で追加。未選択なら `native`）。実行中は変えられない。サイドチャット・プリセットの担当は `native` のまま。チームのタスク（通常タスクのリーダーと子）はチーム設定の `toolMode` に従い、`thread.update` での変更は断る（`team.update` で変える。実行中は断る）。作成キーの指紋は旧版どおり `toolMode ?? "ptc"` で計算する。 |
 | 対象外の RPC | `team.observerTurns`、`team.observerMessage`、`POST /api/team-observer`。`ab` 系は旧版でも削除済み。 |
 
 ## 1. 接続
@@ -224,7 +224,7 @@
 | `skills.translate` | `{threadId\|workspace, engine}` | `{translated}`。**課金が発生する**（Claude Code の Haiku か Codex の Luna を利用者が選ぶ） | :61 |
 | `subagents.list` | `{threadId}`（どの種類のタスク ID でもよい） | `{subagents: SubagentInfo[]}` | :67 |
 
-`thread.create` は成功すると設定の `lastWorkspace`、`defaultModel`、`defaultEffort`、`defaultPermissionMode`、`workspaces` も更新する（保存の失敗は警告だけで、作成は成功扱い）。
+`thread.create` は成功すると設定の `lastWorkspace`、`defaultModel`、`defaultEffort`、`defaultPermissionMode`、`defaultToolMode`（新版で追加）、`workspaces` も更新する（保存の失敗は警告だけで、作成は成功扱い）。モデル・思考レベル・権限モード・`toolMode` は `thread.update` で変えたときも保存し、送信欄の PTC は新規タスクの画面で切り替えた時点で `settings.update` により保存する。指定が無い項目は変えない。
 
 `thread.send` / `steer` / `update` / `remove` / `cancel` は、AB（削除済み）の作業用タスクには `ABは廃止しました` を返す（`index.js:1076-1083`）。新版は AB のタスクを取り込まなければ不要。
 

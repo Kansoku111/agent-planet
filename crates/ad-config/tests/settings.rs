@@ -36,6 +36,7 @@ fn a_new_install_has_the_old_apps_shape() {
         "defaultEffort",
         "usageFallbackRoutes",
         "defaultPermissionMode",
+        "defaultToolMode",
         "codexDefaults",
         "workspaces",
         "hiddenProjects",

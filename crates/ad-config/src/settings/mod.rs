@@ -1,7 +1,7 @@
 //! `settings.json` in the data folder, in the old app's shape
 //! (docs/spec/data-formats.md 3.1, `Settings` in web/src/types.ts).
 //!
-//! Keys of features this app does not have (PTC, the TM observer, fast mode,
+//! Keys of features this app does not have (the old app's PTC, the TM observer, fast mode,
 //! checkpoints, AB, eco) are dropped when read, after their user data was moved
 //! where it belongs now. Other unknown keys are kept and written back.
 
@@ -52,6 +52,14 @@ pub enum UsageCurrency {
 pub enum BrowserBackend {
     Chrome,
     BrowserUse,
+}
+
+/// The tools of a task: the built-in ones, or PTC's `js` (docs/ptc.md).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ToolMode {
+    Native,
+    Ptc,
 }
 
 /// A model the user picked to continue with when another route runs out of usage.
@@ -166,6 +174,7 @@ pub struct Settings {
     pub default_effort: String,
     pub usage_fallback_routes: Option<Vec<FallbackRoute>>,
     pub default_permission_mode: PermissionMode,
+    pub default_tool_mode: ToolMode,
     pub codex_defaults: Option<CodexDefaults>,
     pub workspaces: Vec<String>,
     pub hidden_projects: Vec<String>,
@@ -219,6 +228,7 @@ impl Default for Settings {
             default_effort: "medium".into(),
             usage_fallback_routes: None,
             default_permission_mode: PermissionMode::WorkspaceWrite,
+            default_tool_mode: ToolMode::Native,
             codex_defaults: None,
             workspaces: Vec::new(),
             hidden_projects: Vec::new(),

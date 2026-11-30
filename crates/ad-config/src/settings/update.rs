@@ -10,7 +10,7 @@ use serde_json::{Map, Value};
 use super::team::is_claude_model;
 use super::{
     BrowserBackend, CustomInstructionItem, FallbackRoute, InstructionTargets, LocalLlmSettings,
-    Settings, SubagentRoute, SubagentRoutes, Theme, UsageCurrency,
+    Settings, SubagentRoute, SubagentRoutes, Theme, ToolMode, UsageCurrency,
 };
 use crate::model_value::{current_model_value, parse_model_value};
 
@@ -188,6 +188,9 @@ pub(super) fn apply(settings: &mut Settings, patch: &Value) -> Result<()> {
     }
     if let Some(value) = patch.get("defaultPermissionMode") {
         next.default_permission_mode = choose::<PermissionMode>(value, "defaultPermissionMode")?;
+    }
+    if let Some(value) = patch.get("defaultToolMode") {
+        next.default_tool_mode = choose::<ToolMode>(value, "defaultToolMode")?;
     }
     if let Some(value) = patch.get("dshUpdateChannel") {
         next.dsh_update_channel = value

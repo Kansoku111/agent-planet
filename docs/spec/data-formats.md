@@ -89,6 +89,7 @@
 | `usageCurrency` / `usdJpyRate` | `"USD"` / `null` | |
 | `defaultModel` / `defaultEffort` | `null` / `"medium"` | `defaultModel` は不透明な `["provider","id"]` 文字列など |
 | `defaultPermissionMode` | `"workspace-write"` | |
+| `defaultToolMode` | `"native"` | 新版で追加。新しいタスクの `toolMode`（最後に選んだ値） |
 | `codexDefaults` | `null` | GP の前回の選択 |
 | `usageFallbackRoutes` | `null` | `[{model, effort}]` 順の利用上限フォールバック |
 | `workspaces` / `hiddenProjects` / `lastWorkspace` | `[]` / `[]` / `null` | 絶対パス。`workspaces` は 30 件まで |

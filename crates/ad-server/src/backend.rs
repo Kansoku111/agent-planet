@@ -8,7 +8,7 @@ use std::time::Duration;
 use ad_config::catalog::{Billing, Endpoints};
 use ad_config::factory::ProviderEndpoints;
 use ad_config::model_value::parse_model_value;
-use ad_config::settings::FallbackRoute;
+use ad_config::settings::{FallbackRoute, ToolMode};
 use ad_config::{
     Accounts, ApiKeyKind, BuildError, Catalog, CredentialFile, ProviderFactory, Settings,
     SettingsStore, Snapshot, accounts_view,
@@ -237,6 +237,7 @@ impl Backend {
         model: Option<&str>,
         effort: Option<&str>,
         mode: Option<PermissionMode>,
+        tool_mode: Option<ToolMode>,
     ) -> anyhow::Result<()> {
         let my_pc = self.my_pc.to_string_lossy();
         self.settings.mutate(|settings| {
@@ -250,6 +251,9 @@ impl Backend {
             if let Some(mode) = mode {
                 settings.default_permission_mode = mode;
             }
+            if let Some(tool_mode) = tool_mode {
+                settings.default_tool_mode = tool_mode;
+            }
             if workspace != my_pc && !settings.workspaces.iter().any(|entry| entry == workspace) {
                 settings.workspaces.insert(0, workspace.to_string());
             }
@@ -258,12 +262,14 @@ impl Backend {
         Ok(())
     }
 
-    /// What the old app saved after a task's model, effort or permission mode changed.
+    /// What the old app saved after a task's model, effort or permission mode changed; this app
+    /// keeps the tool mode the same way.
     pub fn remember_choices(
         &self,
         model: Option<&str>,
         effort: Option<&str>,
         mode: Option<PermissionMode>,
+        tool_mode: Option<ToolMode>,
     ) -> anyhow::Result<()> {
         self.settings.mutate(|settings| {
             if let Some(model) = model.filter(|model| !model.is_empty()) {
@@ -274,6 +280,9 @@ impl Backend {
             }
             if let Some(mode) = mode {
                 settings.default_permission_mode = mode;
+            }
+            if let Some(tool_mode) = tool_mode {
+                settings.default_tool_mode = tool_mode;
             }
             Ok(())
         })?;

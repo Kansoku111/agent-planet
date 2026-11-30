@@ -312,6 +312,10 @@ async fn a_ptc_task_gets_js_relays_its_commands_and_keeps_its_names() {
     assert_eq!(js["input"]["code"].as_str().unwrap().lines().count(), 1);
     assert_eq!(js["output"], "hello");
 
+    // The next new task starts with the same choice.
+    let settings = window.ok("state.get", json!({})).await["settings"].clone();
+    assert_eq!(settings["defaultToolMode"], "ptc", "{settings}");
+
     // Saved and reported as PTC; switched back, the next turn is native again.
     let listed = window.ok("thread.get", json!({ "threadId": id })).await;
     assert_eq!(listed["thread"]["toolMode"], "ptc");
@@ -322,6 +326,8 @@ async fn a_ptc_task_gets_js_relays_its_commands_and_keeps_its_names() {
         )
         .await;
     assert_eq!(updated["thread"]["toolMode"], "native");
+    let settings = window.ok("state.get", json!({})).await["settings"].clone();
+    assert_eq!(settings["defaultToolMode"], "native", "{settings}");
     send(&mut window, &id, "続けて").await;
     window.turn_ended(&id).await;
     let offered = script.offered.lock().unwrap().last().unwrap().clone();

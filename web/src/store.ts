@@ -187,7 +187,7 @@ let state: State = {
   sidebarOpen: !isNarrow(),
   toasts: [],
   queued: readQueued(),
-  // Native until PTC has been compared on real models (docs/ptc.md).
+  // The tool mode comes from the settings with the first hello (native until the user picks PTC).
   draft: { workspace: null, model: null, effort: 'medium', permissionMode: 'workspace-write', toolMode: 'native' },
 }
 
@@ -368,6 +368,7 @@ function handleFrame(frame: any) {
       if (!state.server) {
         draft.permissionMode = server.settings.defaultPermissionMode ?? draft.permissionMode
         draft.effort = server.settings.defaultEffort || draft.effort || 'medium'
+        draft.toolMode = server.settings.defaultToolMode ?? draft.toolMode
       }
       const route = (state.route.view === 'thread' && !server.threads.some((thread) => thread.id === (state.route as { id: string }).id))
         || (state.route.view === 'codex' && !(server.codexTasks ?? []).some((task) => task.id === (state.route as { id: string }).id))
@@ -848,7 +849,7 @@ export async function startThread(text: string, images: Attachment[]) {
     return true
   }
   upsertThread(result.thread)
-  setState((current) => ({ turns: { ...current.turns, [result.thread.id]: current.turns[result.thread.id] ?? [] }, draft: { ...current.draft, toolMode: 'native' } }))
+  setState((current) => ({ turns: { ...current.turns, [result.thread.id]: current.turns[result.thread.id] ?? [] } }))
   navigate({ view: 'thread', id: result.thread.id })
   void loadThread(result.thread.id)
   return true

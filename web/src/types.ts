@@ -438,6 +438,7 @@ export interface Settings extends UsageDisplay {
   defaultEffort: string
   usageFallbackRoutes?: { model: string; effort: string }[] | null
   defaultPermissionMode: PermissionMode
+  defaultToolMode?: ToolMode
   codexDefaults?: Pick<CodexTaskSummary, 'model' | 'effort' | 'permissionMode'> | null
   workspaces: string[]
   hiddenProjects?: string[]

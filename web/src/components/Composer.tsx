@@ -256,11 +256,12 @@ export const Composer = memo(function Composer({ thread, autoFocus }: { thread?:
               disabled={running || sending}
               unavailable={ptc && !ptc.available ? (ptc.reason ?? 'Node.js が見つかりません') : undefined}
               onChange={async (value) => {
-                if (!thread) {
-                  setState((state) => ({ draft: { ...state.draft, toolMode: value } }))
-                  return
-                }
-                await act('thread.update', { threadId: thread.id, toolMode: value })
+                // Saved at the switch itself, so it holds even if nothing is sent. The next new
+                // task starts with the latest choice, whichever composer made it.
+                const saved = thread
+                  ? await act('thread.update', { threadId: thread.id, toolMode: value })
+                  : await act('settings.update', { patch: { defaultToolMode: value } })
+                if (!thread || saved) setState((state) => ({ draft: { ...state.draft, toolMode: value } }))
               }}
             />
           )}
