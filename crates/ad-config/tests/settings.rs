@@ -38,6 +38,7 @@ fn a_new_install_has_the_old_apps_shape() {
         "defaultPermissionMode",
         "defaultToolMode",
         "codexDefaults",
+        "sideChatChoices",
         "workspaces",
         "hiddenProjects",
         "lastWorkspace",
@@ -115,6 +116,8 @@ fn updates_are_saved_and_read_back() {
             "agentTeams": {"maxChildren": 3, "deepseek": {"enabled": true, "low": {"model": "deepseek-flash"}}},
             "subagentRoutes": {"cl": {"target": "gp", "model": "codex:gpt-6-luna", "effort": "low"}},
             "tmChildHarness": "短く",
+            "sideChatChoices": {"thread": {"model": r#"["deepseek-official","deepseek-v4-pro"]"#, "effort": "high"},
+                "terminal": {"model": "opus", "effort": null}},
             "unknownKey": 1,
         }))
         .unwrap();
@@ -143,6 +146,14 @@ fn updates_are_saved_and_read_back() {
         Some("deepseek-flash")
     );
     assert_eq!(settings.subagent_routes.cl.target, "gp");
+    let side = &settings.side_chat_choices;
+    assert_eq!(
+        side["thread"].model.as_deref(),
+        Some(r#"["deepseek","deepseek-v4-pro"]"#)
+    );
+    assert_eq!(side["terminal"].model.as_deref(), Some("opus"));
+    assert_eq!(side["terminal"].effort, None);
+    assert!(!side.contains_key("codex"));
     assert!(settings.other.is_empty(), "unknown patch keys are ignored");
     assert_eq!(
         files(home.path()),
@@ -210,6 +221,14 @@ fn a_rejected_update_changes_nothing() {
         (
             json!({"tmChildHarness": "あ".repeat(2001)}),
             "2,000 文字までです",
+        ),
+        (
+            json!({"sideChatChoices": {"agent": {"model": "x"}}}),
+            "サイドチャットのモデル・推論設定が不正です",
+        ),
+        (
+            json!({"sideChatChoices": {"codex": {"model": 1}}}),
+            "サイドチャットのモデル・推論設定が不正です",
         ),
         (json!([1]), "patch はオブジェクトで指定してください"),
     ] {

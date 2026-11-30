@@ -91,6 +91,7 @@
 | `defaultPermissionMode` | `"workspace-write"` | |
 | `defaultToolMode` | `"native"` | 新版で追加。新しいタスクの `toolMode`（最後に選んだ値） |
 | `codexDefaults` | `null` | GP の前回の選択 |
+| `sideChatChoices` | `{}` | 新版で追加。`{thread?, codex?, terminal?}` それぞれ `{model, effort}`。新しいサイドチャットの最初の選択（その種類で最後に選んだもの） |
 | `usageFallbackRoutes` | `null` | `[{model, effort}]` 順の利用上限フォールバック |
 | `workspaces` / `hiddenProjects` / `lastWorkspace` | `[]` / `[]` / `null` | 絶対パス。`workspaces` は 30 件まで |
 | `projectNames` / `projectColors` | `{}` / `{}` | キーは絶対パス。色は番号（0〜23）、`-1` は色なし。起動時とプロジェクトが一覧に加わるときに、未割り当てへ使われていない色を割り当てる（全色が使用中なら最も少ない色）。画面は他のプロジェクトの色を選べなくする（全色が使用中なら選べる） |

@@ -440,6 +440,8 @@ export interface Settings extends UsageDisplay {
   defaultPermissionMode: PermissionMode
   defaultToolMode?: ToolMode
   codexDefaults?: Pick<CodexTaskSummary, 'model' | 'effort' | 'permissionMode'> | null
+  /** What a new side chat starts on: the last pick for each kind of task. */
+  sideChatChoices?: Partial<Record<SideChatKind, SideChatChoice>>
   workspaces: string[]
   hiddenProjects?: string[]
   lastWorkspace: string | null

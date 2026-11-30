@@ -977,8 +977,11 @@ export interface SideChatPick {
   pending: boolean
 }
 
-export function pickSideChatModel(key: string, choice: SideChatChoice) {
+/** Also saved at once, so the next new side chat on this kind of task starts on it, whether
+ * or not a question takes it anywhere. */
+export function pickSideChatModel(kind: SideChatKind, key: string, choice: SideChatChoice) {
   setState((current) => ({ sideChatPicks: { ...current.sideChatPicks, [key]: { choice, pending: true } } }))
+  void act('settings.update', { patch: { sideChatChoices: { [kind]: { model: choice.model, effort: choice.effort } } } })
 }
 
 /** A question took `pick` to the side chat. One made while it was on its way still waits. */

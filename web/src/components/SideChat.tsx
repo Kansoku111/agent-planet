@@ -66,11 +66,13 @@ export const SideChatPanel = memo(function SideChatPanel({ kind, id, workspace }
   const own = useStore((state) => (kind === 'thread' ? state.server?.threads : kind === 'codex' ? state.server?.codexTasks : state.server?.terminals)
     ?.find((task) => task.id === id))
   const pick = useStore((state) => state.sideChatPicks[key])
+  const remembered = useStore((state) => state.server?.settings.sideChatChoices?.[kind])
   // What the next question takes with it: a pick not sent yet, or, with no side chat (before the
-  // first question, or after a reset), the one made before. A side chat that exists keeps its own
-  // otherwise, which another window may have changed since.
-  const carried = pick && (pick.pending || (entry && !entry.chat)) ? pick : undefined
-  const shown: SideChatChoice = carried?.choice ?? entry?.chat ?? { model: own?.model ?? null, effort: own?.effort ?? null }
+  // first question, or after a reset), the last pick on this kind of task, in any task or window.
+  // A side chat that exists keeps its own otherwise, which another window may have changed since.
+  const fresh = Boolean(entry && !entry.chat)
+  const carried = pick?.pending ? pick.choice : fresh ? (remembered ?? pick?.choice) : undefined
+  const shown: SideChatChoice = carried ?? entry?.chat ?? { model: own?.model ?? null, effort: own?.effort ?? null }
   const turns = entry?.turns ?? []
   const { scroller, stick, showJump, onScroll } = useConversationScroll(draftKey, Boolean(entry), turns)
   const running = Boolean(entry?.chat?.running) || turns.at(-1)?.status === 'running'
@@ -84,7 +86,7 @@ export const SideChatPanel = memo(function SideChatPanel({ kind, id, workspace }
       setAuthRevision((value) => value + 1)
       if (!confirmed) { setBusy(false); return }
     }
-    const choice = carried && { model: carried.choice.model, effort: carried.choice.effort }
+    const choice = carried && { model: carried.model, effort: carried.effort }
     const result = await act('sideChat.send', { kind, taskId: id, text: sent.trim(), ...(choice && { choice }) })
     setBusy(false)
     if (!result) {
@@ -92,7 +94,7 @@ export const SideChatPanel = memo(function SideChatPanel({ kind, id, workspace }
       if (claude && !auth.confirmation) setAuthRevision((value) => value + 1)
       return
     }
-    if (carried) sideChatPickSent(key, carried)
+    if (pick?.pending) sideChatPickSent(key, pick)
     if (getDraft(draftKey) === sent) setText('')
     stick.current = true
     // The first question creates the side chat; its turns arrive as events from then on.
@@ -143,7 +145,7 @@ export const SideChatPanel = memo(function SideChatPanel({ kind, id, workspace }
           <div className="composer-bar">
             <div className="composer-left">
               {/* Not before it is loaded: it would name the task's model for a side chat on another. */}
-              {entry && <SideChatModel key={key} kind={kind} shown={shown} onPick={(choice) => pickSideChatModel(key, choice)} />}
+              {entry && <SideChatModel key={key} kind={kind} shown={shown} onPick={(choice) => pickSideChatModel(kind, key, choice)} />}
             </div>
             <div className="composer-right">
               {running

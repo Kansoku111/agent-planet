@@ -10,7 +10,7 @@ use serde_json::{Map, Value};
 use super::team::is_claude_model;
 use super::{
     BrowserBackend, CustomInstructionItem, FallbackRoute, InstructionTargets, LocalLlmSettings,
-    Settings, SubagentRoute, SubagentRoutes, Theme, ToolMode, UsageCurrency,
+    Settings, SideChatChoice, SubagentRoute, SubagentRoutes, Theme, ToolMode, UsageCurrency,
 };
 use crate::model_value::{current_model_value, parse_model_value};
 
@@ -104,6 +104,9 @@ pub(super) fn apply(settings: &mut Settings, patch: &Value) -> Result<()> {
     }
     if let Some(value) = patch.get("taskPresets") {
         task_presets(next, record(value, "taskPresets")?)?;
+    }
+    if let Some(value) = patch.get("sideChatChoices") {
+        side_chat_choices(next, record(value, "sideChatChoices")?)?;
     }
     if let Some(value) = patch.get("subagentRoutes") {
         next.subagent_routes = merge_routes(&current.subagent_routes, value)?;
@@ -376,6 +379,34 @@ fn task_presets(next: &mut Settings, patch: &Map<String, Value>) -> Result<()> {
             }
         }
         next.task_presets.insert(role.to_owned(), choice);
+    }
+    Ok(())
+}
+
+/// Each kind given is replaced as a whole: a pick is a model and a level together.
+fn side_chat_choices(next: &mut Settings, patch: &Map<String, Value>) -> Result<()> {
+    let invalid = "サイドチャットのモデル・推論設定が不正です";
+    for (kind, value) in patch {
+        if !["thread", "codex", "terminal"].contains(&kind.as_str()) {
+            return Err(invalid.into());
+        }
+        let value = record(value, &format!("sideChatChoices.{kind}"))?;
+        let text = |key: &str, max: usize| match value.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(text)) if length(text) <= max => Ok(Some(text.clone())),
+            Some(_) => Err(invalid.to_owned()),
+        };
+        let model = text("model", 1000)?;
+        let choice = SideChatChoice {
+            // Only an ordinary task's side chat takes this app's model values.
+            model: if kind == "thread" {
+                model.map(|model| current_model_value(&model))
+            } else {
+                model
+            },
+            effort: text("effort", 100)?,
+        };
+        next.side_chat_choices.insert(kind.clone(), choice);
     }
     Ok(())
 }
