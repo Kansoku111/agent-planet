@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ad_claude::auth::{AUTH_REQUIRED, Confirmation};
+use ad_claude::manager::NewTask as TerminalTask;
 use ad_codex::{Image, NewTask as CodexTask};
 use ad_config::settings::{TEAM_PROVIDERS, TeamSettings};
 use ad_core::PermissionMode;
@@ -20,7 +21,6 @@ use super::{RETIRED, Teams, fallback, now_ms, prompts, retired_message, tools};
 use crate::tasks::owner::OwnedTask;
 
 const LEADER_TITLE: &str = "エージェントチーム";
-const NO_TERMINAL_LEADER: &str = "Claude Code の端末がリーダーのチームは、このアプリではまだ使えません。リーダーに GPT などのモデルか Codex を選んでください";
 const NO_CHILD: &str = "この子は見つかりません";
 const DISMISSED: &str = "ユーザーが質問を閉じました。これは回答・承認ではありません。未確定の前提を承認済みとみなさず、必要な対応を判断してください。";
 const SETTINGS_CHANGED: &str = "すでに動いている子はそのままのモデルと推論レベルで続けます。次の spawn は指定がなければ均等に選びます。自由モードでは tier を使わず、指定する場合は model、provider、effort を使ってください。既定の推論レベルを選ぶには effort: null を指定します。返事は要りません。";
@@ -150,15 +150,23 @@ impl Teams {
             bail!(retired_message(&config.leader_provider));
         }
         let kind = match config.leader_provider.as_str() {
-            "claude" => bail!(NO_TERMINAL_LEADER),
+            "claude" => LeaderKind::Terminal,
             "codex" => LeaderKind::Codex,
             _ => LeaderKind::Thread,
         };
         let catalog = app.catalog();
-        let (model, effort) = leader_choice(&config)?;
+        let (model, effort) = match kind {
+            // None is Claude Code's own default.
+            LeaderKind::Terminal => (
+                config.leader.model.clone().unwrap_or_default(),
+                config.leader.effort.clone(),
+            ),
+            _ => leader_choice(&config)?,
+        };
         let current = match kind {
+            LeaderKind::Terminal => format!("claude:{model}"),
             LeaderKind::Codex => format!("codex:{model}"),
-            _ => tools::model_value_in(
+            LeaderKind::Thread => tools::model_value_in(
                 &catalog,
                 prompts::catalog_provider(&config.leader_provider),
                 &model,
@@ -221,17 +229,51 @@ impl Teams {
         team.config = serde_json::to_value(&config)?;
         let id = team.id.clone();
         let reply = match kind {
+            LeaderKind::Terminal => self.lead_with_terminal(team, &config).await?,
             LeaderKind::Codex => {
                 self.lead_with_codex(team, &config, &current, effort)
                     .await?
             }
-            _ => self.lead_with_task(team, &config, current, effort).await?,
+            LeaderKind::Thread => self.lead_with_task(team, &config, current, effort).await?,
         };
         self.remember(&config, &workspace, !app.setup.fallback_routes().is_empty())?;
         self.changed(&id).await;
         let mut result = reply;
         result["team"] = self.summary(&id).context(super::NOT_FOUND)?;
         Ok(result)
+    }
+
+    /// Claude Code in its terminal, with the models and level of the user's choice.
+    async fn lead_with_terminal(
+        self: &Arc<Self>,
+        team: Team,
+        config: &TeamSettings,
+    ) -> anyhow::Result<Value> {
+        let app = self.app()?;
+        // How it is paid is checked before anything is made.
+        let cleared = app.claude.clear_leader(&team.workspace).await?;
+        let team_id = team.id.clone();
+        let workspace = team.workspace.clone();
+        // Recorded before its Claude Code starts, which asks what to start with.
+        self.lock().teams.push(team);
+        let made = app.claude.create(TerminalTask {
+            workspace,
+            model: Some(config.leader.model.clone()),
+            effort: Some(config.leader.effort.clone()),
+            team: Some((json!({ "id": team_id, "role": "leader" }), cleared)),
+            ..TerminalTask::default()
+        });
+        let terminal = match made {
+            Ok(terminal) => terminal,
+            Err(error) => {
+                self.lock().teams.retain(|team| team.id != team_id);
+                return Err(error);
+            }
+        };
+        if let Some(team) = self.lock().team_mut(&team_id) {
+            team.leader_id = terminal.id.clone();
+        }
+        Ok(json!({ "terminal": terminal }))
     }
 
     async fn lead_with_task(
@@ -438,8 +480,7 @@ impl Teams {
                     &next.leader_fallback,
                     &next.fallback_effort,
                 )?;
-                let leader = self.app()?.tasks.model_of(&team.leader_id);
-                if leader.as_deref() == Some(next.leader_fallback.as_str()) {
+                if self.leader_model(&team).as_deref() == Some(next.leader_fallback.as_str()) {
                     bail!("フォールバック先はリーダーと別のモデルを選んでください");
                 }
             }

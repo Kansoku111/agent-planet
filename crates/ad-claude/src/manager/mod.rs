@@ -21,7 +21,9 @@ mod tests;
 
 use std::any::Any;
 use std::collections::HashMap;
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
@@ -42,7 +44,7 @@ use crate::usage::{Pricer, Score};
 use crate::watch::{CHECK_EVERY, Watchers};
 
 pub use fallback::LimitedTurn;
-pub use lifecycle::{NewTask, SwitchTarget};
+pub use lifecycle::{Cleared, NOT_CLEARED, NewTask, SwitchTarget};
 pub use prompts::{Answer, Dialog, QuestionTicket, Reply};
 
 /// The waits of the old app. Tests shorten them.
@@ -142,8 +144,25 @@ pub struct TaskMcp {
 
 pub type Lease = Box<dyn Any + Send>;
 
+/// What a team leader's Claude Code starts with, in place of the user's standing
+/// instructions, subagent route and a task's own MCP servers (the old teams-launch.js).
+#[derive(Default)]
+pub struct TeamLaunch {
+    /// Added to Claude Code's own system prompt.
+    pub instructions: String,
+    /// Claude Code's `mcpServers`: the team's tools.
+    pub mcp: TaskMcp,
+    /// What it uses without asking, whatever the permission mode.
+    pub allowed_tools: Vec<String>,
+    /// Start in bypass mode, without Claude Code's warning dialog.
+    pub bypass: bool,
+}
+
+/// Why a team leader's Claude Code may not start; `None` when it may.
+pub type Refusal = Pin<Box<dyn Future<Output = Option<String>> + Send>>;
+
 /// What the manager needs from the server. Its methods are called with the
-/// manager's lock held: they must not call back into it.
+/// manager's lock held (but for [`Host::team_preflight`]): they must not call back into it.
 pub trait Host: Send + Sync {
     /// Where the hooks report: `http://127.0.0.1:<port>/api/terminal-hook`.
     fn hook_url(&self) -> String;
@@ -152,6 +171,24 @@ pub trait Host: Send + Sync {
     /// image generation and desktop control.
     fn task_mcp(&self, _task: &str, _workspace: &Path) -> TaskMcp {
         TaskMcp::default()
+    }
+    /// What the leader of a team (the task's `team` mark) starts with. An error refuses
+    /// the start, as when the team is gone or moved on to another leader.
+    fn team_launch(
+        &self,
+        _task: &str,
+        _team: &Value,
+        _workspace: &Path,
+    ) -> anyhow::Result<TeamLaunch> {
+        anyhow::bail!("チームを利用できません")
+    }
+    /// Asked before every start of a team leader, about the very `claude`, folder and
+    /// environment it would start with: a refusal stops it (how Claude Code would be paid
+    /// needs the user's consent). Refuses unless the server says otherwise.
+    fn team_preflight(&self, _claude: PathBuf, _cwd: PathBuf, _env: Env) -> Refusal {
+        Box::pin(async {
+            Some("Claude Code の認証方法を確認してください。".to_string())
+        })
     }
     /// A turn of some task ended, whether it finished, was stopped or lost its
     /// process. It may be said more than once of one turn.
@@ -170,6 +207,11 @@ pub enum Event {
         id: String,
         title: String,
     },
+    /// What a hook said of a turn, told before the change it makes ([`Event::Terminal`]).
+    Hook {
+        id: String,
+        report: HookReport,
+    },
     /// A usage limit stopped a task's turn; [`Manager::end_switch`] must end what
     /// this begins, whether or not the work moves.
     UsageLimit {
@@ -182,6 +224,34 @@ pub enum Event {
         /// It ended on an API error.
         failed: bool,
     },
+}
+
+/// What a hook said of a turn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HookReport {
+    /// Claude Code took a prompt; the marks name the app's messages it carries.
+    Prompt {
+        team_marks: Vec<String>,
+        preset_marks: Vec<String>,
+    },
+    /// A turn ended with its Stop hook. `error`: on an API error (StopFailure), what
+    /// Claude Code said of it, as JSON.
+    Stopped { error: Option<String> },
+}
+
+/// What a message from outside the screen needs to know before it is typed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Status {
+    pub state: RunState,
+    /// Idle unless it runs.
+    pub activity: Activity,
+    /// Its input box is up: what is typed now is taken.
+    pub ready: bool,
+    /// When the user last typed into it or answered one of its questions
+    /// (milliseconds since the epoch; 0: never). What the app types is not counted.
+    pub user_input_ms: i64,
+    /// Agents and commands still working after its turn.
+    pub background: usize,
 }
 
 /// One window showing tasks. `send` must only queue the frame.
@@ -317,8 +387,10 @@ struct Live {
     started_ms: i64,
     /// When Claude Code said its session started.
     session: Option<Instant>,
-    /// When someone last typed into it.
+    /// When someone last typed into it, the app's own messages included.
     input_ms: i64,
+    /// As `input_ms`, for the user's typing and answers only.
+    user_input_ms: i64,
     /// When the turn now working began: an idle report from before it says
     /// nothing about it.
     running_ms: i64,
@@ -415,6 +487,11 @@ pub struct Manager {
 
 pub(crate) fn not_found() -> anyhow::Error {
     anyhow::anyhow!("Claude Code のタスクが見つかりません")
+}
+
+/// The team a task leads (`{id, role}`); `None` for a task of its own.
+fn team_of(record: &Record) -> Option<&Value> {
+    record.extra.get("team").filter(|team| !team.is_null())
 }
 
 fn now_ms() -> i64 {
@@ -608,13 +685,39 @@ impl Manager {
         Ok(self.summary_of(&state, record))
     }
 
+    /// `None` for an unknown task.
+    pub fn status(&self, id: &str) -> Option<Status> {
+        let state = self.state();
+        state.record(id)?;
+        let live = state.live.get(id);
+        let alive = live.filter(|live| live.alive);
+        let now = Instant::now();
+        let ready = alive.is_some_and(|live| {
+            let since = match live.session {
+                Some(session) => (session, self.timing().ready_delay),
+                None => (live.started, self.timing().ready_fallback),
+            };
+            !live.trust_required && now.duration_since(since.0) >= since.1
+        });
+        Some(Status {
+            state: match live {
+                Some(live) if live.alive => RunState::Running,
+                Some(_) => RunState::Exited,
+                None => RunState::Stopped,
+            },
+            activity: alive.map_or(Activity::Idle, |live| live.activity),
+            ready,
+            user_input_ms: live.map_or(0, |live| live.user_input_ms),
+            background: alive.map_or(0, |live| live.background.len(now)),
+        })
+    }
+
     /// None for a task a side chat cannot stand beside: a team's, or a switch's new task
     /// that is still hidden.
     pub fn side_source(&self, id: &str) -> Option<SideSource> {
         let state = self.state();
         let record = state.record(id)?;
-        let team = record.extra.get("team").is_some_and(|team| !team.is_null());
-        if team || record.usage_fallback_pending {
+        if team_of(record).is_some() || record.usage_fallback_pending {
             return None;
         }
         let summary = self.summary_of(&state, record);

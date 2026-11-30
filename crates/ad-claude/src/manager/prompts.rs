@@ -165,6 +165,7 @@ impl Manager {
         // answer it.
         live.dialog_revision += 1;
         live.input_ms = now_ms();
+        live.user_input_ms = live.input_ms;
         live.process.write(keys.as_bytes())?;
         Ok(())
     }
@@ -327,6 +328,7 @@ impl Manager {
         end(live, Some(decision));
         live.dialog_revision += 1;
         live.input_ms = now_ms();
+        live.user_input_ms = live.input_ms;
         if live.activity == Activity::Approval {
             live.activity = Activity::Running;
         }

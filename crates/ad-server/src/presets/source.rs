@@ -1,9 +1,9 @@
 //! The parent of a run, which may be an ordinary task, a Codex task or a Claude Code task
 //! in its terminal: how it is now, what it answered, and how a message reaches it.
 //!
-//! The old app also waited for Claude Code's own hook to say that the prompt had been
-//! submitted. The hooks' input does not reach the server here, so the prompt has to be
-//! found, word for word, as a user message of the conversation Claude Code wrote.
+//! For a Claude Code parent two things must agree before a worker starts: its
+//! UserPromptSubmit hook named the run's mark, and the conversation it wrote ends with
+//! the request, word for word, and an answer to it.
 
 use ad_claude::manager::RunState;
 use anyhow::{Context as _, bail};

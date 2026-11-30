@@ -99,6 +99,44 @@ impl Teams {
         Ok(effort)
     }
 
+    /// The leader's model as a fallback names it.
+    pub(super) fn leader_model(&self, team: &Team) -> Option<String> {
+        let app = self.app().ok()?;
+        match team.leader_kind {
+            LeaderKind::Terminal => {
+                let task = app.claude.summary(&team.leader_id).ok()?;
+                Some(format!("claude:{}", task.model.unwrap_or_default()))
+            }
+            LeaderKind::Codex => {
+                let model = app.gp.runner.meta(&team.leader_id)?.model?;
+                Some(format!("codex:{model}"))
+            }
+            LeaderKind::Thread => app.tasks.model_of(&team.leader_id),
+        }
+    }
+
+    /// A leader that moved once failed again: the user is told why.
+    pub(super) fn note_fallback_failed(&self, team_id: &str, error: &str, shown: Option<&str>) {
+        let mut state = self.lock();
+        let Some(team) = state
+            .team_mut(team_id)
+            .filter(|team| team.leader_fallback_used)
+        else {
+            return;
+        };
+        team.leader_fallback_error = Some(match is_usage_limit(error) {
+            true => "切り替え先も利用上限に達しました".into(),
+            false => shown
+                .unwrap_or("切り替え先でエラーが発生しました")
+                .to_string(),
+        });
+    }
+
+    /// As [`Teams::start_fallback`] for a Claude Code leader's failed turn.
+    pub(super) fn start_terminal_fallback(self: &Arc<Self>, _team_id: &str, _error: &str) -> bool {
+        false
+    }
+
     /// Whether a leader's failed turn leads to the fallback the user chose.
     pub(super) fn start_fallback(self: &Arc<Self>, team_id: &str, ended: &TurnEnded) -> bool {
         let Some(team) = self.team(team_id) else {

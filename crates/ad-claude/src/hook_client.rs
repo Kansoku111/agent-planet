@@ -5,8 +5,10 @@
 
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+use std::sync::LazyLock;
 use std::time::Duration;
 
+use regex::Regex;
 use serde_json::{Value, json};
 
 use crate::EFFORTS;
@@ -21,6 +23,22 @@ pub const SUBAGENT_EFFORT_ENV: &str = "AGENT_DESK_SUBAGENT_EFFORT";
 /// The server's path for reports; questions go to the one beside it.
 pub const HOOK_PATH: &str = "/api/terminal-hook";
 pub const QUESTION_PATH: &str = "/api/terminal-question";
+
+/// What each report a team hands its leader starts with, followed by `#` and the report's
+/// mark (8 hex digits).
+pub const TEAM_PREFIX: &str = "[Agent Desk チーム]";
+
+/// The marks of the team's reports in a prompt: how a team knows its leader took one, even
+/// when Claude Code took it long after it was typed.
+static TEAM_MARK: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(r"{} #([0-9a-f]{{8}})", regex::escape(TEAM_PREFIX)))
+        .expect("a fixed pattern")
+});
+/// The run IDs heading the prompts that ask a task preset's parent for its brief.
+static PRESET_MARK: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\[Agent Desk: (?:子に委託|独立レビュー) / ([a-f0-9-]{36})\]")
+        .expect("a fixed pattern")
+});
 
 /// A team's child reports with the reply its turn ended with; it is cut to
 /// stay under the server's size limit.
@@ -96,14 +114,24 @@ fn target(env: &dyn Fn(&str) -> Option<String>) -> Option<Target> {
 fn report_of(mut event: Value) -> Value {
     if let Some(fields) = event.as_object_mut() {
         // A usage fallback needs to know whether the app wrote the prompt, and to find it
-        // in the conversation again.
+        // in the conversation again; teams and task presets, which of their messages it
+        // carries.
         if fields.get("hook_event_name").and_then(Value::as_str) == Some("UserPromptSubmit")
             && let Some(prompt) = fields.get("prompt").and_then(Value::as_str)
         {
             let automatic = prompt.contains(FALLBACK_MARK);
             let hash = prompt_hash(prompt);
+            let marks = |pattern: &Regex| -> Vec<Value> {
+                pattern
+                    .captures_iter(prompt)
+                    .map(|found| found[1].into())
+                    .collect()
+            };
+            let (team, presets) = (marks(&TEAM_MARK), marks(&PRESET_MARK));
             fields.insert("usage_fallback_auto".into(), automatic.into());
             fields.insert("usage_fallback_hash".into(), hash.into());
+            fields.insert("team_marks".into(), team.into());
+            fields.insert("task_preset_marks".into(), presets.into());
         }
         fields.remove("prompt");
         fields.remove("tool_input");
@@ -309,6 +337,24 @@ mod tests {
         }
         let stop = report_of(json!({ "hook_event_name": "Stop", "prompt": "x" }));
         assert_eq!(stop, json!({ "hook_event_name": "Stop" }));
+    }
+
+    #[test]
+    fn a_prompts_marks_name_the_messages_it_carries() {
+        let run = "0e9c1d2a-1111-4222-8333-abcdef012345";
+        let prompt = format!(
+            "[Agent Desk チーム] 2 件がまとめて届きました。\n[Agent Desk チーム] #abcdef01 子\n\
+             [Agent Desk チーム] #0123456789 子\n[Agent Desk チーム] #xyz\n\
+             [Agent Desk: 子に委託 / {run}]\n[Agent Desk: 独立レビュー / {run}]\n\
+             [Agent Desk: 子に委託の結果 / {run}]"
+        );
+        let report = report_of(json!({ "hook_event_name": "UserPromptSubmit", "prompt": prompt }));
+        // The first eight digits count, as in the old app.
+        assert_eq!(report["team_marks"], json!(["abcdef01", "01234567"]));
+        assert_eq!(report["task_preset_marks"], json!([run, run]));
+        let plain = report_of(json!({ "hook_event_name": "UserPromptSubmit", "prompt": "hi" }));
+        assert_eq!(plain["team_marks"], json!([]));
+        assert_eq!(plain["task_preset_marks"], json!([]));
     }
 
     #[test]
