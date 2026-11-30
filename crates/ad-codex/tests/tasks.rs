@@ -775,58 +775,61 @@ async fn a_side_chat_starts_from_a_read_only_copy_of_the_conversation() {
     assert_conforms(&folder);
 }
 
-/// A team's member asks like any task (its leader answers); the old app's member, which asks
-/// nobody, does not. A task's own instructions rule decides what it is told.
+/// A team's child is asked nothing, as in the old app: it must not wait in a turn for an
+/// answer. A task's own rule decides the user's instructions it is told.
 #[tokio::test]
-async fn a_team_members_questions_wait_for_an_answer() {
+async fn a_team_child_is_asked_no_questions() {
     let folder = Folder::new();
     let mut setup = open(&folder);
-    let member = |unattended: bool, team: serde_json::Value| NewTask {
+    let member = |team: serde_json::Value| NewTask {
         workspace: folder.workspace().to_string_lossy().into_owned(),
         model: Some("gpt-6-luna".into()),
         effort: Some("low".into()),
         permission_mode: Some("danger-full-access".into()),
-        unattended,
         team: Some(team),
         ..NewTask::default()
     };
-    let new = member(false, json!({ "id": "t1", "childId": "c1" }));
+    let new = member(json!({ "id": "t1", "childId": "c1" }));
     let task = setup.gp.runner.create(new).await.unwrap();
     assert_eq!(task["team"], json!({ "id": "t1", "childId": "c1" }));
     let task = task["id"].as_str().unwrap().to_string();
     assert!(setup.gp.runner.meta(&task).unwrap().is_team_child());
 
     setup.send(&task, "question time").await;
-    let question = setup.pending(&task).await;
-    assert_eq!(question["kind"], "user-input");
-    setup
-        .gp
-        .runner
-        .respond_user_input(&task, question["requestId"].as_str().unwrap(), &json!({}))
-        .unwrap();
-    assert_eq!(setup.finished(&task).await, "done");
-    let started = folder.sent("thread/start").remove(0);
-    assert_eq!(
-        started["config"]["features.default_mode_request_user_input"],
-        true
-    );
-
-    let new = member(
-        true,
-        json!({ "id": "t1", "childId": "c2", "role": "quiet" }),
-    );
-    let task = setup.gp.runner.create(new).await.unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    setup.send(&task, "question time").await;
     assert_eq!(setup.finished(&task).await, "done");
     assert_eq!(setup.answer(&task), r#"answers: {"answers":{}}"#);
-    let started = folder.sent("thread/start").remove(1);
+    let started = folder.sent("thread/start").remove(0);
     assert_eq!(
         started["config"]["features.default_mode_request_user_input"],
         false
     );
+    assert_eq!(started["developerInstructions"], "Answer in Japanese.");
+    // What it asks to be allowed still waits: its leader answers.
+    setup.send(&task, "approve it").await;
+    for kind in ["command", "file"] {
+        let call = setup.pending(&task).await;
+        assert_eq!(call["kind"], kind);
+        let request = call["requestId"].as_str().unwrap();
+        setup
+            .gp
+            .runner
+            .respond_permission(&task, request, "accept")
+            .unwrap();
+    }
+    assert_eq!(setup.finished(&task).await, "done");
+
+    let new = member(json!({ "id": "t1", "role": "quiet" }));
+    let task = setup.gp.runner.create(new).await.unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    setup.send(&task, "hello").await;
+    assert_eq!(setup.finished(&task).await, "done");
+    let started = folder.sent("thread/start").remove(1);
     assert_eq!(started["developerInstructions"], "");
+    assert_eq!(
+        started["config"]["features.default_mode_request_user_input"],
+        true
+    );
     assert_conforms(&folder);
 }

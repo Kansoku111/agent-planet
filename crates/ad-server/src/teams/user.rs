@@ -17,7 +17,7 @@ use serde_json::{Map, Value, json};
 use super::children::resume_key;
 use super::deliver::Extra;
 use super::model::{Child, ChildKind, Followup, LeaderKind, Route, Team};
-use super::{RETIRED, Teams, Verdict, fallback, now_ms, prompts, retired_message, tools};
+use super::{RETIRED, Teams, fallback, now_ms, prompts, retired_message, tools};
 use crate::tasks::owner::OwnedTask;
 
 const LEADER_TITLE: &str = "エージェントチーム";
@@ -543,8 +543,7 @@ impl Teams {
         {
             bail!("この承認はすでに終わっています");
         }
-        let verdict = if allow { Verdict::Allow } else { Verdict::Deny };
-        self.settle(approval_id, verdict).await?;
+        self.settle(approval_id, allow).await?;
         self.reply(team_id)
     }
 

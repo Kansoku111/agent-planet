@@ -110,7 +110,7 @@ struct Delivery {
     entered: bool,
 }
 
-/// A child's call or question waiting for the leader (or the user) to answer.
+/// A child's call waiting for the leader (or the user) to allow it.
 #[derive(Clone, Debug)]
 struct Approval {
     id: String,
@@ -123,32 +123,13 @@ struct Approval {
     asked: Asked,
 }
 
-/// What a waiting child asked, which tells how to answer it.
-#[derive(Clone, Debug, PartialEq)]
+/// Whose call waits, which tells how to answer it.
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Asked {
     /// A call of a child on Agent Desk's own agent.
     Call,
     /// A command or file change of a Codex child.
     CodexCall,
-    /// A Codex child's questions, as Codex sent them.
-    Question(Vec<Value>),
-}
-
-impl Asked {
-    /// A secret value is the user's to give: it never goes through the leader.
-    fn wants_secret(&self) -> bool {
-        matches!(self, Asked::Question(questions)
-            if questions.iter().any(|question| question["isSecret"] == true))
-    }
-}
-
-/// How an approval is answered.
-#[derive(Clone, Debug)]
-enum Verdict {
-    Allow,
-    Deny,
-    /// A question's answers, in Codex's form.
-    Answer(Value),
 }
 
 #[derive(Default)]
@@ -562,7 +543,7 @@ impl Teams {
             "delivery": delivery,
             "approvals": approvals.iter().map(|approval| json!({
                 "id": approval.id, "childId": approval.child_id, "tool": approval.tool,
-                "at": approval.at, "question": matches!(approval.asked, Asked::Question(_)),
+                "at": approval.at,
             })).collect::<Vec<_>>(),
             "asks": team.asks.iter().filter(|ask| !ask.done).map(|ask| json!({
                 "id": ask.id, "at": ask.at, "text": ask.text, "childId": ask.child_id,

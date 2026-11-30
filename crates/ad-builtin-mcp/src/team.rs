@@ -95,18 +95,13 @@ pub fn tool_defs() -> Vec<ToolDef> {
         ),
         ToolDef::new(
             "approve",
-            "Answer a child that is stopped waiting for an approval or, for a Codex child, for answers to its questions (you were told what it wants to do or know).",
+            "Answer a child that is stopped waiting for an approval (you were told what it wants to do).",
             json!({
                 "type": "object",
                 "properties": {
                     "child": child(),
                     "allow": { "type": "boolean", "description": "true to allow, false to deny." },
-                    "message": { "type": "string", "description": "When denying: why, and what the child should do instead. For a single question, may be its answer." },
-                    "answers": {
-                        "type": "object",
-                        "additionalProperties": { "type": "string" },
-                        "description": "To answer a child's questions: one answer under each question id.",
-                    },
+                    "message": { "type": "string", "description": "When denying: why, and what the child should do instead." },
                 },
                 "required": ["child", "allow"],
             }),

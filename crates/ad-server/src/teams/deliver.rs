@@ -15,9 +15,9 @@ use serde_json::{Map, json};
 
 use super::children::resume_key;
 use super::model::{ChildKind, LeaderKind, QueueItem, Report, Team};
-use super::prompts::{self, describe_tool, question_text};
+use super::prompts::{self, describe_tool};
 use super::{
-    Approval, Asked, Delivery, RETIRED, Teams, Verdict, add_member_score, fallback, now_ms, report,
+    Approval, Asked, Delivery, RETIRED, Teams, add_member_score, fallback, now_ms, report,
     retired_message, tools,
 };
 use crate::gp;
@@ -43,7 +43,6 @@ pub(super) struct Extra {
     pub by_user: bool,
     pub no_task: bool,
     pub approval_id: Option<String>,
-    pub question: bool,
 }
 
 impl Extra {
@@ -261,7 +260,6 @@ impl Teams {
             item.by_user = extra.by_user;
             item.no_task = extra.no_task;
             item.approval_id = extra.approval_id;
-            item.question = extra.question;
             team.queue.push(item);
             team.updated_at = at;
         }
@@ -557,7 +555,7 @@ impl Teams {
                 input,
             } => {
                 let what = describe_tool(&tool, input.as_ref());
-                self.open_approval(&thread_id, request_id, what.clone(), what, Asked::Call);
+                self.open_approval(&thread_id, request_id, what, Asked::Call);
             }
             Heard::ApprovalsChanged { thread_id, open } => {
                 self.drop_approvals(&thread_id, &open).await;
@@ -832,19 +830,15 @@ impl Teams {
 
     // ------------------------------------------------------------- approvals
 
-    /// A child asks for approval, or asks a question: the leader answers it with
-    /// `approve`. `what` names it in one line; `body` is what the leader is told.
+    /// A child asks for approval of `what`: the leader answers it with `approve`.
     fn open_approval(
         self: &Arc<Self>,
         task_id: &str,
         request_id: String,
         what: String,
-        body: String,
         asked: Asked,
     ) {
-        let question = matches!(asked, Asked::Question(_));
-        let secret = asked.wants_secret();
-        let (team_id, child_id, approval_id, name) =
+        let (team_id, child_id, approval_id) =
             {
                 let mut state = self.lock();
                 let Some((team_id, Some(child_id))) = state.by_task(task_id) else {
@@ -867,18 +861,8 @@ impl Teams {
                     at: now_ms(),
                     asked,
                 });
-                let name = state
-                    .team(&team_id)
-                    .and_then(|team| team.child(&child_id))
-                    .map(|child| child.name.clone())
-                    .unwrap_or_default();
-                (team_id, child_id, id, name)
+                (team_id, child_id, id)
             };
-        // Only the user may answer for a secret value: they hear of it at once.
-        if secret {
-            let title = format!("子「{name}」が秘密の値を尋ねています: {what}");
-            self.tell_user(&team_id, "approval-needed", &title);
-        }
         // The task waits for an answer for good: when the leader does not give one in
         // time, the user hears of it.
         let wait = self.timing().approval_wait;
@@ -890,10 +874,9 @@ impl Teams {
             &team_id,
             &child_id,
             "approval",
-            &body,
+            &what,
             Extra {
                 approval_id: Some(approval_id),
-                question,
                 ..Extra::default()
             },
         );
@@ -918,9 +901,9 @@ impl Teams {
         self.tell_user(&team_id, "approval-needed", &title);
     }
 
-    /// Answers a child's approval or question, for the leader or the user. An answer
-    /// Codex does not take leaves the request waiting.
-    pub(super) async fn settle(&self, approval_id: &str, verdict: Verdict) -> anyhow::Result<()> {
+    /// Answers a child's approval, for the leader or the user. An answer Codex does not
+    /// take leaves the request waiting.
+    pub(super) async fn settle(&self, approval_id: &str, allow: bool) -> anyhow::Result<()> {
         let found = self
             .lock()
             .approvals
@@ -931,30 +914,16 @@ impl Teams {
             return Ok(());
         };
         let app = self.app()?;
-        let allow = !matches!(verdict, Verdict::Deny);
-        let answered = match (&approval.asked, verdict) {
-            (Asked::Call, _) => {
+        let answered = match approval.asked {
+            Asked::Call => {
                 let option = if allow { "allow-once" } else { "reject-once" };
                 app.tasks.respond(&approval.request_id, Some(option))
             }
-            (Asked::CodexCall, _) => {
+            Asked::CodexCall => {
                 let decision = if allow { "accept" } else { "decline" };
                 app.gp
                     .runner
                     .respond_permission(&approval.task_id, &approval.request_id, decision)
-            }
-            (Asked::Question(_), Verdict::Allow) => {
-                bail!("質問には、子の画面で答えるか、リーダーが回答を送ってください")
-            }
-            (Asked::Question(_), verdict) => {
-                // Without answers Codex goes on as when the user closes the question.
-                let answers = match verdict {
-                    Verdict::Answer(answers) => answers,
-                    _ => json!({}),
-                };
-                app.gp
-                    .runner
-                    .respond_user_input(&approval.task_id, &approval.request_id, &answers)
             }
         };
         if let Err(error) = answered {
@@ -1101,8 +1070,8 @@ impl Teams {
         }
     }
 
-    /// A Codex child works with full access, so it seldom has anything to ask. What it
-    /// asks anyway (a call to allow, or a question) goes to its leader, who answers.
+    /// A Codex child works with full access, so it seldom has anything to ask. A call
+    /// it asks to be allowed anyway goes to its leader, who answers.
     async fn relay_codex(self: &Arc<Self>, task_id: &str) {
         if !self.is_codex_child(task_id) {
             return;
@@ -1112,27 +1081,23 @@ impl Teams {
             let Some(request_id) = request["requestId"].as_str() else {
                 continue;
             };
-            let (what, body, asked) = if request["kind"] == "user-input" {
-                let questions = request["questions"].as_array().cloned().unwrap_or_default();
-                let heads: Vec<&str> = questions
-                    .iter()
-                    .filter_map(|question| question["question"].as_str())
-                    .collect();
-                let what = format!("質問: {}", prompts::one_line(&heads.join(" ／ ")));
-                let body = question_text(&questions);
-                (what, body, Asked::Question(questions))
-            } else {
-                let what = [&request["title"], &request["details"]]
-                    .iter()
-                    .filter_map(|part| part.as_str())
-                    .filter(|part| !part.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(": ");
-                let what = prompts::one_line(&what);
-                (what.clone(), what, Asked::CodexCall)
-            };
-            let what = prompts::clip(&what, 400);
-            self.open_approval(task_id, request_id.to_string(), what, body, asked);
+            // A child is asked no questions (ad-codex turns the tool off and answers
+            // for it): one that waits all the same is closed, never left waiting.
+            if request["kind"] == "user-input" {
+                let none = json!({});
+                if let Err(error) = app.gp.runner.respond_user_input(task_id, request_id, &none) {
+                    tracing::warn!("cannot close a Codex child's question: {error:#}");
+                }
+                continue;
+            }
+            let what = [&request["title"], &request["details"]]
+                .iter()
+                .filter_map(|part| part.as_str())
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join(": ");
+            let what = prompts::clip(&prompts::one_line(&what), 400);
+            self.open_approval(task_id, request_id.to_string(), what, Asked::CodexCall);
         }
         // Answered while this was read: nothing stays that no longer waits.
         self.drop_codex_approvals(task_id).await;

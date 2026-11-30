@@ -1477,7 +1477,7 @@ impl Runner {
             "mcp_servers": meta.mcp_servers,
             // Background workers report to their owner: they must not wait for a form nobody
             // sees.
-            "features.default_mode_request_user_input": meta.takes_questions(),
+            "features.default_mode_request_user_input": !meta.is_subagent() && !meta.is_team_child(),
             "features.multi_agent": false, "features.goals": false, "features.hooks": false,
             "features.plugins": false, "web_search": "cached", "features.shell_tool": true,
             "features.unified_exec": true,
@@ -1780,7 +1780,7 @@ impl Runner {
             if method == "item/tool/requestUserInput" {
                 // Background workers report blockers to their owner; they must not wait for a
                 // hidden form.
-                let background = meta.is_none_or(|meta| !meta.takes_questions());
+                let background = meta.is_none_or(|meta| meta.is_subagent() || meta.is_team_child());
                 let (Some(id), false) = (id, background || !current) else {
                     return Some(Ok(json!({ "answers": {} })));
                 };

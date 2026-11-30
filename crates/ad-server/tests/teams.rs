@@ -993,7 +993,7 @@ async fn codex_children_report_and_their_leader_answers_what_they_ask() {
     assert!(!instructions.contains("いつも丁寧に。"), "{instructions}");
     assert_eq!(
         started["config"]["features.default_mode_request_user_input"],
-        true
+        false
     );
     let tell = |text: &str| json!({ "teamId": team.id, "childId": child["id"], "text": text });
 
@@ -1025,74 +1025,48 @@ async fn codex_children_report_and_their_leader_answers_what_they_ask() {
     );
     settled(&running, &team).await;
 
-    // So do its questions, which the leader answers.
-    script.push(
-        LEAD,
-        [team_tool(
-            "approve",
-            json!({ "child": "x1", "allow": true, "message": "blue" }),
-        )],
-    );
-    window.ok("team.message", tell("pick して")).await;
-    let asked = script.lead_heard("が質問して止まっています").await;
-    assert!(
-        asked
-            .last()
-            .contains("質問（id: color）: Which color?\n  選択肢: red / blue"),
-        "{}",
-        asked.last()
-    );
-    script.lead_heard("子「x1」の質問に答えました。").await;
-    let done = script.lead_heard("picked: ").await;
-    assert!(
-        done.last()
-            .contains(r#"picked: {"answers":{"color":{"answers":["blue"]}}}"#),
-        "{}",
-        done.last()
-    );
-    settled(&running, &team).await;
-
-    // A secret value is the user's: the leader's answer is refused, the child's view takes
-    // the user's.
-    script.push(
-        LEAD,
-        [team_tool(
-            "approve",
-            json!({ "child": "x1", "allow": true,
-                "answers": { "color": "red", "name": "x" } }),
-        )],
-    );
-    window.ok("team.message", tell("question して")).await;
-    script
-        .lead_heard("秘密の値を尋ねる質問には、ユーザーが子の画面で答えます")
-        .await;
-    let waiting = eventually("the question still waiting", || {
-        let now = summary(&running, &team);
-        (now["approvals"][0]["question"] == true).then_some(now)
-    })
-    .await;
-    let approval = waiting["approvals"][0]["id"].clone();
-    let allow = json!({ "teamId": team.id, "approvalId": approval, "allow": true });
-    assert!(window.request("team.approve", allow).await.is_err());
+    // The user may answer in the child's view, or in the team's panel.
+    window.ok("team.message", tell("approve して")).await;
+    let waiting = |what: &str| {
+        let what = what.to_string();
+        let (running, team) = (&running, &team);
+        eventually("the approval waiting", move || {
+            let now = summary(running, team);
+            let tool = now["approvals"][0]["tool"].as_str()?;
+            tool.contains(&what).then_some(now)
+        })
+    };
+    waiting("git push").await;
     let got = window.ok("codex.task.get", json!({ "taskId": task })).await;
     let request = got["permissions"][0]["requestId"].clone();
-    window
-        .ok(
-            "codex.task.answer",
-            json!({ "taskId": task, "requestId": request, "answers": {
-                "color": { "answers": ["blue"] }, "name": { "answers": ["hidden"] } } }),
-        )
-        .await;
-    eventually("the approval gone", || {
-        let now = summary(&running, &team);
-        now["approvals"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-            .then_some(())
+    let answer = json!({ "taskId": task, "requestId": request, "decision": "accept" });
+    window.ok("codex.task.respond", answer).await;
+    let now = waiting("outside the workspace").await;
+    assert_eq!(now["approvals"].as_array().unwrap().len(), 1, "{now}");
+    let deny = json!({ "teamId": team.id, "approvalId": now["approvals"][0]["id"],
+        "allow": false });
+    window.ok("team.approve", deny).await;
+    // The leader hears both rounds end the same way.
+    let both = r#"approvals: [{"decision":"accept"},{"decision":"decline"}]"#;
+    eventually("both answers reaching the leader", || {
+        let heard = script
+            .requests(LEAD)
+            .iter()
+            .filter(|request| request.last().contains(both))
+            .count();
+        (heard == 2 && summary(&running, &team)["approvals"] == json!([])).then_some(())
     })
     .await;
-    script.lead_heard("answers: ").await;
+    settled(&running, &team).await;
+
+    // A child is asked no questions, as in the old app: it never waits in a turn.
+    window.ok("team.message", tell("question して")).await;
+    let done = script.lead_heard("answers: ").await;
+    assert!(
+        done.last().contains(r#"answers: {"answers":{}}"#),
+        "{}",
+        done.last()
+    );
     settled(&running, &team).await;
     running.stop().await.unwrap();
 }
