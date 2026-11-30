@@ -11,7 +11,8 @@
     "ui:smoke": "node scripts/ui-smoke.mjs",
     "e2e:task": "node scripts/e2e-task.mjs",
     "e2e:team": "node scripts/e2e-team.mjs",
-    "shortcut": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-shortcut.ps1 -Build"
+    "shortcut": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-shortcut.ps1 -Build",
+    "test:ptc": "node --test ptc/engine/engine.test.mjs"
   },
   "engines": {
     "node": "^22.19.0 || >=24.0.0"
@@ -36,6 +37,7 @@
   },
   "dependencies": {
     "@openai/codex": "0.169.0",
+    "acorn": "^8.19.0",
     "agent-desktop": "1.0.2",
     "chrome-devtools-mcp": "1.10.1"
   }

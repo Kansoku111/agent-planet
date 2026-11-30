@@ -1,0 +1,21 @@
+# PTC engine protocol (version 2)
+
+Start: `node engine/worker.mjs` with the task folder as the working directory and the environment the agent's commands should see. Node.js 22 or later.
+
+The host writes one JSON object per line to stdin and reads one per line from stdout. stderr is diagnostic only.
+
+| Direction | Message | Meaning |
+|---|---|---|
+| engine → host | `{"ready": true, "version": 2}` | once, at start |
+| host → engine | `{"id": 1, "code": "...", "data": <any JSON>}` | run one cell; `data` optional |
+| engine → host | `{"id": 1, "ok": true, "output": "..."}` | the text to give the model; `ok` is false when the cell threw |
+| engine → host | `{"call": "sh", "callId": 1, "command": "...", "timeout": 300, "cwd": "<absolute>", "unsandboxed": "<reason>"}` | only with `PTC_ENGINE_SHELL_HOST=1`: a cell's `sh` asks the host to run the command; `unsandboxed` (optional) asks to run it outside the sandbox, which the host does only after the user approves |
+| host → engine | `{"callId": 1, "output": "..."}` | the command's combined output, `[exit N]` appended on failure; may arrive while the cell runs |
+
+Cells run one at a time in arrival order. Names a cell declares at top level stay for later cells.
+
+The host owns:
+- the time limit: on timeout it ends the engine's process tree (see `proctree.js` on Windows), starts a new engine and tells the model its variables were lost;
+- permissions: the engine itself has none. Read-only modes, sandboxes and approvals have to wrap it (a sandboxed process, or a host-side check of the cell), as dsh does around its PTC. This repo's host (`src/sandbox.js`) starts the engine inside dsh's Windows runner and sets `PTC_ENGINE_SHELL_HOST=1`, because a confined engine cannot capture a child's output itself; the host then runs each command in a runner of its own and ends it on timeout (the runner's job takes the command's tree with it).
+
+Environment: `PTC_ENGINE_SHELL_HOST` (`1`: `sh` goes to the host, above), `PTC_ENGINE_OUTPUT_LIMIT` (default 30000 characters, cut in the middle), `PTC_ZERO_SHELL` (the shell `sh` runs; Git Bash on Windows, /bin/bash elsewhere).

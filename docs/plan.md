@@ -3,9 +3,11 @@
 ## ゴール
 旧 Agent Desk の機能をなるべく引き継ぎ、見た目はほぼ同じまま、サーバーとエージェント基盤を Rust にする。
 
-対象外（入れない）: PTC（別の場所で自作中）、TM の観測者機能、Browser Use（旧版でも Chrome DevTools だけを使っていた）、GPT のキャッシュ調査用の記録、旧版の GP・CL・チームのタスクと使用量の履歴の取り込み（旧版を残せばそちらで見られる。2026-11-30 利用者が判断）。
+対象外（入れない）: TM の観測者機能、Browser Use（旧版でも Chrome DevTools だけを使っていた）、GPT のキャッシュ調査用の記録、旧版の GP・CL・チームのタスクと使用量の履歴の取り込み（旧版を残せばそちらで見られる。2026-11-30 利用者が判断）。
 
 後回し（公開や配布を決めたときに）: Linux・macOS 対応、MCP のリソース用ツール、配布用の依存ライブラリの帰属表示。
+
+後で入れる（2026-11-30 利用者が判断）: PTC。E:\ptc-zero で自作した実行エンジンを `ptc/engine/` に置き、組み込みの段取りは `docs/ptc.md`。準備は F:\Agent-Desk-Pi-wt\ptc（wave4/ptc）。
 
 入れる（2026-11-30 利用者が判断）: GPT の hosted web_search（通常タスクでモデルが Web を調べる機能）。担当 websearch（F:\Agent-Desk-Pi-wt\websearch、wave4/websearch）。旧版で削除済みの Plan・eco・チャット＋Web 検索・高速モード・AB・チェックポイント。
 

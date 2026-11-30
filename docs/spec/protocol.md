@@ -10,7 +10,7 @@
 | 項目 | 内容 |
 |---|---|
 | 権限モードの名前 | 画面・旧データ・プロトコルは `read-only` / `workspace-write` / `danger-full-access`。`ad-core` の `PermissionMode::FullAccess` は今のままだと `full-access` に直列化される。`#[serde(rename = "danger-full-access")]` が必要（統合担当へ依頼）。 |
-| `toolMode` | PTC は対象外だが、画面は `thread.create` で `toolMode: "ptc"` を既定で送る（`web/src/store.ts` の下書き、サーバーの既定、`TeamSettings.toolMode` の既定も `ptc`）。新サーバーは `ptc` を受け付けてもエラーにせず `native` として動かし、返す `ThreadSummary.toolMode` は `native` にする。PTC の切り替え UI は画面側で隠すのが望ましい（server 担当）。 |
+| `toolMode` | PTC は後で入れる（`docs/ptc.md`）。それまでの扱い: 画面は `thread.create` で `toolMode: "ptc"` を既定で送る（`web/src/store.ts` の下書き、サーバーの既定、`TeamSettings.toolMode` の既定も `ptc`）。新サーバーは `ptc` を受け付けてもエラーにせず `native` として動かし、返す `ThreadSummary.toolMode` は `native` にする。PTC の切り替え UI は画面側で隠すのが望ましい（server 担当）。 |
 | 対象外の RPC | `team.observerTurns`、`team.observerMessage`、`POST /api/team-observer`。`ab` 系は旧版でも削除済み。 |
 
 ## 1. 接続
