@@ -81,7 +81,7 @@
 
 - `turn` / `agentTurn` / `codexTurn` は、**読み込み済みの一覧がある場合だけ** turn の `id` で upsert する。turn は毎回まるごと届く（`web/src/turn-updates.ts` の `shareTurn` が変わらない項目の参照を保つ）。item の `type`+`id` が安定していること。
 - `thread` 通知が来るたびに、そのタスクの送信待ちを処理する。
-- `codex.task.get` の取得中に届いた通知は、取得結果へ併合する。
+- サーバーは中身を読んでから応答を返すので、先に届いた通知のほうが応答より新しいことがある。`thread.get` / `team.childTurns` / `codex.task.get` / `subagents.list` / `sideChat.get`（委託の画面の `preset.get` も）では、取得中に届いた対象の通知を、取得結果の上にもう一度当てる（新版。`loadUnderFrames`）。
 
 ### 2.4 新規タスクの冪等性（`web/src/create-intent.ts` と `thread.create`）
 

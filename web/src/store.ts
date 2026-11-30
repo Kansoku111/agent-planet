@@ -246,6 +246,28 @@ export async function act<T = any>(type: string, params: Record<string, unknown>
   }
 }
 
+/** Reads on their way, each collecting the frames about it that come before its answer. */
+const reads = new Set<{ about(frame: any): boolean; arrived: any[] }>()
+
+/**
+ * Puts the answer of a read into state that frames change too. The server reads and answers in
+ * two steps, so a frame that came before the answer can be newer than it, and a frame about
+ * something not loaded yet is dropped: the ones `about` picks are applied again on top of the
+ * answer. Safe because each carries the whole of what changed.
+ */
+export async function loadUnderFrames<T>(read: () => Promise<T | null>, about: (frame: any) => boolean, put: (result: T) => void) {
+  const pending = { about, arrived: [] as any[] }
+  reads.add(pending)
+  try {
+    const result = await read()
+    if (result === null) return
+    put(result)
+    for (const frame of pending.arrived) handleFrame(frame)
+  } finally {
+    reads.delete(pending)
+  }
+}
+
 /** True when the server answers but refuses the token; false when it cannot be reached. */
 async function tokenRefused() {
   try {
@@ -270,7 +292,9 @@ export function connect() {
     let frame
     try { frame = JSON.parse(message.data) } catch { return }
     if (!frame || typeof frame !== 'object') return
-    if (!rpc.receive(frame, ws)) handleFrame(frame)
+    if (rpc.receive(frame, ws)) return
+    for (const read of reads) if (read.about(frame)) read.arrived.push(frame)
+    handleFrame(frame)
   }
   ws.onopen = () => {
     if (socket !== ws) return
@@ -587,17 +611,18 @@ export async function loadCodexPermissions(taskId: string) {
 }
 
 export async function loadCodexTask(taskId: string) {
-  // Record frames arriving while the snapshot request is in flight.
+  // Turns that arrive while the answer is on its way show at once.
   setState((current) => ({ codexTurns: { ...current.codexTurns, [taskId]: current.codexTurns[taskId] ?? [] } }))
-  const before = state.codexTurns[taskId]
-  const result = await act<{ task: CodexTaskSummary; turns: Turn[]; permissions: CodexPermission[] }>('codex.task.get', { taskId })
-  if (result) {
-    const live = state.codexTurns[taskId]
-    const turns = live === before ? result.turns : [...result.turns.filter((turn) => !live.some((entry) => entry.id === turn.id)), ...live]
-    const currentTask = state.server?.codexTasks?.find((task) => task.id === taskId)
-    if (!currentTask || currentTask.updatedAt <= result.task.updatedAt) upsertCodexTask(result.task)
-    setState((current) => ({ codexTurns: { ...current.codexTurns, [taskId]: turns }, codexPermissions: { ...current.codexPermissions, [taskId]: result.permissions } }))
-  }
+  await loadUnderFrames(
+    () => act<{ task: CodexTaskSummary; turns: Turn[]; permissions: CodexPermission[] }>('codex.task.get', { taskId }),
+    (frame) => (frame.event === 'codexTask' && frame.task.id === taskId)
+      || (['codexTurn', 'codexTurnSpeed', 'codexTaskRemoved'].includes(frame.event) && frame.taskId === taskId),
+    (result) => {
+      const currentTask = state.server?.codexTasks?.find((task) => task.id === taskId)
+      if (!currentTask || currentTask.updatedAt <= result.task.updatedAt) upsertCodexTask(result.task)
+      setState((current) => ({ codexTurns: { ...current.codexTurns, [taskId]: result.turns }, codexPermissions: { ...current.codexPermissions, [taskId]: result.permissions } }))
+    },
+  )
 }
 
 export async function startCodexTask(workspace: string) {
@@ -726,9 +751,15 @@ export function teamChildOf(server: AppState, taskId: string) {
   return null
 }
 
+/** The frames that change a Claude child's turns. */
+export const aboutAgentTurns = (id: string) => (frame: any) => (frame.event === 'agentTurn' || frame.event === 'agentTurnSpeed') && frame.id === id
+
 export async function loadAgentTurns(taskId: string) {
-  const result = await act<{ turns: Turn[] }>('team.childTurns', { taskId })
-  if (result) setState((current) => ({ agentTurns: { ...current.agentTurns, [taskId]: result.turns } }))
+  await loadUnderFrames(
+    () => act<{ turns: Turn[] }>('team.childTurns', { taskId }),
+    aboutAgentTurns(taskId),
+    (result) => setState((current) => ({ agentTurns: { ...current.agentTurns, [taskId]: result.turns } })),
+  )
 }
 
 // ------------------------------------------------------------------ navigation and threads
@@ -746,17 +777,21 @@ export function navigate(route: Route) {
 }
 
 export async function loadThread(id: string) {
-  const result = await act<{ turns: Turn[] }>('thread.get', { threadId: id })
-  if (result) setState((current) => ({ turns: { ...current.turns, [id]: result.turns } }))
+  await loadUnderFrames(
+    () => act<{ turns: Turn[] }>('thread.get', { threadId: id }),
+    (frame) => (frame.event === 'turn' || frame.event === 'turnSpeed') && frame.threadId === id,
+    (result) => setState((current) => ({ turns: { ...current.turns, [id]: result.turns } })),
+  )
   void loadSubagents(id)
 }
 
 export async function loadSubagents(id: string) {
-  // Quietly: the panel is extra, and a task without a session has no subagents.
-  try {
-    const result = await request<{ subagents: SubagentInfo[] }>('subagents.list', { threadId: id })
-    setState((current) => ({ subagents: { ...current.subagents, [id]: result.subagents } }))
-  } catch {}
+  await loadUnderFrames(
+    // Quietly: the panel is extra, and a task without a session has no subagents.
+    () => request<{ subagents: SubagentInfo[] }>('subagents.list', { threadId: id }).catch(() => null),
+    (frame) => frame.event === 'subagent' && frame.threadId === id,
+    (result) => setState((current) => ({ subagents: { ...current.subagents, [id]: result.subagents } })),
+  )
 }
 
 /** Shows or hides the subagent panel, and remembers the choice. */
@@ -933,7 +968,10 @@ export function setSideChatPanel(open: boolean) {
 }
 
 export async function loadSideChat(kind: SideChatKind, id: string) {
-  // Not `id`: that is the request's own number (rpc-client.ts).
-  const result = await act<{ chat: SideChatSummary | null; turns: Turn[] }>('sideChat.get', { kind, taskId: id })
-  if (result) setState((current) => ({ sideChats: { ...current.sideChats, [`${kind}:${id}`]: { chat: result.chat, turns: result.turns } } }))
+  await loadUnderFrames(
+    // Not `id`: that is the request's own number (rpc-client.ts).
+    () => act<{ chat: SideChatSummary | null; turns: Turn[] }>('sideChat.get', { kind, taskId: id }),
+    (frame) => (frame.event === 'sideChat' || frame.event === 'sideChatTurn') && frame.kind === kind && frame.id === id,
+    (result) => setState((current) => ({ sideChats: { ...current.sideChats, [`${kind}:${id}`]: { chat: result.chat, turns: result.turns } } })),
+  )
 }
