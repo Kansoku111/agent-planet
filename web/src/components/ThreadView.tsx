@@ -15,7 +15,7 @@ import { TeamPanel, TeamToggle, useLedTeam, useTeam } from './TeamPanel'
 import { TurnView } from './TurnView'
 import { useConversationScroll } from './useConversationScroll'
 import { scoresUpTo } from '../../shared/usage-score.js'
-import { imeComposing } from '../drafts'
+import { RenameInput } from './RenameInput'
 
 function useGit(workspace: string, refreshKey: unknown) {
   const [git, setGit] = useState<{ branch: string; changes: number } | null>(null)
@@ -147,22 +147,7 @@ const Header = memo(function Header({ thread, presetOpen, onPresetToggle }: { th
         {team && <span className="cl-mark tm-mark" title={team.retiredEco ? 'エコモード' : 'エージェントチームのリーダー'}>{team.retiredEco ? 'eco' : 'TM'}</span>}
         {renaming
           ? (
-            <input
-              className="title-input"
-              autoFocus
-              value={title}
-              onChange={(event) => setTitle(event.target.value)}
-              onBlur={() => void save()}
-              onKeyDown={(event) => {
-                if (imeComposing(event)) return
-                if (event.key === 'Enter') void save()
-                if (event.key === 'Escape') {
-                  setTitle(thread.title)
-                  setRenaming(false)
-                }
-              }}
-              aria-label="タスク名"
-            />
+            <RenameInput className="title-input" label="タスク名" value={title} saved={thread.title} onChange={setTitle} onSave={save} onCancel={() => setRenaming(false)} />
           )
           : <h1 className="thread-heading" onDoubleClick={() => setRenaming(true)} title={thread.title}>{thread.title}</h1>}
         <span className="header-chip" title={thread.workspace}><FolderOpen size={13} />{workspaceLabel(thread.workspace, myPc, names)}</span>

@@ -16,7 +16,7 @@ import { PROJECT_COLORS, projectColor } from '../projectColors'
 import { Dropdown, MenuItem } from './Popover'
 import { openProjectDialog } from './ProjectDialog'
 import { teamNeedsUser, useLedTeam } from './TeamPanel'
-import { imeComposing } from '../drafts'
+import { RenameInput } from './RenameInput'
 
 const COLLAPSED_KEY = 'agentdesk.sidebar.collapsed'
 
@@ -156,22 +156,7 @@ function ThreadRow({ thread, active, selection }: { thread: ThreadSummary; activ
       )}
       {renaming
         ? (
-          <input
-            className="rename-input"
-            autoFocus
-            value={title}
-            onChange={(event) => setTitle(event.target.value)}
-            onBlur={() => void save()}
-            onKeyDown={(event) => {
-              if (imeComposing(event)) return
-              if (event.key === 'Enter') void save()
-              if (event.key === 'Escape') {
-                setTitle(thread.title)
-                setRenaming(false)
-              }
-            }}
-            aria-label="タスク名"
-          />
+          <RenameInput className="rename-input" label="タスク名" value={title} saved={thread.title} onChange={setTitle} onSave={save} onCancel={() => setRenaming(false)} />
         )
         : (
           <button type="button" className="thread-button" disabled={selection.busy}
@@ -280,22 +265,7 @@ function TerminalRow({ terminal, active, selection }: { terminal: TerminalSummar
       )}
       {renaming
         ? (
-          <input
-            className="rename-input"
-            autoFocus
-            value={title}
-            onChange={(event) => setTitle(event.target.value)}
-            onBlur={() => void save()}
-            onKeyDown={(event) => {
-              if (imeComposing(event)) return
-              if (event.key === 'Enter') void save()
-              if (event.key === 'Escape') {
-                setTitle(terminal.title)
-                setRenaming(false)
-              }
-            }}
-            aria-label="タスク名"
-          />
+          <RenameInput className="rename-input" label="タスク名" value={title} saved={terminal.title} onChange={setTitle} onSave={save} onCancel={() => setRenaming(false)} />
         )
         : (
           <button type="button" className="thread-button" disabled={selection.busy}
@@ -399,7 +369,7 @@ function CodexRow({ task, active, selection }: { task: CodexTaskSummary; active:
   }
   return <li className={`thread-row ${active ? 'active' : ''} ${selection.enabled && selection.selected.has(task.id) ? 'selected' : ''}`}>
     {selection.enabled && <input type="checkbox" className="thread-checkbox" aria-label={`${task.title} を選択`} checked={selection.selected.has(task.id)} disabled={selection.busy} onChange={() => {}} onClick={(event) => selection.toggle(task.id, event.shiftKey)} />}
-    {renaming ? <input className="rename-input" autoFocus aria-label="タスク名" value={title} onChange={(event) => setTitle(event.target.value)} onBlur={save} onKeyDown={(event) => { if (imeComposing(event)) return; if (event.key === 'Enter') save(); if (event.key === 'Escape') setRenaming(false) }} /> : <button type="button" className="thread-button" title={task.title} disabled={selection.busy} onClick={(event) => selection.enabled || event.ctrlKey || event.metaKey || event.shiftKey ? selection.toggle(task.id, event.shiftKey) : navigate({ view: 'codex', id: task.id })}>
+    {renaming ? <RenameInput className="rename-input" label="タスク名" value={title} saved={task.title} onChange={setTitle} onSave={save} onCancel={() => setRenaming(false)} /> : <button type="button" className="thread-button" title={task.title} disabled={selection.busy} onClick={(event) => selection.enabled || event.ctrlKey || event.metaKey || event.shiftKey ? selection.toggle(task.id, event.shiftKey) : navigate({ view: 'codex', id: task.id })}>
       {leads ? <span className="cl-mark tm-mark small" aria-label="エージェントチーム">TM</span> : <span className="cl-mark small">GP</span>}{task.pinned && <Pin size={12} className="thread-pin" />}<span className="thread-title">{task.title}</span><span className="thread-meta">{task.pendingApproval || teamNeedsUser(team) ? <span className="status-dot approval" title="承認・確認待ち" /> : task.status === 'running' || team?.children.some((child) => child.state === 'running' || child.state === 'approval') ? <Loader2 size={13} className="spin" /> : task.status === 'error' ? <span className="status-dot error" title="エラー" /> : <span className="thread-time">{relativeTime(task.updatedAt)}</span>}</span>
     </button>}
     {!renaming && !selection.enabled && <Dropdown placement="bottom" align="right" width={180} className="thread-actions" trigger={({ toggle }) => <button type="button" className="icon-button small" aria-label="GPの操作" onClick={toggle}><MoreHorizontal size={14} /></button>}>{(close) => <>
@@ -460,19 +430,7 @@ function TaskGroup({ group, collapsed, onToggle, expanded, onExpand, draftHere, 
       <div className="task-group-head">
         {renaming
           ? (
-            <input
-              className="rename-input"
-              autoFocus
-              value={name}
-              onChange={(event) => setName(event.target.value)}
-              onBlur={() => void saveName()}
-              onKeyDown={(event) => {
-                if (imeComposing(event)) return
-                if (event.key === 'Enter') void saveName()
-                if (event.key === 'Escape') setRenaming(false)
-              }}
-              aria-label="プロジェクト名"
-            />
+            <RenameInput className="rename-input" label="プロジェクト名" value={name} saved={group.label} onChange={setName} onSave={saveName} onCancel={() => setRenaming(false)} />
           )
           : (
             <button

@@ -25,6 +25,7 @@ import { TerminalChat, useConversation } from './TerminalChat'
 import { TerminalModelPicker } from './TerminalPickers'
 import { Elapsed } from './TurnView'
 import { insertSkill, SkillPicker } from './SkillPicker'
+import { RenameInput } from './RenameInput'
 
 type Size = { cols: number; rows: number }
 
@@ -143,22 +144,7 @@ function Header({ terminal, mode, onMode, onRestart, presetOpen, onPresetToggle 
           : <span className="cl-mark" aria-hidden="true">CL</span>}
         {renaming
           ? (
-            <input
-              className="title-input"
-              autoFocus
-              value={title}
-              onChange={(event) => setTitle(event.target.value)}
-              onBlur={() => void save()}
-              onKeyDown={(event) => {
-                if (imeComposing(event)) return
-                if (event.key === 'Enter') void save()
-                if (event.key === 'Escape') {
-                  setTitle(terminal.title)
-                  setRenaming(false)
-                }
-              }}
-              aria-label="タスク名"
-            />
+            <RenameInput className="title-input" label="タスク名" value={title} saved={terminal.title} onChange={setTitle} onSave={save} onCancel={() => setRenaming(false)} />
           )
           : <h1 className="thread-heading" onDoubleClick={() => setRenaming(true)} title={terminal.title}>{terminal.title}</h1>}
         <span className="header-chip" title={terminal.workspace}><FolderOpen size={13} />{workspaceLabel(terminal.workspace, myPc, names)}</span>
