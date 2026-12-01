@@ -5185,6 +5185,15 @@ button.team-node:disabled {
 .team-model-row .team-model-duplicate:disabled { opacity: 0.4; cursor: default; }
 .team-model-row .team-model-duplicate:disabled:hover { background: transparent; color: var(--text-muted); }
 .team-models .team-warning { margin-top: 10px; }
+.team-models .account-head { flex-wrap: wrap; align-items: center; }
+.team-models .account-head h3 { white-space: nowrap; }
+.team-models-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; margin-left: auto; }
+.team-preset-row { display: flex; align-items: center; gap: 4px; }
+.team-preset-row .menu-item { flex: 1; min-width: 0; }
+.team-preset-row .menu-hint { white-space: nowrap; }
+.team-preset-row > :last-child { flex: none; }
+.team-preset-save { display: flex; gap: 6px; padding: 4px; }
+.team-preset-save input { flex: 1; min-width: 0; }
 
 .claude-auth-consent > summary {
   cursor: pointer;

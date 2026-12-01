@@ -111,6 +111,7 @@
 | `localLlm` | `{baseURL:null,models:[]}` | `models:[{id,contextWindow?,maxTokens?}]`。キーは credentials 側 |
 | `commandCodeZdr` | `false` | |
 | `agentTeams` | `TEAM_DEFAULTS`（`team-config.js:52-100`） | `models: [{provider, model, effort}]`（子に使えるモデル。24 個まで。**既定は空**）、`leaderProvider`、`toolMode`（既定 `ptc`）、`leader`、`gptLeader`、`dshLeader`、`leaderBypass`、`maxChildren`（6）、`batchReports`、`leanChildren`、`personalizeMode` など。旧版と 2026-11 までの新版は子のモデルを二通り（`modelMode` が `free` なら一覧 `freeModels`、それ以外はプロバイダーごとの `{enabled, low, mid}`）で持っていた。`models` が無い保存は読み込みで一覧に直す: チームの保存は使っていた方（低・中なら、オンのプロバイダーのオンでモデルがある枠）、アプリの設定は `freeModels` が空でなければそれを残す。低・中の GPT のモデルでリーダーにしていた場合は `gptLeader.model` に移す。新版はプロバイダー `agy`（Antigravity）を足した。`leaderProvider: "agy"` のときのモデルは `dshLeader: {provider:"agy", model}`（リーダーは AG タスク。フォールバックは持たない） |
+| `teamPresets` | `[]` | 新版のみ。チームの子の構成を名前で保存したもの `[{name, maxChildren, models}]`（保存した順。20 個まで、名前は 40 文字まで）。`agentTeams` はチームを始めるたびに置き換わるので別に持つ。リーダーは含まない |
 | `tmParentHarness` / `tmChildHarness` と `…Enabled` | `""` / `true` | チームの親・子にだけ読ませる指示 |
 | `modelAutoUpdate` / `dshUpdateChannel` | `true` / `"latest"` | `dshUpdateChannel` は新版では不要 |
 | `remoteAccess` | `false` | |

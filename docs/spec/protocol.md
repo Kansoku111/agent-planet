@@ -399,7 +399,7 @@ eco（削除済み）のチームは、操作系がすべて `RETIRED_ECO` の�
 | メソッド | 引数 | 戻り値 | 行 |
 |---|---|---|---|
 | `state.get`（画面は未使用） | `{}` | `AppState` | :1029 |
-| `settings.update` | `{patch}`。検証は `settings.js:141-332`。`usageFallbackRoutes` と `customInstructionItems` は、`…Base`（画面が元にした値）が現在値と違えば拒否（別の画面の変更を消さないため）。`modelVisibility` はキー単位で併合 | `{settings}` | :1031 |
+| `settings.update` | `{patch}`。検証は `settings.js:141-332`。`usageFallbackRoutes` と `customInstructionItems` は、`…Base`（画面が元にした値）が現在値と違えば拒否（別の画面の変更を消さないため）。`modelVisibility` はキー単位で併合。新版の `teamPresets` は名前単位で併合し（`{"名前": {maxChildren, models}}`、`null` で削除）、同じ名前は順番を変えずに上書きする | `{settings}` | :1031 |
 | `app.restart` | `{}` | `null` | :1039 |
 | `remote.set` † | `{enabled}` | `{remoteAccess}` | :1045 |
 | `remote.rotate` † | `{}`（token を作り直し、接続中のスマホを切る） | `{remoteAccess}` | :1059 |
@@ -464,7 +464,7 @@ eco（削除済み）のチームは、操作系がすべて `RETIRED_ECO` の�
 | 分類 | 型 | 使う場所 |
 |---|---|---|
 | 全体 | `AppState`、`Settings`、`Accounts`、`Catalog`、`CatalogModel`、`Effort`、`LoginState`、`Updates`、`UpdateChannel`、`AppRelease`、`ModelUpdate`、`AddedModel`、`CommandCodeSync`、`RemoteAccessState` | hello、設定・更新系 |
-| 設定の中身 | `UsageDisplay`、`CustomInstructionItem`、`SubagentRoute`、`RouteParent`、`TeamSettings`、`TeamModelChoice`、`TeamPersonalizeMode`、`TeamProvider`、`TeamTier` | `Settings` |
+| 設定の中身 | `UsageDisplay`、`CustomInstructionItem`、`SubagentRoute`、`RouteParent`、`TeamSettings`、`TeamModelChoice`、`TeamPreset`、`TeamPersonalizeMode`、`TeamProvider`、`TeamTier` | `Settings` |
 | 通常タスク | `ThreadSummary`、`ThreadStatus`、`PermissionMode`、`ToolMode`、`Turn`、`TurnItem`（`ToolItem`、`TextItem`、`NoticeItem`、`PlanItem`、`SteerItem`）、`PermissionOption`、`TurnUsage`、`OutputSpeed`、`ImageRef`、`Attachment` | `thread.*`、`turn` |
 | 端末 | `TerminalSummary` | `terminal.*` |
 | GP | `CodexTaskSummary`、`CodexModel`、`CodexPermission`、`CodexQuestion` | `codex.*` |

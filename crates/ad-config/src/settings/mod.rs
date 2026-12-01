@@ -25,8 +25,8 @@ use crate::fsio::{self, Access};
 pub const PROJECT_COLOR_COUNT: i64 = 24;
 
 pub use team::{
-    MAX_CHILDREN_LIMIT, MAX_TEAM_MODELS, RETIRED_PROVIDERS, TEAM_PROVIDERS, TeamModel,
-    TeamSettings, provider_name,
+    MAX_CHILDREN_LIMIT, MAX_TEAM_MODELS, MAX_TEAM_PRESETS, RETIRED_PROVIDERS, TEAM_PRESET_NAME_MAX,
+    TEAM_PROVIDERS, TeamModel, TeamPreset, TeamSettings, provider_name,
 };
 pub use update::{
     CONTEXT_CHOICES, INSTRUCTION_TITLE_MAX, INSTRUCTIONS_MAX, SKILL_BUTTONS_MAX,
@@ -238,6 +238,8 @@ pub struct Settings {
     /// Ask Command Code for zero data retention.
     pub command_code_zdr: bool,
     pub agent_teams: TeamSettings,
+    /// In the order they were first saved.
+    pub team_presets: Vec<TeamPreset>,
     pub tm_parent_harness: String,
     pub tm_child_harness: String,
     pub tm_parent_harness_enabled: bool,
@@ -291,6 +293,7 @@ impl Default for Settings {
             local_llm: LocalLlmSettings::default(),
             command_code_zdr: false,
             agent_teams: TeamSettings::default(),
+            team_presets: Vec::new(),
             tm_parent_harness: String::new(),
             tm_child_harness: String::new(),
             tm_parent_harness_enabled: true,

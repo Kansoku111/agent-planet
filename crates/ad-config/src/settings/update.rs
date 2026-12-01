@@ -10,7 +10,8 @@ use serde_json::{Map, Value};
 use super::team::is_claude_model;
 use super::{
     BrowserBackend, CustomInstructionItem, FallbackRoute, InstructionTargets, LocalLlmSettings,
-    Settings, SideChatChoice, SubagentRoute, SubagentRoutes, Theme, ToolMode, UsageCurrency,
+    MAX_TEAM_PRESETS, Settings, SideChatChoice, SubagentRoute, SubagentRoutes, TeamPreset, Theme,
+    ToolMode, UsageCurrency,
 };
 use crate::model_value::{current_model_value, parse_model_value};
 
@@ -129,6 +130,9 @@ pub(super) fn apply(settings: &mut Settings, patch: &Value) -> Result<()> {
     }
     if let Some(value) = patch.get("agentTeams") {
         next.agent_teams = current.agent_teams.merged(value)?;
+    }
+    if let Some(value) = patch.get("teamPresets") {
+        team_presets(next, record(value, "teamPresets")?)?;
     }
     for (key, enabled_key, side, max, text, enabled) in [
         (
@@ -334,6 +338,27 @@ fn skills(next: &mut Settings, patch: &Map<String, Value>) -> Result<()> {
         }
         if next.skill_buttons.len() > SKILL_BUTTONS_MAX {
             return Err(too_many());
+        }
+    }
+    Ok(())
+}
+
+/// Merged by name (`null` removes), so that one window's save cannot drop the
+/// presets another saved. A name saved again keeps its place.
+fn team_presets(next: &mut Settings, patch: &Map<String, Value>) -> Result<()> {
+    for (name, value) in patch {
+        let at = next.team_presets.iter().position(|kept| kept.name == *name);
+        if value.is_null() {
+            if let Some(at) = at {
+                next.team_presets.remove(at);
+            }
+            continue;
+        }
+        let preset = TeamPreset::checked(name, value)?;
+        match at {
+            Some(at) => next.team_presets[at] = preset,
+            None if next.team_presets.len() < MAX_TEAM_PRESETS => next.team_presets.push(preset),
+            None => return Err(format!("プリセットは {MAX_TEAM_PRESETS} 個までです")),
         }
     }
     Ok(())

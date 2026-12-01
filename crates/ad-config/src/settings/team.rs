@@ -7,6 +7,8 @@ use serde_json::{Map, Value};
 
 pub const MAX_CHILDREN_LIMIT: u32 = 24;
 pub const MAX_TEAM_MODELS: usize = 24;
+pub const MAX_TEAM_PRESETS: usize = 20;
+pub const TEAM_PRESET_NAME_MAX: usize = 40;
 
 /// Team providers by their settings key. `gpt`, `claudeApi`, `deepseek` and the
 /// others run this app's own agent; `claude` runs Claude Code, `codex` the
@@ -123,6 +125,43 @@ pub struct TeamModel {
     pub provider: String,
     pub model: String,
     pub effort: Option<String>,
+}
+
+/// A named set of child models and how many children may be open, which the user
+/// loads into a team's settings. It is kept apart from [`TeamSettings`], which each
+/// new team replaces with its own.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamPreset {
+    pub name: String,
+    pub max_children: u32,
+    pub models: Vec<TeamModel>,
+}
+
+impl TeamPreset {
+    /// A preset the user saves, held to the same rules as a team's own choices.
+    pub(super) fn checked(name: &str, value: &Value) -> Result<TeamPreset, String> {
+        if name.is_empty()
+            || name != name.trim()
+            || name.encode_utf16().count() > TEAM_PRESET_NAME_MAX
+            || name.chars().any(char::is_control)
+        {
+            return Err(format!(
+                "プリセット名は {TEAM_PRESET_NAME_MAX} 文字までで指定してください"
+            ));
+        }
+        if value.get("maxChildren").is_none()
+            || value["models"].as_array().is_none_or(Vec::is_empty)
+        {
+            return Err("プリセットには子のモデルと数が必要です".into());
+        }
+        let team = TeamSettings::default().merged(value)?;
+        Ok(TeamPreset {
+            name: name.to_owned(),
+            max_children: team.max_children,
+            models: team.models,
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

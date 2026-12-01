@@ -115,6 +115,8 @@ export type TeamProvider = 'gpt' | 'codex' | 'claude' | 'claudeApi' | 'deepseek'
 export type TeamLeaderProvider = TeamProvider
 export type TeamPersonalizeMode = 'off' | 'leader' | 'all'
 export type TeamModelChoice = { provider: TeamProvider; model: string; effort: string | null }
+/** A saved set of child models and how many children may be open, to load into a team's settings. */
+export type TeamPreset = { name: string; maxChildren: number; models: TeamModelChoice[] }
 /** `removed`: the child's task was deleted on its own. */
 export type TeamChildState = 'running' | 'approval' | 'idle' | 'closed' | 'error' | 'stopped' | 'removed' | 'resuming'
 
@@ -474,6 +476,8 @@ export interface Settings extends UsageDisplay {
   /** A local OpenAI-compatible server and the models it listed (older saves lack it). */
   localLlm?: { baseURL: string | null; models: { id: string; contextWindow?: number; maxTokens?: number }[] }
   agentTeams: TeamSettings
+  /** In the order they were first saved. */
+  teamPresets?: TeamPreset[]
   /** Read only by the parent or only by the child agents of TM (server/team-harness.js). */
   tmParentHarness?: string
   tmChildHarness?: string

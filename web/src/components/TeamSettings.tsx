@@ -8,6 +8,7 @@ import { Modal } from './Modal'
 import { claudeEfforts, claudeModelName } from './TerminalPickers'
 import { ClaudeAuthConsent } from './ClaudeAuthConsent'
 import { TeamHarness } from './TeamHarness'
+import { TeamPresetMenu } from './TeamPresetMenu'
 import { ModeSection } from './ModeSections'
 import { FallbackSummary } from './FallbackSummary'
 import { ModelField, groupsHold, holds, modelGroups } from './WorkflowModelField'
@@ -125,20 +126,23 @@ function ChildModels({ server, config, onChange }: { server: AppState; config: C
   }
   return <section className="account-card team-models">
     <div className="account-head"><h3>子のモデル <span className="muted">{models.length} / {MAX_TEAM_MODELS}</span></h3>
-      <Dropdown placement="bottom" portal width={300} trigger={({ toggle, open }) => (
-        <button type="button" className="button ghost" aria-haspopup="menu" aria-expanded={open} onClick={toggle}><Plus size={14} /> モデルを選択</button>
-      )}>
-        {() => <div className="menu-scroll">
-          {groups.map((group, index) => <div key={group.id}>
-            {index > 0 && <MenuDivider />}
-            <MenuHeading>{group.heading}<span className="menu-heading-note">{group.note}</span></MenuHeading>
-            {group.status && <MenuItem label={group.status} disabled onSelect={() => {}} />}
-            {group.empty && <MenuItem label={group.empty} disabled onSelect={() => {}} />}
-            {group.models.map((model) => <MenuItem key={model.value} label={model.name} checkable selected={selected.some((value) => holds(model, value))}
-              disabled={!selected.some((value) => holds(model, value)) && models.length >= MAX_TEAM_MODELS} onSelect={() => toggle(model)} />)}
-          </div>)}
-        </div>}
-      </Dropdown>
+      <div className="team-models-actions">
+        <TeamPresetMenu presets={server.settings.teamPresets ?? []} config={config} onChange={onChange} />
+        <Dropdown placement="bottom" portal width={300} trigger={({ toggle, open }) => (
+          <button type="button" className="button ghost" aria-haspopup="menu" aria-expanded={open} onClick={toggle}><Plus size={14} /> モデルを選択</button>
+        )}>
+          {() => <div className="menu-scroll">
+            {groups.map((group, index) => <div key={group.id}>
+              {index > 0 && <MenuDivider />}
+              <MenuHeading>{group.heading}<span className="menu-heading-note">{group.note}</span></MenuHeading>
+              {group.status && <MenuItem label={group.status} disabled onSelect={() => {}} />}
+              {group.empty && <MenuItem label={group.empty} disabled onSelect={() => {}} />}
+              {group.models.map((model) => <MenuItem key={model.value} label={model.name} checkable selected={selected.some((value) => holds(model, value))}
+                disabled={!selected.some((value) => holds(model, value)) && models.length >= MAX_TEAM_MODELS} onSelect={() => toggle(model)} />)}
+            </div>)}
+          </div>}
+        </Dropdown>
+      </div>
     </div>
     {models.map((entry, index) => {
       const value = modelValue(entry)

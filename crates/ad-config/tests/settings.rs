@@ -577,3 +577,62 @@ fn listed_projects_get_colors_no_other_one_has() {
         .unwrap();
     assert_eq!(store.get().project_colors["C:/work/new"], freed);
 }
+
+#[test]
+fn team_presets_are_saved_by_name() {
+    let home = tempfile::tempdir().unwrap();
+    let (store, _) = open(home.path());
+    let preset = |model: &str, count: u32| {
+        json!({"maxChildren": count,
+            "models": [{"provider": "gpt", "model": model, "effort": null}]})
+    };
+    let save = |patch: serde_json::Value| store.update(&json!({"teamPresets": patch}));
+    save(json!({"軽い作業": preset("gpt-6-luna", 8)})).unwrap();
+    save(json!({"しっかり": preset("gpt-6.1-sol", 2)})).unwrap();
+    // Saving a name again replaces it where it is.
+    save(json!({"軽い作業": preset("gpt-6.1-terra", 4)})).unwrap();
+    let names = |settings: &ad_config::settings::Settings| -> Vec<(String, u32, String)> {
+        settings
+            .team_presets
+            .iter()
+            .map(|p| (p.name.clone(), p.max_children, p.models[0].model.clone()))
+            .collect()
+    };
+    let (reopened, _) = open(home.path());
+    assert_eq!(
+        names(&reopened.get()),
+        [
+            ("軽い作業".to_owned(), 4, "gpt-6.1-terra".to_owned()),
+            ("しっかり".to_owned(), 2, "gpt-6.1-sol".to_owned()),
+        ]
+    );
+    // The team's own settings are not a preset's to change.
+    assert!(store.get().agent_teams.models.is_empty());
+    for wrong in [
+        json!({"": preset("gpt-6-luna", 1)}),
+        json!({" 空白 ": preset("gpt-6-luna", 1)}),
+        json!({"a\nb": preset("gpt-6-luna", 1)}),
+        json!({"あ".repeat(41): preset("gpt-6-luna", 1)}),
+        json!({"x": preset("gpt-6-luna", 25)}),
+        json!({"x": {"maxChildren": 1, "models": []}}),
+        json!({"x": {"models": preset("gpt-6-luna", 1)["models"]}}),
+        json!({"x": {"maxChildren": 1,
+            "models": [{"provider": "openscale", "model": "m", "effort": null}]}}),
+    ] {
+        assert!(save(wrong.clone()).is_err(), "{wrong}");
+    }
+    for index in 0..18 {
+        save(json!({format!("{index}"): preset("gpt-6-luna", 1)})).unwrap();
+    }
+    assert!(save(json!({"21個目": preset("gpt-6-luna", 1)})).is_err());
+    save(json!({"しっかり": null, "ない名前": null})).unwrap();
+    save(json!({"21個目": preset("gpt-6-luna", 1)})).unwrap();
+    assert_eq!(store.get().team_presets.len(), 20);
+    assert!(
+        store
+            .get()
+            .team_presets
+            .iter()
+            .all(|p| p.name != "しっかり")
+    );
+}
