@@ -285,7 +285,17 @@ pub fn start(config: ServerConfig, listener: TcpListener) -> anyhow::Result<Runn
     // After Codex: a team may report to a Codex leader as it picks up.
     app.teams.start();
     app.presets.start();
-    app.agy.start(app.hub.clone());
+    tokio::spawn({
+        let agy = app.agy.clone();
+        let hub = app.hub.clone();
+        let closing = app.shutdown.clone();
+        async move {
+            tokio::select! {
+                () = agy.refresh(&hub) => {},
+                () = closing.cancelled() => {},
+            }
+        }
+    });
     let site = Arc::new(Site {
         app: app.clone(),
         rpc: Arc::new(rpc::router()),

@@ -662,6 +662,8 @@ export interface AppState {
   agyModels: AgyModel[]
   /** Where the server is with the user's agy: still asking, not found, failed to list, or listed. */
   agyStatus: AgyStatus
+  /** Installed `agy` version, independent of whether its models could be listed. */
+  agyVersion: string | null
   terminals: TerminalSummary[]
   teams: TeamSummary[]
   runtime: Record<PermissionMode, 'stopped' | 'starting' | 'ready' | 'failed'>

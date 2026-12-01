@@ -6,7 +6,9 @@ use super::{Ctx, Router};
 
 pub fn register(router: &mut Router) {
     router.add("updates.check", |ctx: Ctx, _| async move {
-        Ok(json!({ "updates": ctx.app.ops.update.check().await }))
+        let app = &ctx.app;
+        let (updates, ()) = tokio::join!(app.ops.update.check(), app.agy.refresh(&app.hub));
+        Ok(json!({ "updates": updates }))
     });
     router.add("updates.updateClaude", |ctx: Ctx, _| async move {
         Ok(json!({ "updates": ctx.app.ops.update.update_claude().await }))

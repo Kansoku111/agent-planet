@@ -542,7 +542,7 @@ function handleFrame(frame: any) {
       updateServer({ codexModels: frame.models })
       break
     case 'agyModels':
-      updateServer({ agyModels: frame.models, agyStatus: frame.status })
+      updateServer({ agyModels: frame.models, agyStatus: frame.status, agyVersion: frame.version })
       break
     case 'catalog':
       updateServer({ catalog: frame.catalog })
@@ -688,8 +688,9 @@ export async function loadAgyTask(taskId: string) {
 }
 
 export async function startAgyTask(workspace: string) {
-  if (!state.server?.agyModels?.length) {
-    toast(state.server?.agyStatus === 'loading' ? 'agy を確認しています' : 'Antigravity の agy が見つかりません', 'error')
+  const status = state.server?.agyStatus
+  if (status !== 'ready' && status !== 'failed') {
+    toast(status === 'loading' ? 'agy を確認しています' : 'Antigravity の agy が見つかりません', 'error')
     return false
   }
   const result = await act<{ task: AgyTaskSummary }>('agy.task.create', { workspace })

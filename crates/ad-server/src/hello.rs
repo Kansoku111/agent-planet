@@ -27,6 +27,7 @@ pub fn state_for(app: &App, remote: bool) -> Value {
 }
 
 pub fn full_state(app: &App) -> Value {
+    let agy = app.agy.view();
     json!({
         "app": app_info(app),
         "settings": app.backend.settings_json(),
@@ -37,8 +38,9 @@ pub fn full_state(app: &App) -> Value {
         "codexTasks": codex_tasks(app),
         "codexModels": app.gp.runner.cached_models(),
         // Antigravity's models, as `agy:<id>` in the pickers; empty without agy.
-        "agyModels": app.agy.view(),
-        "agyStatus": app.agy.status().name(),
+        "agyModels": agy["models"],
+        "agyStatus": agy["status"],
+        "agyVersion": agy["version"],
         "agyTasks": crate::agy_tasks::task_list(app),
         "terminals": app.claude.list(),
         "teams": app.teams.list(),

@@ -442,7 +442,7 @@ function TaskGroup({ group, collapsed, onToggle, expanded, onExpand, draftHere, 
   const [renaming, setRenaming] = useState(false)
   const [startingCodex, setStartingCodex] = useState(false)
   const [startingAgy, setStartingAgy] = useState(false)
-  const agyReady = useStore((state) => Boolean(state.server?.agyModels?.length))
+  const agyInstalled = useStore((state) => state.server?.agyStatus === 'ready' || state.server?.agyStatus === 'failed')
   const [colorOpen, setColorOpen] = useState(false)
   const [hiding, setHiding] = useState(false)
   const [name, setName] = useState(group.label)
@@ -492,7 +492,7 @@ function TaskGroup({ group, collapsed, onToggle, expanded, onExpand, draftHere, 
             CL
           </button>
           <button type="button" className="icon-button small task-start-button gp-button" title="Codex で新しいタスク" aria-label={`${group.label} で GP を始める`} disabled={startingCodex} onClick={async () => { setStartingCodex(true); try { await startCodexTask(group.path) } finally { setStartingCodex(false) } }}>GP</button>
-          {agyReady && <button type="button" className="icon-button small task-start-button ag-button" title="Antigravity で新しいタスク" aria-label={`${group.label} で AG を始める`} disabled={startingAgy} onClick={async () => { setStartingAgy(true); try { await startAgyTask(group.path) } finally { setStartingAgy(false) } }}>AG</button>}
+          {agyInstalled && <button type="button" className="icon-button small task-start-button ag-button" title="Antigravity で新しいタスク" aria-label={`${group.label} で AG を始める`} disabled={startingAgy} onClick={async () => { setStartingAgy(true); try { await startAgyTask(group.path) } finally { setStartingAgy(false) } }}>AG</button>}
           <button type="button" className="icon-button small new-task-button" title="新しいタスク" aria-label={`${group.label} で新しいタスク`} onClick={() => newTaskIn(group.path)}>
             <Plus size={14} />
           </button>

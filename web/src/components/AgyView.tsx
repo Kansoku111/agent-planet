@@ -10,6 +10,7 @@ import { AgentTaskHeader, StopButton } from './AgentTaskHeader'
 import { CodexModelPicker } from './CodexModelPicker'
 import { agyFamilies, agyJoin, agySplit } from '../model-selection'
 import { useConversationScroll } from './useConversationScroll'
+import { insertSkill, SkillPicker } from './SkillPicker'
 
 const MODES: Record<AgyMode, { label: string; Icon: typeof Shield }> = {
   default: { label: '確認する', Icon: ShieldQuestion },
@@ -110,6 +111,12 @@ export function AgyView({ taskId }: { taskId: string }) {
       <textarea {...ime.fieldProps} rows={1} value={text} aria-label="Antigravity に送るメッセージ" placeholder={working ? '作業が終わってから送信できます' : 'Antigravity に送るメッセージ'} onChange={(event) => setText(event.target.value)} onPaste={(event) => { if (event.clipboardData.files.length) { event.preventDefault(); void addFiles([...event.clipboardData.files]) } }} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey && !imeComposing(event) && !isTouch()) { event.preventDefault(); void send() } }} />
       <div className="composer-bar"><div className="composer-left">
         <button type="button" className="icon-button" aria-label="画像を添付" onClick={() => input.current?.click()}><Paperclip size={16} /></button><input ref={input} type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden onChange={(event) => { void addFiles([...event.target.files ?? []]); event.target.value = '' }} />
+        <SkillPicker source={{ kind: 'agy', taskId }} onSelect={(name, known) => {
+          const element = ime.fieldProps.ref.current
+          const next = insertSkill('agy', getDraft(draftKey), 0, 0, name, known)
+          setText(next.text)
+          requestAnimationFrame(() => { element?.focus(); element?.setSelectionRange(next.caret, next.caret) })
+        }} />
         <AgyModelPicker value={task.model} disabled={working || owned} onChange={(model) => void update({ model: model ?? '' })} />
         <AgyModePicker value={task.mode} disabled={working || owned} onChange={(mode) => void update({ mode })} />
       </div><div className="composer-right">{working

@@ -11,24 +11,24 @@ interface Skill { name: string; description: string }
 export type SkillSource =
   | { kind: 'dsh'; workspace: string; threadId?: string }
   | { kind: 'claude'; terminalId: string }
-  | { kind: 'codex'; taskId: string }
+  | { kind: 'codex' | 'agy'; taskId: string }
 
 const sourceKey = (source: SkillSource) => source.kind === 'dsh' ? `dsh:${source.threadId ?? ''}:${source.workspace}`
-  : source.kind === 'claude' ? `claude:${source.terminalId}` : `codex:${source.taskId}`
+  : source.kind === 'claude' ? `claude:${source.terminalId}` : `${source.kind}:${source.taskId}`
 
 function fetchSkills(source: SkillSource) {
   const call = source.kind === 'dsh' ? request<{ skills: Skill[] }>('skills.list', { workspace: source.workspace, threadId: source.threadId })
     : source.kind === 'claude' ? request<{ skills: Skill[] }>('terminal.skills', { terminalId: source.terminalId })
-      : request<{ skills: Skill[] }>('codex.skills', { taskId: source.taskId })
+      : request<{ skills: Skill[] }>(`${source.kind}.skills`, { taskId: source.taskId })
   return call.then((result) => result.skills)
 }
 
 /**
- * Puts a skill into a message: dsh and Codex read `/name` / `$name` anywhere, Claude Code only
+ * Puts a skill into a message: dsh and Codex read `/name` / `$name` anywhere, CL and AG only
  * a command at the start of the message (a leading command that is a listed skill is replaced).
  */
 export function insertSkill(kind: SkillSource['kind'], text: string, start: number, end: number, name: string, known: string[] = []) {
-  if (kind === 'claude') {
+  if (kind === 'claude' || kind === 'agy') {
     const leading = /^\/(\S+)\s*/.exec(text)
     const rest = leading && known.includes(leading[1]) ? text.slice(leading[0].length) : text
     const insertion = `/${name} `

@@ -49,6 +49,9 @@ pub fn main() -> i32 {
     // `agy models`, which the server runs at its start. Not logged, so that the tests' first
     // start stays the one they made.
     if args.first().map(String::as_str) == Some("models") {
+        if std::env::var_os("FAKE_AGY_MODELS_FAIL").is_some() {
+            return 1;
+        }
         println!(
             "Fetching available models...\ngemini-test-high\tGemini Test (High)\ngemini-test-low\tGemini Test (Low)"
         );

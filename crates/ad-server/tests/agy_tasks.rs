@@ -218,3 +218,153 @@ async fn a_new_agy_task_starts_as_the_last_one_was_set() {
     drop(window);
     running.stop().await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn agy_skills_list_and_send_from_the_task_workspace() {
+    let folder = Folder::new();
+    let work = folder.0.join("work");
+    for (root, name, description, body) in [
+        (
+            "work/.agents/skills",
+            "native-skill",
+            "Native",
+            "native body",
+        ),
+        (
+            "user/.gemini/config/skills",
+            "global-skill",
+            "Global",
+            "global body",
+        ),
+        (
+            "user/.codex/skills",
+            "native-skill",
+            "Shadowed",
+            "shadowed body",
+        ),
+        (
+            "user/.codex/skills",
+            "shared-skill",
+            "Shared",
+            "shared body",
+        ),
+        ("other/.agents/skills", "other-skill", "Other", "other body"),
+    ] {
+        let directory = folder.0.join(root).join(name);
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(
+            directory.join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: {description}\n---\n{body}\n"),
+        )
+        .unwrap();
+    }
+    let (running, mut window) = start(&folder).await;
+    let id = create(&mut window, &work, json!({})).await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let args = json!({ "taskId": id });
+    let expected = json!({ "skills": [
+        { "name": "global-skill", "description": "Global" },
+        { "name": "native-skill", "description": "Native" },
+        { "name": "shared-skill", "description": "Shared" }
+    ] });
+    for _ in 0..2 {
+        assert_eq!(window.ok("agy.skills", args.clone()).await, expected);
+    }
+    let unknown = window
+        .request(
+            "agy.skills",
+            json!({ "taskId": "missing", "workspace": work }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(unknown, "AGY タスクが見つかりません");
+    for text in [
+        "/shared-skill do something",
+        "/native-skill do something",
+        "talk about /shared-skill",
+    ] {
+        window
+            .ok("agy.task.send", json!({ "taskId": id, "text": text }))
+            .await;
+        let ended = turn(&mut window, &id, |value| {
+            value["status"] == "done" && value["user"]["text"] == text
+        })
+        .await;
+        assert_eq!(ended["user"]["text"], text);
+    }
+    let log = std::fs::read_to_string(folder.0.join("agy.jsonl")).unwrap();
+    let prompts: Vec<_> = log
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|line| line["acp"] == "session/prompt")
+        .collect();
+    assert_eq!(prompts.len(), 3);
+    let first = &prompts[0]["params"]["prompt"];
+    assert!(first[0]["text"].as_str().unwrap().contains("shared body"));
+    assert_eq!(first[1]["text"], "/shared-skill do something");
+    assert_eq!(
+        prompts[1]["params"]["prompt"],
+        json!([{ "type": "text", "text": "/native-skill do something" }])
+    );
+    assert_eq!(
+        prompts[2]["params"]["prompt"],
+        json!([{ "type": "text", "text": "talk about /shared-skill" }])
+    );
+    running.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn agy_version_is_visible_even_when_models_fail_and_is_checked_again_on_request() {
+    let folder = Folder::new();
+    let desktop = Arc::new(common::FakeDesktop::default());
+    let mut config = config(&folder, "s", TOKEN, offline(), None, desktop);
+    let mut claude = claude_options(&folder, Some(fake_agy()), &[("FAKE_AGY_MODELS_FAIL", "1")]);
+    let installed = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let find = claude.find_agy.clone();
+    claude.find_agy = Arc::new({
+        let installed = installed.clone();
+        move |env| {
+            installed
+                .load(std::sync::atomic::Ordering::Relaxed)
+                .then(|| find(env))
+                .flatten()
+        }
+    });
+    config.claude = claude;
+    let running = start_config(config).await;
+    let mut window = Window::open(&running).await;
+    let failed = |frame: &Value| frame["event"] == "agyModels" && frame["status"] == "failed";
+    if window.hello["agyStatus"] != "failed" {
+        let frame = window.wait_for("the probe", failed).await;
+        assert_eq!(frame["version"], "1.5.20");
+    }
+    let after_probe = Window::open(&running).await;
+    assert_eq!(after_probe.hello["agyStatus"], "failed");
+    assert_eq!(after_probe.hello["agyVersion"], "1.5.20");
+    assert_eq!(after_probe.hello["agyModels"], json!([]));
+    let task = create(&mut window, &folder.0, json!({})).await;
+    assert_eq!(task["model"], Value::Null);
+
+    let id = task["id"].as_str().unwrap();
+    window
+        .ok("agy.task.send", json!({ "taskId": id, "text": "hello" }))
+        .await;
+    turn(&mut window, id, |value| value["status"] == "done").await;
+    assert!(running.app.agy.read_only_refusal().await.is_none());
+
+    installed.store(false, std::sync::atomic::Ordering::Relaxed);
+    assert!(running.app.agy.read_only_refusal().await.is_some());
+    assert_eq!(running.app.agy.view()["version"], "1.5.20");
+    window.ok("updates.check", json!({})).await;
+    let frame = window
+        .wait_for("the recheck", |frame| {
+            frame["event"] == "agyModels" && frame["status"] == "missing"
+        })
+        .await;
+    assert_eq!(frame["version"], Value::Null);
+    assert_eq!(frame["models"], json!([]));
+    drop(after_probe);
+    running.stop().await.unwrap();
+}

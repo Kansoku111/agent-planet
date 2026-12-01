@@ -646,6 +646,16 @@ impl Tasks {
         blocking(move || Ok(skills::discover(&home, &user, &workspace))).await
     }
 
+    /// The AG composer offers native skills first, then skills already available in Agent Planet.
+    pub(crate) async fn agy_skills(&self, workspace: &Path) -> anyhow::Result<skills::agy::Skills> {
+        let (home, user, workspace) = (
+            self.paths.home.clone(),
+            self.user.clone(),
+            workspace.to_owned(),
+        );
+        blocking(move || Ok(skills::agy::Skills::discover(&home, &user, &workspace))).await
+    }
+
     pub(crate) fn skill_tool(&self) -> SkillTool {
         SkillTool {
             app_home: self.paths.home.clone(),

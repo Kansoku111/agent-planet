@@ -7,6 +7,7 @@
 //! (dsh-skill, dsh-skill-filesystem, dsh-tool-skill; MIT). The old app's bundled skills came
 //! with dsh and are not part of this app.
 
+pub(crate) mod agy;
 mod tool;
 pub mod translate;
 
@@ -92,8 +93,12 @@ fn roots(app_home: &Path, user: &UserFolders, workspace: &Path) -> Vec<Root> {
 /// Every skill the workspace sees, in order of precedence: of two with the same name the
 /// first is the one used. A folder or file that cannot be read is skipped.
 pub fn discover(app_home: &Path, user: &UserFolders, workspace: &Path) -> Vec<Skill> {
+    scan(roots(app_home, user, workspace), true)
+}
+
+fn scan(roots: Vec<Root>, allow_flat: bool) -> Vec<Skill> {
     let mut found = Vec::new();
-    for root in roots(app_home, user, workspace) {
+    for root in roots {
         let entries = match std::fs::read_dir(&root.path) {
             Ok(entries) => entries,
             Err(error) => {
@@ -124,7 +129,7 @@ pub fn discover(app_home: &Path, user: &UserFolders, workspace: &Path) -> Vec<Sk
             };
             let (file, target, base) = if kind.is_dir() {
                 (path.join("SKILL.md"), path.clone(), path)
-            } else if name.to_string_lossy().ends_with(".md") {
+            } else if allow_flat && name.to_string_lossy().ends_with(".md") {
                 (path.clone(), path, root.path.clone())
             } else {
                 continue;

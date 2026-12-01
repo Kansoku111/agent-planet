@@ -51,6 +51,7 @@ GitHub の releases API の形を読む。下書きとプレリリースは除�
 ### その他
 
 - Claude Code の行は `claude --version` と npm の `@anthropic-ai/claude-code` の最新版を比べる（入っていなければ npm に問い合わせない）。「更新」は `claude update` を実行する。
+- Antigravity（agy）の行はインストール済みの版を表示する。未検出とモデル一覧の取得失敗は区別する。「今すぐ確認」で版とモデル一覧を読み直す。CLI の更新は公式手順（`agy update`）で行う。
 - 同梱の Codex は版を表示するだけ（アプリの更新で変わる）。dsh は新版にないので行を出さない。
 - `app.restart`（ビルドして再起動）: 旧版はサーバーをソースのまま動かしていたので再起動で変更が入った。同じ体験にするため、ソースから動かしているときは次の順に行う。実行中のタスクは止まる（確認と「ビルドして再起動しています…」の表示は旧版と同じ）。`--dev` では使えない。
   1. `cargo build --release -p ad-server --bin ad-server --target-dir <元の exe の target>`（元の exe が debug などならそのプロファイル。`cargo` は PATH から、テストでは `AGENT_PLANET_CARGO`。30 分で打ち切り）。先に本体なのは、時間がかかり失敗しやすいほうを先にして、動いているサーバーが配る画面を本体のビルドが通ってから変えるため。

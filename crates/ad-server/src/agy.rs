@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ad_claude::agy::{self, AgyModel};
 use serde_json::{Value, json};
+use tokio::sync::Mutex as AsyncMutex;
 
 use crate::claude::ClaudeOptions;
 use crate::hub::Hub;
@@ -49,12 +50,14 @@ struct State {
 pub struct Agy {
     claude: ClaudeOptions,
     state: Mutex<State>,
+    checking: AsyncMutex<()>,
 }
 
 impl Agy {
     pub fn new(claude: &ClaudeOptions) -> Arc<Agy> {
         Arc::new(Agy {
             claude: claude.clone(),
+            checking: AsyncMutex::new(()),
             state: Mutex::new(State {
                 status: Status::Loading,
                 models: Vec::new(),
@@ -77,7 +80,9 @@ impl Agy {
     }
 
     pub fn view(&self) -> Value {
-        json!(self.models())
+        let state = self.lock();
+        let version = state.version.map(|(a, b, c)| format!("{a}.{b}.{c}"));
+        json!({ "models": state.models, "status": state.status.name(), "version": version })
     }
 
     /// Whether `agy:<id>` is one of the plan's models now.
@@ -96,7 +101,7 @@ impl Agy {
         match self.status() {
             Status::Loading => Some("Antigravity のモデル一覧を読み込み中です。少し待ってからもう一度試してください。".into()),
             Status::Missing => Some("Antigravity の agy が見つかりません。".into()),
-            Status::Failed => Some("Antigravity のモデル一覧を取得できませんでした。agy を確かめて、アプリを再起動してください。".into()),
+            Status::Failed => Some("Antigravity のモデル一覧を取得できませんでした。agy を確かめて、設定 → 情報から再確認してください。".into()),
             Status::Ready if !self.offers(&format!("{PREFIX}{id}")) => Some(format!(
                 "Antigravity のモデル「{id}」は、いまのプランで使えません。選び直してください。"
             )),
@@ -105,9 +110,16 @@ impl Agy {
     }
 
     /// Why a read-only run cannot start: its limits were checked on one version of agy.
-    pub fn read_only_refusal(&self) -> Option<String> {
+    pub async fn read_only_refusal(&self) -> Option<String> {
+        // agy can update itself while Agent Planet stays open. The version displayed in
+        // Settings is not proof that the executable about to run has the same tool limits.
+        let env = (self.claude.environment)();
+        let version = match (self.claude.find_agy)(&env) {
+            Some(program) => agy::version(&program, env).await.ok(),
+            None => None,
+        };
         let (major, minor, patch) = agy::TESTED_VERSION;
-        match self.lock().version {
+        match version.as_deref().and_then(agy::parse_version) {
             Some(version) if agy::read_only_tested(version) => None,
             found => Some(format!(
                 "読み取り専用の制限は agy {major}.{minor}.{patch} 以降の {major}.x で確かめています。この agy（{}）では読み取り専用で起動しません。",
@@ -131,44 +143,43 @@ impl Agy {
         found.map_or_else(|| id.to_string(), |model| model.name)
     }
 
-    fn frame(&self) -> Value {
-        json!({ "models": self.view(), "status": self.status().name() })
-    }
-
-    /// Asks the user's agy for its version and models once, in the background, and tells the
-    /// windows.
-    pub fn start(self: &Arc<Self>, hub: Arc<Hub>) {
+    /// Refreshes the installed version and plan models. A model-list failure must not hide
+    /// an installed CLI or its version (the CLI can still pick its own default model).
+    pub async fn refresh(&self, hub: &Hub) {
+        let _checking = self.checking.lock().await;
         let env = (self.claude.environment)();
-        let Some(program) = (self.claude.find_agy)(&env) else {
-            self.lock().status = Status::Missing;
-            hub.broadcast("agyModels", self.frame());
-            return;
-        };
-        let agy = self.clone();
-        tokio::spawn(async move {
-            let version = match agy::version(&program, env.clone()).await {
+        let next = if let Some(program) = (self.claude.find_agy)(&env) {
+            let (version, listed) = tokio::join!(
+                agy::version(&program, env.clone()),
+                agy::list_models(&program, env),
+            );
+            let version = match version {
                 Ok(text) => agy::parse_version(&text),
                 Err(error) => {
                     tracing::warn!("cannot read Antigravity's version: {error:#}");
                     None
                 }
             };
-            let listed = agy::list_models(&program, env).await;
-            {
-                let mut state = agy.lock();
-                state.version = version;
-                match listed {
-                    Ok(models) => {
-                        state.status = Status::Ready;
-                        state.models = models;
-                    }
-                    Err(error) => {
-                        tracing::warn!("cannot list Antigravity's models: {error:#}");
-                        state.status = Status::Failed;
-                    }
+            let (status, models) = match listed {
+                Ok(models) => (Status::Ready, models),
+                Err(error) => {
+                    tracing::warn!("cannot list Antigravity's models: {error:#}");
+                    (Status::Failed, Vec::new())
                 }
+            };
+            State {
+                status,
+                models,
+                version,
             }
-            hub.broadcast("agyModels", agy.frame());
-        });
+        } else {
+            State {
+                status: Status::Missing,
+                models: Vec::new(),
+                version: None,
+            }
+        };
+        *self.lock() = next;
+        hub.broadcast("agyModels", self.view());
     }
 }

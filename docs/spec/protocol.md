@@ -127,6 +127,7 @@
 | `codexModels` | `CodexModel[]` | |
 | `agyModels` | `AgyModel[]` | 新版のみ。利用者の `agy models` が返した `{id,name}`。`catalog` には入れない（下の注） |
 | `agyStatus` | `"loading"\|"missing"\|"failed"\|"ready"` | 新版のみ。agy を確かめている途中、見つからない、一覧を取れなかった、取れた |
+| `agyVersion` | `string \| null` | 新版のみ。インストール済みの agy のバージョン。不明または未検出なら `null` |
 | `agyTasks` | `AgyTaskSummary[]` | 新版のみ。AG タスク（チームのリーダーは `team:{id, role:"leader"}` 付き） |
 | `teams` | `TeamSummary[]` | |
 | `taskPresets` | `TaskPresetRun[]` | |
@@ -164,7 +165,7 @@
 | `codexTask` / `codexTurn` / `codexTurnSpeed` | `{task: CodexTaskSummary}` / `{taskId, turn}` / `{taskId, turnId, speed}` | サイドチャット用のタスクは送らない（`index.js:564-567`） |
 | `codexTaskRemoved` | `{taskId}` | `index.js:568-571` |
 | `codexModels` | `{models: CodexModel[]}` | `index.js:581-584` |
-| `agyModels` | `{models: AgyModel[], status}` | 新版のみ。起動時に agy を確かめ終えたとき（`status` は `agyStatus` と同じ） |
+| `agyModels` | `{models: AgyModel[], status, version}` | 新版のみ。起動時と `updates.check` で agy を確かめ終えたとき（`status`・`version` は `agyStatus`・`agyVersion` と同じ） |
 | `agyTask` / `agyTurn` / `agyTaskRemoved` | `{task: AgyTaskSummary}` / `{taskId, turn}` / `{taskId}` | 新版のみ。AG タスク。`agyTurn` は文章の途中経過で 60ms ごとに送る |
 | `taskPreset` | `{run: TaskPresetRun}` | `index.js:607` |
 | `catalog` | `{catalog: Catalog}` | `index.js:584, 672-676, 889` |
@@ -295,7 +296,8 @@
 | `codex.task.respond` | `{taskId, requestId, decision:"accept"\|"decline"\|"cancel"}` | `{accepted:true}` | :76 |
 | `agy.task.create` | `{workspace, model?, mode?}`（新版のみ。以下 `agy.task.*` も。省略値は `settings.agyDefaults`） | `{task: AgyTaskSummary}`。指定したモデルが使えない・モードが不正なら断る。指定した値と、`agy.task.update` で変えた値は `agyDefaults` に残る | — |
 | `agy.task.get` | `{taskId}` | `{task, turns}` | — |
-| `agy.task.send` | `{taskId, text, images}` | `{sent:true}`。作業中は断る（ACP は 1 度に 1 プロンプト）。AGY の質問は `permission.respond` で答える | — |
+| `agy.skills` | `{taskId}` | `{skills:[{name, description}]}`。タスクの作業フォルダから呼び出せる Antigravity と Agent Planet のスキル | — |
+| `agy.task.send` | `{taskId, text, images}` | `{sent:true}`。先頭の `/名前` が Agent Planet のスキルなら本文を添える。作業中は断る（ACP は 1 度に 1 プロンプト）。AGY の質問は `permission.respond` で答える | — |
 | `agy.task.stop` | `{taskId}` | `{task \| null}` | — |
 | `agy.task.update` | `{taskId, title?, archived?, pinned?, model?（"" で AGY の既定）, mode?}` | `{task}`。作業中のモデル・モード変更と、リーダーのモデル・モード変更は断る | — |
 | `agy.task.remove` | `{taskId}` | `{removed:true}`。チームのリーダーならチームごと消す | — |

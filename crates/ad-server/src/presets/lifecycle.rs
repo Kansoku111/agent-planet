@@ -332,7 +332,7 @@ impl Presets {
             // A read-only opinion leans on limits checked on one version of agy; one that writes
             // reaches past the folder, so the user has to have chosen full access.
             if opinion {
-                if let Some(why) = app.agy.read_only_refusal() {
+                if let Some(why) = app.agy.read_only_refusal().await {
                     bail!(why);
                 }
             } else if permission != "danger-full-access" {

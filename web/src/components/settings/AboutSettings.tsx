@@ -24,9 +24,11 @@ function Latest() {
   return <Check size={15} className="update-ok" aria-label="最新" />
 }
 
-/** The app, the bundled Codex, Claude Code and the model list: one place to see what is new. */
+/** Installed app and CLI versions, updates, and model list sync. */
 function UpdatesCard({ updates }: { updates: Updates }) {
   const models = useStore((state) => state.server?.modelUpdate)
+  const agyStatus = useStore((state) => state.server?.agyStatus)
+  const agyVersion = useStore((state) => state.server?.agyVersion)
   const autoSync = useStore((state) => state.server?.settings.modelAutoUpdate) !== false
   const signedIn = useStore((state) => state.server?.accounts.chatgpt.signedIn)
   const opencodeConfigured = useStore((state) => state.server?.accounts.opencodeGo?.configured)
@@ -98,6 +100,18 @@ function UpdatesCard({ updates }: { updates: Updates }) {
             {claude.error && <p className="form-error">{claude.error}</p>}
           </div>
         )}
+        <div className="update-row">
+          <span className="update-name">Antigravity（agy）</span>
+          <span className="update-versions">
+            {agyVersion ? <code>{agyVersion}</code> : agyStatus === 'loading' ? '確認中…' : agyStatus === 'missing' ? '未検出' : 'バージョン不明'}
+          </span>
+          <span className="update-action">
+            <button type="button" className="link-button" onClick={() => openExternal(agyStatus === 'missing' ? 'https://antigravity.google/download' : 'https://antigravity.google/docs/cli/reference')}>
+              {agyStatus === 'missing' ? 'インストール手順' : '更新手順'}
+            </button>
+          </span>
+          {agyStatus === 'failed' && <p className="form-error">モデル一覧を取得できませんでした。</p>}
+        </div>
         <div className="update-row">
           <span className="update-name">OpenCode Go</span>
           <span className="update-versions">

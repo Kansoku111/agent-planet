@@ -95,8 +95,15 @@ impl Bridge {
             return Err(why);
         }
         let writable = parent.mode == PermissionMode::FullAccess;
-        if !writable && let Some(why) = self.agy.read_only_refusal() {
-            return Err(why);
+        if !writable {
+            let why = tokio::select! {
+                biased;
+                () = stop.cancelled() => return Err(STOPPED.into()),
+                why = self.agy.read_only_refusal() => why,
+            };
+            if let Some(why) = why {
+                return Err(why);
+            }
         }
         let custom = self.backend.settings.get().agy_instructions();
         let parts = [agy::HEADLESS_NOTE, CHILD_NOTE, custom.as_str()];

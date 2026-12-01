@@ -46,6 +46,9 @@ try {
   if (!fs.existsSync(fake)) throw new Error(`build the fake claude first (see the top of this file): ${fake} is missing`)
   env.AGENT_PLANET_CLAUDE = fake
   env.AGENT_PLANET_AGY = fake
+  const skillDir = path.join(env.USERPROFILE, '.codex', 'skills', 'smoke-skill')
+  fs.mkdirSync(skillDir, { recursive: true })
+  fs.writeFileSync(path.join(skillDir, 'SKILL.md'), '---\nname: smoke-skill\ndescription: Smoke test skill\n---\nThis is the smoke test skill body.\n')
   // GP: the scripted app-server. Only the presence of codex-home/auth.json says "signed in
   // before" (nothing is read from it); the fake answers the account itself.
   const fakeCodex = path.join(root, 'crates', 'ad-codex', 'tests', 'fake', 'app-server.mjs')
@@ -92,6 +95,9 @@ try {
   if (tabs.length !== 9) problems.push(`expected 9 settings tabs, got ${tabs.length}`)
   for (const [index, label] of tabs.entries()) {
     await need('.settings-tabs [role="tab"]', label)
+    if (label === '情報') {
+      await until('the installed agy version in Settings', () => evaluate(`[...document.querySelectorAll('.update-row')].some(row => row.innerText.includes('Antigravity（agy）') && row.innerText.includes('1.5.20'))`))
+    }
     await shot(`settings-${index}`)
   }
   await closeDialog()
@@ -154,8 +160,9 @@ try {
     const got = await layout()
     for (const [key, value] of Object.entries(want)) if (got[key] !== value) problems.push(`${what}: ${key} is ${JSON.stringify(got[key])}, expected ${JSON.stringify(value)}`)
   }
+  const fillDraft = (text) => evaluate(`(() => { const field = document.querySelector('.agent-view .composer textarea'); const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set; set.call(field, ${JSON.stringify(text)}); field.dispatchEvent(new Event('input', { bubbles: true })) })()`)
   const send = async (text) => {
-    await evaluate(`(() => { const field = document.querySelector('.agent-view .composer textarea'); const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set; set.call(field, ${JSON.stringify(text)}); field.dispatchEvent(new Event('input', { bubbles: true })) })()`)
+    await fillDraft(text)
     await settle()
     await need('.agent-view .send-button')
   }
@@ -197,8 +204,15 @@ try {
   if (!await pick(1, '高')) problems.push('no level 高 to pick')
   await until('the AG model to be saved', async () => /Gemini Test.*高/.test(await pickerText())).catch((error) => problems.push(error.message))
   await settle()
-  await send('hello')
-  await until('the AG reply', () => evaluate(`document.querySelector('.agent-view')?.innerText.includes('echo: hello')`)).catch((error) => problems.push(error.message))
+  await fillDraft('hello')
+  await need('.agent-view button[aria-label="Skills"]')
+  await until('the AG skills list', () => evaluate(`document.querySelector('.skill-picker-row')?.textContent.includes('smoke-skill')`))
+  await need('.skill-picker-row [role="menuitem"]')
+  await until('the skill and original draft', () => evaluate(`document.querySelector('.agent-view textarea')?.value === '/smoke-skill hello'`))
+  await need('.agent-view button[aria-label="Skills"]')
+  await need('.skill-picker-row [aria-label="smoke-skill をお気に入りに追加"]')
+  await need('.agent-view .send-button')
+  await until('the selected skill reaching AGY', () => evaluate(`document.querySelector('.agent-view')?.innerText.includes('This is the smoke test skill body.')`))
   await settle()
   await expectLayout('an AG task after a turn', { fresh: false, docked: true, state: '待機中', mark: 'AG' })
   await shot('ag-turn')
@@ -217,6 +231,10 @@ try {
   await settle()
   const startedWith = { model: await pickerText(), mode: await evaluate(`document.querySelector('.agent-view button[aria-label^="モード"]')?.getAttribute('aria-label')`) }
   if (!/Gemini Test.*高/.test(startedWith.model) || startedWith.mode !== 'モード: 計画のみ') problems.push(`a new AG task starts with ${JSON.stringify(startedWith)}, not the last choice`)
+  // A skill starred on one AG task is ready to insert on the next, without opening the menu.
+  await until('the AG favorite', () => evaluate(`Boolean(document.querySelector('.agent-view button[aria-label="smoke-skill を入力"]'))`))
+  await need('.agent-view button[aria-label="smoke-skill を入力"]')
+  await until('the favorite inserted in the new AG task', () => evaluate(`document.querySelector('.agent-view textarea')?.value === '/smoke-skill '`))
 
   await need('.gp-button')
   await until('the GP task', () => evaluate(`document.querySelector('.agent-view .main-header .cl-mark')?.textContent === 'GP' && !document.querySelector('.agent-view .turn')`))

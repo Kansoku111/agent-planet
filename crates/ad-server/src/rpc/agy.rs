@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 use super::{Ctx, Reply, Router, parse};
 use crate::app::App;
+use crate::skills;
 
 const NOT_FOUND: &str = "AGY タスクが見つかりません";
 const TEAM_SETTINGS: &str = "チームの実行設定はチーム設定から変更してください";
@@ -141,10 +142,23 @@ async fn send(ctx: Ctx, message: Message) -> Reply {
             name: image.name,
         })
         .collect();
+    let skill_context = match message
+        .text
+        .split_whitespace()
+        .next()
+        .and_then(|word| word.strip_prefix('/'))
+    {
+        Some(name) if skills::is_skill_name(name) => app
+            .tasks
+            .agy_skills(Path::new(&meta.workspace))
+            .await?
+            .shared_context(name),
+        _ => String::new(),
+    };
     // A leader needs its team's tools before the turn starts.
     app.teams.prepare_agy(&message.task_id).await?;
     app.agy_tasks
-        .send(&message.task_id, &message.text, images, "")?;
+        .send(&message.task_id, &message.text, images, &skill_context)?;
     app.teams.user_wrote(&message.task_id).await;
     Ok(json!({ "sent": true }))
 }
@@ -179,6 +193,12 @@ async fn update(app: &App, request: Update) -> Reply {
 }
 
 pub fn register(router: &mut Router) {
+    router.add("agy.skills", |ctx: Ctx, params| async move {
+        let TaskId { task_id } = parse(params)?;
+        let (meta, _) = task(&ctx.app, &task_id)?;
+        let skills = ctx.app.tasks.agy_skills(Path::new(&meta.workspace)).await?;
+        Ok(json!({ "skills": skills.list() }))
+    });
     router.add("agy.task.create", |ctx: Ctx, params| async move {
         create(&ctx.app, parse(params)?).await
     });
