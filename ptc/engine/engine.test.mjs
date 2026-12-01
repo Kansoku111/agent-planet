@@ -68,6 +68,13 @@ test('files written by a cell land in the working directory', async () => {
   await run('await write("out/x.txt", "hi")')
   assert.equal(fs.readFileSync(path.join(dir, 'out', 'x.txt'), 'utf8'), 'hi')
 })
+test('mapping read over files reads their whole contents; explicit line ranges still work', async () => {
+  const files = ['a.txt', 'b.txt', 'c.txt']
+  const contents = files.map((file) => `first in ${file}\nsecond\nthird`)
+  files.forEach((file, i) => fs.writeFileSync(path.join(dir, file), contents[i]))
+  assert.deepEqual((await run('JSON.stringify(await Promise.all(data.map(read)))', files)).output, JSON.stringify(contents))
+  assert.equal((await run('await read(data, 2, 1)', files[2])).output, 'second')
+})
 test('a string cut inside an emoji still makes a parseable reply', async () => {
   const reply = await run("'a\u{1F600}b'.slice(0, 2)")
   assert.equal(reply.output, 'a�')

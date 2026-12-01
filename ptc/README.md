@@ -6,4 +6,6 @@ PTC の実行エンジン（`engine/`）。設計と組み込みの段取りは 
 
 Rust 側のホストは `crates/ad-ptc`。
 
+`read(file, fromLine?, lineCount?)` は行範囲を指定できる。`Promise.all(files.map(read))` のように渡した場合は各ファイルの全文を返す。
+
 テスト: `npm run test:ptc`

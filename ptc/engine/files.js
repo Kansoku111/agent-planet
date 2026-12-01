@@ -26,8 +26,8 @@ function sh(command, { timeout = 300, cwd } = {}) {
 
 export async function read(file, from, count) {
   const text = (await fsp.readFile(file, 'utf8')).replace(/\r\n/g, '\n')
-  // read is often passed straight to Array.map, which adds (index, array): only real line numbers count.
-  if (!(Number.isInteger(from) && from >= 1)) return text
+  // Array.map passes (file, index, array): its index is not a line number.
+  if (Array.isArray(count) || !(Number.isInteger(from) && from >= 1)) return text
   return text.split('\n').slice(from - 1, Number.isInteger(count) ? from - 1 + count : undefined).join('\n')
 }
 export async function write(file, text) { await fsp.mkdir(path.dirname(path.resolve(file)), { recursive: true }); await fsp.writeFile(file, text); return 'wrote ' + file + ' (' + text.split('\n').length + ' lines)' }
