@@ -2,6 +2,7 @@
 //! headless (`claude -p`). The headless runner also runs Antigravity's `agy` ([`agy`]).
 
 pub mod agy;
+pub mod agy_tasks;
 pub mod auth;
 pub mod dialog;
 #[cfg(feature = "fake")]

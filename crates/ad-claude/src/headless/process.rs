@@ -15,7 +15,7 @@ use crate::launch::{self, Env};
 /// How much of what it wrote to stderr is kept for an error message.
 const STDERR_TAIL: usize = 4000;
 
-pub(super) struct Process {
+pub(crate) struct Process {
     pub child: Child,
     /// Lines for stdin; dropping it closes stdin.
     pub input: Option<mpsc::UnboundedSender<String>>,

@@ -21,6 +21,8 @@ regex.workspace = true
 sha2.workspace = true
 # MIT OR Apache-2.0: the secrets of the hooks.
 getrandom = "0.3"
+# MIT OR Apache-2.0: images sent to AGY over ACP.
+base64.workspace = true
 # MIT OR Apache-2.0: the frontmatter of skills and agent definitions.
 yaml-rust2 = { version = "0.10", default-features = false }
 

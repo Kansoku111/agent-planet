@@ -16,7 +16,7 @@
 
 mod events;
 mod files;
-mod process;
+pub(crate) mod process;
 mod run;
 mod session;
 

@@ -1,0 +1,188 @@
+//! One `agy acp` process: JSON-RPC 2.0, a message per line, over its stdin and stdout (the Agent
+//! Client Protocol). What it asks or reports comes out of [`Conn::spawn`]'s receiver in order.
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use anyhow::{Context as _, anyhow, bail};
+use serde_json::{Value, json};
+use tokio::sync::{mpsc, oneshot};
+
+use crate::headless::process::Process;
+use crate::launch::{self, Env};
+
+/// The end of what agy wrote to stderr, for an error message.
+fn last_words(said: &str) -> String {
+    let said = said.trim();
+    let start = said.char_indices().rev().nth(799).map_or(0, |(at, _)| at);
+    said[start..].to_string()
+}
+
+/// Something `agy acp` sent that was not an answer.
+#[derive(Debug)]
+pub enum Incoming {
+    Notification {
+        method: String,
+        params: Value,
+    },
+    Request {
+        id: Value,
+        method: String,
+        params: Value,
+    },
+    /// Its output ended: the process is gone. What it wrote to stderr last.
+    Closed(String),
+}
+
+type Waiting = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>>;
+
+pub struct Conn {
+    input: mpsc::UnboundedSender<String>,
+    pending: Waiting,
+    /// What agy wrote to stderr last, once its output ended.
+    ended: Arc<Mutex<Option<String>>>,
+    next: AtomicU64,
+    process: Arc<tokio::sync::Mutex<Process>>,
+}
+
+impl Conn {
+    pub fn spawn(
+        command: launch::Command,
+        cwd: &Path,
+        env: Env,
+    ) -> anyhow::Result<(Arc<Conn>, mpsc::UnboundedReceiver<Incoming>)> {
+        let mut process =
+            Process::spawn(command, cwd, env).context("agy を起動できませんでした")?;
+        let input = process.input.take().context("agy の入力がありません")?;
+        let (_, empty) = mpsc::unbounded_channel();
+        let mut output = std::mem::replace(&mut process.output, empty);
+        let process = Arc::new(tokio::sync::Mutex::new(process));
+        let pending: Waiting = Arc::default();
+        let (incoming, receiver) = mpsc::unbounded_channel();
+        let note: Arc<Mutex<Option<String>>> = Arc::default();
+        let (waiting, ended, noted) = (pending.clone(), process.clone(), note.clone());
+        tokio::spawn(async move {
+            while let Some(line) = output.recv().await {
+                let Ok(message) = serde_json::from_slice::<Value>(&line) else {
+                    continue;
+                };
+                let method = message["method"].as_str().map(str::to_string);
+                match (method, message.get("id").cloned()) {
+                    (Some(method), Some(id)) if !id.is_null() => {
+                        let params = message["params"].clone();
+                        let _ = incoming.send(Incoming::Request { id, method, params });
+                    }
+                    (Some(method), _) => {
+                        let params = message["params"].clone();
+                        let _ = incoming.send(Incoming::Notification { method, params });
+                    }
+                    (None, Some(id)) => {
+                        let Some(id) = id.as_u64() else { continue };
+                        let answer = match message.get("error") {
+                            Some(error) if !error.is_null() => Err(error["message"]
+                                .as_str()
+                                .map_or_else(|| error.to_string(), str::to_string)),
+                            _ => Ok(message["result"].clone()),
+                        };
+                        let waiter = waiting
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .remove(&id);
+                        if let Some(waiter) = waiter {
+                            let _ = waiter.send(answer);
+                        }
+                    }
+                    (None, None) => {}
+                }
+            }
+            // The note first: what still waits fails with it.
+            let said = ended.lock().await.stderr().await;
+            *noted.lock().unwrap_or_else(PoisonError::into_inner) = Some(said.clone());
+            waiting
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clear();
+            let _ = incoming.send(Incoming::Closed(said));
+        });
+        let conn = Conn {
+            input,
+            pending,
+            ended: note,
+            next: AtomicU64::new(1),
+            process,
+        };
+        Ok((Arc::new(conn), receiver))
+    }
+
+    fn write(&self, message: Value) -> anyhow::Result<()> {
+        self.input
+            .send(format!("{message}\n"))
+            .map_err(|_| anyhow!("agy が終了しています"))
+    }
+
+    /// Asks and waits for the answer; `None` waits as long as the process lives.
+    pub async fn request(
+        &self,
+        method: &str,
+        params: Value,
+        limit: Option<Duration>,
+    ) -> anyhow::Result<Value> {
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        let (answer, waited) = oneshot::channel();
+        self.pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(id, answer);
+        self.write(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }))?;
+        let answered = match limit {
+            Some(limit) => match tokio::time::timeout(limit, waited).await {
+                Ok(answered) => answered,
+                Err(_) => {
+                    self.pending
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .remove(&id);
+                    bail!("agy が {method} に応答しません");
+                }
+            },
+            None => waited.await,
+        };
+        match answered {
+            Ok(Ok(result)) => Ok(result),
+            Ok(Err(error)) => bail!("{error}"),
+            Err(_) => {
+                let said = self
+                    .ended
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone();
+                let said = last_words(said.as_deref().unwrap_or(""));
+                if said.is_empty() {
+                    bail!("agy が終了しました")
+                }
+                bail!("agy が終了しました: {said}")
+            }
+        }
+    }
+
+    pub fn notify(&self, method: &str, params: Value) -> anyhow::Result<()> {
+        self.write(json!({ "jsonrpc": "2.0", "method": method, "params": params }))
+    }
+
+    pub fn answer(&self, id: &Value, result: Value) {
+        let _ = self.write(json!({ "jsonrpc": "2.0", "id": id, "result": result }));
+    }
+
+    pub fn refuse(&self, id: &Value, code: i64, message: &str) {
+        let _ = self.write(json!({ "jsonrpc": "2.0", "id": id,
+            "error": { "code": code, "message": message } }));
+    }
+
+    /// Ends the process and what it started.
+    pub async fn kill(&self) {
+        self.process.lock().await.kill_tree();
+    }
+}

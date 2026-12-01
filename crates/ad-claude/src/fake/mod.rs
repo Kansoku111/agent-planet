@@ -7,8 +7,10 @@
 //! [`headless`]). It only writes under `CLAUDE_CONFIG_DIR`, never the real
 //! Claude Code folder.
 //!
-//! Started with `--input-format` and no `-p`, it plays Antigravity's `agy` instead (see [`agy`]).
+//! Started with `--input-format` and no `-p`, it plays Antigravity's `agy` instead (see [`agy`]);
+//! started as `acp`, agy's ACP server (see [`acp`]).
 
+mod acp;
 mod agy;
 mod headless;
 mod terminal;
@@ -55,6 +57,9 @@ pub fn main() -> i32 {
     log_start(&args);
     if args.first().map(String::as_str) == Some("auth") {
         return auth_status();
+    }
+    if args.first().map(String::as_str) == Some("acp") {
+        return acp::run();
     }
     if args.iter().any(|arg| arg == "--input-format") && !args.iter().any(|arg| arg == "-p") {
         return agy::run(&args);
@@ -123,9 +128,9 @@ impl Flags {
 }
 
 fn log_start(args: &[String]) {
-    let Some(file) = std::env::var_os(LOG_ENV) else {
+    if std::env::var_os(LOG_ENV).is_none() {
         return;
-    };
+    }
     let env: serde_json::Map<String, Value> = std::env::vars()
         .filter(|(name, _)| {
             name.starts_with("CLAUDE") || name.starts_with("AGENT_DESK") || name == "TERM"
@@ -134,11 +139,18 @@ fn log_start(args: &[String]) {
         .filter(|(name, _)| name != crate::hook_client::SECRET_ENV)
         .map(|(name, value)| (name, Value::String(value)))
         .collect();
-    let line = json!({
+    log_line(json!({
         "args": args,
         "cwd": std::env::current_dir().ok(),
         "env": env,
-    });
+    }));
+}
+
+/// A line of the log named by [`LOG_ENV`].
+fn log_line(line: Value) {
+    let Some(file) = std::env::var_os(LOG_ENV) else {
+        return;
+    };
     if let Ok(mut log) = OpenOptions::new().create(true).append(true).open(file) {
         // In one write: `writeln!` writes a value piece by piece, and two fakes running at
         // once would mix their lines.

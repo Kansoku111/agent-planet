@@ -1,0 +1,424 @@
+//! AGY tasks against the fake `agy acp` (a real process over pipes). The real agy is never
+//! run: it would use the user's plan.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use ad_claude::agy_tasks::{Event, Image, NewTask, Options, Patch, Runner};
+use ad_claude::launch::Env;
+use serde_json::{Value, json};
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+
+fn fake_agy() -> PathBuf {
+    let test = std::env::current_exe().unwrap();
+    let fake = test
+        .parent()
+        .and_then(Path::parent)
+        .unwrap()
+        .join("examples")
+        .join(format!("fake-claude{}", std::env::consts::EXE_SUFFIX));
+    assert!(
+        fake.is_file(),
+        "{} is missing: run `cargo test -p ad-claude`",
+        fake.display()
+    );
+    fake
+}
+
+struct Setup {
+    folder: tempfile::TempDir,
+}
+
+impl Setup {
+    fn new() -> Setup {
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(folder.path().join("work")).unwrap();
+        std::fs::create_dir_all(folder.path().join("attachments")).unwrap();
+        Setup { folder }
+    }
+
+    fn work(&self) -> String {
+        self.folder
+            .path()
+            .join("work")
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    fn log(&self) -> Vec<Value> {
+        let text =
+            std::fs::read_to_string(self.folder.path().join("log.jsonl")).unwrap_or_default();
+        text.lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect()
+    }
+
+    fn requests(&self, method: &str) -> Vec<Value> {
+        self.log()
+            .into_iter()
+            .filter(|line| line["acp"] == method)
+            .map(|line| line["params"].clone())
+            .collect()
+    }
+
+    fn starts(&self) -> usize {
+        self.log()
+            .iter()
+            .filter(|line| line["args"] == json!(["acp"]))
+            .count()
+    }
+
+    fn runner(&self, tweak: impl FnOnce(&mut Options)) -> (Arc<Runner>, UnboundedReceiver<Event>) {
+        let (events, received) = unbounded_channel();
+        let log = self.folder.path().join("log.jsonl");
+        let mut options = Options {
+            data_home: self.folder.path().join("data"),
+            attachments: self.folder.path().join("attachments"),
+            launch: Arc::new(move || {
+                let mut env = Env::current();
+                env.set("FAKE_CLAUDE_LOG", log.to_str().unwrap());
+                Ok((fake_agy(), env))
+            }),
+            instructions: Arc::new(|_| String::new()),
+            trusted_mcp: Vec::new(),
+            sink: Arc::new(move |event| {
+                let _ = events.send(event);
+            }),
+            request_timeout: Duration::from_secs(20),
+            stop_timeout: Duration::from_secs(5),
+            idle: Duration::from_secs(60),
+        };
+        tweak(&mut options);
+        (Runner::open(options), received)
+    }
+}
+
+async fn finished(events: &mut UnboundedReceiver<Event>, task: &str) -> &'static str {
+    let wait = async {
+        while let Some(event) = events.recv().await {
+            if let Event::Finished { task_id, status } = event
+                && task_id == task
+            {
+                return status;
+            }
+        }
+        panic!("the events ended");
+    };
+    tokio::time::timeout(Duration::from_secs(30), wait)
+        .await
+        .expect("the turn ended")
+}
+
+async fn approval(events: &mut UnboundedReceiver<Event>) {
+    let wait = async {
+        while let Some(event) = events.recv().await {
+            if matches!(event, Event::Approval { .. }) {
+                return;
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(30), wait)
+        .await
+        .expect("AGY asked");
+}
+
+fn answer(runner: &Runner, id: &str) -> String {
+    runner.last_answer(id).unwrap_or_default()
+}
+
+fn create(runner: &Runner, setup: &Setup, model: Option<&str>) -> String {
+    let task = runner
+        .create(NewTask {
+            workspace: setup.work(),
+            model: model.map(str::to_string),
+            ..NewTask::default()
+        })
+        .unwrap();
+    task["id"].as_str().unwrap().to_string()
+}
+
+#[tokio::test]
+async fn a_turn_is_echoed_and_the_next_one_reuses_the_session() {
+    let setup = Setup::new();
+    let (runner, mut events) = setup.runner(|_| {});
+    let id = create(&runner, &setup, Some("gemini-test-high"));
+    runner.send(&id, "hello there", Vec::new(), "").unwrap();
+    assert!(
+        runner
+            .send(&id, "again", Vec::new(), "")
+            .unwrap_err()
+            .is::<ad_claude::agy_tasks::Busy>()
+    );
+    assert_eq!(finished(&mut events, &id).await, "done");
+    assert_eq!(answer(&runner, &id), "echo: hello there");
+    let turns = runner.turns(&id).unwrap();
+    assert_eq!(turns[0]["status"], "done");
+    assert_eq!(turns[0]["usage"]["input"], 100);
+    assert_eq!(turns[0]["user"]["text"], "hello there");
+    let meta = runner.meta(&id).unwrap();
+    assert_eq!(meta.title, "hello there");
+    assert_eq!(meta.usage.unwrap()["used"], 120);
+    let session = meta.session_id.unwrap();
+    assert_eq!(
+        setup.requests("session/set_model")[0]["modelId"],
+        "gemini-test-high"
+    );
+    assert_eq!(setup.requests("session/new")[0]["cwd"], setup.work());
+    runner
+        .send(&id, "second", Vec::new(), "context first")
+        .unwrap();
+    assert_eq!(finished(&mut events, &id).await, "done");
+    assert_eq!(answer(&runner, &id), "echo: context first\nsecond");
+    assert_eq!(runner.turns(&id).unwrap()[1]["user"]["text"], "second");
+    assert_eq!(setup.starts(), 1);
+    assert_eq!(setup.requests("session/prompt")[1]["sessionId"], session);
+    runner.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_saved_task_resumes_its_session_or_says_it_could_not() {
+    let setup = Setup::new();
+    let id = {
+        let (runner, mut events) = setup.runner(|_| {});
+        let id = create(&runner, &setup, None);
+        runner.send(&id, "one", Vec::new(), "").unwrap();
+        finished(&mut events, &id).await;
+        runner.shutdown().await;
+        id
+    };
+    let (runner, mut events) = setup.runner(|_| {});
+    let session = runner.meta(&id).unwrap().session_id.unwrap();
+    runner.send(&id, "two", Vec::new(), "").unwrap();
+    assert_eq!(finished(&mut events, &id).await, "done");
+    assert_eq!(setup.requests("session/resume")[0]["sessionId"], session);
+    assert!(setup.requests("session/set_model").is_empty());
+    runner.shutdown().await;
+
+    // A session agy no longer has: a new one, and a word about it.
+    let file = setup
+        .folder
+        .path()
+        .join("data")
+        .join("agy-tasks")
+        .join(format!("{id}.json"));
+    let mut saved: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    saved["sessionId"] = "gone-1".into();
+    std::fs::write(&file, saved.to_string()).unwrap();
+    let (runner, mut events) = setup.runner(|_| {});
+    runner.send(&id, "three", Vec::new(), "").unwrap();
+    assert_eq!(finished(&mut events, &id).await, "done");
+    let turns = runner.turns(&id).unwrap();
+    assert_eq!(turns.len(), 3);
+    assert!(
+        turns[2]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["type"] == "notice")
+    );
+    assert_ne!(
+        runner.meta(&id).unwrap().session_id.as_deref(),
+        Some("gone-1")
+    );
+    runner.shutdown().await;
+}
+
+#[tokio::test]
+async fn agys_questions_wait_for_the_users_answer() {
+    let setup = Setup::new();
+    let (runner, mut events) = setup.runner(|_| {});
+    let id = create(&runner, &setup, None);
+    runner.send(&id, "ask please", Vec::new(), "").unwrap();
+    approval(&mut events).await;
+    assert_eq!(runner.get(&id).unwrap()["pendingApproval"], true);
+    let turns = runner.turns(&id).unwrap();
+    let item = turns[0]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["type"] == "tool")
+        .unwrap()
+        .clone();
+    assert_eq!(item["name"], "shell");
+    let request = item["permission"]["requestId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(runner.respond(&request, Some("nope")).is_err());
+    assert!(!runner.respond("someone-else", Some("allow")).unwrap());
+    assert!(runner.respond(&request, Some("deny")).unwrap());
+    assert_eq!(finished(&mut events, &id).await, "done");
+    assert_eq!(answer(&runner, &id), "rejected");
+    let turns = runner.turns(&id).unwrap();
+    assert_eq!(turns[0]["items"][0]["decision"], "rejected");
+
+    runner.send(&id, "ask again", Vec::new(), "").unwrap();
+    approval(&mut events).await;
+    let turns = runner.turns(&id).unwrap();
+    let request = turns[1]["items"][0]["permission"]["requestId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    runner.respond(&request, Some("allow")).unwrap();
+    finished(&mut events, &id).await;
+    assert_eq!(answer(&runner, &id), "allowed");
+    runner.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_apps_own_tools_run_without_asking() {
+    let setup = Setup::new();
+    let (runner, mut events) =
+        setup.runner(|options| options.trusted_mcp = vec!["agent-team".into()]);
+    let id = create(&runner, &setup, None);
+    runner.send(&id, "team work", Vec::new(), "").unwrap();
+    assert_eq!(finished(&mut events, &id).await, "done");
+    assert_eq!(answer(&runner, &id), "allowed");
+    runner.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_stop_cancels_the_turn_and_a_stuck_agy_is_closed() {
+    let setup = Setup::new();
+    let (runner, mut events) =
+        setup.runner(|options| options.stop_timeout = Duration::from_secs(2));
+    let id = create(&runner, &setup, None);
+    runner.send(&id, "ask first", Vec::new(), "").unwrap();
+    approval(&mut events).await;
+    runner.stop(&id).await.unwrap();
+    assert_eq!(finished(&mut events, &id).await, "stopped");
+    let turns = runner.turns(&id).unwrap();
+    assert_eq!(turns[0]["status"], "cancelled");
+    assert_eq!(turns[0]["items"][0]["decision"], "cancelled");
+
+    runner.send(&id, "slow work", Vec::new(), "").unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    runner.stop(&id).await.unwrap();
+    assert_eq!(finished(&mut events, &id).await, "stopped");
+    assert!(!setup.requests("session/cancel").is_empty());
+
+    runner.send(&id, "hang", Vec::new(), "").unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let starts = setup.starts();
+    runner.stop(&id).await.unwrap();
+    assert_eq!(finished(&mut events, &id).await, "stopped");
+    assert!(!runner.running(&id));
+    // A new agy for the next message, in the same session.
+    runner.send(&id, "after", Vec::new(), "").unwrap();
+    assert_eq!(finished(&mut events, &id).await, "done");
+    assert_eq!(setup.starts(), starts + 1);
+    runner.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_failing_agy_ends_the_turn_in_an_error() {
+    let setup = Setup::new();
+    let (runner, mut events) = setup.runner(|_| {});
+    let id = create(&runner, &setup, None);
+    runner.send(&id, "exit now", Vec::new(), "").unwrap();
+    assert_eq!(finished(&mut events, &id).await, "error");
+    let turns = runner.turns(&id).unwrap();
+    assert!(
+        turns[0]["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("agy が終了しました")
+    );
+    runner.send(&id, "back", Vec::new(), "").unwrap();
+    assert_eq!(finished(&mut events, &id).await, "done");
+    runner.shutdown().await;
+
+    let (runner, mut events) = setup.runner(|options| {
+        options.launch = Arc::new(|| anyhow::bail!("credits are on"));
+    });
+    runner.send(&id, "never", Vec::new(), "").unwrap();
+    assert_eq!(finished(&mut events, &id).await, "error");
+    assert_eq!(
+        runner.turns(&id).unwrap()[2]["error"]["message"],
+        "credits are on"
+    );
+    runner.shutdown().await;
+}
+
+#[tokio::test]
+async fn instructions_and_settings_reach_agy() {
+    let setup = Setup::new();
+    let (runner, mut events) = setup.runner(|options| {
+        options.instructions = Arc::new(|_| "Be brief.".into());
+    });
+    let created = runner
+        .create(NewTask {
+            workspace: setup.work(),
+            instructions: "You lead a team.".into(),
+            mode: Some("accept-edits".into()),
+            mcp_servers: vec![
+                json!({ "type": "http", "name": "agent-team", "url": "http://127.0.0.1:9/mcp",
+                "headers": [{ "name": "Authorization", "value": "Bearer t" }] }),
+            ],
+            ..NewTask::default()
+        })
+        .unwrap();
+    let id = created["id"].as_str().unwrap().to_string();
+    assert!(created.get("instructions").is_none());
+    std::fs::write(
+        setup.folder.path().join("attachments").join("a.png"),
+        b"png",
+    )
+    .unwrap();
+    let image = Image {
+        file: "a.png".into(),
+        mime_type: "image/png".into(),
+        name: "a".into(),
+    };
+    runner.send(&id, "said", vec![image], "").unwrap();
+    assert_eq!(finished(&mut events, &id).await, "done");
+    assert_eq!(answer(&runner, &id), "Be brief.\n\nYou lead a team.");
+    let created = &setup.requests("session/new")[0];
+    assert_eq!(created["mcpServers"][0]["headers"][0]["value"], "Bearer t");
+    assert_eq!(
+        setup.requests("session/set_mode")[0]["modeId"],
+        "accept-edits"
+    );
+    let prompt = &setup.requests("session/prompt")[0]["prompt"];
+    assert_eq!(prompt[1]["type"], "image");
+    assert_eq!(prompt[1]["data"], "cG5n");
+
+    // A changed setting closes agy, and the next message starts one with it.
+    assert!(
+        runner
+            .update(
+                &id,
+                Patch {
+                    mode: Some("bad".into()),
+                    ..Patch::default()
+                }
+            )
+            .await
+            .is_err()
+    );
+    runner
+        .update(
+            &id,
+            Patch {
+                model: Some("gemini-test-low".into()),
+                ..Patch::default()
+            },
+        )
+        .await
+        .unwrap();
+    runner.send(&id, "next", Vec::new(), "").unwrap();
+    assert_eq!(finished(&mut events, &id).await, "done");
+    assert_eq!(setup.starts(), 2);
+    assert_eq!(
+        setup.requests("session/set_model")[0]["modelId"],
+        "gemini-test-low"
+    );
+    runner.remove(&id).await.unwrap();
+    assert!(runner.meta(&id).is_none());
+    assert!(matches!(
+        events.recv().await,
+        Some(Event::Removed(_)) | Some(_)
+    ));
+    runner.shutdown().await;
+}
