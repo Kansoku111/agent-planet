@@ -75,7 +75,7 @@
 
 | 機能 | 内容 | 旧版（行） | 画面 | 外部 | 規模 |
 |---|---|---|---|---|---|
-| パーソナライズ | 題名付きの指示項目。適用先は dsh・GP と Claude Code | `custom-instructions.js`、`instructions-plugin.js`、`settings.js` | 設定 → パーソナライズ | — | S |
+| パーソナライズ | 題名付きの指示項目。適用先は dsh・GP、Claude Code、Antigravity（新版で追加）から選ぶ | `custom-instructions.js`、`instructions-plugin.js`、`settings.js` | 設定 → パーソナライズ | — | S |
 | スキル（約 310） | 探索（data-formats.md 3.11 の順）、一覧・削除、お気に入りボタン、日本語訳（課金あり）、`/名前`（GP は `$名前`） | `skills.js`、`skill-filesystem-plugin.js`、`skill-translate.js`、`claude-skills.js` | `SkillPicker`、設定 → Skills | dsh の同梱スキルと探索（**新版で自作**） | M |
 | goal（約 290） | `/goal` で登録し、完了まで自動で次のラウンド。停止で解除。再起動後は自動継続しない。モデルは自分で goal を作れない（`create_goal` を出さない） | `goal-*.js` | 通常タスク、TM の dsh の親 | dsh の goal（**新版で自作**） | M |
 | サブエージェント（約 1,200） | 同じ種類の子（dsh 内）、別の種類への橋渡し（`subagent` MCP、時間切れ 6 時間）、委託先の設定、パネル表示 | `subagents.js`(537)、`subagent-bridge*.js`、`subagent-dsh.js`、`subagent-routes.js`、`subagent-effort-hook.js` | `SubagentPanel`、設定 → モデル | Claude Code、Codex | L |
