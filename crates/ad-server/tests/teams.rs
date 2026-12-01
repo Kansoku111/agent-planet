@@ -1055,7 +1055,7 @@ async fn an_antigravity_leader_runs_its_team_over_acp() {
         created["agy"]["team"],
         json!({ "id": team.id, "role": "leader" })
     );
-    assert_eq!(created["agy"]["mode"], "auto");
+    assert_eq!(created["agy"]["mode"], "full-access");
     let saved = running.app.backend.settings.get().agent_teams.clone();
     assert_eq!(saved.leader_provider, "agy");
     assert_eq!(saved.leader_fallback, "claude:haiku");
@@ -1093,9 +1093,15 @@ async fn an_antigravity_leader_runs_its_team_over_acp() {
         acp_requests(&folder, "session/set_model")[0]["modelId"],
         "gemini-test-high"
     );
+    // A leader without approvals: agy asks nothing, and runs in its own `default` mode.
+    assert!(
+        entries(&folder.0.join("starts.jsonl"))
+            .iter()
+            .any(|entry| entry["args"] == json!(["acp", "--dangerously-skip-permissions"]))
+    );
     assert_eq!(
         acp_requests(&folder, "session/set_mode")[0]["modeId"],
-        "auto"
+        "default"
     );
     let headers: serde_json::Map<String, Value> = server["headers"]
         .as_array()

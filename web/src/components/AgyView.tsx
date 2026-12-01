@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react'
-import { ArrowDown, ArrowUp, ChevronDown, Loader2, Paperclip, Shield, ShieldAlert, ShieldCheck, ShieldQuestion, X } from 'lucide-react'
+import { ArrowDown, ArrowUp, ChevronDown, Loader2, Paperclip, Shield, ShieldAlert, ShieldCheck, ShieldHalf, ShieldQuestion, X } from 'lucide-react'
 import { act, isImageAttachment, isNarrow, isTouch, toast, uploadAttachment, upsertAgyTask, useStore } from '../store'
 import type { AgyMode, AgyTaskSummary, Attachment } from '../types'
 import { getDraft, useDraft, useImeField, imeComposing } from '../drafts'
@@ -16,7 +16,8 @@ import { insertSkill, SkillPicker } from './SkillPicker'
 const MODES: Record<AgyMode, { label: string; Icon: typeof Shield }> = {
   default: { label: '確認する', Icon: ShieldQuestion },
   'accept-edits': { label: '編集は自動', Icon: ShieldCheck },
-  auto: { label: '自動', Icon: ShieldAlert },
+  auto: { label: '自動', Icon: ShieldHalf },
+  'full-access': { label: 'フルアクセス', Icon: ShieldAlert },
   plan: { label: '計画のみ', Icon: Shield },
 }
 const LOCKED = '作業中・チームのリーダーはここでは変更できません'
@@ -24,7 +25,7 @@ const LOCKED = '作業中・チームのリーダーはここでは変更でき�
 function AgyModePicker({ value, disabled, onChange }: { value: AgyMode; disabled: boolean; onChange: (mode: AgyMode) => void }) {
   const { label, Icon } = MODES[value] ?? MODES.default
   return <Dropdown width={220} portal trigger={({ open, toggle }) => (
-    <button type="button" className={`chip ${open ? 'active' : ''} ${value === 'auto' ? 'warn' : ''}`} aria-label={`モード: ${label}`} aria-haspopup="menu" aria-expanded={open}
+    <button type="button" className={`chip ${open ? 'active' : ''} ${value === 'full-access' ? 'warn' : ''}`} aria-label={`モード: ${label}`} aria-haspopup="menu" aria-expanded={open}
       disabled={disabled} title={disabled ? LOCKED : 'モード'} onClick={toggle}>
       <Icon size={13} /><span>{label}</span><ChevronDown size={13} />
     </button>
@@ -32,7 +33,7 @@ function AgyModePicker({ value, disabled, onChange }: { value: AgyMode; disabled
     <MenuHeading>モード</MenuHeading>
     {(Object.keys(MODES) as AgyMode[]).map((mode) => {
       const { label, Icon } = MODES[mode]
-      return <MenuItem key={mode} icon={<Icon size={15} />} label={label} selected={mode === value} danger={mode === 'auto'}
+      return <MenuItem key={mode} icon={<Icon size={15} />} label={label} selected={mode === value} danger={mode === 'full-access'}
         onSelect={() => { close(); if (mode !== value) onChange(mode) }} />
     })}
   </>}</Dropdown>

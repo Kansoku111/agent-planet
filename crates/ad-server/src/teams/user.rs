@@ -411,8 +411,8 @@ impl Teams {
     }
 
     /// Antigravity's own agent over ACP, with the team's tools as an MCP server. AGY asks
-    /// for permissions in the leader's view as it is set up to; a full-access team runs it in
-    /// AGY's `auto` mode.
+    /// for permissions in the leader's view as it is set up to; a leader that runs without
+    /// approvals gets the full-access mode (AGY's own `auto` still asks).
     async fn lead_with_agy(
         self: &Arc<Self>,
         mut team: Team,
@@ -428,7 +428,7 @@ impl Teams {
             bail!(reason);
         }
         let mode = if config.leader_bypass {
-            "auto"
+            ad_claude::agy_tasks::FULL_ACCESS
         } else {
             "default"
         };

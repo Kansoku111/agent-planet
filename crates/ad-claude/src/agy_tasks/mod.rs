@@ -27,7 +27,7 @@ use uuid::Uuid;
 
 use crate::launch::{self, Env};
 use conn::{Conn, Incoming};
-pub use store::{MODES, Meta};
+pub use store::{FULL_ACCESS, MODES, Meta};
 
 const NEW_TITLE: &str = "新しいタスク";
 const NOT_FOUND: &str = "AGY タスクが見つかりません";
@@ -259,6 +259,30 @@ fn trusted(servers: &[String], name: &str) -> bool {
         let plain = server.replace(|c: char| !c.is_ascii_alphanumeric(), "_");
         name.starts_with(&format!("mcp_{server}_")) || name.starts_with(&format!("mcp_{plain}_"))
     })
+}
+
+/// The kinds of call (ACP's `ToolKind`) that are work on the user's machine or the web.
+const WORK_KINDS: [&str; 7] = [
+    "read", "edit", "delete", "move", "search", "execute", "fetch",
+];
+
+/// Whether a request only asks to let a call through: work, or an MCP tool, with one way to say
+/// yes. AGY may ask other things the same way (its questions, a plan to review), which stay the
+/// user's to answer, as does anything the app does not know.
+fn only_a_permission(call: &Value, options: &Value) -> bool {
+    let work = call["kind"]
+        .as_str()
+        .is_some_and(|kind| WORK_KINDS.contains(&kind))
+        || call["name"]
+            .as_str()
+            .is_some_and(|name| name.starts_with("mcp_"));
+    let yes = options.as_array().map_or(0, |options| {
+        options
+            .iter()
+            .filter(|option| option["kind"] == "allow_once")
+            .count()
+    });
+    work && yes == 1
 }
 
 impl Runner {
@@ -714,10 +738,11 @@ impl Runner {
             }
             instructions.push_str(&meta.instructions);
         }
-        let command = launch::Command {
-            program,
-            args: vec!["acp".into()],
-        };
+        let mut args = vec!["acp".to_string()];
+        if meta.mode == FULL_ACCESS {
+            args.push("--dangerously-skip-permissions".into());
+        }
+        let command = launch::Command { program, args };
         let (conn, incoming) = Conn::spawn(command, Path::new(&meta.workspace), env)?;
         tokio::spawn(
             self.arc()
@@ -862,9 +887,15 @@ impl Runner {
             .with_context(|| format!("AGY のモデル「{model}」を選べませんでした"))?;
         }
         if meta.mode != "default" {
+            // Full access is `default` with the flag agy was started with. Said all the same, so
+            // that a resumed conversation keeps no mode it had before.
+            let mode = match meta.mode.as_str() {
+                FULL_ACCESS => "default",
+                mode => mode,
+            };
             conn.request(
                 "session/set_mode",
-                json!({ "sessionId": session, "modeId": meta.mode }),
+                json!({ "sessionId": session, "modeId": mode }),
                 limit,
             )
             .await
@@ -957,23 +988,30 @@ impl Runner {
         let options = &params["options"];
         // AGY names an MCP tool `mcp_<server>_<tool>` in `name`; the title is free text.
         let name = call["name"].as_str().unwrap_or("");
-        // Only a server this task was given: a server of the user's own AGY setup may share
-        // the name.
-        let given: Vec<String> = {
+        let (given, full_access) = {
             let state = self.state();
-            let servers = state
-                .entries
-                .get(id)
-                .map(|entry| entry.meta.mcp_servers.clone());
-            servers
+            let entry = state.entries.get(id);
+            // Only a server this task was given: a server of the user's own AGY setup may share
+            // the name.
+            let given: Vec<String> = entry
+                .map(|entry| entry.meta.mcp_servers.as_slice())
                 .unwrap_or_default()
                 .iter()
                 .filter_map(|server| server["name"].as_str())
                 .filter(|server| self.options.trusted_mcp.iter().any(|own| own == server))
                 .map(str::to_string)
-                .collect()
+                .collect();
+            // A turn being stopped allows nothing more.
+            let full_access = entry.is_some_and(|entry| {
+                entry.meta.mode == FULL_ACCESS
+                    && entry.generation == generation
+                    && entry.run.as_ref().is_some_and(|run| !run.stopping)
+            });
+            (given, full_access)
         };
-        if trusted(&given, name)
+        // agy's flag does not promise to silence everything that can ask (a hook of the user's
+        // setup may still say `ask`), so a full-access task allows what is left itself.
+        if (trusted(&given, name) || (full_access && only_a_permission(call, options)))
             && let Some(allow) = options
                 .as_array()
                 .and_then(|options| options.iter().find(|option| option["kind"] == "allow_once"))
@@ -1209,6 +1247,37 @@ impl Runner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn full_access_answers_permissions_but_not_questions() {
+        let call = |name: &str, kind: &str| json!({ "name": name, "kind": kind });
+        let option = |kind: &str| json!({ "optionId": kind, "kind": kind });
+        let permission = json!([
+            option("allow_once"),
+            option("allow_always"),
+            option("reject_once")
+        ]);
+        for work in [
+            call("edit_file", "edit"),
+            call("read_file", "read"),
+            call("run_command", "execute"),
+            call("mcp_other_tool", "other"),
+        ] {
+            assert!(only_a_permission(&work, &permission), "{work}");
+        }
+        // A plan to review, and anything of a kind the app does not know.
+        assert!(!only_a_permission(
+            &call("exit_plan", "switch_mode"),
+            &permission
+        ));
+        assert!(!only_a_permission(
+            &call("ask_question", "other"),
+            &permission
+        ));
+        // Several ways to say yes are a choice, which is the user's to make.
+        let choice = json!([option("allow_once"), option("allow_once")]);
+        assert!(!only_a_permission(&call("edit_file", "edit"), &choice));
+    }
 
     #[test]
     fn only_the_apps_own_servers_are_trusted() {

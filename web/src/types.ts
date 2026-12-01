@@ -37,8 +37,8 @@ export interface CodexModel { id: string; name: string; efforts: string[]; defau
 export type AgyStatus = 'loading' | 'missing' | 'failed' | 'ready'
 /** A model of the user's Antigravity plan (`agy models`); its ID carries the reasoning level. */
 export interface AgyModel { id: string; name: string }
-/** How much AGY may do without asking (ACP's session modes). */
-export type AgyMode = 'default' | 'accept-edits' | 'auto' | 'plan'
+/** How much AGY may do without asking: ACP's session modes, and the app's own full access. */
+export type AgyMode = 'default' | 'accept-edits' | 'auto' | 'full-access' | 'plan'
 /** A task on the user's `agy acp` (server agy-tasks/<id>.json). */
 export interface AgyTaskSummary {
   id: string; title: string; workspace: string; model: string | null; mode: AgyMode; sessionId: string | null

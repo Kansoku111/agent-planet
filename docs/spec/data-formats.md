@@ -217,7 +217,7 @@ Item =
 
 ```ts
 { id, title, workspace, model: string|null /* null は AGY の既定 */,
-  mode: "default"|"accept-edits"|"auto"|"plan",
+  mode: "default"|"accept-edits"|"auto"|"full-access"|"plan",
   instructions /* チームがリーダーに足す指示 */, mcpServers /* ACP の形。headers は空にして保存する */,
   sessionId /* AGY の会話 ID */, status, createdAt, updatedAt, archived, pinned,
   usage?: {used, size}, team?: {id, role:"leader"}, turns: Turn[] }

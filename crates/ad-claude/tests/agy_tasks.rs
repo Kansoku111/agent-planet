@@ -303,6 +303,45 @@ async fn the_apps_own_tools_run_without_asking() {
 }
 
 #[tokio::test]
+async fn a_full_access_task_is_not_left_waiting_for_a_permission() {
+    let setup = Setup::new();
+    let (runner, mut events) = setup.runner(|_| {});
+    let id = runner
+        .create(NewTask {
+            workspace: setup.work(),
+            mode: Some("full-access".into()),
+            ..NewTask::default()
+        })
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    // The fake asks for a command's permission all the same: the turn ends with no one there.
+    runner.send(&id, "ask please", Vec::new(), "").unwrap();
+    assert_eq!(finished(&mut events, &id).await, "done");
+    assert_eq!(answer(&runner, &id), "allowed");
+    let started = json!(["acp", "--dangerously-skip-permissions"]);
+    assert!(setup.log().iter().any(|line| line["args"] == started));
+    assert_eq!(setup.starts(), 0);
+    assert_eq!(setup.requests("session/set_mode")[0]["modeId"], "default");
+
+    // Any other mode starts an agy without the flag, and its questions wait again.
+    let patch = Patch {
+        mode: Some("auto".into()),
+        ..Patch::default()
+    };
+    runner.update(&id, patch).await.unwrap();
+    runner.send(&id, "ask again", Vec::new(), "").unwrap();
+    approval(&mut events).await;
+    assert_eq!(runner.get(&id).unwrap()["pendingApproval"], true);
+    assert_eq!(setup.starts(), 1);
+    assert_eq!(setup.requests("session/set_mode")[1]["modeId"], "auto");
+    runner.stop(&id).await.unwrap();
+    assert_eq!(finished(&mut events, &id).await, "stopped");
+    runner.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_session_agy_cannot_resume_is_loaded() {
     let setup = Setup::new();
     let (runner, mut events) = setup.runner(|_| {});

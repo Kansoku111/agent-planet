@@ -8,8 +8,13 @@ use serde_json::{Map, Value};
 
 use crate::store::write_atomic;
 
-/// AGY's own modes (`session/set_mode`). `default` asks as the user's AGY permissions say.
-pub const MODES: [&str; 4] = ["default", "accept-edits", "auto", "plan"];
+/// The app's own mode: nothing asks. agy has no session mode for it, so its agy is started with
+/// `--dangerously-skip-permissions`.
+pub const FULL_ACCESS: &str = "full-access";
+
+/// AGY's own modes (`session/set_mode`) and [`FULL_ACCESS`]. `default` asks as the user's AGY
+/// permissions say.
+pub const MODES: [&str; 5] = ["default", "accept-edits", "auto", "plan", FULL_ACCESS];
 
 /// One AGY task, without its turns. Fields this app does not know are kept in `extra`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
