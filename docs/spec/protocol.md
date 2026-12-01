@@ -125,6 +125,7 @@
 | `terminals` | `TerminalSummary[]` | Claude Code の端末タスク（CL） |
 | `codexTasks` | `CodexTaskSummary[]` | GP タスク。サブエージェントの子は除き、チーム等が持つものは含む |
 | `codexModels` | `CodexModel[]` | |
+| `agyModels` | `AgyModel[]` | 新版のみ。利用者の `agy models` が返した `{id,name}`。agy が見つからなければ空。`catalog` には入れない（下の注） |
 | `teams` | `TeamSummary[]` | |
 | `taskPresets` | `TaskPresetRun[]` | |
 | `runtime` | `Record<PermissionMode,"stopped"\|"starting"\|"ready"\|"failed">` | dsh プロセスの状態。新版では常に `ready` でよい |
@@ -139,7 +140,7 @@
 | `modelUpdate` | `ModelUpdate` | `index.js:319-342` |
 | `remoteAccess` | `RemoteAccessState` | リモートの閲覧者には `{enabled:true,phase:"listening",viewer:true}` だけ（`index.js:926-930`） |
 
-不透明な値の形: `catalog.models[].value` は文字列 `["<provider>","<id>"]`（JSON 配列を文字列にしたもの）。Codex は `codex:<id>`（provider `codex`、`templates:[]` を追加）、Claude Code は `claude:<id>`。表示名は `catalog.js:7-15` の `PROVIDER_LABELS`（`openai-codex`、`anthropic`、`deepseek-official`、`opencode-go`、`command-code`、`command-code-claude`、`local-llm`）。
+不透明な値の形: `catalog.models[].value` は文字列 `["<provider>","<id>"]`（JSON 配列を文字列にしたもの）。Codex は `codex:<id>`（provider `codex`、`templates:[]` を追加）、Claude Code は `claude:<id>`、Antigravity は `agy:<id>`（ID に推論レベルを含む。委託・独立レビューの担当、サブエージェント、チームの子にだけ使う。Antigravity の規約は、その CLI を外部のエージェントループのモデルとして使うことを禁じるので、通常タスク自身・リーダー・フォールバック先のモデルにはしない）。表示名は `catalog.js:7-15` の `PROVIDER_LABELS`（`openai-codex`、`anthropic`、`deepseek-official`、`opencode-go`、`command-code`、`command-code-claude`、`local-llm`）。
 
 ## 4. 通知イベント
 
@@ -161,6 +162,7 @@
 | `codexTask` / `codexTurn` / `codexTurnSpeed` | `{task: CodexTaskSummary}` / `{taskId, turn}` / `{taskId, turnId, speed}` | サイドチャット用のタスクは送らない（`index.js:564-567`） |
 | `codexTaskRemoved` | `{taskId}` | `index.js:568-571` |
 | `codexModels` | `{models: CodexModel[]}` | `index.js:581-584` |
+| `agyModels` | `{models: AgyModel[]}` | 新版のみ。起動時に `agy models` を読み終えたとき |
 | `taskPreset` | `{run: TaskPresetRun}` | `index.js:607` |
 | `catalog` | `{catalog: Catalog}` | `index.js:584, 672-676, 889` |
 | `modelUpdate` | `{modelUpdate: ModelUpdate}` | `index.js:463, 675, 791-897` |
@@ -366,7 +368,7 @@ eco（削除済み）のチームは、操作系がすべて `RETIRED_ECO` の�
 | メソッド | 引数 | 戻り値 | 行（index.js） |
 |---|---|---|---|
 | `preset.inspect` | `{source:{kind, id}}` | `{workspace, title, model}` | :1020 |
-| `preset.create` | `{requestId（36 字の UUID）, source, kind:"delegate"\|"review", instruction（8000 字まで）, permissionMode:"workspace-write"\|"danger-full-access", browser, command（4000 字まで）, expectedModel, expectedEffort, authConfirmation?, harness?:"dsh"\|"claude", reviewMode?:"opinion"\|"fix"}`。`checkIds` は拒否。`requestId` と内容の指紋で冪等（`task-presets.js:168-233`） | `{run: TaskPresetRun}` | :1021 |
+| `preset.create` | `{requestId（36 字の UUID）, source, kind:"delegate"\|"review", instruction（8000 字まで）, permissionMode:"workspace-write"\|"danger-full-access", browser, command（4000 字まで）, expectedModel, expectedEffort, authConfirmation?, harness?:"dsh"\|"claude"\|"agy", reviewMode?:"opinion"\|"fix"}`。`checkIds` は拒否。`requestId` と内容の指紋で冪等（`task-presets.js:168-233`） | `{run: TaskPresetRun}` | :1021 |
 | `preset.get` | `{runId}` | `{run（report、brief、parentReport、result を含む）, turns}` | :1022 |
 | `preset.evidence` | `{runId, kind:"report"\|"patch"\|"original"\|"check", index?}` | `{text, truncated, file}`（128000 バイトまで） | :1023 |
 | `preset.stop`（画面は未使用） | `{runId}` | `{run}` | :1024 |

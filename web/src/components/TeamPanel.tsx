@@ -22,7 +22,7 @@ const STATE_LABEL: Record<TeamChildState, string> = {
   resuming: '再開待ち',
 }
 // openscale: removed; kept so a child of an older team still shows its provider in the panel.
-const PROVIDER_LABEL = { gpt: 'GPT', codex: 'Codex', claude: 'Claude', claudeApi: 'Claude API', deepseek: 'DeepSeek', opencodeGo: 'OpenCode Go', openscale: 'OpenScale（廃止）', commandCode: 'Command Code', commandCodeClaude: 'Command Code（Claude）', local: 'ローカル' }
+const PROVIDER_LABEL = { gpt: 'GPT', codex: 'Codex', claude: 'Claude', claudeApi: 'Claude API', deepseek: 'DeepSeek', opencodeGo: 'OpenCode Go', openscale: 'OpenScale（廃止）', commandCode: 'Command Code', commandCodeClaude: 'Command Code（Claude）', local: 'ローカル', agy: 'Antigravity' }
 
 const isActive = (child: TeamChild) => ['running', 'approval'].includes(child.state)
 /** What 全停止 stops: work under way, and work about to go on by itself. */

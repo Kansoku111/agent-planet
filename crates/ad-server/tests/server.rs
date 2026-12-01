@@ -245,6 +245,7 @@ async fn requests_get_replies_after_hello() {
         keys,
         [
             "accounts",
+            "agyModels",
             "app",
             "catalog",
             "chatgptUsage",

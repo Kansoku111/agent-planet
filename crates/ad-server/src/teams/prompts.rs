@@ -51,6 +51,9 @@ fn provider_what(provider: &str) -> &'static str {
             "Claude models through the user’s Command Code Provider API and plan"
         }
         "local" => "a model on the user's own model server",
+        "agy" => {
+            "Google Antigravity's agy CLI on the user's own Google plan; a message sent while it works waits until its turn ends"
+        }
         _ => "",
     }
 }

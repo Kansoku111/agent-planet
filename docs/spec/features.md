@@ -97,6 +97,8 @@ GP・CL・チームの子は外部のエージェントなので、Agent Desk �
 
 CL の要点: hook は SessionStart、UserPromptSubmit、PostToolUse(Failure)、Notification、Stop(Failure)、PostModelSwitch、SubagentStart/Stop と、AskUserQuestion の PermissionRequest（待ち 7 日）。**Stop が届かないことがある**ので、会話ファイルと `~/.claude/sessions/<pid>.json` でも待機中を判定する。親から継いだ Claude のセッション用環境変数は除いて起動する。起動引数で `Agent`・`Task` を止める場合がある（サブエージェントの委託先の設定による）。Claude Code は版が上がると画面や記録が変わるので、旧版のテストの録画データを使い回せる。
 
+Antigravity（新版で追加）: 利用者が入れた `agy` を、`claude -p` と同じ実行部品で端末なしに起動する（`--input-format stream-json --output-format stream-json`、2 回目からは `--conversation`）。使うのは委託・独立レビューの担当、サブエージェントの送り先、チームの子だけ。規約（https://antigravity.google/terms/ §6）が、ハーネスを外部のエージェントループの生のモデルとして使うことを禁じるため、通常タスク自身・リーダー・フォールバック先にはしない。認証情報は読まず、アカウントの切り替えもしない。`agy` には指示を渡すフラグがないので、指示は最初のメッセージの前に置く。後から送った行は新しいターンになるため、プロンプトを書いたら標準入力を閉じる（作業中の割り込みはできず、終わってから渡す）。読み取り専用のときは `--settings` で書き込み・コマンド・MCP を拒否する。モデルは起動時の `agy models` で読む（`agyModels`）。探す場所は `AGENT_PLANET_AGY`、PATH、`%LOCALAPPDATA%\agy\bin`、`~/.local/bin`。
+
 Rust の代わりの候補は、PTY が `portable-pty`、端末の画面の再現が `vt100` か `alacritty_terminal`。ライセンスと、日本語の幅・直列化の再現を採用時に確かめる。
 
 ### 2.6 組み合わせの機能

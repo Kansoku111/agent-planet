@@ -38,16 +38,17 @@ pub fn main() -> i32 {
     {
         return 0;
     }
-    log_start(&args);
-    if args.first().map(String::as_str) == Some("auth") {
-        return auth_status();
-    }
-    // `agy models`.
+    // `agy models`, which the server runs at its start. Not logged, so that the tests' first
+    // start stays the one they made.
     if args.first().map(String::as_str) == Some("models") {
         println!(
             "Fetching available models...\ngemini-test-high\tGemini Test (High)\ngemini-test-low\tGemini Test (Low)"
         );
         return 0;
+    }
+    log_start(&args);
+    if args.first().map(String::as_str) == Some("auth") {
+        return auth_status();
     }
     if args.iter().any(|arg| arg == "--input-format") && !args.iter().any(|arg| arg == "-p") {
         return agy::run(&args);

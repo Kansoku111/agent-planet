@@ -916,6 +916,93 @@ async fn claude_children_report_and_take_the_users_messages() {
 
 #[cfg(windows)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn antigravity_children_take_their_instructions_once_and_resume() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let script = Script::new();
+    script.push(LEAD, [spawn("g1", "agy", "low"), Step::Text("待ちます")]);
+    // The fake claude plays agy too.
+    let extras = Extras {
+        claude: Some(fake_claude()),
+        ..Extras::default()
+    };
+    let (running, mut window) = start_with(&folder, &script, &extras).await;
+    eventually("agy's models", || {
+        (!running.app.agy.models().is_empty()).then_some(())
+    })
+    .await;
+    // Antigravity may not lead: its terms do not let it serve another agent loop.
+    let refused = window
+        .request(
+            "team.create",
+            json!({ "workspace": work, "choices": choices(json!({ "leaderProvider": "agy" })) }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refused, "Antigravity はリーダーにできません");
+
+    let agy = json!({ "agy": { "enabled": true,
+        "low": { "enabled": true, "model": "gemini-test-high" }, "mid": { "enabled": false } } });
+    let team = create_team(
+        &mut window,
+        json!({ "workspace": work, "choices": choices(agy) }),
+    )
+    .await;
+    tell_leader(&mut window, &team, "Antigravity に任せて").await;
+    let heard = script
+        .lead_heard("echo: # Agent Planet team: you are the child agent \"g1\"")
+        .await;
+    assert!(
+        heard.last().contains("子「g1」（Gemini Test (High)・低）"),
+        "{}",
+        heard.last()
+    );
+    let now = settled(&running, &team).await;
+    let child = child_of(&now, "g1");
+    assert_eq!(child["kind"], "agent", "{now}");
+    let child_id = child["id"].as_str().unwrap().to_string();
+
+    window
+        .ok(
+            "team.message",
+            json!({ "teamId": team.id, "childId": child_id, "text": "追加の依頼" }),
+        )
+        .await;
+    let heard = script.lead_heard("echo: 追加の依頼").await;
+    assert!(
+        !heard.last().contains("Agent Planet team"),
+        "{}",
+        heard.last()
+    );
+    settled(&running, &team).await;
+
+    let starts: Vec<Vec<String>> = std::fs::read_to_string(folder.0.join("starts.jsonl"))
+        .unwrap()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter_map(|start| serde_json::from_value::<Vec<String>>(start["args"].clone()).ok())
+        .filter(|args| args.iter().any(|arg| arg == "--input-format"))
+        .collect();
+    assert_eq!(starts.len(), 2, "{starts:?}");
+    for args in &starts {
+        let at = args.iter().position(|arg| arg == "--model").unwrap();
+        assert_eq!(args[at + 1], "gemini-test-high");
+        assert!(
+            args.iter()
+                .any(|arg| arg == "--dangerously-skip-permissions")
+        );
+        assert!(!args.iter().any(|arg| arg == "--settings"), "{args:?}");
+    }
+    assert!(!starts[0].iter().any(|arg| arg == "--conversation"));
+    assert!(
+        starts[1].iter().any(|arg| arg == "--conversation"),
+        "{starts:?}"
+    );
+    running.stop().await.unwrap();
+}
+
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_claude_child_does_not_run_on_a_sign_in_nobody_confirmed() {
     let folder = Folder::new();
     let work = workspace(&folder);

@@ -20,23 +20,28 @@ import { MAX_CHILDREN_LIMIT, MAX_TEAM_MODELS } from '../../shared/team-limits.js
 import { usesClaudeApi } from '../subagent-routes'
 import { PtcToggle, ptcUnavailable } from './PtcToggle'
 
-const PROVIDERS: TeamProvider[] = ['gpt', 'codex', 'claude', 'claudeApi', 'deepseek', 'opencodeGo', 'commandCode', 'commandCodeClaude', 'local']
-const PROVIDER_NAME: Record<TeamProvider, string> = { gpt: 'GPT', codex: 'Codex', claude: 'Claude', claudeApi: 'Claude（API）', deepseek: 'DeepSeek', opencodeGo: 'OpenCode Go', commandCode: 'Command Code', commandCodeClaude: 'Command Code（Claude）', local: 'ローカル LLM' }
+const PROVIDERS: TeamProvider[] = ['gpt', 'codex', 'claude', 'claudeApi', 'deepseek', 'opencodeGo', 'commandCode', 'commandCodeClaude', 'local', 'agy']
+const PROVIDER_NAME: Record<TeamProvider, string> = { gpt: 'GPT', codex: 'Codex', claude: 'Claude', claudeApi: 'Claude（API）', deepseek: 'DeepSeek', opencodeGo: 'OpenCode Go', commandCode: 'Command Code', commandCodeClaude: 'Command Code（Claude）', local: 'ローカル LLM', agy: 'Antigravity' }
 type DshProvider = 'gpt' | 'codex' | 'claudeApi' | 'deepseek' | 'opencodeGo' | 'commandCode' | 'commandCodeClaude' | 'local'
 /** Each dsh provider's models in the model list. */
 const CATALOG_PROVIDER = { gpt: 'openai-codex', codex: 'codex', claudeApi: 'anthropic', deepseek: 'deepseek', opencodeGo: 'opencode-go', commandCode: 'command-code', commandCodeClaude: 'command-code-claude', local: 'local-llm' } as const
 const CATALOG_TO_TEAM: Record<string, DshProvider> = { 'openai-codex': 'gpt', codex: 'codex', anthropic: 'claudeApi', deepseek: 'deepseek', 'opencode-go': 'opencodeGo', 'command-code': 'commandCode', 'command-code-claude': 'commandCodeClaude', 'local-llm': 'local' }
-const teamModelGroups = (server: AppState) => modelGroups(server, true).filter((group) => group.id === 'claude-code' || CATALOG_TO_TEAM[group.id])
+const teamModelGroups = (server: AppState) => modelGroups(server, true, true).filter((group) => group.id === 'claude-code' || group.id === 'agy' || CATALOG_TO_TEAM[group.id])
+/** Antigravity only takes work: its terms do not let it serve another agent loop, so it never leads. */
+const leaderGroups = (server: AppState) => teamModelGroups(server).filter((group) => group.id !== 'agy')
 // A removed provider's saved choice keeps its own provider name, so it is still shown and never sent to another route.
 const modelValue = (entry: { provider: TeamProvider; model: string }) => entry.provider === 'claude' ? `claude:${entry.model}` : entry.provider === 'codex' ? `codex:${entry.model}`
+  : entry.provider === 'agy' ? `agy:${entry.model}`
   : JSON.stringify([isRetiredProvider(entry.provider) ? entry.provider : CATALOG_PROVIDER[entry.provider], entry.model])
 /** The name of a saved choice that the menu does not list: a removed provider's model is marked retired. */
 const savedName = (server: AppState, entry: { provider: TeamProvider; model: string }) => entry.provider === 'claude' ? claudeModelName(server, entry.model) ?? entry.model
+  : entry.provider === 'agy' ? server.agyModels?.find((model) => model.id === entry.model)?.name ?? entry.model
   : isRetiredProvider(entry.provider) ? retiredModelName(modelValue(entry))
   : server.catalog.models.find((model) => model.value === modelValue(entry))?.name ?? entry.model
 function pickerChoice(value: string): TeamModelChoice | null {
   if (value.startsWith('claude:')) return { provider: 'claude', model: value.slice(7), effort: null }
   if (value.startsWith('codex:')) return { provider: 'codex', model: value.slice(6), effort: null }
+  if (value.startsWith('agy:')) return { provider: 'agy', model: value.slice(4), effort: null }
   const parsed = parseModel(value)
   const provider = parsed && CATALOG_TO_TEAM[parsed.provider]
   return parsed && provider ? { provider, model: parsed.id, effort: null } : null
@@ -81,6 +86,7 @@ function fullConfig(saved: Config): Config {
     commandCode: saved.commandCode ?? OFF_PROVIDER,
     commandCodeClaude: saved.commandCodeClaude ?? OFF_PROVIDER,
     local: saved.local ?? OFF_PROVIDER,
+    agy: saved.agy ?? OFF_PROVIDER,
   }
 }
 
@@ -157,6 +163,7 @@ function TierRow({ server, config, provider, tier, label, note, onChange }: {
   const other = part(config, provider)[tier === 'low' ? 'mid' : 'low']
   const models = provider === 'claude'
     ? claudeModels(server).map((model) => ({ id: model.id, name: claudeModelName(server, model.id) ?? model.id }))
+    : provider === 'agy' ? server.agyModels ?? []
     : dshModels(server, provider).map((model) => ({ id: model.id, name: model.name }))
   const name = `${PROVIDER_NAME[provider]} の${label}`
   return (
@@ -178,7 +185,7 @@ function TierRow({ server, config, provider, tier, label, note, onChange }: {
       </div>
       <ModelPickers
         models={models}
-        levels={provider === 'claude' ? claudeEfforts(server, chosen.model) : dshEfforts(server, chosen.model, provider)}
+        levels={provider === 'claude' ? claudeEfforts(server, chosen.model) : provider === 'agy' ? [] : dshEfforts(server, chosen.model, provider)}
         model={chosen.model}
         effort={chosen.effort}
         unset="未設定（使わない）"
@@ -201,6 +208,7 @@ const PROVIDER_NOTE: Record<TeamProvider, string> = {
   commandCode: 'Command Code Provider API',
   commandCodeClaude: 'Command Code Provider API',
   local: '課金なし。小さく明確な作業向け',
+  agy: 'Google AI プラン（agy）',
 }
 
 function ProviderCard({ server, config, provider, onChange }: { server: AppState; config: Config; provider: TeamProvider; onChange: Change }) {
@@ -210,6 +218,7 @@ function ProviderCard({ server, config, provider, onChange }: { server: AppState
     || (provider === 'opencodeGo' && !server.accounts.opencodeGo?.configured)
     || (['commandCode', 'commandCodeClaude'].includes(provider) && !server.accounts.commandCode?.configured)
     || (provider === 'local' && !server.accounts.localLlm?.configured)
+  const noAgy = provider === 'agy' && !server.agyModels?.length
   return (
     <section className={`account-card team-provider-card ${on ? '' : 'off'}`}>
       <div className="setting compact">
@@ -219,6 +228,7 @@ function ProviderCard({ server, config, provider, onChange }: { server: AppState
             {PROVIDER_NOTE[provider]}
             {signedOut && ' · 要サインイン'}
             {noKey && (provider === 'local' ? ' · 要 URL 登録' : ' · 要 API キー')}
+            {noAgy && ' · agy が見つかりません'}
           </p>
         </div>
         <label className="switch">
@@ -226,7 +236,7 @@ function ProviderCard({ server, config, provider, onChange }: { server: AppState
             type="checkbox"
             checked={on}
             // The API providers need their key first.
-            disabled={!on && noKey}
+            disabled={!on && (noKey || noAgy)}
             onChange={(event) => onChange({ [provider]: { enabled: event.target.checked } })}
             aria-label={`${PROVIDER_NAME[provider]} の子を使う`}
           />
@@ -285,7 +295,7 @@ function FreeModels({ server, config, onChange }: { server: AppState; config: Co
         choices.unshift({ id: 'current', heading: '選択済み', note: '', models: [{ value, name: savedName(server, entry) }] })
       }
       // A removed provider's row keeps its saved level: no other level is offered for it, so its level cannot change.
-      const levels = isRetiredProvider(entry.provider) ? [] : entry.provider === 'claude' ? claudeEfforts(server, entry.model) : dshEfforts(server, entry.model, entry.provider)
+      const levels = isRetiredProvider(entry.provider) || entry.provider === 'agy' ? [] : entry.provider === 'claude' ? claudeEfforts(server, entry.model) : dshEfforts(server, entry.model, entry.provider)
       const otherEfforts = new Set(models.filter((other, i) => i !== index && modelValue(other) === value).map((other) => other.effort ?? null))
       const currentLevel = levels.indexOf(entry.effort ?? '')
       const nextEffort = [...levels.slice(currentLevel + 1), ...levels.slice(0, currentLevel + 1)]
@@ -344,7 +354,7 @@ function LeaderSection({ server, config, onChange }: { server: AppState; config:
     : config.dshLeader?.model ?? null
   const effort = provider === 'claude' ? config.leader.effort : provider === 'gpt' ? config.gptLeader.effort : config.dshLeader?.effort ?? null
   const value = provider === 'claude' ? modelValue({ provider, model: model ?? '' }) : model ? modelValue({ provider, model }) : ''
-  const groups = teamModelGroups(server)
+  const groups = leaderGroups(server)
   if (value && !groups.some((group) => group.models.some((entry) => entry.value === value))) {
     const name = provider === 'claude' ? claudeModelName(server, model ?? null) ?? 'Claude Code の既定'
       : model ? savedName(server, { provider, model }) : ''
@@ -358,7 +368,7 @@ function LeaderSection({ server, config, onChange }: { server: AppState; config:
           onChange={(next) => {
             if (next === value) return
             const chosen = pickerChoice(next)
-            if (!chosen) return
+            if (!chosen || chosen.provider === 'agy') return
             if (chosen.provider === 'claude') onChange({ leaderProvider: 'claude', leader: { model: chosen.model, effort: null } })
             else if (chosen.provider === 'gpt') onChange({ leaderProvider: 'gpt', gptLeader: { model: chosen.model, effort: null } })
             else onChange({ leaderProvider: chosen.provider, dshLeader: chosen })
@@ -374,7 +384,7 @@ function LeaderSection({ server, config, onChange }: { server: AppState; config:
 
 /** A running team's leader: Claude Code or a dsh model (Codex leaders are not switched). */
 function TeamLeaderField({ server, value, effort, disabled, onChange }: { server: AppState; value: string; effort: string; disabled: boolean; onChange: (model: string, effort: string) => void }) {
-  const groups = teamModelGroups(server).filter((group) => group.id !== 'codex')
+  const groups = leaderGroups(server).filter((group) => group.id !== 'codex')
   if (!groups.some((group) => group.models.some((entry) => entry.value === value))) {
     const name = value.startsWith('claude:') ? claudeModelName(server, value.slice(7) || null) ?? 'Claude Code の既定' : isRetiredModel(value) ? retiredModelName(value) : server.catalog.models.find((entry) => entry.value === value)?.name ?? value
     groups.unshift({ id: 'current', heading: '選択済み', note: '', models: [{ value, name }] })
@@ -382,7 +392,7 @@ function TeamLeaderField({ server, value, effort, disabled, onChange }: { server
   const efforts = (model: string) => {
     if (model.startsWith('claude:')) return claudeEfforts(server, model.slice(7) || null)
     const choice = pickerChoice(model)
-    return choice && choice.provider !== 'claude' ? dshEfforts(server, choice.model, choice.provider) : []
+    return choice && choice.provider !== 'claude' && choice.provider !== 'agy' ? dshEfforts(server, choice.model, choice.provider) : []
   }
   return (
     <section className="account-card">

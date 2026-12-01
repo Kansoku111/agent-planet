@@ -525,10 +525,21 @@ impl Teams {
                     bail!("Codexの子の推論レベルを選び直してください");
                 }
             }
+            // Only the models of the user's plan, as `agy models` listed them, run.
+            if choice.provider == "agy"
+                && !app
+                    .agy
+                    .offers(&format!("{}{}", crate::agy::PREFIX, choice.model))
+            {
+                bail!(
+                    "選択したモデルは Antigravity で利用できません。Antigravity の子モデルを選び直してください"
+                );
+            }
             check_room(team)?;
             let name = child_name(team, &text_of(args, "name"))?;
             let kind = match choice.provider.as_str() {
-                "claude" => ChildKind::Agent,
+                // Antigravity runs on the same headless runner as Claude Code.
+                "claude" | "agy" => ChildKind::Agent,
                 "codex" => ChildKind::Codex,
                 _ => ChildKind::Thread,
             };

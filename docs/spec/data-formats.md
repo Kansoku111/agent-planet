@@ -103,12 +103,12 @@
 | `claudeCodeMode` | `false` | |
 | `skillButtons` / `favoriteSkills` | `[]` / `{}` | ボタンは 5 個まで。`favoriteSkills` は旧版互換の写し |
 | `contextLimits` | `{"openai-codex":null,"anthropic":null}` | |
-| `taskPresets` | `{delegate:{model,effort},review:{…}}` | `reviewDsh`、`reviewClaude`、`reviewSelected` が増えることがある |
-| `subagentsEnabled` / `subagentRoutes` | `true` / `{dsh,cl,gp:{target,model,effort}}` | `subagent-routes.js` |
+| `taskPresets` | `{delegate:{model,effort},review:{…}}` | `reviewDsh`、`reviewClaude`、`reviewAgy`（新版）、`reviewSelected` が増えることがある |
+| `subagentsEnabled` / `subagentRoutes` | `true` / `{dsh,cl,gp:{target,model,effort}}` | `subagent-routes.js`。新版では `target` に `agy`（モデルは `agy:<id>`）も選べる |
 | `customInstructionItems` | `[]` | `[{id,title,body,enabled,targets:{dsh,claude}}]` |
 | `localLlm` | `{baseURL:null,models:[]}` | `models:[{id,contextWindow?,maxTokens?}]`。キーは credentials 側 |
 | `commandCodeZdr` | `false` | |
-| `agentTeams` | `TEAM_DEFAULTS`（`team-config.js:52-100`） | プロバイダーごとの `{enabled, low, mid}`、`leaderProvider`、`toolMode`（既定 `ptc`）、`modelMode`、`freeModels`、`leader`、`gptLeader`、`dshLeader`、`leaderBypass`、`maxChildren`（6）、`batchReports`、`leanChildren`、`personalizeMode` など。**どのプロバイダーも既定はオフ** |
+| `agentTeams` | `TEAM_DEFAULTS`（`team-config.js:52-100`） | プロバイダーごとの `{enabled, low, mid}`、`leaderProvider`、`toolMode`（既定 `ptc`）、`modelMode`、`freeModels`、`leader`、`gptLeader`、`dshLeader`、`leaderBypass`、`maxChildren`（6）、`batchReports`、`leanChildren`、`personalizeMode` など。**どのプロバイダーも既定はオフ**。新版はプロバイダー `agy`（Antigravity）を足した。子だけで、`leaderProvider` にはできない |
 | `tmParentHarness` / `tmChildHarness` と `…Enabled` | `""` / `true` | チームの親・子にだけ読ませる指示 |
 | `modelAutoUpdate` / `dshUpdateChannel` | `true` / `"latest"` | `dshUpdateChannel` は新版では不要 |
 | `remoteAccess` | `false` | |

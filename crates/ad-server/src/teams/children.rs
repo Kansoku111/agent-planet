@@ -1,14 +1,15 @@
 //! The children: starting a conversation for one, handing it messages, and how it stands.
 //!
-//! A child is an ordinary task, a Codex task or Claude Code run without a terminal. All of
-//! them work with every permission and ask no questions. A call that an ordinary or Codex
+//! A child is an ordinary task, a Codex task, or Claude Code or Antigravity's `agy` run
+//! without a terminal. All of them work with every permission and ask no questions. A call that an ordinary or Codex
 //! child still asks to be allowed goes to its leader ([`super::deliver`]); a Claude
 //! child asks nobody: what it may not do is denied and listed in its report.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use ad_claude::headless::{Extras, NewSession};
+use ad_claude::agy;
+use ad_claude::headless::{Cli, Extras, NewSession};
 use ad_codex::runner::{NewTask as CodexTask, Patch};
 use ad_core::PermissionMode;
 use anyhow::{Context as _, anyhow, bail};
@@ -205,7 +206,12 @@ impl Teams {
     }
 
     pub(super) fn label(&self, child: &Child, catalog: &Value) -> String {
-        let name = prompts::model_name(&child.provider, &child.model, catalog);
+        // Antigravity's models are not in the model list, which keeps them from the app's own
+        // agent.
+        let name = match self.app() {
+            Ok(app) if child.provider == "agy" => app.agy.name_of(&child.model),
+            _ => prompts::model_name(&child.provider, &child.model, catalog),
+        };
         match &child.tier {
             Some(tier) => format!("{name}・{}", tools::tier_label(tier)),
             None => format!(
@@ -355,8 +361,25 @@ impl Teams {
         Ok(Some(spec))
     }
 
-    /// The flags of every turn of a Claude child.
+    /// An Antigravity child's instructions, which go before its first message: `agy` has no
+    /// flag for them.
+    fn agy_instructions(&self, team: &Team, child: &Child) -> anyhow::Result<String> {
+        let mut text = prompts::child_prompt(Some(&child.name), false, &self.harness(Side::Child));
+        if self.personalizes(team, false) {
+            let own = self.app()?.backend.settings.get().custom_instructions(true);
+            if !own.is_empty() {
+                text = format!("{text}\n\n{own}");
+            }
+        }
+        Ok(text)
+    }
+
+    /// The flags of every turn of a Claude child. An Antigravity child gets none of Claude
+    /// Code's: it keeps its own tools and MCP servers.
     fn agent_args(&self, team: &Team, child: &Child) -> anyhow::Result<Vec<String>> {
+        if child.provider == "agy" {
+            return Ok(agy::worker_args(true));
+        }
         let prompt = self.write_child_prompt(team, child)?;
         let mut args: Vec<String> = [
             "--permission-mode",
@@ -575,13 +598,25 @@ impl Teams {
             }
             ChildKind::Agent => {
                 let args = self.agent_args(&team, &child)?;
-                let session = self.claude.create(NewSession {
-                    workspace: team.workspace.clone(),
-                    model: Some(child.model.clone()),
-                    effort: child.effort.clone(),
-                    args,
-                    ..NewSession::default()
-                });
+                let session = if child.provider == "agy" {
+                    self.claude.create(NewSession {
+                        cli: Cli::Agy,
+                        workspace: team.workspace.clone(),
+                        // Its model's ID carries the reasoning level.
+                        model: Some(child.model.clone()),
+                        args,
+                        instructions: self.agy_instructions(&team, &child)?,
+                        ..NewSession::default()
+                    })
+                } else {
+                    self.claude.create(NewSession {
+                        workspace: team.workspace.clone(),
+                        model: Some(child.model.clone()),
+                        effort: child.effort.clone(),
+                        args,
+                        ..NewSession::default()
+                    })
+                };
                 *made = Some(session.id.clone());
                 self.adopt(team_id, child_id, &session.id)?;
                 self.start_check(guard, child_id)?;

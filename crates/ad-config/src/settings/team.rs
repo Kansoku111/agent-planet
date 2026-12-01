@@ -10,8 +10,10 @@ pub const MAX_TEAM_MODELS: usize = 24;
 
 /// Team providers by their settings key. `gpt`, `claudeApi`, `deepseek` and the
 /// others run this app's own agent; `claude` runs Claude Code, `codex` the
-/// Codex CLI.
-pub const TEAM_PROVIDERS: [&str; 9] = [
+/// Codex CLI, `agy` Antigravity's CLI. Antigravity's terms let it be started as a
+/// harness but not serve another agent loop as a model, so it is a child only, never a
+/// leader.
+pub const TEAM_PROVIDERS: [&str; 10] = [
     "gpt",
     "codex",
     "claude",
@@ -21,6 +23,7 @@ pub const TEAM_PROVIDERS: [&str; 9] = [
     "commandCode",
     "commandCodeClaude",
     "local",
+    "agy",
 ];
 
 /// Providers removed from the app. Saved choices of them are kept as they are,
@@ -54,6 +57,7 @@ pub fn provider_name(key: &str) -> &str {
         "commandCode" => "Command Code",
         "commandCodeClaude" => "Command Code（Claude）",
         "local" => "ローカル LLM",
+        "agy" => "Antigravity",
         other => RETIRED_PROVIDERS
             .iter()
             .find(|(retired, _)| *retired == other)
@@ -182,11 +186,18 @@ pub struct TeamSettings {
     pub command_code: TeamProviderConfig,
     pub command_code_claude: TeamProviderConfig,
     pub local: TeamProviderConfig,
+    /// Older saves lack it (off).
+    #[serde(default = "off_provider")]
+    pub agy: TeamProviderConfig,
     pub max_children: u32,
     /// Retired providers that the saved settings still turn on.
     pub retired_providers: Vec<String>,
     pub batch_reports: bool,
     pub lean_children: bool,
+}
+
+fn off_provider() -> TeamProviderConfig {
+    provider_defaults((None, None), (None, None))
 }
 
 fn provider_defaults(
@@ -239,6 +250,7 @@ impl Default for TeamSettings {
             command_code: unset(),
             command_code_claude: unset(),
             local: unset(),
+            agy: unset(),
             max_children: 6,
             retired_providers: Vec::new(),
             batch_reports: true,
@@ -280,6 +292,7 @@ impl TeamSettings {
             "commandCode" => &self.command_code,
             "commandCodeClaude" => &self.command_code_claude,
             "local" => &self.local,
+            "agy" => &self.agy,
             _ => return None,
         })
     }
@@ -295,6 +308,7 @@ impl TeamSettings {
             "commandCode" => &mut self.command_code,
             "commandCodeClaude" => &mut self.command_code_claude,
             "local" => &mut self.local,
+            "agy" => &mut self.agy,
             _ => return None,
         })
     }
@@ -308,6 +322,7 @@ impl TeamSettings {
         let text = |key: &str| value.get(key).and_then(Value::as_str);
         // A retired leader is kept: resetting it would move the team to another billing route.
         if let Some(leader) = text("leaderProvider")
+            && leader != "agy"
             && (TEAM_PROVIDERS.contains(&leader) || is_retired(leader))
         {
             next.leader_provider = leader.to_owned();
@@ -493,6 +508,8 @@ impl TeamSettings {
                 if provider != next.leader_provider {
                     return Err(retired_error(&[provider]));
                 }
+            } else if provider == "agy" {
+                return Err("Antigravity はリーダーにできません".into());
             } else if !TEAM_PROVIDERS.contains(&provider) {
                 return Err("リーダーのプロバイダーが不正です".into());
             }
