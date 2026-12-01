@@ -147,3 +147,74 @@ async fn an_agy_task_runs_asks_and_comes_back() {
         .await;
     running.stop().await.unwrap();
 }
+
+/// `agy.task.create` in `work` with `extra`'s choices; the task it made.
+async fn create(window: &mut Window, work: &Path, extra: Value) -> Value {
+    let mut params = json!({ "workspace": work });
+    params.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+    window.ok("agy.task.create", params).await["task"].clone()
+}
+
+/// A new AG task starts with the model (and so the level) and the mode last chosen, in a new
+/// task or an open one; a saved model AGY no longer lists stays as chosen, never swapped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_agy_task_starts_as_the_last_one_was_set() {
+    let folder = Folder::new();
+    let work = folder.0.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let (running, mut window) = start(&folder).await;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+    while running.app.agy.models().is_empty() {
+        assert!(tokio::time::Instant::now() < deadline, "agy's models");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(window.hello["settings"]["agyDefaults"], Value::Null);
+    let saved = || serde_json::to_value(&running.app.backend.settings.get().agy_defaults).unwrap();
+
+    // Nothing chosen yet: AGY's own model and the asking mode, and nothing is saved.
+    let first = create(&mut window, &work, json!({})).await;
+    assert_eq!((first["model"].clone(), first["mode"].clone()), (Value::Null, json!("default")));
+    assert_eq!(saved(), json!({ "model": null, "mode": null }));
+
+    let chosen = create(&mut window, &work, json!({ "model": "gemini-test-high", "mode": "auto" })).await;
+    assert_eq!(saved(), json!({ "model": "gemini-test-high", "mode": "auto" }));
+    let next = create(&mut window, &work, json!({})).await;
+    assert_eq!((next["model"].clone(), next["mode"].clone()), (json!("gemini-test-high"), json!("auto")));
+    // Choosing nothing changed nothing.
+    assert_eq!(saved(), json!({ "model": "gemini-test-high", "mode": "auto" }));
+
+    // A change in an open task is the next one's start too, each part on its own.
+    let id = chosen["id"].as_str().unwrap();
+    window.ok("agy.task.update", json!({ "taskId": id, "model": "gemini-test-low" })).await;
+    assert_eq!(saved(), json!({ "model": "gemini-test-low", "mode": "auto" }));
+    window.ok("agy.task.update", json!({ "taskId": id, "mode": "plan" })).await;
+    assert_eq!(saved(), json!({ "model": "gemini-test-low", "mode": "plan" }));
+    window.ok("agy.task.update", json!({ "taskId": id, "title": "renamed" })).await;
+    assert_eq!(saved(), json!({ "model": "gemini-test-low", "mode": "plan" }));
+    let next = create(&mut window, &work, json!({})).await;
+    assert_eq!((next["model"].clone(), next["mode"].clone()), (json!("gemini-test-low"), json!("plan")));
+    // Back to AGY's own choice.
+    window.ok("agy.task.update", json!({ "taskId": id, "model": "" })).await;
+    assert_eq!(saved(), json!({ "model": null, "mode": "plan" }));
+    assert_eq!(create(&mut window, &work, json!({})).await["model"], Value::Null);
+
+    // A model AGY no longer lists is kept, not replaced; its turn says why it cannot run.
+    running
+        .app
+        .backend
+        .settings
+        .mutate(|settings| {
+            settings.agy_defaults.as_mut().unwrap().model = Some("gemini-gone".into());
+            Ok(())
+        })
+        .unwrap();
+    let gone = create(&mut window, &work, json!({})).await;
+    assert_eq!(gone["model"], "gemini-gone");
+    let refused = window
+        .request("agy.task.send", json!({ "taskId": gone["id"], "text": "hi" }))
+        .await
+        .unwrap_err();
+    assert!(refused.contains("gemini-gone"), "{refused}");
+    drop(window);
+    running.stop().await.unwrap();
+}

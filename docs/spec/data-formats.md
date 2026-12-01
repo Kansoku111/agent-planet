@@ -92,6 +92,7 @@
 | `defaultPermissionMode` | `"workspace-write"` | |
 | `defaultToolMode` | `"native"` | 新版で追加。新しいタスクの `toolMode`（最後に選んだ値） |
 | `codexDefaults` | `null` | GP の前回の選択 |
+| `agyDefaults` | `null` | 新版で追加。AG の前回の選択 `{model, mode}`（`model` は推論レベルを含む ID、`null` は AGY の既定）。チームのリーダーは変えない |
 | `sideChatChoices` | `{}` | 新版で追加。`{thread?, codex?, terminal?}` それぞれ `{model, effort}`。新しいサイドチャットの最初の選択（その種類で最後に選んだもの） |
 | `usageFallbackRoutes` | `null` | `[{model, effort}]` 順の利用上限フォールバック |
 | `workspaces` / `hiddenProjects` / `lastWorkspace` | `[]` / `[]` / `null` | 絶対パス。`workspaces` は 30 件まで |

@@ -293,7 +293,7 @@
 | `codex.task.remove` | `{taskId}` | `{removed:true}`。チームのリーダーならチームごと消す | :68 |
 | `codex.task.permissions` | `{taskId}` | `{permissions}` | :75 |
 | `codex.task.respond` | `{taskId, requestId, decision:"accept"\|"decline"\|"cancel"}` | `{accepted:true}` | :76 |
-| `agy.task.create` | `{workspace, model?, mode?}`（新版のみ。以下 `agy.task.*` も） | `{task: AgyTaskSummary}`。モデルが使えない・モードが不正なら断る | — |
+| `agy.task.create` | `{workspace, model?, mode?}`（新版のみ。以下 `agy.task.*` も。省略値は `settings.agyDefaults`） | `{task: AgyTaskSummary}`。指定したモデルが使えない・モードが不正なら断る。指定した値と、`agy.task.update` で変えた値は `agyDefaults` に残る | — |
 | `agy.task.get` | `{taskId}` | `{task, turns}` | — |
 | `agy.task.send` | `{taskId, text, images}` | `{sent:true}`。作業中は断る（ACP は 1 度に 1 プロンプト）。AGY の質問は `permission.respond` で答える | — |
 | `agy.task.stop` | `{taskId}` | `{task \| null}` | — |

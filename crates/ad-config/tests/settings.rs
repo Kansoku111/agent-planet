@@ -38,6 +38,7 @@ fn a_new_install_has_the_old_apps_shape() {
         "defaultPermissionMode",
         "defaultToolMode",
         "codexDefaults",
+        "agyDefaults",
         "sideChatChoices",
         "workspaces",
         "hiddenProjects",

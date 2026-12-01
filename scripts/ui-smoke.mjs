@@ -196,6 +196,15 @@ try {
   await until('the AG task again', () => evaluate(`document.querySelector('.agent-view .main-header .cl-mark')?.textContent === 'AG'`)).catch((error) => problems.push(error.message))
   await settle()
   if (!/Gemini Test.*高/.test(await pickerText())) problems.push(`the AG model after coming back: ${JSON.stringify(await pickerText())}`)
+  // The mode too; then a new AG task starts as this one was left.
+  await need('.agent-view button[aria-label^="モード"]')
+  await evaluate(`[...document.querySelectorAll('[role="menu"] [role^="menuitem"]')].find((item) => item.textContent.trim() === '計画のみ')?.click()`)
+  await until('the AG mode to be saved', () => evaluate(`Boolean(document.querySelector('.agent-view button[aria-label="モード: 計画のみ"]'))`)).catch((error) => problems.push(error.message))
+  await need('.ag-button')
+  await until('a second AG task', () => evaluate(`document.querySelector('.agent-view.fresh .main-header .cl-mark')?.textContent === 'AG'`)).catch((error) => problems.push(error.message))
+  await settle()
+  const startedWith = { model: await pickerText(), mode: await evaluate(`document.querySelector('.agent-view button[aria-label^="モード"]')?.getAttribute('aria-label')`) }
+  if (!/Gemini Test.*高/.test(startedWith.model) || startedWith.mode !== 'モード: 計画のみ') problems.push(`a new AG task starts with ${JSON.stringify(startedWith)}, not the last choice`)
 
   await need('.gp-button')
   await until('the GP task', () => evaluate(`document.querySelector('.agent-view .main-header .cl-mark')?.textContent === 'GP' && !document.querySelector('.agent-view .turn')`))

@@ -83,6 +83,15 @@ pub struct CodexDefaults {
     pub permission_mode: PermissionMode,
 }
 
+/// What a new AG task starts with: the model last chosen in one (its ID carries the reasoning
+/// level; `None` is AGY's own choice) and its mode. A team's leader does not change it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AgyDefaults {
+    pub model: Option<String>,
+    pub mode: Option<String>,
+}
+
 /// The model and level of a side chat, as last picked for one kind of task. In a CL one,
 /// `None` is Claude Code's own default.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -192,6 +201,7 @@ pub struct Settings {
     pub default_permission_mode: PermissionMode,
     pub default_tool_mode: ToolMode,
     pub codex_defaults: Option<CodexDefaults>,
+    pub agy_defaults: Option<AgyDefaults>,
     /// What a new side chat starts on, by the kind of its task (`thread`, `codex`,
     /// `terminal`): the last pick, since each kind has its own models.
     pub side_chat_choices: BTreeMap<String, SideChatChoice>,
@@ -249,6 +259,7 @@ impl Default for Settings {
             default_permission_mode: PermissionMode::WorkspaceWrite,
             default_tool_mode: ToolMode::Native,
             codex_defaults: None,
+            agy_defaults: None,
             side_chat_choices: BTreeMap::new(),
             workspaces: Vec::new(),
             hidden_projects: Vec::new(),

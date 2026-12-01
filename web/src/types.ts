@@ -461,6 +461,8 @@ export interface Settings extends UsageDisplay {
   defaultPermissionMode: PermissionMode
   defaultToolMode?: ToolMode
   codexDefaults?: Pick<CodexTaskSummary, 'model' | 'effort' | 'permissionMode'> | null
+  /** What a new AG task starts with: the last model (its ID carries the level) and mode chosen. */
+  agyDefaults?: { model: string | null; mode: AgyMode | null } | null
   /** What a new side chat starts on: the last pick for each kind of task. */
   sideChatChoices?: Partial<Record<SideChatKind, SideChatChoice>>
   workspaces: string[]

@@ -4,6 +4,7 @@
 use std::path::Path;
 
 use ad_claude::agy_tasks::{Image, MODES, Meta, NewTask, Patch};
+use ad_config::settings::Settings;
 use anyhow::{Context as _, bail};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -77,6 +78,19 @@ fn check_model(app: &App, model: Option<&str>) -> anyhow::Result<()> {
     }
 }
 
+/// What the next AG task starts with: `task`'s model (with its level) and its mode, each when
+/// the user chose it. What was never chosen keeps its saved value.
+fn remember(settings: &mut Settings, task: &Value, model: bool, mode: bool) {
+    let mut next = settings.agy_defaults.clone().unwrap_or_default();
+    if model {
+        next.model = task["model"].as_str().filter(|model| !model.is_empty()).map(str::to_string);
+    }
+    if mode {
+        next.mode = task["mode"].as_str().map(str::to_string);
+    }
+    settings.agy_defaults = Some(next);
+}
+
 async fn create(app: &App, request: Create) -> Reply {
     if let Some(mode) = &request.mode
         && !MODES.contains(&mode.as_str())
@@ -88,14 +102,22 @@ async fn create(app: &App, request: Create) -> Reply {
         .await?
         .to_string_lossy()
         .into_owned();
+    let chose_model = request.model.is_some();
+    let chose_mode = request.mode.is_some();
+    // A saved model AGY no longer lists stays as chosen: the task shows it, its first turn says
+    // why it cannot run, and the user picks another (never switched to another model unasked).
+    let saved = app.backend.settings.get().agy_defaults.clone().unwrap_or_default();
     let task = app.agy_tasks.create(NewTask {
         workspace: workspace.clone(),
-        model: request.model,
-        mode: request.mode,
+        model: request.model.or(saved.model).filter(|model| !model.is_empty()),
+        mode: request
+            .mode
+            .or(saved.mode.filter(|mode| MODES.contains(&mode.as_str()))),
         ..NewTask::default()
     })?;
     let before = app.config_view();
     app.backend.settings.mutate(|settings| {
+        remember(settings, &task, chose_model, chose_mode);
         if Path::new(&workspace) != app.backend.my_pc()
             && !settings.workspaces.iter().any(|entry| *entry == workspace)
         {
@@ -142,7 +164,17 @@ async fn update(app: &App, request: Update) -> Reply {
         mode: request.mode,
         ..Patch::default()
     };
+    let chose_model = patch.model.is_some();
+    let chose_mode = patch.mode.is_some();
     let task = app.agy_tasks.update(&request.task_id, patch).await?;
+    if chose_model || chose_mode {
+        let before = app.config_view();
+        app.backend.settings.mutate(|settings| {
+            remember(settings, &task, chose_model, chose_mode);
+            Ok(())
+        })?;
+        app.publish_config(&before);
+    }
     Ok(json!({ "task": decorated(app, task) }))
 }
 
