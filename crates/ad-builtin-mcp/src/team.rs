@@ -43,21 +43,21 @@ pub fn tool_defs() -> Vec<ToolDef> {
         "opencodeGo",
         "commandCode",
         "commandCodeClaude",
-        "local"
+        "local",
+        "agy"
     ]);
     vec![
         ToolDef::new(
             "spawn",
-            "Start a child agent on one part of the work. It runs as its own session in the same folder and reports back to this conversation by itself when it is done (you do not need to check on it). Omit model, tier, provider and effort to use the selected choices evenly. Specify them only when the user or the parent harness asks. Start all the parallel parts at once, then end your turn.",
+            "Start a child agent on one part of the work. It runs as its own session in the same folder and reports back to this conversation by itself when it is done (you do not need to check on it). Omit model, provider and effort to use the selected choices evenly. Specify them only when the user or the parent harness asks. Start all the parallel parts at once, then end your turn.",
             json!({
                 "type": "object",
                 "properties": {
                     "title": { "type": "string", "description": "A short title of the child's job, shown to the user (e.g. \"生き物 1〜50 のモデル改善\")." },
                     "task": { "type": "string", "description": "The full task, readable on its own: goal, exact scope (which files or items), what done means, where results go, what to report. Put long material in a file and give its path." },
-                    "tier": { "type": "string", "enum": ["low", "mid"], "description": "Optional tier in low/mid mode. Omit for even distribution unless the user or the parent harness specifies one." },
                     "model": { "type": "string", "description": "Optional model ID from status. Omit for even distribution unless the user or the parent harness specifies one. Specify provider too if the ID is ambiguous." },
                     "effort": { "type": ["string", "null"], "description": "Optional reasoning level from status. Specify it when requested; null selects a choice using its default level. Omit for even distribution among matching choices." },
-                    "provider": { "type": "string", "enum": providers, "description": "gpt: GPT on the ChatGPT subscription. codex: Codex CLI using the Codex account. claude: Claude Code using its own user-confirmed subscription/API/cloud authentication. claudeApi: Claude through Agent Planet's own agent on the user's Anthropic API key (metered billing; credits depend on their plan). deepseek: DeepSeek on the user's DeepSeek API key (billed per token). opencodeGo: open models on the user's OpenCode Go subscription (usage limits per 5 hours, week and month). commandCode and commandCodeClaude: models through the user's Command Code Provider API and plan. local: a model on the user's own model server. Use only the ones `status` lists as available; omit for even distribution unless explicitly requested." },
+                    "provider": { "type": "string", "enum": providers, "description": "gpt: GPT on the ChatGPT subscription. codex: Codex CLI using the Codex account. claude: Claude Code using its own user-confirmed subscription/API/cloud authentication. claudeApi: Claude through Agent Planet's own agent on the user's Anthropic API key (metered billing; credits depend on their plan). deepseek: DeepSeek on the user's DeepSeek API key (billed per token). opencodeGo: open models on the user's OpenCode Go subscription (usage limits per 5 hours, week and month). commandCode and commandCodeClaude: models through the user's Command Code Provider API and plan. local: a model on the user's own model server. agy: Google Antigravity's agy CLI on the user's own Google plan; a message sent to it while it works waits until its turn ends. Use only the ones `status` lists as available; omit for even distribution unless explicitly requested." },
                     "name": { "type": "string", "description": "Optional short unique name for the child (e.g. \"A\" or \"効果音\"). Default: 子1, 子2, ..." },
                     "tools": { "type": "boolean", "description": "Only when your instructions say children start without the browser, desktop-control and image-generation tools: true gives this child those tools (a Claude child its MCP servers)." },
                 },
@@ -79,7 +79,7 @@ pub fn tool_defs() -> Vec<ToolDef> {
         ),
         ToolDef::new(
             "status",
-            "List the children (state, model, job), the reports waiting for you, and which models or tiers are available. Reports arrive by themselves, so do not call this in a loop to wait.",
+            "List the children (state, model, job), the reports waiting for you, and which models are available. Reports arrive by themselves, so do not call this in a loop to wait.",
             json!({ "type": "object", "properties": {} }),
         )
         .read_only(),

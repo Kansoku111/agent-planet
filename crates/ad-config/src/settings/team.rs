@@ -1,6 +1,6 @@
-//! Settings of the agent teams (設定 → エージェントチーム): who leads, and which
-//! model each provider's "low" and "mid" tier means, or a list of chosen child
-//! models. The rules and messages are the old app's `server/team-config.js`.
+//! Settings of the agent teams (設定 → エージェントチーム): who leads, and the models
+//! the leader may start children on. The rules and messages started from the old
+//! app's `server/team-config.js`.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -42,8 +42,6 @@ const DSH_LEADERS: [&str; 8] = [
     "local",
 ];
 
-const TIERS: [&str; 2] = ["low", "mid"];
-const MODES: [&str; 2] = ["tiers", "free"];
 const PERSONALIZE_MODES: [&str; 3] = ["off", "leader", "all"];
 
 /// A team provider's name in messages, the retired ones included.
@@ -112,38 +110,6 @@ fn is_effort(text: &str) -> bool {
     !text.is_empty() && text.len() <= 16 && text.bytes().all(|b| b.is_ascii_lowercase())
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TeamTier {
-    pub enabled: bool,
-    pub model: Option<String>,
-    pub effort: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TeamProviderConfig {
-    pub enabled: bool,
-    pub low: TeamTier,
-    pub mid: TeamTier,
-}
-
-impl TeamProviderConfig {
-    pub fn tier(&self, tier: &str) -> Option<&TeamTier> {
-        match tier {
-            "low" => Some(&self.low),
-            "mid" => Some(&self.mid),
-            _ => None,
-        }
-    }
-
-    fn tier_mut(&mut self, tier: &str) -> &mut TeamTier {
-        if tier == "low" {
-            &mut self.low
-        } else {
-            &mut self.mid
-        }
-    }
-}
-
 /// A leader's model and reasoning level (`None`: the default).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LeaderChoice {
@@ -151,7 +117,7 @@ pub struct LeaderChoice {
     pub effort: Option<String>,
 }
 
-/// One directly chosen model.
+/// A model and reasoning level (`None`: the default) the leader may start a child on.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TeamModel {
     pub provider: String,
@@ -168,68 +134,29 @@ pub struct TeamSettings {
     pub tool_mode: String,
     /// Who the standing instructions apply to: `off`, `leader` or `all`.
     pub personalize_mode: String,
-    /// `tiers` or `free`, for new teams.
-    pub default_model_mode: String,
-    pub model_mode: String,
-    pub free_models: Vec<TeamModel>,
+    pub models: Vec<TeamModel>,
     pub leader: LeaderChoice,
     pub gpt_leader: LeaderChoice,
     pub dsh_leader: Option<TeamModel>,
     pub leader_fallback: String,
     pub fallback_effort: String,
     pub leader_bypass: bool,
-    pub gpt: TeamProviderConfig,
-    pub codex: TeamProviderConfig,
-    pub claude: TeamProviderConfig,
-    pub claude_api: TeamProviderConfig,
-    pub deepseek: TeamProviderConfig,
-    pub opencode_go: TeamProviderConfig,
-    pub command_code: TeamProviderConfig,
-    pub command_code_claude: TeamProviderConfig,
-    pub local: TeamProviderConfig,
-    /// Older saves lack it (off).
-    #[serde(default = "off_provider")]
-    pub agy: TeamProviderConfig,
     pub max_children: u32,
-    /// Retired providers that the saved settings still turn on.
+    /// Retired providers that earlier saved settings still turned on for children.
     pub retired_providers: Vec<String>,
     pub batch_reports: bool,
     pub lean_children: bool,
 }
 
-fn off_provider() -> TeamProviderConfig {
-    provider_defaults((None, None), (None, None))
-}
-
-fn provider_defaults(
-    low: (Option<&str>, Option<&str>),
-    mid: (Option<&str>, Option<&str>),
-) -> TeamProviderConfig {
-    let tier = |(model, effort): (Option<&str>, Option<&str>)| TeamTier {
-        enabled: true,
-        model: model.map(str::to_owned),
-        effort: effort.map(str::to_owned),
-    };
-    TeamProviderConfig {
-        enabled: false,
-        low: tier(low),
-        mid: tier(mid),
-    }
-}
-
 impl Default for TeamSettings {
-    /// Every provider starts off, so that nothing runs, bills or signs in
-    /// without a choice.
+    /// No child model is chosen, so that nothing runs, bills or signs in without a
+    /// choice.
     fn default() -> Self {
-        let unset = || provider_defaults((None, None), (None, None));
-        let gpt = || provider_defaults((None, Some("medium")), (None, Some("high")));
         TeamSettings {
             leader_provider: "claude".into(),
             tool_mode: "native".into(),
             personalize_mode: "all".into(),
-            default_model_mode: "tiers".into(),
-            model_mode: "tiers".into(),
-            free_models: Vec::new(),
+            models: Vec::new(),
             leader: LeaderChoice {
                 model: Some("opus".into()),
                 effort: None,
@@ -242,16 +169,6 @@ impl Default for TeamSettings {
             leader_fallback: String::new(),
             fallback_effort: String::new(),
             leader_bypass: true,
-            gpt: gpt(),
-            codex: gpt(),
-            claude: provider_defaults((Some("haiku"), None), (Some("sonnet"), None)),
-            claude_api: unset(),
-            deepseek: unset(),
-            opencode_go: unset(),
-            command_code: unset(),
-            command_code_claude: unset(),
-            local: unset(),
-            agy: unset(),
             max_children: 6,
             retired_providers: Vec::new(),
             batch_reports: true,
@@ -281,39 +198,69 @@ fn saved_model(value: &Value) -> Option<TeamModel> {
     })
 }
 
+fn saved_models(list: &Value) -> Vec<TeamModel> {
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(saved_model)
+        .collect()
+}
+
+/// The child models of a save without `models`. Such saves chose them in one of two
+/// ways, as `modelMode` said: the list `freeModels`, or a "low" and a "mid" model per
+/// provider. The latter become the entries such a team could start, so that no work
+/// moves to another model or billing route.
+fn earlier_models(saved: &Map<String, Value>) -> Vec<TeamModel> {
+    if saved.get("modelMode").and_then(Value::as_str) == Some("free") {
+        return saved
+            .get("freeModels")
+            .map(saved_models)
+            .unwrap_or_default();
+    }
+    let empty = Map::new();
+    let mut models: Vec<TeamModel> = Vec::new();
+    for provider in TEAM_PROVIDERS {
+        let Some(block) = saved.get(provider).and_then(object) else {
+            continue;
+        };
+        if block.get("enabled") != Some(&Value::Bool(true)) {
+            continue;
+        }
+        for (tier, claude_model, gpt_effort) in
+            [("low", "haiku", "medium"), ("mid", "sonnet", "high")]
+        {
+            let slot = block.get(tier).and_then(object).unwrap_or(&empty);
+            if slot.get("enabled") == Some(&Value::Bool(false)) {
+                continue;
+            }
+            // What such a save left out meant these defaults.
+            let model = saved_text(
+                slot,
+                "model",
+                &(provider == "claude").then(|| claude_model.to_owned()),
+            );
+            let effort = saved_text(
+                slot,
+                "effort",
+                &matches!(provider, "gpt" | "codex").then(|| gpt_effort.to_owned()),
+            );
+            let Some(model) = model.filter(|model| !model.is_empty()) else {
+                continue;
+            };
+            let entry = TeamModel {
+                provider: provider.to_owned(),
+                model,
+                effort,
+            };
+            if !models.contains(&entry) {
+                models.push(entry);
+            }
+        }
+    }
+    models
+}
+
 impl TeamSettings {
-    pub fn provider(&self, key: &str) -> Option<&TeamProviderConfig> {
-        Some(match key {
-            "gpt" => &self.gpt,
-            "codex" => &self.codex,
-            "claude" => &self.claude,
-            "claudeApi" => &self.claude_api,
-            "deepseek" => &self.deepseek,
-            "opencodeGo" => &self.opencode_go,
-            "commandCode" => &self.command_code,
-            "commandCodeClaude" => &self.command_code_claude,
-            "local" => &self.local,
-            "agy" => &self.agy,
-            _ => return None,
-        })
-    }
-
-    fn provider_mut(&mut self, key: &str) -> Option<&mut TeamProviderConfig> {
-        Some(match key {
-            "gpt" => &mut self.gpt,
-            "codex" => &mut self.codex,
-            "claude" => &mut self.claude,
-            "claudeApi" => &mut self.claude_api,
-            "deepseek" => &mut self.deepseek,
-            "opencodeGo" => &mut self.opencode_go,
-            "commandCode" => &mut self.command_code,
-            "commandCodeClaude" => &mut self.command_code_claude,
-            "local" => &mut self.local,
-            "agy" => &mut self.agy,
-            _ => return None,
-        })
-    }
-
     /// Saved team settings with every field present (older saves lack some).
     /// Used for stored teams as well as for the settings.
     pub fn from_saved(saved: &Value) -> TeamSettings {
@@ -335,19 +282,6 @@ impl TeamSettings {
         {
             next.personalize_mode = mode.to_owned();
         }
-        if let Some(mode) = text("defaultModelMode").filter(|mode| MODES.contains(mode)) {
-            next.default_model_mode = mode.to_owned();
-        }
-        if let Some(mode) = text("modelMode").filter(|mode| MODES.contains(mode)) {
-            next.model_mode = mode.to_owned();
-        }
-        next.free_models = value
-            .get("freeModels")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(saved_model)
-            .collect();
         for (key, leader) in [
             ("leader", &mut next.leader),
             ("gptLeader", &mut next.gpt_leader),
@@ -358,6 +292,19 @@ impl TeamSettings {
             }
         }
         next.dsh_leader = value.get("dshLeader").and_then(saved_model);
+        match value.get("models") {
+            Some(list) => next.models = saved_models(list),
+            None => {
+                next.models = earlier_models(value);
+                // A GPT leader without a model of its own led with the GPT "mid" or "low".
+                if next.gpt_leader.model.is_none() {
+                    next.gpt_leader.model = ["mid", "low"]
+                        .iter()
+                        .find_map(|tier| value.get("gpt")?.get(tier)?.get("model")?.as_str())
+                        .map(str::to_owned);
+                }
+            }
+        }
         next.leader_fallback = text("leaderFallback").unwrap_or_default().to_owned();
         next.fallback_effort = text("fallbackEffort").unwrap_or_default().to_owned();
         let flag =
@@ -365,28 +312,6 @@ impl TeamSettings {
         next.leader_bypass = flag("leaderBypass", next.leader_bypass);
         next.batch_reports = flag("batchReports", next.batch_reports);
         next.lean_children = flag("leanChildren", next.lean_children);
-        for key in TEAM_PROVIDERS {
-            let Some(saved) = value.get(key).and_then(object) else {
-                continue;
-            };
-            let Some(config) = next.provider_mut(key) else {
-                continue;
-            };
-            if let Some(enabled) = saved.get("enabled").and_then(Value::as_bool) {
-                config.enabled = enabled;
-            }
-            for tier in TIERS {
-                let Some(saved) = saved.get(tier).and_then(object) else {
-                    continue;
-                };
-                let tier = config.tier_mut(tier);
-                if let Some(enabled) = saved.get("enabled").and_then(Value::as_bool) {
-                    tier.enabled = enabled;
-                }
-                tier.model = saved_text(saved, "model", &tier.model);
-                tier.effort = saved_text(saved, "effort", &tier.effort);
-            }
-        }
         if let Some(count) = value.get("maxChildren").and_then(Value::as_u64) {
             next.max_children = u32::try_from(count).unwrap_or(next.max_children);
         }
@@ -415,26 +340,12 @@ impl TeamSettings {
     }
 
     /// These settings with a patch applied; any invalid field refuses all of it.
-    /// Every provider may be off here; a team checks [`Self::check_children`]
-    /// before it runs.
+    /// The list may be empty here; a team checks [`Self::check_children`] before it
+    /// runs.
     pub fn merged(&self, patch: &Value) -> Result<TeamSettings, String> {
         let patch = object(patch).ok_or("agentTeams はオブジェクトで指定してください")?;
         let mut next = self.clone();
-        for key in ["defaultModelMode", "modelMode"] {
-            let Some(value) = patch.get(key) else {
-                continue;
-            };
-            let mode = value
-                .as_str()
-                .filter(|mode| MODES.contains(mode))
-                .ok_or("モデルの選び方は低中モードか自由モードで指定してください")?;
-            if key == "modelMode" {
-                next.model_mode = mode.to_owned();
-            } else {
-                next.default_model_mode = mode.to_owned();
-            }
-        }
-        if let Some(value) = patch.get("freeModels") {
+        if let Some(value) = patch.get("models") {
             let list = value
                 .as_array()
                 .filter(|list| list.len() <= MAX_TEAM_MODELS)
@@ -449,20 +360,20 @@ impl TeamSettings {
                 let choice = if is_retired(provider) {
                     // A retired choice can only stay as it was saved.
                     let saved = saved_model(entry);
-                    self.free_models
+                    self.models
                         .iter()
                         .find(|kept| saved.as_ref() == Some(kept))
                         .cloned()
                         .ok_or_else(|| retired_error(&[provider]))?
                 } else {
-                    free_model(provider, map)?
+                    child_model(provider, map)?
                 };
                 if picked.contains(&choice) {
                     return Err("同じモデルと推論レベルは複数選べません".into());
                 }
                 picked.push(choice);
             }
-            next.free_models = picked;
+            next.models = picked;
         }
         if let Some(mode) = patch.get("toolMode") {
             next.tool_mode = mode
@@ -546,12 +457,6 @@ impl TeamSettings {
                     .ok_or_else(|| format!("agentTeams.{key} は boolean で指定してください"))?;
             }
         }
-        for (key, _) in RETIRED_PROVIDERS {
-            // Clients from before the removal may still send the block as off.
-            if patch.get(key).is_some_and(|block| block["enabled"] == true) {
-                return Err(retired_error(&[key]));
-            }
-        }
         if let Some(value) = patch.get("retiredProviders") {
             // The list may only shrink.
             let keep: Option<Vec<&str>> = value.as_array().map(|list| {
@@ -573,32 +478,12 @@ impl TeamSettings {
             }
             next.retired_providers = kept;
         }
-        for key in TEAM_PROVIDERS {
-            let Some(part) = patch.get(key) else { continue };
-            let part = object(part)
-                .ok_or_else(|| format!("agentTeams.{key} はオブジェクトで指定してください"))?;
-            let Some(config) = next.provider_mut(key) else {
-                continue;
-            };
-            merge_provider(key, config, part)?;
-        }
         if let Some(value) = patch.get("maxChildren") {
             next.max_children = value
                 .as_u64()
                 .and_then(|count| u32::try_from(count).ok())
                 .filter(|count| (1..=MAX_CHILDREN_LIMIT).contains(count))
                 .ok_or_else(|| format!("子の上限は 1〜{MAX_CHILDREN_LIMIT} で指定してください"))?;
-        }
-        for key in TEAM_PROVIDERS {
-            if next
-                .provider(key)
-                .is_some_and(|config| config.enabled && !config.low.enabled && !config.mid.enabled)
-            {
-                return Err(format!(
-                    "{} の低枠と中枠の少なくとも一方はオンにしてください",
-                    provider_name(key)
-                ));
-            }
         }
         Ok(next)
     }
@@ -640,11 +525,9 @@ impl TeamSettings {
     /// Retired providers that children would still use.
     pub fn retired_in_use(&self) -> Vec<&str> {
         let mut used: Vec<&str> = self.retired_providers.iter().map(String::as_str).collect();
-        if self.model_mode == "free" {
-            for entry in &self.free_models {
-                if is_retired(&entry.provider) && !used.contains(&entry.provider.as_str()) {
-                    used.push(&entry.provider);
-                }
+        for entry in &self.models {
+            if is_retired(&entry.provider) && !used.contains(&entry.provider.as_str()) {
+                used.push(&entry.provider);
             }
         }
         used
@@ -658,25 +541,8 @@ impl TeamSettings {
         if !retired.is_empty() {
             return Err(retired_error(&retired));
         }
-        if self.model_mode == "free" {
-            return if self.free_models.is_empty() {
-                Err("子に使うモデルを少なくとも一つ選んでください".into())
-            } else {
-                Ok(())
-            };
-        }
-        if !TEAM_PROVIDERS
-            .iter()
-            .any(|key| self.provider(key).is_some_and(|p| p.enabled))
-        {
-            let names: Vec<&str> = TEAM_PROVIDERS
-                .iter()
-                .map(|key| provider_name(key))
-                .collect();
-            return Err(format!(
-                "子に使う {} の少なくとも一つをオンにしてください",
-                names.join("・")
-            ));
+        if self.models.is_empty() {
+            return Err("子に使うモデルを少なくとも一つ選んでください".into());
         }
         Ok(())
     }
@@ -691,7 +557,7 @@ fn checked(value: &Value, ok: impl Fn(&str) -> bool, name: &str) -> Result<Optio
     }
 }
 
-fn free_model(provider: &str, entry: &Map<String, Value>) -> Result<TeamModel, String> {
+fn child_model(provider: &str, entry: &Map<String, Value>) -> Result<TeamModel, String> {
     if !TEAM_PROVIDERS.contains(&provider) {
         return Err("子のモデルのプロバイダーが不正です".into());
     }
@@ -711,45 +577,4 @@ fn free_model(provider: &str, entry: &Map<String, Value>) -> Result<TeamModel, S
         model,
         effort,
     })
-}
-
-fn merge_provider(
-    key: &str,
-    config: &mut TeamProviderConfig,
-    part: &Map<String, Value>,
-) -> Result<(), String> {
-    if let Some(enabled) = part.get("enabled") {
-        config.enabled = enabled
-            .as_bool()
-            .ok_or_else(|| format!("agentTeams.{key}.enabled は boolean で指定してください"))?;
-    }
-    for tier in TIERS {
-        let Some(value) = part.get(tier) else {
-            continue;
-        };
-        let value = object(value)
-            .ok_or_else(|| format!("agentTeams.{key}.{tier} はオブジェクトで指定してください"))?;
-        let label = format!(
-            "{} の{}枠",
-            provider_name(key),
-            if tier == "low" { "低" } else { "中" }
-        );
-        let target = config.tier_mut(tier);
-        if let Some(enabled) = value.get("enabled") {
-            target.enabled = enabled
-                .as_bool()
-                .ok_or_else(|| format!("{label}のオン・オフは boolean で指定してください"))?;
-        }
-        if let Some(model) = value.get("model") {
-            target.model = checked(
-                model,
-                |model| model_ok(key, model),
-                &format!("{label}のモデル"),
-            )?;
-        }
-        if let Some(effort) = value.get("effort") {
-            target.effort = checked(effort, is_effort, &format!("{label}の推論レベル"))?;
-        }
-    }
-    Ok(())
 }

@@ -110,7 +110,7 @@
 | `customInstructionItems` | `[]` | `[{id,title,body,enabled,targets:{dsh,claude,agy}}]`。`agy`（Antigravity）は新版で追加。古い保存にはなく、オフとして読む（Claude Code 向けの指示を別のハーネスへ広げない） |
 | `localLlm` | `{baseURL:null,models:[]}` | `models:[{id,contextWindow?,maxTokens?}]`。キーは credentials 側 |
 | `commandCodeZdr` | `false` | |
-| `agentTeams` | `TEAM_DEFAULTS`（`team-config.js:52-100`） | プロバイダーごとの `{enabled, low, mid}`、`leaderProvider`、`toolMode`（既定 `ptc`）、`modelMode`、`freeModels`、`leader`、`gptLeader`、`dshLeader`、`leaderBypass`、`maxChildren`（6）、`batchReports`、`leanChildren`、`personalizeMode` など。**どのプロバイダーも既定はオフ**。新版はプロバイダー `agy`（Antigravity）を足した。`leaderProvider: "agy"` のときのモデルは `dshLeader: {provider:"agy", model}`（リーダーは AG タスク。フォールバックは持たない） |
+| `agentTeams` | `TEAM_DEFAULTS`（`team-config.js:52-100`） | `models: [{provider, model, effort}]`（子に使えるモデル。24 個まで。**既定は空**）、`leaderProvider`、`toolMode`（既定 `ptc`）、`leader`、`gptLeader`、`dshLeader`、`leaderBypass`、`maxChildren`（6）、`batchReports`、`leanChildren`、`personalizeMode` など。旧版と 2026-11 までの新版は子のモデルを二通り（`modelMode` が `free` なら一覧 `freeModels`、それ以外はプロバイダーごとの `{enabled, low, mid}`）で持っていた。`models` が無い保存は読み込みで一覧に直す: チームの保存は使っていた方（低・中なら、オンのプロバイダーのオンでモデルがある枠）、アプリの設定は `freeModels` が空でなければそれを残す。低・中の GPT のモデルでリーダーにしていた場合は `gptLeader.model` に移す。新版はプロバイダー `agy`（Antigravity）を足した。`leaderProvider: "agy"` のときのモデルは `dshLeader: {provider:"agy", model}`（リーダーは AG タスク。フォールバックは持たない） |
 | `tmParentHarness` / `tmChildHarness` と `…Enabled` | `""` / `true` | チームの親・子にだけ読ませる指示 |
 | `modelAutoUpdate` / `dshUpdateChannel` | `true` / `"latest"` | `dshUpdateChannel` は新版では不要 |
 | `remoteAccess` | `false` | |
@@ -268,7 +268,7 @@ Team = { id, secret /* MCP の認証。取り込むなら作り直す */, worksp
   usageFallbackRoutes?, sharedFallbackPolicy?, leaderFallback* /* 切り替えの状態 */,
   scoreMembers?, claudeAuthConsent?, stopped?, stopVersion?,
   execution? /* eco。取り込まない */, observer?, observerOutbox? /* 対象外 */ }
-Child = { id, name, title, provider, tier: "low"|"mid"|null, model, effort: string|null,
+Child = { id, name, title, provider, model, effort: string|null,   // 古い保存の tier は読み飛ばさず残すだけで使わない
   kind: "thread"|"agent"|"codex",   // これ以外（昔の端末の子）は読み込みで捨てる
   taskId: string|null, createdAt, updatedAt, closed, awaiting,
   pending: [], followups: [], reports: [], tools?, resumed? }

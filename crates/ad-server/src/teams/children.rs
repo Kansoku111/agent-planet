@@ -185,7 +185,6 @@ impl Teams {
             "name": child.name,
             "title": child.title,
             "provider": child.provider,
-            "tier": child.tier,
             "model": child.model,
             "modelName": prompts::model_name(&child.provider, &child.model, catalog),
             "effort": child.effort,
@@ -213,14 +212,11 @@ impl Teams {
             Ok(app) if child.provider == "agy" => app.agy.name_of(&child.model),
             _ => prompts::model_name(&child.provider, &child.model, catalog),
         };
-        match &child.tier {
-            Some(tier) => format!("{name}・{}", tools::tier_label(tier)),
-            None => format!(
-                "{name}・{}・effort {}",
-                child.provider,
-                child.effort.as_deref().unwrap_or("default")
-            ),
-        }
+        format!(
+            "{name}・{}・effort {}",
+            child.provider,
+            child.effort.as_deref().unwrap_or("default")
+        )
     }
 
     // ------------------------------------------------------------- what a child starts with
@@ -306,7 +302,7 @@ impl Teams {
         prompts::leader_prompt(&prompts::LeaderPrompt {
             workspace: &team.workspace,
             max_children: settings.max_children,
-            tiers: &prompts::tier_lines(&settings, &catalog),
+            models: &prompts::model_lines(&settings, &catalog),
             codex,
             lean: settings.lean_children,
             harness: &harness,

@@ -57,7 +57,7 @@ function plan(messages) {
     return {
       tool: {
         name: 'mcp__agent-team__spawn',
-        arguments: { name: 'alpha', title: 'e2e の子の仕事', task: '数を数えてください', provider: 'local', tier: 'low' },
+        arguments: { name: 'alpha', title: 'e2e の子の仕事', task: '数を数えてください', provider: 'local' },
       },
     }
   }
@@ -177,11 +177,10 @@ try {
   // The choices the start screens come up with. The local model has no reasoning levels.
   await until('the local model in the catalog', () => rpc.hello?.catalog)
   const value = JSON.stringify(['local-llm', MODEL])
-  const local = { enabled: true, low: { enabled: true, model: MODEL, effort: null }, mid: { enabled: false, model: null, effort: null } }
   await call('settings.update', {
     patch: {
       taskPresets: { delegate: { model: value, effort: '' } },
-      agentTeams: { leaderProvider: 'local', dshLeader: { provider: 'local', model: MODEL, effort: null }, local },
+      agentTeams: { leaderProvider: 'local', dshLeader: { provider: 'local', model: MODEL, effort: null }, models: [{ provider: 'local', model: MODEL, effort: null }] },
     },
   })
   await settle()

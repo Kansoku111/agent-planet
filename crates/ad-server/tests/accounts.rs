@@ -321,7 +321,7 @@ async fn every_settings_tab_saves_what_it_sends() {
         json!({ "modelVisibility": { &model: false } }),
         json!({ "taskPresets": { "delegate": { "model": &model, "effort": "low" } } }),
         // エージェントチーム
-        json!({ "agentTeams": { "defaultModelMode": "free" } }),
+        json!({ "agentTeams": { "batchReports": false } }),
         json!({ "tmParentHarness": "親の指示" }),
         json!({ "tmParentHarnessEnabled": false }),
         json!({ "tmChildHarness": "子の指示" }),
@@ -379,7 +379,7 @@ async fn every_settings_tab_saves_what_it_sends() {
     assert_eq!(saved["subagentRoutes"]["cl"], route);
     assert_eq!(saved["modelVisibility"][&model], false);
     assert_eq!(saved["taskPresets"]["delegate"]["effort"], "low");
-    assert_eq!(saved["agentTeams"]["defaultModelMode"], "free");
+    assert_eq!(saved["agentTeams"]["batchReports"], false);
 
     // A second window that still edits the old list does not undo the first one's change.
     let stale = window

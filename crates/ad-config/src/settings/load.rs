@@ -110,6 +110,14 @@ fn migrate(saved: &mut Map<String, Value>) {
     if let Some(teams) = saved.get_mut("agentTeams")
         && teams.is_object()
     {
+        // For new teams, a list of child models the user made is kept whichever way of
+        // choosing the last team used. A saved team keeps its own way (`from_saved`).
+        if teams["freeModels"]
+            .as_array()
+            .is_some_and(|list| !list.is_empty())
+        {
+            teams["modelMode"] = "free".into();
+        }
         let normalized = TeamSettings::from_saved(teams);
         if let Ok(value) = serde_json::to_value(normalized) {
             *teams = value;

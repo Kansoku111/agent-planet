@@ -113,8 +113,6 @@ export interface TerminalSummary {
 export type TeamProvider = 'gpt' | 'codex' | 'claude' | 'claudeApi' | 'deepseek' | 'opencodeGo' | 'commandCode' | 'commandCodeClaude' | 'local' | 'agy'
 /** Every provider can lead: Antigravity leads as an AGY task. */
 export type TeamLeaderProvider = TeamProvider
-export type TeamTier = 'low' | 'mid'
-export type TeamModelMode = 'tiers' | 'free'
 export type TeamPersonalizeMode = 'off' | 'leader' | 'all'
 export type TeamModelChoice = { provider: TeamProvider; model: string; effort: string | null }
 /** `removed`: the child's task was deleted on its own. */
@@ -127,7 +125,6 @@ export interface TeamChild {
   /** The job the leader gave it, shown to the user. */
   title: string
   provider: TeamProvider
-  tier: TeamTier | null
   model: string
   modelName: string
   effort: string | null
@@ -196,52 +193,28 @@ export interface TeamSummary {
   asks: { id: string; at: number; text: string; childId: string | null }[]
 }
 
-export interface TeamTierSettings {
-  /** false: the leader may not use this tier (older saves lack it: on). */
-  enabled?: boolean
-  /** null: not set (GPT, DeepSeek), or Claude Code's own default. */
-  model: string | null
-  effort: string | null
-}
-
 /** 設定 → エージェントチーム (server/team-config.js). */
 export interface TeamSettings {
   /** Who leads a new team. */
   leaderProvider: TeamLeaderProvider
   /** A Claude Code leader's model. */
   leader: { model: string | null; effort: string | null }
-  /** A GPT leader's model (null: GPT's mid, low, then a selected free-mode model). */
+  /** A GPT leader's model (null: the first GPT model of the children). */
   gptLeader: { model: string | null; effort: string | null }
   /** Other dsh routes; older settings lack this field. */
   dshLeader?: { provider: Exclude<TeamProvider, 'claude' | 'gpt'>; model: string; effort: string | null } | null
   leaderFallback?: string; fallbackEffort?: string
   toolMode?: ToolMode
   personalizeMode?: TeamPersonalizeMode
-  defaultModelMode?: TeamModelMode
-  modelMode?: TeamModelMode
-  freeModels?: TeamModelChoice[]
+  /** The models and reasoning levels the leader may start children on. */
+  models?: TeamModelChoice[]
   leaderBypass: boolean
   /** Reports that wait while the leader works reach it in one message (older saves lack it: on). */
   batchReports?: boolean
   /** Children start without the browser, desktop and image tools unless the leader asks (older saves lack it: off). */
   leanChildren?: boolean
-  codex?: { enabled: boolean; low: TeamTierSettings; mid: TeamTierSettings }
-  gpt: { enabled: boolean; low: TeamTierSettings; mid: TeamTierSettings }
-  claude: { enabled: boolean; low: TeamTierSettings; mid: TeamTierSettings }
-  /** Older saves lack it (off). */
-  claudeApi?: { enabled: boolean; low: TeamTierSettings; mid: TeamTierSettings }
-  /** Older saves lack it (off). */
-  deepseek?: { enabled: boolean; low: TeamTierSettings; mid: TeamTierSettings }
-  /** Older saves lack it (off). */
-  opencodeGo?: { enabled: boolean; low: TeamTierSettings; mid: TeamTierSettings }
-  commandCode?: { enabled: boolean; low: TeamTierSettings; mid: TeamTierSettings }
-  commandCodeClaude?: { enabled: boolean; low: TeamTierSettings; mid: TeamTierSettings }
-  /** Older saves lack it (off). */
-  local?: { enabled: boolean; low: TeamTierSettings; mid: TeamTierSettings }
-  /** Older saves lack it (off). */
-  agy?: { enabled: boolean; low: TeamTierSettings; mid: TeamTierSettings }
   maxChildren: number
-  /** Removed providers the saved settings still turn on (older saves: none). Starting and running a team refuse while any is on. */
+  /** Removed providers that earlier saved settings still turned on for children. Starting and running a team refuse while any is listed. */
   retiredProviders?: string[]
 }
 

@@ -8,7 +8,7 @@ use std::time::Duration;
 use ad_claude::auth::{AUTH_REQUIRED, Confirmation};
 use ad_claude::manager::NewTask as TerminalTask;
 use ad_codex::{Image, NewTask as CodexTask};
-use ad_config::settings::{TEAM_PROVIDERS, TeamSettings};
+use ad_config::settings::TeamSettings;
 use ad_core::PermissionMode;
 use anyhow::{Context as _, anyhow, bail};
 use futures::FutureExt as _;
@@ -23,7 +23,7 @@ use crate::tasks::owner::OwnedTask;
 const LEADER_TITLE: &str = "エージェントチーム";
 const NO_CHILD: &str = "この子は見つかりません";
 const DISMISSED: &str = "ユーザーが質問を閉じました。これは回答・承認ではありません。未確定の前提を承認済みとみなさず、必要な対応を判断してください。";
-const SETTINGS_CHANGED: &str = "すでに動いている子はそのままのモデルと推論レベルで続けます。次の spawn は指定がなければ均等に選びます。自由モードでは tier を使わず、指定する場合は model、provider、effort を使ってください。既定の推論レベルを選ぶには effort: null を指定します。返事は要りません。";
+const SETTINGS_CHANGED: &str = "すでに動いている子はそのままのモデルと推論レベルで続けます。次の spawn は指定がなければ均等に選びます。指定する場合は model、provider、effort を使ってください。既定の推論レベルを選ぶには effort: null を指定します。返事は要りません。";
 /// How long a removal waits for a child's stopped turn to end, so that its cost is kept.
 const STOP_WAIT: Duration = Duration::from_secs(10);
 
@@ -46,15 +46,14 @@ pub struct LeaderChange {
 
 /// The settings keys a running team's panel may change.
 fn changeable(patch: &Value) -> Value {
-    let keys = TEAM_PROVIDERS.into_iter().chain([
+    let keys = [
+        "models",
         "maxChildren",
-        "modelMode",
-        "freeModels",
         "retiredProviders",
         "leaderFallback",
         "fallbackEffort",
         "toolMode",
-    ]);
+    ];
     let mut allowed = Map::new();
     for key in keys {
         if let Some(value) = patch.get(key) {
@@ -65,7 +64,7 @@ fn changeable(patch: &Value) -> Value {
 }
 
 fn leader_label(config: &TeamSettings, catalog: &Value) -> String {
-    prompts::tier_lines(config, catalog).join("\n") + &config.max_children.to_string()
+    prompts::model_lines(config, catalog).join("\n") + &config.max_children.to_string()
 }
 
 impl Teams {
@@ -131,10 +130,7 @@ impl Teams {
             .into_owned();
         let settings = app.backend.settings.get();
         let saved = &settings.agent_teams;
-        let mut patch = request.choices.as_object().cloned().unwrap_or_default();
-        patch
-            .entry("modelMode")
-            .or_insert_with(|| saved.default_model_mode.clone().into());
+        let patch = request.choices.as_object().cloned().unwrap_or_default();
         let mut config = saved
             .merged(&Value::Object(patch))
             .map_err(|reason| anyhow!(reason))?;
@@ -497,7 +493,6 @@ impl Teams {
                 settings.workspaces.insert(0, workspace.to_string());
             }
             let mut next = config.clone();
-            next.default_model_mode = settings.agent_teams.default_model_mode.clone();
             // A choice resolved from the shared list, or none for a leader without fallback, is
             // no preference of the team's own.
             if keep_fallback {
@@ -598,7 +593,7 @@ impl Teams {
                 "ユーザーがこのチームの設定を変えました。いまから使えるモデル（同時に開ける子は {} 人まで）:",
                 next.max_children
             )];
-            lines.extend(prompts::tier_lines(&next, &catalog));
+            lines.extend(prompts::model_lines(&next, &catalog));
             lines.push(SETTINGS_CHANGED.into());
             self.notice(team_id, lines.join("\n"));
         } else {
@@ -948,22 +943,17 @@ impl Teams {
 /// The leader's model and reasoning level.
 fn leader_choice(config: &TeamSettings) -> anyhow::Result<(String, Option<String>)> {
     if config.leader_provider == "gpt" {
-        let free = (config.model_mode == "free")
-            .then(|| {
-                config
-                    .free_models
-                    .iter()
-                    .find(|entry| entry.provider == "gpt")
-                    .map(|entry| entry.model.clone())
-            })
-            .flatten();
         let model = config
             .gpt_leader
             .model
             .clone()
-            .or_else(|| config.gpt.mid.model.clone())
-            .or_else(|| config.gpt.low.model.clone())
-            .or(free)
+            .or_else(|| {
+                config
+                    .models
+                    .iter()
+                    .find(|entry| entry.provider == "gpt")
+                    .map(|entry| entry.model.clone())
+            })
             .context(
                 "GPT のリーダーのモデルが決まっていません。チームを始める画面で選んでください",
             )?;

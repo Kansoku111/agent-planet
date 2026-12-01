@@ -59,8 +59,6 @@ pub struct Child {
     #[serde(default)]
     pub title: String,
     pub provider: String,
-    #[serde(default)]
-    pub tier: Option<String>,
     pub model: String,
     #[serde(default)]
     pub effort: Option<String>,

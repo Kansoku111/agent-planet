@@ -44,11 +44,11 @@ fn team_tool(name: &'static str, arguments: Value) -> Step {
     Step::Tool(name, arguments)
 }
 
-fn spawn(name: &str, provider: &str, tier: &str) -> Step {
+fn spawn(name: &str, provider: &str) -> Step {
     team_tool(
         "spawn",
         json!({ "name": name, "title": format!("{name} の仕事"), "task": "数を数えてください",
-            "provider": provider, "tier": tier }),
+            "provider": provider }),
     )
 }
 
@@ -331,14 +331,23 @@ fn workspace(folder: &Folder) -> PathBuf {
     path
 }
 
+/// The scripted `local` child, and the others a test adds.
+fn models(others: &[(&str, &str, Option<&str>)]) -> Value {
+    [("local", "scripted", Some("medium"))]
+        .iter()
+        .chain(others)
+        .map(|(provider, model, effort)| {
+            json!({ "provider": provider, "model": model, "effort": effort })
+        })
+        .collect()
+}
+
 /// A team whose leader and `local` children are the scripted model.
 fn choices(patch: Value) -> Value {
     let mut choices = json!({
         "leaderProvider": "local",
         "dshLeader": { "provider": "local", "model": "scripted", "effort": "medium" },
-        "local": { "enabled": true,
-            "low": { "enabled": true, "model": "scripted", "effort": "medium" },
-            "mid": { "enabled": false } },
+        "models": models(&[]),
         // The team's own tasks follow it; PTC has a test of its own.
         "toolMode": "native",
     });
@@ -426,7 +435,7 @@ async fn a_leader_hears_its_childs_report_and_answers_its_approval() {
     script.push(
         LEAD,
         [
-            spawn("alpha", "local", "low"),
+            spawn("alpha", "local"),
             Step::Text("alpha を待ちます"),
             Step::Text("alpha の報告を受けました"),
             team_tool(
@@ -547,7 +556,7 @@ async fn a_team_set_to_ptc_runs_its_tasks_with_js() {
     script.push(
         LEAD,
         [
-            spawn("alpha", "local", "low"),
+            spawn("alpha", "local"),
             Step::Text("alpha を待ちます"),
             // The report's turn stays open until stopped.
             Step::Hang,
@@ -642,13 +651,13 @@ async fn a_child_resumes_once_and_the_user_can_stop_and_remove() {
     script.push(
         LEAD,
         [
-            spawn("alpha", "local", "low"),
+            spawn("alpha", "local"),
             Step::Text("alpha を待ちます"),
             Step::Text("alpha を受けました"),
-            spawn("beta", "local", "low"),
+            spawn("beta", "local"),
             Step::Text("beta を待ちます"),
             Step::Text("beta は失敗しました"),
-            spawn("gamma", "local", "low"),
+            spawn("gamma", "local"),
             Step::Text("gamma を待ちます"),
         ],
     );
@@ -756,10 +765,7 @@ async fn a_restart_reports_the_work_it_cut_off() {
     let folder = Folder::new();
     let work = workspace(&folder);
     let script = Script::new();
-    script.push(
-        LEAD,
-        [spawn("alpha", "local", "low"), Step::Text("待ちます")],
-    );
+    script.push(LEAD, [spawn("alpha", "local"), Step::Text("待ちます")]);
     script.push("alpha", [Step::Hang]);
     let (running, mut window) = start(&folder, &script).await;
     let team = create_team(
@@ -810,13 +816,13 @@ async fn claude_children_report_and_take_the_users_messages() {
     let folder = Folder::new();
     let work = workspace(&folder);
     let script = Script::new();
-    script.push(LEAD, [spawn("c1", "claude", "low"), Step::Text("待ちます")]);
+    script.push(LEAD, [spawn("c1", "claude"), Step::Text("待ちます")]);
     let extras = Extras {
         claude: Some(fake_claude()),
         ..Extras::default()
     };
     let (running, mut window) = start_with(&folder, &script, &extras).await;
-    let claude = json!({ "claude": { "enabled": true } });
+    let claude = json!({ "models": models(&[("claude", "haiku", None)]) });
     let shown = window
         .ok("team.claudeAuth", json!({ "workspace": work }))
         .await;
@@ -920,7 +926,7 @@ async fn antigravity_children_take_their_instructions_once_and_resume() {
     let folder = Folder::new();
     let work = workspace(&folder);
     let script = Script::new();
-    script.push(LEAD, [spawn("g1", "agy", "low"), Step::Text("待ちます")]);
+    script.push(LEAD, [spawn("g1", "agy"), Step::Text("待ちます")]);
     // The fake claude plays agy too.
     let extras = Extras {
         claude: Some(fake_claude()),
@@ -931,8 +937,7 @@ async fn antigravity_children_take_their_instructions_once_and_resume() {
         (!running.app.agy.models().is_empty()).then_some(())
     })
     .await;
-    let agy = json!({ "agy": { "enabled": true,
-        "low": { "enabled": true, "model": "gemini-test-high" }, "mid": { "enabled": false } } });
+    let agy = json!({ "models": models(&[("agy", "gemini-test-high", None)]) });
     let team = create_team(
         &mut window,
         json!({ "workspace": work, "choices": choices(agy) }),
@@ -943,7 +948,9 @@ async fn antigravity_children_take_their_instructions_once_and_resume() {
         .lead_heard("echo: # Agent Planet team: you are the child agent \"g1\"")
         .await;
     assert!(
-        heard.last().contains("子「g1」（Gemini Test (High)・低）"),
+        heard
+            .last()
+            .contains("子「g1」（Gemini Test (High)・agy・effort default）"),
         "{}",
         heard.last()
     );
@@ -1177,13 +1184,13 @@ async fn a_claude_child_does_not_run_on_a_sign_in_nobody_confirmed() {
     let folder = Folder::new();
     let work = workspace(&folder);
     let script = Script::new();
-    script.push(LEAD, [spawn("c1", "claude", "low"), Step::Text("待ちます")]);
+    script.push(LEAD, [spawn("c1", "claude"), Step::Text("待ちます")]);
     let extras = Extras {
         claude: Some(fake_claude()),
         ..Extras::default()
     };
     let (running, mut window) = start_with(&folder, &script, &extras).await;
-    let claude = json!({ "claude": { "enabled": true } });
+    let claude = json!({ "models": models(&[("claude", "haiku", None)]) });
     let team = create_team(
         &mut window,
         json!({ "workspace": work, "choices": choices(claude) }),
@@ -1292,7 +1299,7 @@ async fn codex_children_report_and_their_leader_answers_what_they_ask() {
     let fake = Fake::new(&folder);
     let log = fake.log.clone();
     let script = Script::new();
-    script.push(LEAD, [spawn("x1", "codex", "low"), Step::Text("待ちます")]);
+    script.push(LEAD, [spawn("x1", "codex"), Step::Text("待ちます")]);
     let extras = Extras {
         codex: Some(fake),
         ..Extras::default()
@@ -1308,9 +1315,8 @@ async fn codex_children_report_and_their_leader_answers_what_they_ask() {
                 "customInstructionItemsBase": [] } }),
         )
         .await;
-    let codex = json!({ "personalizeMode": "leader", "codex": { "enabled": true,
-        "low": { "enabled": true, "model": "gpt-6-luna", "effort": "low" },
-        "mid": { "enabled": false } } });
+    let codex = json!({ "personalizeMode": "leader",
+        "models": models(&[("codex", "gpt-6-luna", Some("low"))]) });
     let team = create_team(
         &mut window,
         json!({ "workspace": work, "choices": choices(codex) }),

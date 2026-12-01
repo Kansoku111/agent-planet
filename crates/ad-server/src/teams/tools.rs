@@ -4,7 +4,7 @@
 use std::sync::{Arc, Weak};
 
 use ad_builtin_mcp::{CallContext, ToolServer};
-use ad_config::settings::{TEAM_PROVIDERS, TeamSettings};
+use ad_config::settings::{TEAM_PROVIDERS, TeamModel, TeamSettings};
 use ad_core::{CancellationToken, Tool, ToolContext, ToolOutput, ToolSpec};
 use anyhow::{Context as _, anyhow, bail};
 use async_trait::async_trait;
@@ -19,16 +19,6 @@ const ASKS_KEPT: usize = 20;
 const ASK_LENGTH: usize = 2000;
 const NAME_LENGTH: usize = 24;
 const TITLE_LENGTH: usize = 80;
-const TIERS: [&str; 2] = ["low", "mid"];
-
-pub(super) fn tier_label(tier: &str) -> &str {
-    match tier {
-        "low" => "低",
-        "mid" => "中",
-        other => other,
-    }
-}
-
 fn state_label(state: &str) -> &str {
     match state {
         "running" => "作業中",
@@ -167,15 +157,6 @@ pub(super) fn native(teams: Weak<Teams>, team_id: &str) -> Vec<Arc<dyn Tool>> {
 
 // ------------------------------------------------------------- the calls
 
-/// A model and reasoning level a child may start on.
-#[derive(Clone, Debug)]
-struct Choice {
-    provider: String,
-    tier: Option<String>,
-    model: String,
-    effort: Option<String>,
-}
-
 fn text_of(args: &Value, key: &str) -> String {
     match &args[key] {
         Value::String(text) => text.trim().to_string(),
@@ -194,12 +175,12 @@ fn provider_list(providers: &[&str]) -> String {
 
 /// Which model the next child runs on: the one asked for, or the least used of those the
 /// team allows.
-fn choose(config: &TeamSettings, children: &[Child], args: &Value) -> anyhow::Result<Choice> {
-    let tier = match &args["tier"] {
-        Value::Null => None,
-        Value::String(tier) if TIERS.contains(&tier.as_str()) => Some(tier.as_str()),
-        _ => bail!("tier は \"low\" か \"mid\" で指定してください"),
-    };
+fn choose(config: &TeamSettings, children: &[Child], args: &Value) -> anyhow::Result<TeamModel> {
+    // A leader that started before the tiers were removed may still name one. It is
+    // refused, so that work meant for a cheaper model does not go to another.
+    if !args["tier"].is_null() {
+        bail!("tier は指定できません。status で使えるモデルを確認してください");
+    }
     // Omitting effort balances choices; explicit null selects a configured default.
     let effort_asked: Option<Option<&str>> = match args.get("effort") {
         None => None,
@@ -212,10 +193,6 @@ fn choose(config: &TeamSettings, children: &[Child], args: &Value) -> anyhow::Re
         Value::String(model) if !model.is_empty() => Some(model.as_str()),
         _ => bail!("model の値が不正です"),
     };
-    let enabled: Vec<&str> = TEAM_PROVIDERS
-        .into_iter()
-        .filter(|name| config.provider(name).is_some_and(|block| block.enabled))
-        .collect();
     let provider = args["provider"]
         .as_str()
         .filter(|name| !name.is_empty() && *name != "auto");
@@ -227,87 +204,11 @@ fn choose(config: &TeamSettings, children: &[Child], args: &Value) -> anyhow::Re
             provider_list(&TEAM_PROVIDERS)
         );
     }
-    let free = config.model_mode == "free";
-    if free && tier.is_some() {
-        bail!("自由モードでは tier を指定せず、model を選んでください");
-    }
-    if !free
-        && let Some(name) = provider
-        && !enabled.contains(&name)
-    {
-        bail!(
-            "{} の子はユーザーが設定でオフにしています。{} を使ってください。",
-            prompts::provider_name(name),
-            provider_list(&enabled)
-        );
-    }
-    if !free && let (Some(name), Some(tier)) = (provider, tier) {
-        let slot = config
-            .provider(name)
-            .and_then(|block| block.tier(tier))
-            .context("この枠はありません")?;
-        let label = format!("{}の{}枠", prompts::provider_name(name), tier_label(tier));
-        if !slot.enabled {
-            bail!("{label}はユーザーがオフにしています。使える枠は status で確かめてください。");
-        }
-        let Some(model) = slot.model.clone() else {
-            bail!(
-                "{label}のモデルが設定されていません。別の枠を使うか、ask_user でユーザーにチームパネルの「このチームの設定」で選んでもらってください。"
-            );
-        };
-        if model_asked.is_some_and(|asked| asked != model) {
-            bail!("指定したモデルはこの枠にありません");
-        }
-        if effort_asked.is_some_and(|asked| asked != slot.effort.as_deref()) {
-            bail!("指定した推論レベルはこの枠にありません。status で確認してください。");
-        }
-        return Ok(Choice {
-            provider: name.to_string(),
-            tier: Some(tier.to_string()),
-            model,
-            effort: slot.effort.clone(),
-        });
-    }
-    let choices: Vec<Choice> = if free {
-        config
-            .free_models
-            .iter()
-            .map(|entry| Choice {
-                provider: entry.provider.clone(),
-                tier: None,
-                model: entry.model.clone(),
-                effort: entry.effort.clone(),
-            })
-            .collect()
-    } else {
-        let mut choices = Vec::new();
-        for name in &enabled {
-            for slot_name in TIERS {
-                let Some(slot) = config
-                    .provider(name)
-                    .and_then(|block| block.tier(slot_name))
-                else {
-                    continue;
-                };
-                if slot.enabled
-                    && let Some(model) = &slot.model
-                {
-                    choices.push(Choice {
-                        provider: name.to_string(),
-                        tier: Some(slot_name.to_string()),
-                        model: model.clone(),
-                        effort: slot.effort.clone(),
-                    });
-                }
-            }
-        }
-        choices
-    };
-    let candidates: Vec<Choice> = choices
-        .into_iter()
+    let candidates: Vec<&TeamModel> = config
+        .models
+        .iter()
         .filter(|entry| {
             provider.is_none_or(|name| entry.provider == name)
-                && tier.is_none_or(|tier| entry.tier.as_deref() == Some(tier))
                 && model_asked.is_none_or(|model| entry.model == model)
                 && effort_asked.is_none_or(|effort| entry.effort.as_deref() == effort)
         })
@@ -326,20 +227,20 @@ fn choose(config: &TeamSettings, children: &[Child], args: &Value) -> anyhow::Re
         bail!("同じモデル名が複数のプロバイダーにあります。provider も指定してください");
     }
     // Closed children still count.
-    let used = |entry: &Choice, with_tier: bool| {
+    let used = |entry: &TeamModel| {
         children
             .iter()
             .filter(|child| {
                 child.provider == entry.provider
                     && child.model == entry.model
-                    && (!with_tier || child.tier == entry.tier)
-                    && (!free || child.effort == entry.effort)
+                    && child.effort == entry.effort
             })
             .count()
     };
     candidates
         .into_iter()
-        .min_by_key(|entry| (used(entry, false), used(entry, true)))
+        .min_by_key(|entry| used(entry))
+        .cloned()
         .context("使えるモデルがありません")
 }
 
@@ -492,7 +393,13 @@ impl Teams {
             bail!("task（依頼の本文）を指定してください");
         }
         let app = self.app()?;
-        if app.gp.runner.cached_models().is_empty() && team.settings().codex.enabled {
+        if app.gp.runner.cached_models().is_empty()
+            && team
+                .settings()
+                .models
+                .iter()
+                .any(|choice| choice.provider == "codex")
+        {
             // Failing here only leaves the list empty, which the check below reports.
             let _ = app.gp.runner.models(false).await;
         }
@@ -544,7 +451,6 @@ impl Teams {
                 name,
                 title,
                 provider: choice.provider,
-                tier: choice.tier,
                 model: choice.model,
                 effort: choice.effort,
                 kind,
@@ -755,13 +661,9 @@ impl Teams {
                 config.max_children,
                 team.queue.len()
             ),
-            if config.model_mode == "free" {
-                "使えるモデル:".to_string()
-            } else {
-                "使える枠:".to_string()
-            },
+            "使えるモデル:".to_string(),
         ];
-        lines.extend(prompts::tier_lines(&config, &catalog));
+        lines.extend(prompts::model_lines(&config, &catalog));
         if team.children.is_empty() {
             lines.push("子はまだいません。".into());
         }
@@ -980,47 +882,55 @@ impl Teams {
 mod tests {
     use super::*;
 
-    fn child(provider: &str, model: &str, tier: Option<&str>) -> Child {
+    fn child(choice: &TeamModel) -> Child {
         serde_json::from_value(json!({
-            "id": uuid::Uuid::new_v4().to_string(), "name": "x", "provider": provider,
-            "model": model, "tier": tier, "kind": "thread",
+            "id": uuid::Uuid::new_v4().to_string(), "name": "x", "provider": choice.provider,
+            "model": choice.model, "effort": choice.effort, "kind": "thread",
         }))
         .unwrap()
     }
 
     #[test]
     fn spawn_balances_the_choices_unless_one_is_named() {
-        let config = TeamSettings::from_saved(&json!({
-            "gpt": { "enabled": true,
-                "low": { "enabled": true, "model": "gpt-6-luna", "effort": "low" },
-                "mid": { "enabled": true, "model": "gpt-6.1-sol", "effort": "high" } },
-            "claude": { "enabled": true, "mid": { "enabled": false } },
-        }));
+        let config = TeamSettings::from_saved(&json!({ "models": [
+            { "provider": "gpt", "model": "gpt-6-luna", "effort": "low" },
+            { "provider": "gpt", "model": "gpt-6.1-sol", "effort": "high" },
+            { "provider": "gpt", "model": "gpt-6.1-sol", "effort": null },
+            { "provider": "claude", "model": "haiku", "effort": null },
+        ] }));
         let mut children = Vec::new();
         let mut picked = Vec::new();
-        for _ in 0..4 {
+        for _ in 0..5 {
             let choice = choose(&config, &children, &json!({})).unwrap();
-            picked.push(choice.model.clone());
-            children.push(child(
-                &choice.provider,
-                &choice.model,
-                choice.tier.as_deref(),
-            ));
+            children.push(child(&choice));
+            picked.push((choice.model, choice.effort));
         }
-        assert_eq!(picked, ["gpt-6-luna", "gpt-6.1-sol", "haiku", "gpt-6-luna"]);
+        let expected = [
+            ("gpt-6-luna", Some("low")),
+            ("gpt-6.1-sol", Some("high")),
+            ("gpt-6.1-sol", None),
+            ("haiku", None),
+            ("gpt-6-luna", Some("low")),
+        ];
+        assert_eq!(
+            picked,
+            expected.map(|(model, effort)| (model.to_string(), effort.map(str::to_string)))
+        );
         let named = choose(
             &config,
             &children,
-            &json!({ "provider": "gpt", "tier": "mid" }),
+            &json!({ "model": "gpt-6.1-sol", "effort": null }),
         )
         .unwrap();
-        assert_eq!(named.model, "gpt-6.1-sol");
-        assert_eq!(named.effort.as_deref(), Some("high"));
+        assert_eq!(named.effort, None);
+        let named = choose(&config, &children, &json!({ "provider": "claude" })).unwrap();
+        assert_eq!(named.model, "haiku");
         for wrong in [
-            json!({ "tier": "high" }),
+            json!({ "tier": "low" }),
             json!({ "provider": "deepseek" }),
-            json!({ "provider": "claude", "tier": "mid" }),
+            json!({ "provider": "nobody" }),
             json!({ "model": "gpt-5" }),
+            json!({ "model": "haiku", "effort": "high" }),
             json!({ "effort": 3 }),
         ] {
             assert!(choose(&config, &children, &wrong).is_err(), "{wrong}");

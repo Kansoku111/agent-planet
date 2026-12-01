@@ -13,8 +13,6 @@ use serde_json::Value;
 /// The hooks look for it in the leader's prompts, to say which reports they carry.
 pub const PREFIX: &str = ad_claude::hook_client::TEAM_PREFIX;
 
-const TIERS: [&str; 2] = ["low", "mid"];
-
 /// Each team provider's models in the model list.
 pub fn catalog_provider(provider: &str) -> &str {
     match provider {
@@ -31,32 +29,6 @@ pub fn catalog_provider(provider: &str) -> &str {
 }
 
 pub use ad_config::settings::provider_name;
-
-fn provider_what(provider: &str) -> &'static str {
-    match provider {
-        "gpt" => "GPT on the user's ChatGPT subscription",
-        "codex" => "Codex CLI on the user's Codex account",
-        "claude" => {
-            "Claude Code using its own user-confirmed subscription, API key or cloud authentication"
-        }
-        "claudeApi" => {
-            "Claude through Agent Planet's own agent on the user's Anthropic API key, billed per token (credits depend on their plan)"
-        }
-        "deepseek" => "DeepSeek, billed per token to the user's DeepSeek API key (low cost)",
-        "opencodeGo" => {
-            "open models (GLM, Kimi, DeepSeek, Qwen and others) on the user's OpenCode Go subscription, with 5-hour, weekly and monthly usage limits"
-        }
-        "commandCode" => "models through the user’s Command Code Provider API and plan",
-        "commandCodeClaude" => {
-            "Claude models through the user’s Command Code Provider API and plan"
-        }
-        "local" => "a model on the user's own model server",
-        "agy" => {
-            "Google Antigravity's agy CLI on the user's own Google plan; a message sent while it works waits until its turn ends"
-        }
-        _ => "",
-    }
-}
 
 pub use ad_core::clip;
 
@@ -95,10 +67,11 @@ fn effort_json(effort: Option<&str>) -> String {
 }
 
 /// The choices the leader may use, for its instructions and `status`.
-pub fn tier_lines(config: &TeamSettings, catalog: &Value) -> Vec<String> {
-    if config.model_mode == "free" {
-        let mut lines = vec!["Free mode: choose only from these choices; omit model, provider and effort for even distribution. Specify effort to select a reasoning level, or null for the default level.".to_string()];
-        lines.extend(config.free_models.iter().map(|choice| {
+pub fn model_lines(config: &TeamSettings, catalog: &Value) -> Vec<String> {
+    config
+        .models
+        .iter()
+        .map(|choice| {
             format!(
                 "- provider \"{}\", model \"{}\": {}, effort {}.",
                 choice.provider,
@@ -106,47 +79,8 @@ pub fn tier_lines(config: &TeamSettings, catalog: &Value) -> Vec<String> {
                 model_name(&choice.provider, &choice.model, catalog),
                 effort_json(choice.effort.as_deref())
             )
-        }));
-        return lines;
-    }
-    let mut lines = Vec::new();
-    for provider in ad_config::settings::TEAM_PROVIDERS {
-        let Some(part) = config.provider(provider).filter(|part| part.enabled) else {
-            continue;
-        };
-        let tiers: Vec<String> = TIERS
-            .iter()
-            .filter_map(|name| part.tier(name).map(|tier| (name, tier)))
-            .map(|(name, tier)| {
-                let what = if !tier.enabled {
-                    "turned off by the user (do not use)".to_string()
-                } else {
-                    match tier.model.as_deref().filter(|model| !model.is_empty()) {
-                        Some(model) => format!(
-                            "{} [{model}]{}",
-                            model_name(provider, model, catalog),
-                            tier.effort
-                                .as_deref()
-                                .filter(|effort| !effort.is_empty())
-                                .map(|effort| format!(", effort {effort}"))
-                                .unwrap_or_default()
-                        ),
-                        None => "not set (do not use)".to_string(),
-                    }
-                };
-                format!("{name} = {what}")
-            })
-            .collect();
-        lines.push(format!(
-            "- provider \"{provider}\" ({}): {}.",
-            provider_what(provider),
-            tiers.join(", ")
-        ));
-    }
-    // One line instead of one per provider: this list is in every leader turn, and also tells
-    // a running leader what the user just turned off.
-    lines.push("Providers not listed here are turned off by the user: do not use them.".into());
-    lines
+        })
+        .collect()
 }
 
 /// Which side of a team the user's harness is for.
@@ -180,7 +114,7 @@ pub fn harness_section(text: &str, side: Side) -> Option<String> {
 pub struct LeaderPrompt<'a> {
     pub workspace: &'a str,
     pub max_children: u32,
-    pub tiers: &'a [String],
+    pub models: &'a [String],
     /// A Codex leader, which has subagents of its own.
     pub codex: bool,
     pub lean: bool,
@@ -201,8 +135,8 @@ pub fn leader_prompt(prompt: &LeaderPrompt<'_>) -> String {
     if prompt.lean {
         lines.push("To keep each turn small, a child starts without the browser, desktop-control and image-generation tools (a Claude child without MCP servers). `spawn` with `tools: true` the children that need them.".into());
     }
-    lines.push("By default omit model, tier, provider and effort when calling spawn: Agent Planet uses the selected choices evenly. If the user or the parent harness specifies a model, tier, provider or reasoning level, pass the requested choice to spawn instead. Only the models listed below are available; use status for the current list.".into());
-    lines.extend_from_slice(prompt.tiers);
+    lines.push("By default omit model, provider and effort when calling spawn: Agent Planet uses the selected choices evenly. If the user or the parent harness specifies a model, provider or reasoning level, pass the requested choice to spawn instead (effort null is the default level). Only the models listed below are available; use status for the current list.".into());
+    lines.extend_from_slice(prompt.models);
     lines.push(format!(
         "At most {} children can be open at once; `status` shows the team.",
         prompt.max_children
@@ -316,36 +250,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_leader_hears_only_of_choices_the_user_turned_on() {
-        let mut config = TeamSettings::default();
-        config.gpt.enabled = true;
-        config.gpt.low.model = Some("gpt-6-luna".into());
-        config.gpt.low.effort = Some("low".into());
-        config.gpt.mid.enabled = false;
-        let catalog = json!({ "models": [{ "provider": "openai-codex", "id": "gpt-6-luna", "name": "GPT-6 Luna" }] });
-        let lines = tier_lines(&config, &catalog);
+    fn the_leader_hears_the_chosen_models() {
+        let config = TeamSettings {
+            models: vec![ad_config::settings::TeamModel {
+                provider: "claude".into(),
+                model: "haiku".into(),
+                effort: None,
+            }],
+            ..TeamSettings::default()
+        };
+        let catalog = json!({ "models": [] });
+        let lines = model_lines(&config, &catalog);
         assert_eq!(
             lines,
-            [
-                "- provider \"gpt\" (GPT on the user's ChatGPT subscription): low = GPT-6 Luna [gpt-6-luna], effort low, mid = turned off by the user (do not use).",
-                "Providers not listed here are turned off by the user: do not use them.",
-            ]
-        );
-        config.model_mode = "free".into();
-        config.free_models = vec![ad_config::settings::TeamModel {
-            provider: "claude".into(),
-            model: "haiku".into(),
-            effort: None,
-        }];
-        let lines = tier_lines(&config, &catalog);
-        assert_eq!(
-            lines[1],
-            "- provider \"claude\", model \"haiku\": Claude Haiku（最新）, effort null."
+            ["- provider \"claude\", model \"haiku\": Claude Haiku（最新）, effort null."]
         );
         let text = leader_prompt(&LeaderPrompt {
             workspace: "C:\\w",
             max_children: 3,
-            tiers: &lines,
+            models: &lines,
             codex: false,
             lean: false,
             harness: "報告は短く",

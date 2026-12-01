@@ -88,10 +88,7 @@ fn a_new_install_has_the_old_apps_shape() {
         json!({"target": "cl", "model": null, "effort": null})
     );
     assert_eq!(value["agentTeams"]["toolMode"], "native");
-    assert_eq!(
-        value["agentTeams"]["claude"]["low"],
-        json!({"enabled": true, "model": "haiku", "effort": null})
-    );
+    assert_eq!(value["agentTeams"]["models"], json!([]));
     assert_eq!(value["agentTeams"]["maxChildren"], 6);
     assert_eq!(value["projectColors"].as_object().unwrap().len(), 1);
 }
@@ -116,7 +113,7 @@ fn updates_are_saved_and_read_back() {
                 {"id": "b", "title": "AG", "body": "AGY だけ", "enabled": true,
                 "targets": {"dsh": false, "claude": false, "agy": true}}],
             "localLlm": {"baseURL": "http://127.0.0.1:11434/v1/", "models": [{"id": "qwen3:8b", "contextWindow": 8000}]},
-            "agentTeams": {"maxChildren": 3, "deepseek": {"enabled": true, "low": {"model": "deepseek-flash"}}},
+            "agentTeams": {"maxChildren": 3, "models": [{"provider": "deepseek", "model": "deepseek-flash", "effort": null}]},
             "subagentRoutes": {"cl": {"target": "gp", "model": "codex:gpt-6-luna", "effort": "low"},
                 "dsh": {"target": "agy", "model": "agy:gemini-4-neon-high"}},
             "taskPresets": {"reviewAgy": {"model": "agy:gemini-4-neon-high", "effort": null}},
@@ -133,7 +130,10 @@ fn updates_are_saved_and_read_back() {
     assert_eq!(recovery, None);
     assert_eq!(*reopened.get(), *store.get());
     let settings = reopened.get();
-    assert_eq!(settings.model_visibility.get("agy:gemini-4-neon"), Some(&false));
+    assert_eq!(
+        settings.model_visibility.get("agy:gemini-4-neon"),
+        Some(&false)
+    );
     assert_eq!(
         settings.default_model.as_deref(),
         Some(r#"["deepseek","deepseek-v4-pro"]"#)
@@ -149,10 +149,7 @@ fn updates_are_saved_and_read_back() {
         settings.local_llm.base_url.as_deref(),
         Some("http://127.0.0.1:11434/v1")
     );
-    assert_eq!(
-        settings.agent_teams.deepseek.low.model.as_deref(),
-        Some("deepseek-flash")
-    );
+    assert_eq!(settings.agent_teams.models[0].model, "deepseek-flash");
     assert_eq!(settings.subagent_routes.cl.target, "gp");
     assert_eq!(settings.subagent_routes.dsh.target, "agy");
     assert_eq!(
@@ -210,7 +207,7 @@ fn a_rejected_update_changes_nothing() {
             "子の上限は 1〜24 で指定してください",
         ),
         (
-            json!({"agentTeams": {"openscale": {"enabled": true}}}),
+            json!({"agentTeams": {"models": [{"provider": "openscale", "model": "m", "effort": null}]}}),
             "OpenScale は廃止されました",
         ),
         (
@@ -457,21 +454,100 @@ fn team_choices_of_a_retired_provider_stay_as_saved() {
     let saved = json!({
         "leaderProvider": "openscale",
         "dshLeader": {"provider": "openscale", "model": "m", "effort": null},
-        "modelMode": "free",
-        "freeModels": [{"provider": "openscale", "model": "m", "effort": null}],
+        "models": [{"provider": "openscale", "model": "m", "effort": null}],
     });
     let team = TeamSettings::from_saved(&saved);
     assert_eq!(team.leader_provider, "openscale");
     assert!(team.check_children().unwrap_err().contains("OpenScale"));
     // Keeping it is allowed; picking it anew is not.
-    let kept = team
-        .merged(&json!({"freeModels": saved["freeModels"]}))
-        .unwrap();
-    assert_eq!(kept.free_models.len(), 1);
+    let kept = team.merged(&json!({"models": saved["models"]})).unwrap();
+    assert_eq!(kept.models.len(), 1);
     let fresh = TeamSettings::default()
-        .merged(&json!({"freeModels": saved["freeModels"]}))
+        .merged(&json!({"models": saved["models"]}))
         .unwrap_err();
     assert!(fresh.contains("廃止"));
+}
+
+#[test]
+fn earlier_team_choices_become_the_model_list() {
+    use ad_config::settings::TeamSettings;
+    let chosen = |team: &TeamSettings| -> Vec<(String, String, Option<String>)> {
+        team.models
+            .iter()
+            .map(|m| (m.provider.clone(), m.model.clone(), m.effort.clone()))
+            .collect()
+    };
+    let entry = |provider: &str, model: &str, effort: Option<&str>| {
+        (
+            provider.to_owned(),
+            model.to_owned(),
+            effort.map(str::to_owned),
+        )
+    };
+    // A team that used "low" and "mid" keeps what it could start, and nothing else.
+    let mut saved = json!({
+        "modelMode": "tiers",
+        "freeModels": [{"provider": "local", "model": "unused", "effort": null}],
+        "gpt": {"enabled": true, "low": {"model": "gpt-6-luna"}, "mid": {"model": null}},
+        "claude": {"enabled": true, "mid": {"enabled": false}},
+        "codex": {"enabled": false, "low": {"model": "gpt-6-luna"}},
+        "deepseek": {"enabled": true},
+    });
+    let team = TeamSettings::from_saved(&saved);
+    assert_eq!(
+        chosen(&team),
+        [
+            entry("gpt", "gpt-6-luna", Some("medium")),
+            entry("claude", "haiku", None),
+        ]
+    );
+    // Its GPT leader without a model of its own keeps the one it led with.
+    assert_eq!(team.gpt_leader.model.as_deref(), Some("gpt-6-luna"));
+    // The new form is read back as it is, and carries none of the earlier keys.
+    let written = serde_json::to_value(&team).unwrap();
+    assert_eq!(TeamSettings::from_saved(&written), team);
+    for key in [
+        "modelMode",
+        "defaultModelMode",
+        "freeModels",
+        "gpt",
+        "claude",
+    ] {
+        assert!(written.get(key).is_none(), "{key}");
+    }
+    // A team that used the list keeps the list.
+    saved["modelMode"] = json!("free");
+    assert_eq!(
+        chosen(&TeamSettings::from_saved(&saved)),
+        [entry("local", "unused", None)]
+    );
+}
+
+#[test]
+fn settings_keep_a_list_of_child_models_the_user_made() {
+    let tiers =
+        json!({"enabled": true, "low": {"model": "deepseek-flash"}, "mid": {"enabled": false}});
+    for (list, expected) in [
+        (
+            json!([{"provider": "local", "model": "m", "effort": null}]),
+            "m",
+        ),
+        (json!([]), "deepseek-flash"),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(
+            home.path().join(SETTINGS_FILE),
+            serde_json::to_vec(&json!({"agentTeams": {
+                "modelMode": "tiers", "freeModels": list, "deepseek": tiers,
+            }}))
+            .unwrap(),
+        )
+        .unwrap();
+        let (store, _) = open(home.path());
+        let models = &store.get().agent_teams.models;
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].model, expected);
+    }
 }
 
 #[test]

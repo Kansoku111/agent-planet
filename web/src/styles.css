@@ -5124,53 +5124,8 @@ button.team-node:disabled {
   }
 }
 
-/* 設定 → エージェントチーム: two pickers go under the text when the row is narrow. */
-.team-tier-row {
-  flex-wrap: wrap;
-}
-
-.team-tier-row > div:not(.team-tier-pickers) {
-  flex: 1 1 200px;
-  min-width: 0;
-}
-
-/* A tier the leader may not use: its switch stays clear, the rest fades. */
-.team-tier-row.off > div {
-  opacity: 0.5;
-}
-
-.switch.small {
-  width: 30px;
-  height: 18px;
-}
-
-.switch.small span::after {
-  top: 3px;
-  left: 3px;
-  width: 12px;
-  height: 12px;
-}
-
-.switch.small input:checked + span::after {
-  transform: translateX(12px);
-}
-
 .switch input:disabled {
   cursor: not-allowed;
-}
-
-.team-tier-pickers {
-  display: flex;
-  flex: none;
-  gap: 6px;
-}
-
-.team-tier-pickers select {
-  max-width: 200px;
-}
-
-.team-provider-card.off .team-tier-row {
-  opacity: 0.5;
 }
 
 .team-warning {
@@ -5185,12 +5140,6 @@ button.team-node:disabled {
 
 .team-warning .link-button {
   margin-left: 6px;
-}
-
-@media (max-width: 860px) {
-  .team-tier-pickers {
-    flex-wrap: wrap;
-  }
 }
 
 /* The team start dialog (TM) and a team's own settings */
@@ -5229,13 +5178,13 @@ button.team-node:disabled {
 
 .team-leader-picker .ab-field > span { font-size: 13px; font-weight: 600; }
 .team-leader-picker .muted { margin: 6px 0 0; font-size: 12px; }
-.team-free-model-row { display: flex; align-items: end; gap: 6px; margin-top: 10px; }
-.team-free-model-row .ab-field { flex: 1; }
-.team-free-model-row .icon-button { flex: 0 0 auto; height: 34px; }
-.team-free-model-row .team-model-duplicate { width: 24px; height: 24px; margin-left: 4px; vertical-align: middle; }
-.team-free-model-row .team-model-duplicate:disabled { opacity: 0.4; cursor: default; }
-.team-free-model-row .team-model-duplicate:disabled:hover { background: transparent; color: var(--text-muted); }
-.team-free-models .team-warning { margin-top: 10px; }
+.team-model-row { display: flex; align-items: end; gap: 6px; margin-top: 10px; }
+.team-model-row .ab-field { flex: 1; }
+.team-model-row .icon-button { flex: 0 0 auto; height: 34px; }
+.team-model-row .team-model-duplicate { width: 24px; height: 24px; margin-left: 4px; vertical-align: middle; }
+.team-model-row .team-model-duplicate:disabled { opacity: 0.4; cursor: default; }
+.team-model-row .team-model-duplicate:disabled:hover { background: transparent; color: var(--text-muted); }
+.team-models .team-warning { margin-top: 10px; }
 
 .claude-auth-consent > summary {
   cursor: pointer;

@@ -1,12 +1,11 @@
 import { type CSSProperties, type KeyboardEvent, useEffect, useState } from 'react'
 import { ChevronRight, Plus, Trash2 } from 'lucide-react'
 import { act, request, setState, startTeam, useStore } from '../store'
-import type { AppState, TeamModelChoice, TeamPersonalizeMode, TeamProvider, TeamSettings as Config, TeamSummary, TeamTier } from '../types'
-import { agyFamilies, agyJoin, agySplit, isModelVisible, isRetiredModel, isRetiredProvider, knownAgyModel, retiredLabel, retiredModelName, visibleAgyFamilies } from '../model-selection'
-import { effortLabel, parseModel, pickableEfforts, workspaceLabel } from '../util'
+import type { AppState, TeamModelChoice, TeamPersonalizeMode, TeamProvider, TeamSettings as Config, TeamSummary } from '../types'
+import { agyJoin, agySplit, isRetiredModel, isRetiredProvider, knownAgyModel, retiredLabel, retiredModelName, visibleAgyFamilies } from '../model-selection'
+import { parseModel, pickableEfforts, workspaceLabel } from '../util'
 import { Modal } from './Modal'
-import { byNewest } from './Pickers'
-import { claudeEfforts, claudeModelName, claudeModels } from './TerminalPickers'
+import { claudeEfforts, claudeModelName } from './TerminalPickers'
 import { ClaudeAuthConsent } from './ClaudeAuthConsent'
 import { TeamHarness } from './TeamHarness'
 import { ModeSection } from './ModeSections'
@@ -20,7 +19,6 @@ import { MAX_CHILDREN_LIMIT, MAX_TEAM_MODELS } from '../../shared/team-limits.js
 import { usesClaudeApi } from '../subagent-routes'
 import { PtcToggle, ptcUnavailable } from './PtcToggle'
 
-const PROVIDERS: TeamProvider[] = ['gpt', 'codex', 'claude', 'claudeApi', 'deepseek', 'opencodeGo', 'commandCode', 'commandCodeClaude', 'local', 'agy']
 const PROVIDER_NAME: Record<TeamProvider, string> = { gpt: 'GPT', codex: 'Codex', claude: 'Claude', claudeApi: 'Claude（API）', deepseek: 'DeepSeek', opencodeGo: 'OpenCode Go', commandCode: 'Command Code', commandCodeClaude: 'Command Code（Claude）', local: 'ローカル LLM', agy: 'Antigravity' }
 type DshProvider = 'gpt' | 'codex' | 'claudeApi' | 'deepseek' | 'opencodeGo' | 'commandCode' | 'commandCodeClaude' | 'local'
 /** Each dsh provider's models in the model list. */
@@ -46,169 +44,44 @@ function pickerChoice(value: string): TeamModelChoice | null {
   const provider = parsed && CATALOG_TO_TEAM[parsed.provider]
   return parsed && provider ? { provider, model: parsed.id, effort: null } : null
 }
-const OFF_PROVIDER = { enabled: false, low: { enabled: true, model: null, effort: null }, mid: { enabled: true, model: null, effort: null } }
-const TIERS: { tier: TeamTier; label: string; note: string }[] = [
-  { tier: 'low', label: '低枠', note: '単純な作業、繰り返しの多い作業、量の多い作業' },
-  { tier: 'mid', label: '中枠', note: '判断・設計・品質が要る作業' },
-]
-
 /** A change to a team's settings, in the shape settings.update and team.create take. */
 type Patch = Record<string, unknown>
 type Change = (patch: Patch) => void
 
-const tierOn = (tier: { enabled?: boolean }) => tier.enabled !== false
-
-/** Every provider starts off; a team needs at least one on to hand work to. */
-const anyChildOn = (config: Config) => config.modelMode === 'free' ? Boolean(config.freeModels?.length) : PROVIDERS.some((provider) => config[provider]?.enabled)
-
 /**
- * A removed provider the settings still turn on, or a retired child in free mode: the server refuses a team
- * that uses either. Tier mode does not use the free-mode list, so its saved rows do not count.
+ * A removed provider the saved settings turned on for children, or one of its models in the list: the server
+ * refuses a team with either.
  */
 const retiredChildBlock = (config: Config) => (config.retiredProviders?.length ?? 0) > 0
-  || (config.modelMode === 'free' && (config.freeModels ?? []).some((entry) => isRetiredProvider(entry.provider)))
+  || (config.models ?? []).some((entry) => isRetiredProvider(entry.provider))
 
-/** The settings with every field (settings saved by an older version lack the GPT leader's and DeepSeek's). */
+/** The settings with every field (settings saved by an older version lack the GPT leader's). */
 function fullConfig(saved: Config): Config {
   return {
     ...saved,
     leaderProvider: saved.leaderProvider ?? 'claude',
     gptLeader: saved.gptLeader ?? { model: null, effort: 'high' },
     personalizeMode: saved.personalizeMode ?? 'all',
-    modelMode: saved.modelMode ?? 'tiers',
-    defaultModelMode: saved.defaultModelMode ?? 'tiers',
-    freeModels: saved.freeModels ?? [],
+    models: saved.models ?? [],
     retiredProviders: saved.retiredProviders ?? [],
-    codex: saved.codex ?? OFF_PROVIDER,
-    claudeApi: saved.claudeApi ?? OFF_PROVIDER,
-    deepseek: saved.deepseek ?? OFF_PROVIDER,
-    opencodeGo: saved.opencodeGo ?? OFF_PROVIDER,
-    commandCode: saved.commandCode ?? OFF_PROVIDER,
-    commandCodeClaude: saved.commandCodeClaude ?? OFF_PROVIDER,
-    local: saved.local ?? OFF_PROVIDER,
-    agy: saved.agy ?? OFF_PROVIDER,
   }
 }
 
-/** A provider's part of the settings (fullConfig fills DeepSeek's). */
-const part = (config: Config, provider: TeamProvider) => config[provider]!
-
-/** Folds a patch into a draft, two levels deep (gpt.low.model), as the server does. */
+/** Folds a patch into a draft, one level deep (leader.effort), as the server does. */
 function applyPatch(config: Config, patch: Patch): Config {
   const next: Record<string, unknown> = { ...config }
   for (const [key, value] of Object.entries(patch)) {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) {
-      next[key] = value
-      continue
-    }
-    const part: Record<string, unknown> = { ...(next[key] as Record<string, unknown>) }
-    for (const [inner, innerValue] of Object.entries(value)) {
-      part[inner] = innerValue && typeof innerValue === 'object' ? { ...(part[inner] as object), ...innerValue } : innerValue
-    }
-    next[key] = part
+    next[key] = value && typeof value === 'object' && !Array.isArray(value)
+      ? { ...(next[key] as object), ...value }
+      : value
   }
   return next as unknown as Config
-}
-
-/** dsh models of a provider (GPT on the ChatGPT subscription, Claude and DeepSeek on their API keys), newest first. */
-function dshModels(server: AppState, provider: DshProvider = 'gpt') {
-  return server.catalog.models.filter((model) => model.provider === CATALOG_PROVIDER[provider] && isModelVisible(server, model)).sort(byNewest)
 }
 
 /** The reasoning levels of a dsh model, as the model list knows them. */
 function dshEfforts(server: AppState, id: string | null, provider: DshProvider = 'gpt') {
   const known = id ? server.catalog.effortsByModel[provider === 'codex' ? `codex:${id}` : JSON.stringify([CATALOG_PROVIDER[provider], id])] : undefined
   return pickableEfforts(known ?? (provider === 'codex' ? [] : server.catalog.fallbackEfforts)).map((effort) => effort.value)
-}
-
-/** A model and its reasoning level, side by side. */
-function ModelPickers({ models, levels, model, effort, unset, unsetEffort, currentName, label, disabled = false, onChange }: {
-  models: { id: string; name: string }[]
-  levels: string[]
-  model: string | null
-  effort: string | null
-  unset: string
-  /** null: a level is always chosen (AGY's levels are model IDs of their own). */
-  unsetEffort: string | null
-  currentName?: string
-  label: string
-  disabled?: boolean
-  onChange: (patch: { model?: string | null; effort?: string | null }) => void
-}) {
-  return (
-    <div className="team-tier-pickers">
-      <select value={model ?? ''} disabled={disabled} onChange={(event) => onChange({ model: event.target.value || null })} aria-label={`${label}のモデル`}>
-        <option value="">{unset}</option>
-        {model && !models.some((entry) => entry.id === model) && <option value={model} disabled={Boolean(currentName)}>{currentName ?? model}</option>}
-        {models.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
-      </select>
-      <select value={effort ?? ''} disabled={disabled} onChange={(event) => onChange({ effort: event.target.value || null })} aria-label={`${label}の推論の深さ`}>
-        {unsetEffort !== null && <option value="">{unsetEffort}</option>}
-        {effort && !levels.includes(effort) && <option value={effort}>{effortLabel(effort)}</option>}
-        {levels.map((level) => <option key={level} value={level}>{effortLabel(level)}</option>)}
-      </select>
-    </div>
-  )
-}
-
-function TierRow({ server, config, provider, tier, label, note, onChange }: {
-  server: AppState
-  config: Config
-  provider: TeamProvider
-  tier: TeamTier
-  label: string
-  note: string
-  onChange: Change
-}) {
-  const chosen = part(config, provider)[tier]
-  const on = tierOn(chosen)
-  const other = part(config, provider)[tier === 'low' ? 'mid' : 'low']
-  const families = provider === 'agy' ? visibleAgyFamilies(server) : []
-  // Keep the saved level and name visible even when the family is not a new choice.
-  const agy = provider === 'agy' ? agySplit(agyFamilies(server.agyModels ?? []), chosen.model) : null
-  const visible = agy && families.some((family) => family.id === agy.family.id)
-  const models = provider === 'claude'
-    ? claudeModels(server).map((model) => ({ id: model.id, name: claudeModelName(server, model.id) ?? model.id }))
-    : provider === 'agy' ? families
-    : dshModels(server, provider).map((model) => ({ id: model.id, name: model.name }))
-  const change = (patch: { model?: string | null; effort?: string | null }) => {
-    if (provider !== 'agy') return onChange({ [provider]: { [tier]: patch } })
-    const family = 'model' in patch ? families.find((entry) => entry.id === patch.model) : agy?.family
-    if ('model' in patch && !family) return onChange({ agy: { [tier]: { model: patch.model ?? null } } })
-    if (family) onChange({ agy: { [tier]: { model: agyJoin(family, 'effort' in patch ? patch.effort : agy?.effort), effort: null } } })
-  }
-  const name = `${PROVIDER_NAME[provider]} の${label}`
-  return (
-    <div className={`setting compact team-tier-row ${on ? '' : 'off'}`}>
-      <label className="switch small">
-        <input
-          type="checkbox"
-          checked={on}
-          // At least one tier of a provider in use stays on.
-          disabled={on && !tierOn(other)}
-          onChange={(event) => onChange({ [provider]: { [tier]: { enabled: event.target.checked } } })}
-          aria-label={`${name}を使う`}
-        />
-        <span />
-      </label>
-      <div>
-        <h3>{label}{!on && <span className="muted">（使わない）</span>}</h3>
-        <p className="muted">{note}</p>
-      </div>
-      <ModelPickers
-        models={models}
-        levels={provider === 'claude' ? claudeEfforts(server, chosen.model) : visible ? agy.family.levels.map((level) => level.effort) : provider === 'agy' ? [] : dshEfforts(server, chosen.model, provider)}
-        model={agy ? agy.family.id : chosen.model}
-        effort={agy ? agy.effort : chosen.effort}
-        currentName={agy?.family.name}
-        unset="未設定（使わない）"
-        unsetEffort={agy?.family.levels.length ? null : provider === 'claude' ? 'Claude Code の既定' : 'モデルの既定'}
-        label={name}
-        disabled={!on}
-        onChange={change}
-      />
-    </div>
-  )
 }
 
 const PROVIDER_NOTE: Record<TeamProvider, string> = {
@@ -224,50 +97,15 @@ const PROVIDER_NOTE: Record<TeamProvider, string> = {
   agy: 'Google AI プラン（agy）· フルアクセス',
 }
 
-function ProviderCard({ server, config, provider, onChange }: { server: AppState; config: Config; provider: TeamProvider; onChange: Change }) {
-  const on = part(config, provider).enabled
-  const signedOut = provider === 'gpt' && !server.accounts.chatgpt.signedIn
-  const noKey = (provider === 'deepseek' && !server.accounts.deepseek.configured) || (provider === 'claudeApi' && !server.accounts.claude.configured)
-    || (provider === 'opencodeGo' && !server.accounts.opencodeGo?.configured)
-    || (['commandCode', 'commandCodeClaude'].includes(provider) && !server.accounts.commandCode?.configured)
-    || (provider === 'local' && !server.accounts.localLlm?.configured)
-  const noAgy = provider === 'agy' && !server.agyModels?.length
-  const agyProblem = !noAgy ? '' : server.agyStatus === 'loading' ? ' · 読み込み中' : server.agyStatus === 'failed' ? ' · モデル一覧を取得できません' : ' · agy が見つかりません'
-  return (
-    <section className={`account-card team-provider-card ${on ? '' : 'off'}`}>
-      <div className="setting compact">
-        <div>
-          <h3>{PROVIDER_NAME[provider]} の子</h3>
-          <p className="muted">
-            {PROVIDER_NOTE[provider]}
-            {signedOut && ' · 要サインイン'}
-            {noKey && (provider === 'local' ? ' · 要 URL 登録' : ' · 要 API キー')}
-            {agyProblem}
-          </p>
-        </div>
-        <label className="switch">
-          <input
-            type="checkbox"
-            checked={on}
-            // The API providers need their key first.
-            disabled={!on && (noKey || noAgy)}
-            onChange={(event) => onChange({ [provider]: { enabled: event.target.checked } })}
-            aria-label={`${PROVIDER_NAME[provider]} の子を使う`}
-          />
-          <span />
-        </label>
-      </div>
-      {on && provider === 'claudeApi' && (
-        <p className="team-warning">並列数や長い会話で費用が増えます。Claude Console の利用上限を確認してください。</p>
-      )}
-      {on && TIERS.map((entry) => <TierRow key={entry.tier} server={server} config={config} provider={provider} onChange={onChange} {...entry} />)}
-    </section>
-  )
-}
-
-/** Select several models in one menu; keep each selected model's own effort. */
-function FreeModels({ server, config, onChange }: { server: AppState; config: Config; onChange: Change }) {
-  const models = config.freeModels ?? []
+/** The children's models, several chosen in one menu; each keeps its own effort. */
+function ChildModels({ server, config, onChange }: { server: AppState; config: Config; onChange: Change }) {
+  const codexSignedIn = Boolean(server.accounts.codex?.signedIn)
+  const codexModelCount = server.codexModels.length
+  useEffect(() => {
+    // Idle shutdown clears Codex's catalog; opening team settings must relearn it.
+    if (codexSignedIn && !codexModelCount) void request('codex.models').catch(() => {})
+  }, [codexSignedIn, codexModelCount])
+  const models = config.models ?? []
   const groups = teamModelGroups(server)
   const families = visibleAgyFamilies(server)
   // An unavailable selection may still be removed; a hidden AG model appears only in its own row.
@@ -279,13 +117,13 @@ function FreeModels({ server, config, onChange }: { server: AppState; config: Co
   const selected = models.map(modelValue)
   const toggle = (model: { value: string; levels?: { effort: string; value: string }[] }) => {
     if (selected.some((value) => holds(model, value))) {
-      onChange({ freeModels: models.filter((entry) => !holds(model, modelValue(entry))) })
+      onChange({ models: models.filter((entry) => !holds(model, modelValue(entry))) })
       return
     }
     const chosen = pickerChoice(model.value)
-    if (chosen && models.length < MAX_TEAM_MODELS) onChange({ freeModels: [...models, chosen] })
+    if (chosen && models.length < MAX_TEAM_MODELS) onChange({ models: [...models, chosen] })
   }
-  return <section className="account-card team-free-models">
+  return <section className="account-card team-models">
     <div className="account-head"><h3>子のモデル <span className="muted">{models.length} / {MAX_TEAM_MODELS}</span></h3>
       <Dropdown placement="bottom" portal width={300} trigger={({ toggle, open }) => (
         <button type="button" className="button ghost" aria-haspopup="menu" aria-expanded={open} onClick={toggle}><Plus size={14} /> モデルを選択</button>
@@ -324,22 +162,22 @@ function FreeModels({ server, config, onChange }: { server: AppState; config: Co
         title={models.length >= MAX_TEAM_MODELS ? `モデルは${MAX_TEAM_MODELS}個まで` : nextEffort ? '別の推論レベルで追加' : '追加できる推論レベルがありません'}
         aria-label={`モデル ${index + 1}を別の推論レベルで追加`} disabled={models.length >= MAX_TEAM_MODELS || !nextEffort}
         onClick={() => {
-          if (nextEffort && models.length < MAX_TEAM_MODELS) onChange({ freeModels: [...models.slice(0, index + 1), family ? { ...entry, model: agyJoin(family, nextEffort) } : { ...entry, effort: nextEffort }, ...models.slice(index + 1)] })
+          if (nextEffort && models.length < MAX_TEAM_MODELS) onChange({ models: [...models.slice(0, index + 1), family ? { ...entry, model: agyJoin(family, nextEffort) } : { ...entry, effort: nextEffort }, ...models.slice(index + 1)] })
         }}><Plus size={14} /></button>
-      return <div className="team-free-model-row" key={`${value}:${index}`}>
+      return <div className="team-model-row" key={`${value}:${index}`}>
         <ModelField label={`モデル ${index + 1}`} labelAction={duplicate} value={value} groups={choices} currentName={currentName} disabled={false} effort={entry.effort ?? ''}
           effortsKnown={entry.provider !== 'codex' || server.catalog.effortsByModel[value] !== undefined}
           efforts={levels} unavailableEfforts={Array.from(otherEfforts, (level) => level ?? '')} allowDefaultEffort
           onChange={(next) => {
             if (next === value) return
             const chosen = pickerChoice(next)
-            if (chosen && !used.has(next)) onChange({ freeModels: models.map((model, i) => i === index ? chosen : model) })
+            if (chosen && !used.has(next)) onChange({ models: models.map((model, i) => i === index ? chosen : model) })
           }}
           onEffort={(effort) => {
-            if (!otherEfforts.has(effort || null)) onChange({ freeModels: models.map((model, i) => i === index ? { ...model, effort: effort || null } : model) })
+            if (!otherEfforts.has(effort || null)) onChange({ models: models.map((model, i) => i === index ? { ...model, effort: effort || null } : model) })
           }} />
         <button type="button" className="icon-button" title="削除" aria-label={`モデル ${index + 1}を削除`}
-          onClick={() => onChange({ freeModels: models.filter((_, i) => i !== index) })}><Trash2 size={15} /></button>
+          onClick={() => onChange({ models: models.filter((_, i) => i !== index) })}><Trash2 size={15} /></button>
       </div>
     })}
     {models.some((model) => isRetiredProvider(model.provider)) && <p className="team-warning">OpenScale は廃止されました。該当の子を削除し、選び直してください。</p>}
@@ -347,30 +185,14 @@ function FreeModels({ server, config, onChange }: { server: AppState; config: Co
   </section>
 }
 
-function ChildModels({ server, config, onChange }: { server: AppState; config: Config; onChange: Change }) {
-  const codexSignedIn = Boolean(server.accounts.codex?.signedIn)
-  const codexModelCount = server.codexModels.length
-  useEffect(() => {
-    // Idle shutdown clears Codex's catalog; opening team settings must relearn it.
-    if (codexSignedIn && !codexModelCount) void request('codex.models').catch(() => {})
-  }, [codexSignedIn, codexModelCount])
-  return <>
-    <section className="account-card"><div className="setting compact">
-      <h3>モデルの選び方</h3>
-      <select aria-label="モデルの選び方" value={config.modelMode ?? 'tiers'} onChange={(event) => onChange({ modelMode: event.target.value })}>
-        <option value="tiers">低中モード</option><option value="free">自由モード</option>
-      </select>
-    </div></section>
-    {config.modelMode === 'free' ? <FreeModels server={server} config={config} onChange={onChange} />
-      : PROVIDERS.map((provider) => <ProviderCard key={provider} server={server} config={config} provider={provider} onChange={onChange} />)}
-  </>
-}
+/** A GPT leader without a model of its own leads with the first GPT model of the children (server's rule). */
+const gptLeaderModel = (config: Config) => config.gptLeader.model ?? config.models?.find((entry) => entry.provider === 'gpt')?.model ?? null
 
 /** A leader's existing choice is kept even when it is hidden or not connected. */
 function LeaderSection({ server, config, onChange }: { server: AppState; config: Config; onChange: Change }) {
   const provider = config.leaderProvider
   const model = provider === 'claude' ? config.leader.model : provider === 'gpt'
-    ? config.gptLeader.model ?? config.gpt.mid.model ?? config.gpt.low.model ?? (config.modelMode === 'free' ? config.freeModels?.find((entry) => entry.provider === 'gpt')?.model : null)
+    ? gptLeaderModel(config)
     : config.dshLeader?.model ?? null
   const effort = provider === 'claude' ? config.leader.effort : provider === 'gpt' ? config.gptLeader.effort : config.dshLeader?.effort ?? null
   const value = provider === 'claude' ? modelValue({ provider, model: model ?? '' }) : model ? modelValue({ provider, model }) : ''
@@ -457,14 +279,14 @@ function BypassSwitch({ config, onChange }: { config: Config; onChange: Change }
   )
 }
 
-/** Saved settings that still turn a removed provider on: the team cannot start or run until the user turns it off. */
+/** Saved settings that still use a removed provider for children: the team cannot start or run until the user removes it. */
 function RetiredOn({ config, onChange }: { config: Config; onChange: Change }) {
   if (!config.retiredProviders?.length) return null
   return (
     <section className="account-card">
       <div className="setting compact">
-        <p className="team-warning">OpenScale は廃止されました。オンのままでは、チームの開始も子の起動もできません。</p>
-        <button type="button" className="button" onClick={() => onChange({ retiredProviders: [] })}>オフにする</button>
+        <p className="team-warning">OpenScale は廃止されました。以前の設定から外すまで、チームの開始も子の起動もできません。</p>
+        <button type="button" className="button" onClick={() => onChange({ retiredProviders: [] })}>外す</button>
       </div>
     </section>
   )
@@ -572,7 +394,7 @@ function TeamPersonalizeSlider({ value, disabled = false, onChange }: {
  */
 export function TeamStartDialog({ workspace }: { workspace: string }) {
   const server = useStore((state) => state.server)
-  const [draft, setDraft] = useState<Config | null>(() => (server?.settings.agentTeams ? { ...fullConfig(server.settings.agentTeams), modelMode: server.settings.agentTeams.defaultModelMode ?? 'tiers' } : null))
+  const [draft, setDraft] = useState<Config | null>(() => (server?.settings.agentTeams ? fullConfig(server.settings.agentTeams) : null))
   const [details, setDetails] = useState(false)
   const [starting, setStarting] = useState(false)
   const [auth, setAuth] = useState<AuthConsentState>({ ready: false })
@@ -580,7 +402,7 @@ export function TeamStartDialog({ workspace }: { workspace: string }) {
   const close = () => setState({ teamStart: null })
   if (!server || !draft) return null
   const change: Change = (patch) => setDraft((current) => (current ? applyPatch(current, patch) : current))
-  const leaderModel = draft.leaderProvider === 'claude' ? draft.leader.model : draft.leaderProvider === 'gpt' ? draft.gptLeader.model ?? draft.gpt.mid.model ?? draft.gpt.low.model ?? (draft.modelMode === 'free' ? draft.freeModels?.find((entry) => entry.provider === 'gpt')?.model : null) : draft.dshLeader?.model
+  const leaderModel = draft.leaderProvider === 'claude' ? draft.leader.model : draft.leaderProvider === 'gpt' ? gptLeaderModel(draft) : draft.dshLeader?.model
   const leaderValue = leaderModel ? modelValue({ provider: draft.leaderProvider, model: leaderModel }) : draft.leaderProvider === 'claude' ? 'claude:' : ''
   const shared = Array.isArray(server.settings.usageFallbackRoutes)
   const target = shared ? usageFallbackChoice(server.settings.usageFallbackRoutes, leaderValue) : null
@@ -620,7 +442,7 @@ export function TeamStartDialog({ workspace }: { workspace: string }) {
         </section>
         <RetiredOn config={draft} onChange={change} />
         <ChildModels server={server} config={draft} onChange={change} />
-        {!anyChildOn(draft) && <p className="team-warning">子に使うモデルを少なくとも一つ選んでください。</p>}
+        {!draft.models?.length && <p className="team-warning">子に使うモデルを少なくとも一つ選んでください。</p>}
         <button type="button" className={`link-button team-start-details ${details ? 'open' : ''}`} onClick={() => setDetails(!details)}>
           <ChevronRight size={13} /> 詳しい設定
         </button>
@@ -633,7 +455,7 @@ export function TeamStartDialog({ workspace }: { workspace: string }) {
       </div>
       <div className="modal-actions">
         <button type="button" className="button" onClick={close}>キャンセル</button>
-        <button type="button" className="button primary" disabled={starting || !anyChildOn(draft) || !fallbackReady || blocked || (needsAuth && !auth.ready)} onClick={() => void start()}>始める</button>
+        <button type="button" className="button primary" disabled={starting || !draft.models?.length || !fallbackReady || blocked || (needsAuth && !auth.ready)} onClick={() => void start()}>始める</button>
       </div>
     </Modal>
   )
@@ -641,7 +463,7 @@ export function TeamStartDialog({ workspace }: { workspace: string }) {
 
 /**
  * A running team's own settings (from its panel): its leader, the children's
- * providers and tiers, and how many may be open.
+ * models, and how many may be open.
  */
 export function TeamConfigDialog({ team, onClose }: { team: TeamSummary; onClose: () => void }) {
   const server = useStore((state) => state.server)
@@ -689,7 +511,7 @@ export function TeamConfigDialog({ team, onClose }: { team: TeamSummary; onClose
       if (showAuth) { setAuth({ ready: false }); setAuthRevision((value) => value + 1) }
       return
     }
-    const result = await act('team.update', { teamId: team.id, authConfirmation: leaderToClaude ? undefined : confirmation, patch: { modelMode: draft.modelMode, freeModels: draft.freeModels, gpt: draft.gpt, codex: draft.codex, claude: draft.claude, claudeApi: draft.claudeApi, deepseek: draft.deepseek, opencodeGo: draft.opencodeGo, commandCode: draft.commandCode, commandCodeClaude: draft.commandCodeClaude, local: draft.local, agy: draft.agy, maxChildren: draft.maxChildren, toolMode: draft.toolMode, retiredProviders: draft.retiredProviders } })
+    const result = await act('team.update', { teamId: team.id, authConfirmation: leaderToClaude ? undefined : confirmation, patch: { models: draft.models, maxChildren: draft.maxChildren, toolMode: draft.toolMode, retiredProviders: draft.retiredProviders } })
     setSaving(false)
     if (result) onClose()
     else if (showAuth) { setAuth({ ready: false }); setAuthRevision((value) => value + 1) }
@@ -722,12 +544,12 @@ export function TeamConfigDialog({ team, onClose }: { team: TeamSummary; onClose
           : <FallbackSummary server={server} value={teamFallback} effort={teamFallbackEffort} shared={Boolean(team.sharedFallbackPolicy)}
             sourceSelected={Boolean(currentLeader)} disabled={saving} frozen />}
         {team.leaderFallbackUsed && <p className="muted">このチームではフォールバックを使用済みです。</p>}
-        {!anyChildOn(draft) && <p className="team-warning">子に使うモデルを少なくとも一つ選んでください。</p>}
+        {!draft.models?.length && <p className="team-warning">子に使うモデルを少なくとも一つ選んでください。</p>}
         {showAuth && <ClaudeAuthConsent key={authRevision} workspace={team.workspace} teamId={team.id} onChange={setAuth} />}
       </div>
       <div className="modal-actions">
         <button type="button" className="button" onClick={onClose}>キャンセル</button>
-        <button type="button" className="button primary" disabled={saving || toolModeBlocked || retiredBlock || !anyChildOn(draft) || (needsAuth && !auth.ready)} onClick={() => void save()}>保存</button>
+        <button type="button" className="button primary" disabled={saving || toolModeBlocked || retiredBlock || !draft.models?.length || (needsAuth && !auth.ready)} onClick={() => void save()}>保存</button>
       </div>
     </Modal>
   )
@@ -749,8 +571,6 @@ export function TeamSettings() {
           サイドバーの <span className="cl-mark tm-mark inline">TM</span> で始め、構成もそこで選びます。
         </p>
         <RetiredOn config={config} onChange={save} />
-        <Switch title="自由モードを標準にする" note="オフの場合は低中モード" checked={config.defaultModelMode === 'free'}
-          onChange={(value) => save({ defaultModelMode: value ? 'free' : 'tiers' })} />
         <BypassSwitch config={config} onChange={save} />
         <Switch title="報告をまとめて渡す" note="近い時間に届いた報告を1ターンにまとめます。"
           checked={config.batchReports !== false} onChange={(value) => save({ batchReports: value })} />

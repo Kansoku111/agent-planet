@@ -336,7 +336,7 @@
 | `team.claudeAuth` | `{workspace, teamId?}` | `ClaudeAuthInspection` | :70（:755） |
 | `fallback.confirmClaude` | `{workspace, confirmation: ClaudeAuthConfirmation}` | `{confirmed:true}` | :71（:768） |
 | `team.create` | `{workspace, size, choices, authConfirmation?}` | `{team, terminal? \| thread? \| codex? \| agy?}`（リーダーの種類による。`agy` は新版のみ）。選んだ構成を `settings.agentTeams` に保存する | :72（:792） |
-| `team.update` | `{teamId, patch, authConfirmation?}`。`patch` のうち使うのは provider 各キー、`maxChildren`、`toolMode`、`modelMode`、`freeModels`、`retiredProviders`、`leaderFallback`、`fallbackEffort` | `{team}` | :84（:1661） |
+| `team.update` | `{teamId, patch, authConfirmation?}`。`patch` のうち使うのは `models`、`maxChildren`、`toolMode`、`retiredProviders`、`leaderFallback`、`fallbackEffort` | `{team}` | :84（:1661） |
 | `team.changeLeader` | `{teamId, model, effort, authConfirmation?}`。Codex と AGY のリーダーは不可 | `{team}` | :85（:1707） |
 | `team.approve` | `{teamId, approvalId, allow}` | `{team}` | :88（:1488） |
 | `team.dismissAsk` | `{teamId, askId}` | `{team}` | :89（:1496） |
@@ -464,7 +464,7 @@ eco（削除済み）のチームは、操作系がすべて `RETIRED_ECO` の�
 | 分類 | 型 | 使う場所 |
 |---|---|---|
 | 全体 | `AppState`、`Settings`、`Accounts`、`Catalog`、`CatalogModel`、`Effort`、`LoginState`、`Updates`、`UpdateChannel`、`AppRelease`、`ModelUpdate`、`AddedModel`、`CommandCodeSync`、`RemoteAccessState` | hello、設定・更新系 |
-| 設定の中身 | `UsageDisplay`、`CustomInstructionItem`、`SubagentRoute`、`RouteParent`、`TeamSettings`、`TeamTierSettings`、`TeamModelChoice`、`TeamModelMode`、`TeamPersonalizeMode`、`TeamProvider`、`TeamTier` | `Settings` |
+| 設定の中身 | `UsageDisplay`、`CustomInstructionItem`、`SubagentRoute`、`RouteParent`、`TeamSettings`、`TeamModelChoice`、`TeamPersonalizeMode`、`TeamProvider`、`TeamTier` | `Settings` |
 | 通常タスク | `ThreadSummary`、`ThreadStatus`、`PermissionMode`、`ToolMode`、`Turn`、`TurnItem`（`ToolItem`、`TextItem`、`NoticeItem`、`PlanItem`、`SteerItem`）、`PermissionOption`、`TurnUsage`、`OutputSpeed`、`ImageRef`、`Attachment` | `thread.*`、`turn` |
 | 端末 | `TerminalSummary` | `terminal.*` |
 | GP | `CodexTaskSummary`、`CodexModel`、`CodexPermission`、`CodexQuestion` | `codex.*` |
