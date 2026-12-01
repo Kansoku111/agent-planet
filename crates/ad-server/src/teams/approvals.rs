@@ -177,7 +177,7 @@ impl Teams {
             "terminal": team.leader_kind == LeaderKind::Terminal,
             "threadId": team.leader_id, "title": title,
         });
-        if codex {
+        if codex || team.leader_kind == LeaderKind::Agy {
             notice["taskId"] = team.leader_id.as_str().into();
             notice["status"] = "approval".into();
         }

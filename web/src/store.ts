@@ -1,7 +1,7 @@
 // App state plus the WebSocket connection to the Agent Planet server.
 import { useSyncExternalStore } from 'react'
 import type {
-  TaskPresetSource, TaskPresetKind, AppState, Attachment, ClaudeAuthConfirmation, CodexPermission, CodexTaskSummary, LoginState, ModelUpdate, PermissionMode, SideChatChoice, SideChatKind, SideChatSummary, SubagentInfo, TeamSettings, TeamSummary, TerminalSummary, ThreadSummary, Turn,
+  TaskPresetSource, TaskPresetKind, AgyTaskSummary, AppState, Attachment, ClaudeAuthConfirmation, CodexPermission, CodexTaskSummary, LoginState, ModelUpdate, PermissionMode, SideChatChoice, SideChatKind, SideChatSummary, SubagentInfo, TeamSettings, TeamSummary, TerminalSummary, ThreadSummary, Turn,
 } from './types'
 import { Outbox, readQueues, type QueuedMessage } from './outbox'
 import { RpcClient, requestErrorMessage } from './rpc-client'
@@ -10,7 +10,7 @@ import { notificationRoute, notificationText, type TaskNotification } from './no
 import { beginCreateIntent, completeCreateIntent, createIntentFingerprint } from './create-intent'
 export type { QueuedMessage } from './outbox'
 
-type Route = { view: 'codex'; id: string } | { view: 'home' } | { view: 'thread'; id: string } | { view: 'terminal'; id: string } | { view: 'agent'; id: string } | { view: 'preset'; id: string }
+type Route = { view: 'codex'; id: string } | { view: 'agy'; id: string } | { view: 'home' } | { view: 'thread'; id: string } | { view: 'terminal'; id: string } | { view: 'agent'; id: string } | { view: 'preset'; id: string }
 export type SettingsTab = 'accounts' | 'models' | 'teams' | 'personalize' | 'skills' | 'usage' | 'general' | 'remote' | 'about'
 
 interface Toast {
@@ -27,6 +27,7 @@ export interface State {
   /** The turns of a team's Claude children that were opened, by their session id. */
   agentTurns: Record<string, Turn[]>
   codexTurns: Record<string, Turn[]>
+  agyTurns: Record<string, Turn[]>
   codexPermissions: Record<string, CodexPermission[]>
   /** Each loaded task's subagents, oldest first. */
   subagents: Record<string, SubagentInfo[]>
@@ -130,7 +131,7 @@ function forgetToken() {
 function readRoute(): Route {
   try {
     const saved = JSON.parse(sessionStorage.getItem(ROUTE_KEY) ?? 'null')
-    if (['thread', 'terminal', 'agent', 'preset', 'codex'].includes(saved?.view) && typeof saved.id === 'string') return saved
+    if (['thread', 'terminal', 'agent', 'preset', 'codex', 'agy'].includes(saved?.view) && typeof saved.id === 'string') return saved
   } catch {}
   return { view: 'home' }
 }
@@ -169,6 +170,7 @@ let state: State = {
   turns: {},
   agentTurns: {},
   codexTurns: {},
+  agyTurns: {},
   codexPermissions: {},
   subagents: {},
   subagentPanel: readSubagentPanel(),
@@ -372,18 +374,20 @@ function handleFrame(frame: any) {
       }
       const route = (state.route.view === 'thread' && !server.threads.some((thread) => thread.id === (state.route as { id: string }).id))
         || (state.route.view === 'codex' && !(server.codexTasks ?? []).some((task) => task.id === (state.route as { id: string }).id))
+        || (state.route.view === 'agy' && !(server.agyTasks ?? []).some((task) => task.id === (state.route as { id: string }).id))
         || (state.route.view === 'terminal' && !server.terminals.some((terminal) => terminal.id === (state.route as { id: string }).id))
         || (state.route.view === 'agent' && !teamChildOf(server, state.route.id))
         || (state.route.view === 'preset' && !(server.taskPresets ?? []).some((run) => run.id === (state.route as { id: string }).id))
         ? { view: 'home' as const }
         : state.route
-      setState({ server, connection: 'open', draft, route, turns: {}, agentTurns: {}, codexTurns: {}, codexPermissions: {}, subagents: {}, sideChats: {} })
+      setState({ server, connection: 'open', draft, route, turns: {}, agentTurns: {}, codexTurns: {}, agyTurns: {}, codexPermissions: {}, subagents: {}, sideChats: {} })
       for (const threadId of Object.keys(state.queued)) {
         if (!server.threads.some((thread) => thread.id === threadId)) forgetQueued(threadId)
       }
       // A turn may have ended while the connection was down, so its `thread` event was missed.
       flushQueues()
       if (route.view === 'codex') void loadCodexTask(route.id)
+      if (route.view === 'agy') void loadAgyTask(route.id)
       if (route.view === 'thread') void loadThread(route.id)
       if (route.view === 'codex' || route.view === 'terminal') void loadSubagents(route.id)
       if (route.view === 'agent') void loadAgentTurns(route.id)
@@ -399,6 +403,23 @@ function handleFrame(frame: any) {
       updateServer({ codexTasks: (state.server?.codexTasks ?? []).filter((task) => task.id !== frame.taskId) })
       if (state.route.view === 'codex' && state.route.id === frame.taskId) navigate({ view: 'home' })
       break
+    case 'agyTask':
+      upsertAgyTask(frame.task)
+      break
+    case 'agyTaskRemoved':
+      updateServer({ agyTasks: (state.server?.agyTasks ?? []).filter((task) => task.id !== frame.taskId) })
+      if (state.route.view === 'agy' && state.route.id === frame.taskId) navigate({ view: 'home' })
+      break
+    case 'agyTurn': {
+      const turns = state.agyTurns[frame.taskId]
+      if (!turns) break
+      const index = turns.findIndex((turn) => turn.id === frame.turn.id)
+      const turn = shareTurn(turns[index], frame.turn)
+      if (index >= 0 && turn === turns[index]) break
+      const next = index >= 0 ? turns.map((entry, i) => i === index ? turn : entry) : [...turns, turn]
+      setState({ agyTurns: { ...state.agyTurns, [frame.taskId]: next } })
+      break
+    }
     case 'codexTurnSpeed': {
       const next = withSpeed(state.codexTurns[frame.taskId], frame.turnId, frame.speed)
       if (next) setState({ codexTurns: { ...state.codexTurns, [frame.taskId]: next } })
@@ -645,6 +666,39 @@ export async function startCodexTask(workspace: string) {
   return true
 }
 
+// ------------------------------------------------------------------ AGY tasks
+
+export function upsertAgyTask(task: AgyTaskSummary) {
+  if (!state.server) return
+  updateServer({ agyTasks: [...(state.server.agyTasks ?? []).filter((entry) => entry.id !== task.id), task].sort((a, b) => b.updatedAt - a.updatedAt) })
+}
+
+export async function loadAgyTask(taskId: string) {
+  setState((current) => ({ agyTurns: { ...current.agyTurns, [taskId]: current.agyTurns[taskId] ?? [] } }))
+  await loadUnderFrames(
+    () => act<{ task: AgyTaskSummary; turns: Turn[] }>('agy.task.get', { taskId }),
+    (frame) => (frame.event === 'agyTask' && frame.task.id === taskId)
+      || (['agyTurn', 'agyTaskRemoved'].includes(frame.event) && frame.taskId === taskId),
+    (result) => {
+      const currentTask = state.server?.agyTasks?.find((task) => task.id === taskId)
+      if (!currentTask || currentTask.updatedAt <= result.task.updatedAt) upsertAgyTask(result.task)
+      setState((current) => ({ agyTurns: { ...current.agyTurns, [taskId]: result.turns } }))
+    },
+  )
+}
+
+export async function startAgyTask(workspace: string) {
+  if (!state.server?.agyModels?.length) {
+    toast(state.server?.agyStatus === 'loading' ? 'agy を確認しています' : 'Antigravity の agy が見つかりません', 'error')
+    return false
+  }
+  const result = await act<{ task: AgyTaskSummary }>('agy.task.create', { workspace })
+  if (!result) return false
+  upsertAgyTask(result.task)
+  navigate({ view: 'agy', id: result.task.id })
+  return true
+}
+
 // ------------------------------------------------------------------ Claude Code tasks
 
 /**
@@ -720,10 +774,13 @@ function upsertTeam(team: TeamSummary) {
 
 /** Starts a team in the folder with the choices of the start dialog; its leader (Claude Code or GPT) opens. */
 export async function startTeam(workspace: string, choices: TeamSettings, authConfirmation?: ClaudeAuthConfirmation) {
-  const result = await act<{ team: TeamSummary; terminal?: TerminalSummary; thread?: ThreadSummary; codex?: CodexTaskSummary }>('team.create', { workspace, choices, authConfirmation })
+  const result = await act<{ team: TeamSummary; terminal?: TerminalSummary; thread?: ThreadSummary; codex?: CodexTaskSummary; agy?: AgyTaskSummary }>('team.create', { workspace, choices, authConfirmation })
   if (!result) return false
   upsertTeam(result.team)
-  if (result.codex) {
+  if (result.agy) {
+    upsertAgyTask(result.agy)
+    navigate({ view: 'agy', id: result.agy.id })
+  } else if (result.codex) {
     upsertCodexTask(result.codex)
     navigate({ view: 'codex', id: result.codex.id })
   } else if (result.thread) {
@@ -778,6 +835,7 @@ export function navigate(route: Route) {
     sessionStorage.setItem(ROUTE_KEY, JSON.stringify(route))
   } catch {}
   if (route.view === 'codex') void loadCodexTask(route.id)
+  if (route.view === 'agy') void loadAgyTask(route.id)
   if (route.view === 'thread' && !state.turns[route.id]) void loadThread(route.id)
   else if ((route.view === 'thread' || route.view === 'codex' || route.view === 'terminal') && !state.subagents[route.id]) void loadSubagents(route.id)
   else if (route.view === 'agent') void loadAgentTurns(route.id)

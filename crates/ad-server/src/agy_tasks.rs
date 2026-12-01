@@ -75,8 +75,27 @@ fn forward(app: &App, event: Event) {
         Event::Removed(id) => {
             app.hub.broadcast("agyTaskRemoved", json!({ "taskId": id }));
         }
-        Event::Approval { .. } | Event::Finished { .. } => {}
+        Event::Approval { task_id } => notify(app, &task_id, "approval"),
+        Event::Finished { task_id, status } => {
+            let status = if status == "stopped" {
+                "cancelled"
+            } else {
+                status
+            };
+            notify(app, &task_id, status);
+        }
     }
+}
+
+/// Tells the user a task ended or asks something, as for a GP task.
+fn notify(app: &App, id: &str, status: &str) {
+    let Some(task) = app.agy_tasks.meta(id) else {
+        return;
+    };
+    app.hub.broadcast(
+        "notify",
+        json!({ "kind": "agy", "agy": true, "taskId": id, "title": task.title, "status": status }),
+    );
 }
 
 /// The AGY tasks of the hello frame, with the team that leads with each.

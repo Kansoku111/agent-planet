@@ -97,7 +97,7 @@ GP・CL・チームの子は外部のエージェントなので、Agent Desk �
 
 CL の要点: hook は SessionStart、UserPromptSubmit、PostToolUse(Failure)、Notification、Stop(Failure)、PostModelSwitch、SubagentStart/Stop と、AskUserQuestion の PermissionRequest（待ち 7 日）。**Stop が届かないことがある**ので、会話ファイルと `~/.claude/sessions/<pid>.json` でも待機中を判定する。親から継いだ Claude のセッション用環境変数は除いて起動する。起動引数で `Agent`・`Task` を止める場合がある（サブエージェントの委託先の設定による）。Claude Code は版が上がると画面や記録が変わるので、旧版のテストの録画データを使い回せる。
 
-Antigravity（新版で追加）: 利用者が入れた `agy` を、`claude -p` と同じ実行部品で端末なしに起動する（`--input-format stream-json --output-format stream-json`、2 回目からは `--conversation`）。使うのは委託・独立レビューの担当、サブエージェントの送り先、チームの子だけ。規約（https://antigravity.google/terms/ §6）は、ハーネスを外部のエージェントループの生のモデルとして使うことを禁じる。通常タスク自身とフォールバック先は、このアプリのループに AGY を差し込むことになるので使わない。リーダーは、AGY 自身がループを持つ形なら規約上は可能だが、現行設計では提供しない。認証情報は読まず、アカウントの切り替えもしない。
+Antigravity（新版で追加）: 利用者が入れた `agy` を、`claude -p` と同じ実行部品で端末なしに起動する（`--input-format stream-json --output-format stream-json`、2 回目からは `--conversation`）。この形で使うのは委託・独立レビューの担当、サブエージェントの送り先、チームの子。規約（https://antigravity.google/terms/ §6）は、ハーネスを外部のエージェントループの生のモデルとして使うことを禁じる。そのため、このアプリのループ（dsh の通常タスク）のモデルやフォールバック先には AGY を差し込まない。AGY 自身のループをこのアプリの画面から動かす形は認められているので、AG タスクとチームのリーダーは `agy acp` で動かす（下の「AG タスク」）。認証情報は読まず、アカウントの切り替えもしない。
 
 - 指示: `agy` には指示を渡すフラグがないので、最初のメッセージの前に置く。会話は、AGY が最初のステップを返してから「開始済み」として記録する。その前に止まったら、次は指示ごと新しい会話で送り直す。カスタム指示は、適用先に Antigravity を選んだものだけを渡す。
 - 割り込み: 後から送った行は新しいターンになるため、プロンプトを書いたら標準入力を閉じる。作業中の割り込みはできず、送った内容は終わってから渡す。チームの子の画面には「割り込む」を出さない。
@@ -107,6 +107,19 @@ Antigravity（新版で追加）: 利用者が入れた `agy` を、`claude -p` 
 - 使用量: 終わったステップ（返答とチェックポイント）の `usage` を足す。`result` の `usage` は会話全体の累計なので使わない。`SUCCESS` でも終了コードが 0 でなければ失敗にする。
 - モデル: 起動時の `agy models`（タブ区切りと空白揃えの両方を読む）。未検出・取得中・取得失敗は `agyStatus` で区別する。サブエージェントの送り先を Antigravity にしてモデルが選ばれていないとき、または使えないモデルのときは、ほかの子を起動せず理由を返す。ツールの説明を作ったあとで送り先が変わったら、その呼び出しは実行しない。
 - 探す場所: `AGENT_PLANET_AGY`、PATH、`%LOCALAPPDATA%\agy\bin`、`~/.local/bin`。
+
+AG タスク（新版で追加）: プロジェクトの「AG」ボタンで始める、AGY 自身のエージェントの会話。`agy acp`（Agent Client Protocol、標準入出力の JSON-RPC）を 1 タスク 1 プロセスで起動し、このアプリは画面だけを受け持つ。AGY のループとツールはそのまま使い、モデルの呼び出しを横取りしない。
+
+- 会話: `session/new`（2 回目からは `session/resume`、だめなら `session/load`、それも失敗したら新しい会話にして画面に知らせる）。プロンプトは `session/prompt`。AGY は 1 度に 1 つしか受けないので、作業中は送れない。止めるときは `session/cancel`、10 秒で終わらなければプロセスごと終わらせる。10 分使わないとプロセスを閉じる。
+- 応答の順序: AGY が返す応答と途中経過は届いた順に処理する。応答だけ先に処理すると、最後の文章が届く前にターンが終わってしまうため。
+- モデルとモード: モデルは `agy models` の ID（推論レベルを含む）か「AGY の既定」。モードは `default`（確認する）・`accept-edits`（編集は自動）・`auto`（自動）・`plan`（計画のみ）。変えると次のターンから新しい接続で使う。
+- 承認: AGY の `session/request_permission` は、通常タスクと同じ承認カード（`permission.respond`）で答える。どこまで確認が出るかは利用者の AGY 側の設定にもよる。チームのツール（`agent-team` の MCP）だけは、利用者がチームを始めたことを承諾とみなして自動で許可する。
+- ツールの表示: ACP の `kind` で通常タスクの名前に合わせる（`execute`→shell、`edit`→edit/write、`read`→read、`search`→grep、`fetch`→web_fetch）。元の情報は項目の `agy` に残す。
+- 指示: カスタム指示のうち適用先に Antigravity を選んだものを `_meta.antigravity.systemPrompt.append` で渡す。
+- 課金: `useG1Credits` がオンなら起動しない（上と同じ）。料金は出さない（プラン内）。
+- アプリの終了: 実行中だったターンは、次の起動時に「アプリが終了したため中断しました」として終える。
+
+AG リーダー: チームのリーダーに Antigravity を選ぶと、リーダーは AG タスクになる。チームのツールは、このアプリが出す MCP サーバー（`agent-team`）を ACP の `mcpServers` で渡す。子の報告は AGY への新しいターンとして届ける（作業中なら終わってから）。モードはリーダーの全権限の設定がオンなら `auto`、オフなら `default`。フォールバックと、動いているチームのリーダーの切り替えには対応しない（ほかの実行方式へ会話を移す仕組みがまだないため）。
 
 Rust の代わりの候補は、PTY が `portable-pty`、端末の画面の再現が `vt100` か `alacritty_terminal`。ライセンスと、日本語の幅・直列化の再現を採用時に確かめる。
 

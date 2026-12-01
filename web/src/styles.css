@@ -4214,7 +4214,7 @@ select:focus {
 
 /* ---------------------------------------------------------------- Claude Code tasks (CL) */
 
-/* Project launch actions: TM blue, CL amber, GP green.
+/* Project launch actions: TM blue, CL amber, GP green, AG violet.
    Typography is shared, but each mode owns its color (including on hover). */
 .icon-button.task-start-button {
   color: var(--task-action-color);
@@ -4226,6 +4226,7 @@ select:focus {
 .task-start-button.tm-button { --task-action-color: var(--focus); }
 .task-start-button.cl-button { --task-action-color: var(--amber); }
 .task-start-button.gp-button { --task-action-color: var(--green); }
+.task-start-button.ag-button { --task-action-color: #8a63d2; }
 
 .task-group-actions .task-start-button:is(:hover, :focus-visible) {
   background: color-mix(in srgb, var(--task-action-color) 14%, transparent);
@@ -4737,6 +4738,11 @@ button.terminal-status.active {
 .tm-mark {
   background: color-mix(in srgb, var(--focus) 16%, transparent);
   color: var(--focus);
+}
+
+.ag-mark {
+  background: color-mix(in srgb, #8a63d2 16%, transparent);
+  color: #8a63d2;
 }
 
 .tm-mark.inline {

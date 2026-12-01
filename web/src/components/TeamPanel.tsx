@@ -3,7 +3,7 @@ import {
   CheckCircle2, ChevronRight, CircleDot, CircleSlash, Crown, Gauge, Loader2, MessageCircleQuestion, Network, PanelRight, RefreshCw, ShieldAlert, SlidersHorizontal, Square, Trash2, Users, X, XCircle,
 } from 'lucide-react'
 import { act, navigate, openTeamChild, setTeamPanel, useStore } from '../store'
-import type { AppState, CodexTaskSummary, TeamChild, TeamChildState, TeamSummary, TerminalSummary, ThreadSummary } from '../types'
+import type { AgyTaskSummary, AppState, CodexTaskSummary, TeamChild, TeamChildState, TeamSummary, TerminalSummary, ThreadSummary } from '../types'
 import { effortLabel, parseModel, relativeTime, resetLabel } from '../util'
 import { ChatGptLimits } from './ChatGptUsage'
 import { ConfirmDialog, Modal } from './Modal'
@@ -45,7 +45,7 @@ export function StateIcon({ state, size = 14 }: { state: TeamChildState; size?: 
 }
 
 /** The leader's state in the same words as a child's. */
-function leaderState(leader: TerminalSummary | ThreadSummary | CodexTaskSummary | undefined): TeamChildState {
+function leaderState(leader: TerminalSummary | ThreadSummary | CodexTaskSummary | AgyTaskSummary | undefined): TeamChildState {
   if (!leader) return 'stopped'
   if ('activity' in leader) {
     if (leader.state !== 'running') return 'stopped'
@@ -53,24 +53,27 @@ function leaderState(leader: TerminalSummary | ThreadSummary | CodexTaskSummary 
     return leader.activity === 'running' ? 'running' : 'idle'
   }
   if (leader.pendingApproval) return 'approval'
-  if (leader.status === 'running') return 'running'
+  if (leader.status === 'running' || ('state' in leader && leader.state === 'running')) return 'running'
   return leader.status === 'error' ? 'error' : 'idle'
 }
 
-/** A team's leader task: Claude Code, a dsh task or a Codex task. */
+/** A team's leader task: Claude Code, a dsh task, a Codex task or an AGY task. */
 function useLeader(team: TeamSummary | undefined) {
   return useStore((state) => (!team ? undefined
     : team.leaderKind === 'thread'
       ? state.server?.threads.find((entry) => entry.id === team.leaderId)
       : team.leaderKind === 'codex'
         ? state.server?.codexTasks?.find((entry) => entry.id === team.leaderId)
+        : team.leaderKind === 'agy'
+          ? state.server?.agyTasks?.find((entry) => entry.id === team.leaderId)
         : state.server?.terminals.find((entry) => entry.id === team.leaderId)))
 }
 
 /** The leader as the diagram shows it: its model and what runs it. */
-function leaderModel(server: AppState | null, leader: TerminalSummary | ThreadSummary | CodexTaskSummary | undefined, kind: TeamSummary['leaderKind']) {
+function leaderModel(server: AppState | null, leader: TerminalSummary | ThreadSummary | CodexTaskSummary | AgyTaskSummary | undefined, kind: TeamSummary['leaderKind']) {
   if (!leader) return ''
   if ('activity' in leader) return claudeModelName(server, leader.model ?? leader.modelInUse) ?? 'Claude Code の既定'
+  if (kind === 'agy') return server?.agyModels?.find((model) => model.id === leader.model)?.name ?? leader.model ?? 'AGY の既定'
   // A Codex task stores the bare model id, not a catalog value.
   if (kind === 'codex') return server?.catalog.models.find((model) => model.provider === 'codex' && model.id === leader.model)?.name ?? leader.model ?? 'Codex の既定'
   return server?.catalog.models.find((model) => model.value === leader.model)?.name ?? parseModel(leader.model)?.id ?? 'モデル未設定'
@@ -402,8 +405,8 @@ function TeamDiagram({ team, onClose }: { team: TeamSummary; onClose: () => void
   const { width, height, cx, boxes, rows, busY } = layout(children.length)
   const lead = leaderState(leader)
   const model = leaderModel(server, leader, team.leaderKind)
-  const provider = leader && !('activity' in leader) ? parseModel(leader.model)?.provider : null
-  const providerName = provider ? server?.catalog.providers[provider] ?? provider : team.leaderKind === 'thread' ? 'dsh' : team.leaderKind === 'codex' ? 'Codex' : 'Claude Code'
+  const provider = leader && !('activity' in leader) && team.leaderKind !== 'agy' ? parseModel(leader.model)?.provider : null
+  const providerName = provider ? server?.catalog.providers[provider] ?? provider : team.leaderKind === 'thread' ? 'dsh' : team.leaderKind === 'codex' ? 'Codex' : team.leaderKind === 'agy' ? 'Antigravity' : 'Claude Code'
   const trunkEnd = children.length ? busY(rows - 1) : PAD + LEADER_H
   // Lines to working children are drawn last, over the quiet ones they share a bus with.
   const order = children.map((child, index) => ({ child, box: boxes[index] }))

@@ -1,9 +1,9 @@
 export interface TaskNotification {
-  kind: string; threadId?: string; taskId?: string; title: string; status?: string; terminal?: boolean; codex?: boolean
+  kind: string; threadId?: string; taskId?: string; title: string; status?: string; terminal?: boolean; codex?: boolean; agy?: boolean
 }
 
-export function notificationRoute(frame: TaskNotification): { view: 'codex' | 'terminal' | 'thread'; id: string } {
-  return { view: frame.codex || frame.kind === 'codex' ? 'codex' : frame.terminal ? 'terminal' : 'thread', id: frame.taskId ?? frame.threadId ?? '' }
+export function notificationRoute(frame: TaskNotification): { view: 'codex' | 'agy' | 'terminal' | 'thread'; id: string } {
+  return { view: frame.agy || frame.kind === 'agy' ? 'agy' : frame.codex || frame.kind === 'codex' ? 'codex' : frame.terminal ? 'terminal' : 'thread', id: frame.taskId ?? frame.threadId ?? '' }
 }
 
 export function notificationText(frame: TaskNotification) {

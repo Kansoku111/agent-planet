@@ -28,7 +28,7 @@ const CATALOG_PROVIDER = { gpt: 'openai-codex', codex: 'codex', claudeApi: 'anth
 const CATALOG_TO_TEAM: Record<string, DshProvider> = { 'openai-codex': 'gpt', codex: 'codex', anthropic: 'claudeApi', deepseek: 'deepseek', 'opencode-go': 'opencodeGo', 'command-code': 'commandCode', 'command-code-claude': 'commandCodeClaude', 'local-llm': 'local' }
 const teamModelGroups = (server: AppState) => modelGroups(server, true, true).filter((group) => group.id === 'claude-code' || group.id === 'agy' || CATALOG_TO_TEAM[group.id])
 /** Antigravity only takes work: its terms do not let it serve another agent loop, so it never leads. */
-const leaderGroups = (server: AppState) => teamModelGroups(server).filter((group) => group.id !== 'agy')
+const leaderGroups = (server: AppState) => teamModelGroups(server)
 // A removed provider's saved choice keeps its own provider name, so it is still shown and never sent to another route.
 const modelValue = (entry: { provider: TeamProvider; model: string }) => entry.provider === 'claude' ? `claude:${entry.model}` : entry.provider === 'codex' ? `codex:${entry.model}`
   : entry.provider === 'agy' ? `agy:${entry.model}`
@@ -361,7 +361,7 @@ function LeaderSection({ server, config, onChange }: { server: AppState; config:
       : model ? savedName(server, { provider, model }) : ''
     groups.unshift({ id: 'current', heading: '選択済み', note: '', models: [{ value, name }] })
   }
-  const levels = provider === 'claude' ? claudeEfforts(server, model ?? null) : dshEfforts(server, model ?? null, provider)
+  const levels = provider === 'claude' ? claudeEfforts(server, model ?? null) : provider === 'agy' ? [] : dshEfforts(server, model ?? null, provider)
   return (
     <section className="account-card">
       <div className="team-leader-picker">
@@ -369,7 +369,7 @@ function LeaderSection({ server, config, onChange }: { server: AppState; config:
           onChange={(next) => {
             if (next === value) return
             const chosen = pickerChoice(next)
-            if (!chosen || chosen.provider === 'agy') return
+            if (!chosen) return
             if (chosen.provider === 'claude') onChange({ leaderProvider: 'claude', leader: { model: chosen.model, effort: null } })
             else if (chosen.provider === 'gpt') onChange({ leaderProvider: 'gpt', gptLeader: { model: chosen.model, effort: null } })
             else onChange({ leaderProvider: chosen.provider, dshLeader: chosen })
@@ -383,9 +383,9 @@ function LeaderSection({ server, config, onChange }: { server: AppState; config:
   )
 }
 
-/** A running team's leader: Claude Code or a dsh model (Codex leaders are not switched). */
+/** A running team's leader: Claude Code or a dsh model (Codex and AGY leaders are not switched). */
 function TeamLeaderField({ server, value, effort, disabled, onChange }: { server: AppState; value: string; effort: string; disabled: boolean; onChange: (model: string, effort: string) => void }) {
-  const groups = leaderGroups(server).filter((group) => group.id !== 'codex')
+  const groups = leaderGroups(server).filter((group) => group.id !== 'codex' && group.id !== 'agy')
   if (!groups.some((group) => group.models.some((entry) => entry.value === value))) {
     const name = value.startsWith('claude:') ? claudeModelName(server, value.slice(7) || null) ?? 'Claude Code の既定' : isRetiredModel(value) ? retiredModelName(value) : server.catalog.models.find((entry) => entry.value === value)?.name ?? value
     groups.unshift({ id: 'current', heading: '選択済み', note: '', models: [{ value, name }] })
@@ -564,10 +564,12 @@ export function TeamStartDialog({ workspace }: { workspace: string }) {
   const leaderValue = leaderModel ? modelValue({ provider: draft.leaderProvider, model: leaderModel }) : draft.leaderProvider === 'claude' ? 'claude:' : ''
   const shared = Array.isArray(server.settings.usageFallbackRoutes)
   const target = shared ? usageFallbackChoice(server.settings.usageFallbackRoutes, leaderValue) : null
-  const fallback = shared ? target?.model ?? '' : draft.leaderFallback ?? ''
-  const effort = shared ? target?.effort ?? '' : draft.fallbackEffort ?? ''
+  // An AGY leader has no fallback: the server drops the one the settings name.
+  const fallback = draft.leaderProvider === 'agy' ? '' : shared ? target?.model ?? '' : draft.leaderFallback ?? ''
+  const effort = draft.leaderProvider === 'agy' ? '' : shared ? target?.effort ?? '' : draft.fallbackEffort ?? ''
   const needsAuth = needsClaudeAuth({ ...draft, leaderFallback: fallback }) || Boolean(server.settings.usageFallbackRoutes?.some((route) => route.model.startsWith('claude:')))
-  const fallbackReady = !fallback || (draft.leaderProvider !== 'codex' && !fallback.startsWith('codex:') && fallback !== leaderValue && teamModelGroups(server).some((group) => group.models.some((model) => model.value === fallback)) && workflowEffortSupported(effort, workflowLevels(server.catalog, fallback)))
+  const noFallback = draft.leaderProvider === 'codex' || draft.leaderProvider === 'agy'
+  const fallbackReady = !fallback || (!noFallback && !fallback.startsWith('agy:') && !fallback.startsWith('codex:') && fallback !== leaderValue && teamModelGroups(server).some((group) => group.models.some((model) => model.value === fallback)) && workflowEffortSupported(effort, workflowLevels(server.catalog, fallback)))
   // A retired leader, or the children's removed settings, must be fixed first: nothing is started in its place.
   const blocked = isRetiredProvider(draft.leaderProvider) || retiredChildBlock(draft)
   const start = async () => {
@@ -587,7 +589,7 @@ export function TeamStartDialog({ workspace }: { workspace: string }) {
         </p>
         <p className="muted">Claude の自動処理には「Claude（API）」の子を推奨します。選択は自動で変更せず、API 利用は従量課金です。</p>
         <LeaderSection server={server} config={draft} onChange={change} />
-        {draft.leaderProvider === 'codex' ? <p className="muted">Codexリーダーのフォールバックには対応していません。{fallback && 'フォールバック設定を解除してください。'}</p>
+        {noFallback ? <p className="muted">{PROVIDER_NAME[draft.leaderProvider]}リーダーのフォールバックには対応していません。{fallback && 'フォールバック設定を解除してください。'}</p>
           : <FallbackSummary server={server} value={fallback} effort={effort} shared={shared} sourceSelected={Boolean(leaderValue)} disabled={starting} />}
         <section className="account-card">
           <ChildCount config={draft} onChange={change} />
@@ -641,10 +643,10 @@ export function TeamConfigDialog({ team, onClose }: { team: TeamSummary; onClose
   const leaderTerminal = team.leaderKind === 'terminal' ? server.terminals.find((entry) => entry.id === team.leaderId) : undefined
   const currentLeader = team.leaderKind === 'thread' ? leaderThread?.model : 'claude:' + (leaderTerminal?.model ?? '')
   const currentEffort = (team.leaderKind === 'thread' ? leaderThread?.effort : leaderTerminal?.effort) || ''
-  // Codex leaders stay as they started (the server does not switch them).
+  // Codex and AGY leaders stay as they started (the server does not switch them).
   // A leader on a removed provider is shown as retired, and a running team can switch it to another model.
   const leaderRetired = team.leaderKind === 'thread' && isRetiredModel(currentLeader)
-  const switchable = !team.retiredEco && team.leaderKind !== 'codex' && Boolean(currentLeader)
+  const switchable = !team.retiredEco && team.leaderKind !== 'codex' && team.leaderKind !== 'agy' && Boolean(currentLeader)
   const nextLeader = leaderChoice ?? { model: currentLeader ?? '', effort: currentEffort }
   const leaderChanged = switchable && (nextLeader.model !== currentLeader || nextLeader.effort !== currentEffort)
   const leaderToClaude = leaderChanged && nextLeader.model.startsWith('claude:')
@@ -696,7 +698,7 @@ export function TeamConfigDialog({ team, onClose }: { team: TeamSummary; onClose
         </section>
         <RetiredOn config={draft} onChange={change} />
         <ChildModels server={server} config={draft} onChange={change} />
-        {team.leaderKind === 'codex' ? <p className="muted">Codexリーダーのフォールバックには対応していません。</p>
+        {team.leaderKind === 'codex' || team.leaderKind === 'agy' ? <p className="muted">{team.leaderKind === 'agy' ? 'Antigravity' : 'Codex'}リーダーのフォールバックには対応していません。</p>
           : <FallbackSummary server={server} value={teamFallback} effort={teamFallbackEffort} shared={Boolean(team.sharedFallbackPolicy)}
             sourceSelected={Boolean(currentLeader)} disabled={saving} frozen />}
         {team.leaderFallbackUsed && <p className="muted">このチームではフォールバックを使用済みです。</p>}

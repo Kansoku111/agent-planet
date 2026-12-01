@@ -127,6 +127,7 @@
 | `codexModels` | `CodexModel[]` | |
 | `agyModels` | `AgyModel[]` | 新版のみ。利用者の `agy models` が返した `{id,name}`。`catalog` には入れない（下の注） |
 | `agyStatus` | `"loading"\|"missing"\|"failed"\|"ready"` | 新版のみ。agy を確かめている途中、見つからない、一覧を取れなかった、取れた |
+| `agyTasks` | `AgyTaskSummary[]` | 新版のみ。AG タスク（チームのリーダーは `team:{id, role:"leader"}` 付き） |
 | `teams` | `TeamSummary[]` | |
 | `taskPresets` | `TaskPresetRun[]` | |
 | `runtime` | `Record<PermissionMode,"stopped"\|"starting"\|"ready"\|"failed">` | dsh プロセスの状態。新版では常に `ready` でよい |
@@ -141,7 +142,7 @@
 | `modelUpdate` | `ModelUpdate` | `index.js:319-342` |
 | `remoteAccess` | `RemoteAccessState` | リモートの閲覧者には `{enabled:true,phase:"listening",viewer:true}` だけ（`index.js:926-930`） |
 
-不透明な値の形: `catalog.models[].value` は文字列 `["<provider>","<id>"]`（JSON 配列を文字列にしたもの）。Codex は `codex:<id>`（provider `codex`、`templates:[]` を追加）、Claude Code は `claude:<id>`、Antigravity は `agy:<id>`（ID に推論レベルを含む。委託・独立レビューの担当、サブエージェント、チームの子にだけ使う。Antigravity の規約は、そのハーネスを外部のエージェントループの生のモデルとして使うことを禁じる。このアプリ自身のループに差し込むことになる通常タスクのモデルとフォールバック先は規約上できない。リーダーは、AGY 自身がループを持つ形なら規約上は可能だが、現行設計では提供しない）。表示名は `catalog.js:7-15` の `PROVIDER_LABELS`（`openai-codex`、`anthropic`、`deepseek-official`、`opencode-go`、`command-code`、`command-code-claude`、`local-llm`）。
+不透明な値の形: `catalog.models[].value` は文字列 `["<provider>","<id>"]`（JSON 配列を文字列にしたもの）。Codex は `codex:<id>`（provider `codex`、`templates:[]` を追加）、Claude Code は `claude:<id>`、Antigravity は `agy:<id>`（ID に推論レベルを含む。委託・独立レビューの担当、サブエージェント、チームの子とリーダーに使う。Antigravity の規約は、そのハーネスを外部のエージェントループの生のモデルとして使うことを禁じる。このアプリ自身のループに差し込むことになる通常タスクのモデルとフォールバック先には使わない。AG タスクとリーダーは AGY 自身のループで動く）。表示名は `catalog.js:7-15` の `PROVIDER_LABELS`（`openai-codex`、`anthropic`、`deepseek-official`、`opencode-go`、`command-code`、`command-code-claude`、`local-llm`）。
 
 ## 4. 通知イベント
 
@@ -164,6 +165,7 @@
 | `codexTaskRemoved` | `{taskId}` | `index.js:568-571` |
 | `codexModels` | `{models: CodexModel[]}` | `index.js:581-584` |
 | `agyModels` | `{models: AgyModel[], status}` | 新版のみ。起動時に agy を確かめ終えたとき（`status` は `agyStatus` と同じ） |
+| `agyTask` / `agyTurn` / `agyTaskRemoved` | `{task: AgyTaskSummary}` / `{taskId, turn}` / `{taskId}` | 新版のみ。AG タスク。`agyTurn` は文章の途中経過で 60ms ごとに送る |
 | `taskPreset` | `{run: TaskPresetRun}` | `index.js:607` |
 | `catalog` | `{catalog: Catalog}` | `index.js:584, 672-676, 889` |
 | `modelUpdate` | `{modelUpdate: ModelUpdate}` | `index.js:463, 675, 791-897` |
@@ -186,9 +188,10 @@
 | `turn-finished` | `threadId`, `title`, `status`。端末タスクは `terminal:true` を付け、失敗時だけ `status:"error"` |
 | `approval-needed` | `threadId`, `title`, `tool`（端末は `terminal:true`）。チームの停滞は `codex`, `terminal`, `threadId`, `taskId?`, `status?`, `title` |
 | `codex` | `taskId`, `title`, `status:"approval"\|"done"\|"error"\|"cancelled"` |
+| `agy` | 新版のみ。`agy:true`, `taskId`, `title`, `status`（`codex` と同じ値） |
 | `team-ask` | `codex`, `terminal`, `threadId`, `taskId?`, `status?`, `title` |
 
-行き先は `codex`（または `kind:"codex"`）→ GP、`terminal` → 端末、それ以外 → 通常タスク。ID は `taskId ?? threadId`。
+行き先は `agy`（または `kind:"agy"`）→ AG、`codex`（または `kind:"codex"`）→ GP、`terminal` → 端末、それ以外 → 通常タスク。ID は `taskId ?? threadId`。チームの停滞と `team-ask` は、AG リーダーなら `agy:true` と `taskId` を付ける。
 
 ### 4.2 特定の接続だけに送るもの（端末）
 
@@ -290,6 +293,12 @@
 | `codex.task.remove` | `{taskId}` | `{removed:true}`。チームのリーダーならチームごと消す | :68 |
 | `codex.task.permissions` | `{taskId}` | `{permissions}` | :75 |
 | `codex.task.respond` | `{taskId, requestId, decision:"accept"\|"decline"\|"cancel"}` | `{accepted:true}` | :76 |
+| `agy.task.create` | `{workspace, model?, mode?}`（新版のみ。以下 `agy.task.*` も） | `{task: AgyTaskSummary}`。モデルが使えない・モードが不正なら断る | — |
+| `agy.task.get` | `{taskId}` | `{task, turns}` | — |
+| `agy.task.send` | `{taskId, text, images}` | `{sent:true}`。作業中は断る（ACP は 1 度に 1 プロンプト）。AGY の質問は `permission.respond` で答える | — |
+| `agy.task.stop` | `{taskId}` | `{task \| null}` | — |
+| `agy.task.update` | `{taskId, title?, archived?, pinned?, model?（"" で AGY の既定）, mode?}` | `{task}`。作業中のモデル・モード変更と、リーダーのモデル・モード変更は断る | — |
+| `agy.task.remove` | `{taskId}` | `{removed:true}`。チームのリーダーならチームごと消す | — |
 | `codex.task.answer` | `{taskId, requestId, answers:{<questionId>:{answers:string[]}}}`。`answers` が空なら質問を閉じる | `{accepted:true}` | :81 |
 
 ### 5.5 端末タスク（CL）（`rpc-handlers-terminals.js`）
@@ -324,7 +333,7 @@
 |---|---|---|---|
 | `team.claudeAuth` | `{workspace, teamId?}` | `ClaudeAuthInspection` | :70（:755） |
 | `fallback.confirmClaude` | `{workspace, confirmation: ClaudeAuthConfirmation}` | `{confirmed:true}` | :71（:768） |
-| `team.create` | `{workspace, size, choices, authConfirmation?}` | `{team, terminal? \| thread? \| codex?}`（リーダーの種類による）。選んだ構成を `settings.agentTeams` に保存する | :72（:792） |
+| `team.create` | `{workspace, size, choices, authConfirmation?}` | `{team, terminal? \| thread? \| codex? \| agy?}`（リーダーの種類による。`agy` は新版のみ）。選んだ構成を `settings.agentTeams` に保存する | :72（:792） |
 | `team.update` | `{teamId, patch, authConfirmation?}`。`patch` のうち使うのは provider 各キー、`maxChildren`、`toolMode`、`modelMode`、`freeModels`、`retiredProviders`、`leaderFallback`、`fallbackEffort` | `{team}` | :84（:1661） |
 | `team.changeLeader` | `{teamId, model, effort, authConfirmation?}`。Codex リーダーは不可 | `{team}` | :85（:1707） |
 | `team.approve` | `{teamId, approvalId, allow}` | `{team}` | :88（:1488） |

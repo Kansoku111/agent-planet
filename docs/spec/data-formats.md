@@ -108,7 +108,7 @@
 | `customInstructionItems` | `[]` | `[{id,title,body,enabled,targets:{dsh,claude,agy}}]`。`agy`（Antigravity）は新版で追加。古い保存にはなく、オフとして読む（Claude Code 向けの指示を別のハーネスへ広げない） |
 | `localLlm` | `{baseURL:null,models:[]}` | `models:[{id,contextWindow?,maxTokens?}]`。キーは credentials 側 |
 | `commandCodeZdr` | `false` | |
-| `agentTeams` | `TEAM_DEFAULTS`（`team-config.js:52-100`） | プロバイダーごとの `{enabled, low, mid}`、`leaderProvider`、`toolMode`（既定 `ptc`）、`modelMode`、`freeModels`、`leader`、`gptLeader`、`dshLeader`、`leaderBypass`、`maxChildren`（6）、`batchReports`、`leanChildren`、`personalizeMode` など。**どのプロバイダーも既定はオフ**。新版はプロバイダー `agy`（Antigravity）を足した。子だけで、`leaderProvider` にはできない |
+| `agentTeams` | `TEAM_DEFAULTS`（`team-config.js:52-100`） | プロバイダーごとの `{enabled, low, mid}`、`leaderProvider`、`toolMode`（既定 `ptc`）、`modelMode`、`freeModels`、`leader`、`gptLeader`、`dshLeader`、`leaderBypass`、`maxChildren`（6）、`batchReports`、`leanChildren`、`personalizeMode` など。**どのプロバイダーも既定はオフ**。新版はプロバイダー `agy`（Antigravity）を足した。`leaderProvider: "agy"` のときのモデルは `dshLeader: {provider:"agy", model}`（リーダーは AG タスク。フォールバックは持たない） |
 | `tmParentHarness` / `tmChildHarness` と `…Enabled` | `""` / `true` | チームの親・子にだけ読ませる指示 |
 | `modelAutoUpdate` / `dshUpdateChannel` | `true` / `"latest"` | `dshUpdateChannel` は新版では不要 |
 | `remoteAccess` | `false` | |
@@ -209,6 +209,20 @@ Item =
 
 一覧で送る形は `turns`、`instructions`、`mcpServers`、`tokenTotal`、`permissionPolicy`、`accountKey` を除き、`state` と `pendingApproval` を足す。`accountKey` は個人情報由来なのでログに出さない。
 
+### 3.4.1 AG タスク（新版のみ）
+
+`agy-tasks/<id>.json`。会話の本体は AGY 自身が持ち、ここには画面に出すものと再開に要る ID だけを置く:
+
+```ts
+{ id, title, workspace, model: string|null /* null は AGY の既定 */,
+  mode: "default"|"accept-edits"|"auto"|"plan",
+  instructions /* チームがリーダーに足す指示 */, mcpServers /* ACP の形。headers は空にして保存する */,
+  sessionId /* AGY の会話 ID */, status, createdAt, updatedAt, archived, pinned,
+  usage?: {used, size}, team?: {id, role:"leader"}, turns: Turn[] }
+```
+
+一覧で送る形は `turns`・`instructions`・`mcpServers` を除き、`state`（`running`|`idle`）と `pendingApproval` を足す。旧版にはないので移行の対象外。
+
 ### 3.5 `codex-home/`
 
 同梱 Codex の `CODEX_HOME`。子プロセスには環境変数の `CODEX_*`、`OPENAI_*`、`CHATGPT_*` を渡さない。
@@ -245,7 +259,7 @@ Item =
 
 ```ts
 Team = { id, secret /* MCP の認証。取り込むなら作り直す */, workspace, leaderId,
-  leaderKind: "terminal"|"thread"|"codex",   // 無ければ terminal。知らない値のチームは読まない
+  leaderKind: "terminal"|"thread"|"codex"|"agy",   // 無ければ terminal。知らない値のチームは読まない。agy は新版のみ
   config /* agentTeams と同じ形。toolMode が無ければ native、personalizeMode が無ければ all */,
   createdAt, updatedAt, seq,
   children: Child[], queue /* リーダーに届ける報告 */, asks /* 利用者への質問 */,

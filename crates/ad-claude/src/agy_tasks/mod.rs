@@ -226,14 +226,16 @@ fn new_turn(text: &str, images: &[Image]) -> Value {
     })
 }
 
-/// A turn's tokens as the views count them (`TurnUsage`). The plan covers AGY: no price.
-fn turn_usage(usage: &Value) -> Option<Value> {
+/// A turn's tokens as the views count them (`TurnUsage`, whose fields the views all read).
+/// The plan covers AGY: no price. One prompt is one request to agy, whatever it asks Google.
+fn turn_usage(usage: &Value, model: Option<&str>) -> Option<Value> {
     let count = |key: &str| usage[key].as_u64().unwrap_or(0);
     usage.is_object().then(|| {
         json!({
-            "requests": 1, "input": count("inputTokens"), "output": count("outputTokens"),
-            "cacheRead": count("cachedReadTokens"), "cacheWrite": count("cachedWriteTokens"),
-            "reasoning": count("thoughtTokens"), "cost": null,
+            "requests": 1, "requestsExact": true, "input": count("inputTokens"),
+            "output": count("outputTokens"), "cacheRead": count("cachedReadTokens"),
+            "cacheWrite": count("cachedWriteTokens"), "reasoning": count("thoughtTokens"),
+            "cost": null, "models": [format!("agy/{}", model.unwrap_or("default"))],
         })
     })
 }
@@ -635,7 +637,8 @@ impl Runner {
         let stopping = self.stopping(&id, run);
         let (status, error, usage) = match outcome {
             Ok(result) => {
-                let usage = turn_usage(&result["usage"]);
+                let model = self.meta(&id).and_then(|meta| meta.model);
+                let usage = turn_usage(&result["usage"], model.as_deref());
                 match result["stopReason"].as_str().unwrap_or("end_turn") {
                     "cancelled" => (Status::Stopped, None, usage),
                     "refusal" => (
@@ -1136,11 +1139,16 @@ mod tests {
 
     #[test]
     fn agys_usage_is_counted_without_a_price() {
-        let usage = turn_usage(&json!({ "inputTokens": 10, "outputTokens": 2, "cachedReadTokens": 5, "thoughtTokens": 1 })).unwrap();
+        let usage = turn_usage(
+            &json!({ "inputTokens": 10, "outputTokens": 2, "cachedReadTokens": 5, "thoughtTokens": 1 }),
+            Some("gemini-x"),
+        )
+        .unwrap();
+        assert_eq!(usage["models"], json!(["agy/gemini-x"]));
         assert_eq!(usage["input"], 10);
         assert_eq!(usage["cacheRead"], 5);
         assert_eq!(usage["reasoning"], 1);
         assert!(usage["cost"].is_null());
-        assert!(turn_usage(&Value::Null).is_none());
+        assert!(turn_usage(&Value::Null, None).is_none());
     }
 }

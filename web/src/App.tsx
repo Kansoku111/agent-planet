@@ -6,6 +6,7 @@ import { TeamStartDialog } from './components/TeamSettings'
 import { Sidebar } from './components/Sidebar'
 import { ThreadView } from './components/ThreadView'
 import { CodexView } from './components/CodexView'
+import { AgyView } from './components/AgyView'
 import { PresetView, TaskPresetDialogs } from './components/TaskPresets'
 import { AgentView } from './components/AgentView'
 import { FileMenuHost } from './components/FileRef'
@@ -123,6 +124,7 @@ export function App() {
   const title = useStore((state) => {
     const { route } = state
     if (route.view === 'codex') return state.server?.codexTasks?.find((task) => task.id === route.id)?.title
+    if (route.view === 'agy') return state.server?.agyTasks?.find((task) => task.id === route.id)?.title
     if (route.view === 'thread') return state.server?.threads.find((thread) => thread.id === route.id)?.title
     if (route.view === 'terminal') return state.server?.terminals.find((terminal) => terminal.id === route.id)?.title
     if (route.view === 'agent') return state.server && teamChildOf(state.server, route.id)?.child.title
@@ -184,7 +186,7 @@ export function App() {
             </div>
           )}
         <DamagedFileNotices />
-        {route.view === 'codex' ? <CodexView key={route.id} taskId={route.id} /> : route.view === 'thread' ? <ThreadView threadId={route.id} />
+        {route.view === 'codex' ? <CodexView key={route.id} taskId={route.id} /> : route.view === 'agy' ? <AgyView key={route.id} taskId={route.id} /> : route.view === 'thread' ? <ThreadView threadId={route.id} />
           : route.view === 'terminal' ? <Suspense fallback={null}><TerminalView key={route.id} terminalId={route.id} /></Suspense>
             : route.view === 'agent' ? <AgentView taskId={route.id} />
               : route.view === 'preset' ? <PresetView key={route.id} id={route.id} /> : <Home />}

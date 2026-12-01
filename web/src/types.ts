@@ -36,6 +36,15 @@ export interface CodexModel { id: string; name: string; efforts: string[]; defau
 /** A model of the user's Antigravity plan (`agy models`); its ID carries the reasoning level. */
 export type AgyStatus = 'loading' | 'missing' | 'failed' | 'ready'
 export interface AgyModel { id: string; name: string }
+/** How much AGY may do without asking (ACP's session modes). */
+export type AgyMode = 'default' | 'accept-edits' | 'auto' | 'plan'
+/** A task on the user's `agy acp` (server agy-tasks/<id>.json). */
+export interface AgyTaskSummary {
+  id: string; title: string; workspace: string; model: string | null; mode: AgyMode; sessionId: string | null
+  status: '' | 'idle' | 'running' | 'done' | 'error' | 'stopped'; state: 'running' | 'idle'; pendingApproval: boolean
+  createdAt: number; updatedAt: number; archived: boolean; pinned: boolean
+  usage?: { used: number; size: number }; team?: { id: string; role?: string } | null
+}
 
 export interface ThreadSummary {
   preset?: { runId: string; browser?: boolean }
@@ -101,9 +110,8 @@ export interface TerminalSummary {
 
 /** Who a team's children run on (Claude (API), DeepSeek, OpenCode Go and local: as a dsh task on the user's API key or own server). */
 export type TeamProvider = 'gpt' | 'codex' | 'claude' | 'claudeApi' | 'deepseek' | 'opencodeGo' | 'commandCode' | 'commandCodeClaude' | 'local' | 'agy'
-/** A Claude Code or dsh model can lead a team. */
-/** Antigravity is a child only. */
-export type TeamLeaderProvider = Exclude<TeamProvider, 'agy'>
+/** Every provider can lead: Antigravity leads as an AGY task. */
+export type TeamLeaderProvider = TeamProvider
 export type TeamTier = 'low' | 'mid'
 export type TeamModelMode = 'tiers' | 'free'
 export type TeamPersonalizeMode = 'off' | 'leader' | 'all'
@@ -164,8 +172,8 @@ export interface TeamSummary {
   workspace: string
   leaderId: string
   score?: UsageScore
-  /** `terminal`: Claude Code leads; `thread`: a dsh task leads. */
-  leaderKind: 'terminal' | 'thread' | 'codex'
+  /** `terminal`: Claude Code leads; `thread`: a dsh task leads; `codex` / `agy`: a GP or AGY task leads. */
+  leaderKind: 'terminal' | 'thread' | 'codex' | 'agy'
   observer?: { id: string; kind: 'thread' | 'agent'; model: string; effort: string | null; running: boolean; history: { id: string; kind: 'thread' | 'agent' }[] }
   /** The team's own settings: chosen when it started, changed in its panel since. */
   config?: TeamSettings
@@ -229,7 +237,7 @@ export interface TeamSettings {
   commandCodeClaude?: { enabled: boolean; low: TeamTierSettings; mid: TeamTierSettings }
   /** Older saves lack it (off). */
   local?: { enabled: boolean; low: TeamTierSettings; mid: TeamTierSettings }
-  /** Older saves lack it (off). Antigravity is a child only. */
+  /** Older saves lack it (off). */
   agy?: { enabled: boolean; low: TeamTierSettings; mid: TeamTierSettings }
   maxChildren: number
   /** Removed providers the saved settings still turn on (older saves: none). Starting and running a team refuse while any is on. */
@@ -643,6 +651,7 @@ export interface AppState {
   taskPresets?: TaskPresetRun[]
   threads: ThreadSummary[]
   codexTasks: CodexTaskSummary[]
+  agyTasks?: AgyTaskSummary[]
   codexModels: CodexModel[]
   /** Empty when Antigravity's `agy` is not installed or has not answered yet. */
   agyModels: AgyModel[]
