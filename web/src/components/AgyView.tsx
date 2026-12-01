@@ -109,7 +109,7 @@ export function AgyView({ taskId }: { taskId: string }) {
         {turns?.map((turn) => <TurnView key={turn.id} turn={turn} workspace={task.workspace} />)}
       </div></div>
       {showJump && <button type="button" className="jump terminal-chat-jump" aria-label="最新へ移動" onClick={() => scroller.current?.scrollTo({ top: scroller.current.scrollHeight, behavior: 'smooth' })}><ArrowDown size={15} /></button>}
-    </div><div className="composer">
+    </div><div className="dock terminal-dock"><div className="column"><div className="composer">
       {images.length > 0 && <div className="attachments">{images.map((image) => <div className="attachment" key={image.file}><img src={image.previewUrl} alt={image.name} /><button type="button" className="attachment-remove" aria-label="添付を外す" onClick={() => setImages((current) => current.filter((entry) => entry.file !== image.file))}><X size={12} /></button></div>)}</div>}
       <textarea {...ime.fieldProps} rows={2} value={text} aria-label="メッセージ" placeholder={working ? '作業が終わってから送信できます' : 'メッセージを入力…'} onChange={(event) => setText(event.target.value)} onPaste={(event) => { if (event.clipboardData.files.length) { event.preventDefault(); void addFiles([...event.clipboardData.files]) } }} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey && !imeComposing(event) && !isTouch()) { event.preventDefault(); void send() } }} />
       <div className="composer-bar"><div className="composer-left">
@@ -117,6 +117,6 @@ export function AgyView({ taskId }: { taskId: string }) {
         <AgyModelPicker value={task.model} disabled={working || owned} onChange={(model) => void update({ model: model ?? '' })} />
         <AgyModePicker value={task.mode} disabled={working || owned} onChange={(mode) => void update({ mode })} />
       </div><div className="composer-right"><button type="button" className="send-button" title="送信" aria-label="送信" disabled={busy || uploading || working || (!text.trim() && !images.length)} onPointerDown={(event) => { event.preventDefault(); ime.confirm() }} onClick={() => void send()}><ArrowUp size={17} /></button></div></div>
-    </div></div>{team && teamPanel && <TeamPanel team={team} />}</div>
+    </div></div></div></div>{team && teamPanel && <TeamPanel team={team} />}</div>
   </div>
 }
