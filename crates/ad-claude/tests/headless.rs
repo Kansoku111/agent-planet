@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use ad_claude::auth::{AUTH_REQUIRED, Auth, Confirmation, LOGGED_OUT, Mode};
 use ad_claude::headless::{
-    Extras, NewSession, Runner, RunnerEvent, RunnerOptions, Waits, worker_args,
+    Cli, Extras, NewSession, Runner, RunnerEvent, RunnerOptions, Waits, worker_args,
 };
 use ad_claude::launch::Env;
 use ad_claude::manager::{Environment, FindClaude};
@@ -78,6 +78,7 @@ impl Setup {
             dir: self.path("runs"),
             environment: self.environment(&[]),
             find_claude: self.find(),
+            find_agy: self.find(),
             pricer: Arc::new(NoPrices),
             preflight: None,
             waits,
@@ -100,7 +101,19 @@ impl Setup {
             model: Some("haiku".into()),
             effort: Some("low".into()),
             args: worker_args(false, "手順"),
-            fork_from: None,
+            ..NewSession::default()
+        };
+        runner.create(new).id
+    }
+
+    fn agy_session(&self, runner: &Runner) -> String {
+        let new = NewSession {
+            cli: Cli::Agy,
+            workspace: self.path("work").to_string_lossy().into_owned(),
+            model: Some("gemini-x".into()),
+            args: ad_claude::agy::worker_args(true),
+            instructions: "手順".into(),
+            ..NewSession::default()
         };
         runner.create(new).id
     }
@@ -549,4 +562,46 @@ async fn checks_of_the_sign_in_asked_together_run_once_and_a_started_one_is_not_
     assert_eq!(guarded.as_deref(), Some(AUTH_REQUIRED));
     running.await.unwrap();
     assert_eq!(asked(), 4);
+}
+
+#[tokio::test]
+async fn an_agy_session_resumes_its_conversation_and_takes_its_instructions_once() {
+    let setup = Setup::new();
+    let (runner, mut events) = Runner::load(setup.options(Waits::default())).unwrap();
+    let id = setup.agy_session(&runner);
+    runner.run(&id, "こんにちは", Extras::default()).unwrap();
+    // AGY would take it as a turn of its own: the caller keeps it for the next one.
+    assert!(!runner.steer(&id, "追加"));
+    let (status, text, error) = finished(&mut events).await;
+    assert_eq!((status.as_str(), error), ("done", None));
+    assert_eq!(text, "echo: 手順\n\nこんにちは");
+    let session = runner.get(&id).unwrap();
+    assert_eq!(session.cli, Cli::Agy);
+    assert_eq!(session.model_in_use.as_deref(), Some("gemini-x"));
+
+    runner.run(&id, "続き", Extras::default()).unwrap();
+    let (_, text, _) = finished(&mut events).await;
+    assert_eq!(text, "echo: 続き");
+    let starts = setup.starts();
+    let args =
+        |at: usize| -> Vec<String> { serde_json::from_value(starts[at]["args"].clone()).unwrap() };
+    assert!(!args(0).contains(&"--conversation".to_string()));
+    assert!(args(0).contains(&"--dangerously-skip-permissions".to_string()));
+    let second = args(1);
+    let at = second
+        .iter()
+        .position(|arg| arg == "--conversation")
+        .unwrap();
+    assert_eq!(second[at + 1], session.session_id);
+
+    runner.run(&id, "fail now", Extras::default()).unwrap();
+    let (status, _, error) = finished(&mut events).await;
+    assert_eq!(
+        (status.as_str(), error.as_deref()),
+        ("error", Some("fake failure"))
+    );
+    let turns = runner.turns(&id).unwrap();
+    assert_eq!(turns.len(), 3);
+    assert_eq!(turns[0]["usage"]["requests"], 1);
+    assert_eq!(turns[0]["items"][0]["text"], "echo: 手順\n\nこんにちは");
 }

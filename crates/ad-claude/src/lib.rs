@@ -1,6 +1,7 @@
 //! The user's own `claude` CLI, run by Agent Planet: in a terminal (CL tasks) and
-//! headless (`claude -p`).
+//! headless (`claude -p`). The headless runner also runs Antigravity's `agy` ([`agy`]).
 
+pub mod agy;
 pub mod auth;
 pub mod dialog;
 #[cfg(feature = "fake")]

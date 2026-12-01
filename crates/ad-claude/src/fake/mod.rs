@@ -6,7 +6,10 @@
 //! What it does follows the first word of a message (see [`terminal`] and
 //! [`headless`]). It only writes under `CLAUDE_CONFIG_DIR`, never the real
 //! Claude Code folder.
+//!
+//! Started with `--input-format` and no `-p`, it plays Antigravity's `agy` instead (see [`agy`]).
 
+mod agy;
 mod headless;
 mod terminal;
 
@@ -38,6 +41,9 @@ pub fn main() -> i32 {
     log_start(&args);
     if args.first().map(String::as_str) == Some("auth") {
         return auth_status();
+    }
+    if args.iter().any(|arg| arg == "--input-format") && !args.iter().any(|arg| arg == "-p") {
+        return agy::run(&args);
     }
     let flags = Flags::parse(&args);
     if flags.print {

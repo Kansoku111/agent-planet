@@ -7,16 +7,21 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use super::SessionSummary;
 use super::run::CUT_OFF;
+use super::{Cli, SessionSummary};
 use crate::usage::Score;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub(super) struct Session {
     pub id: String,
-    /// Claude Code's.
+    /// Claude Code's, or AGY's conversation once it started.
     pub session_id: String,
+    #[serde(skip_serializing_if = "Cli::is_claude")]
+    pub cli: Cli,
+    /// Sent before the first message (AGY only).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub instructions: String,
     pub workspace: String,
     pub model: Option<String>,
     pub effort: Option<String>,
@@ -78,11 +83,15 @@ impl Session {
             created_at: self.created_at,
             updated_at: self.updated_at,
             score: self.score_so_far(),
+            cli: self.cli,
         }
     }
 
     /// The flags of the next turn.
     pub fn arguments(&self) -> Vec<String> {
+        if self.cli == Cli::Agy {
+            return self.agy_arguments();
+        }
         let mut args: Vec<&str> = if self.started {
             vec!["--resume", &self.session_id]
         } else if let Some(from) = &self.fork_from {
@@ -110,6 +119,27 @@ impl Session {
             "--permission-prompts",
             "none",
         ]);
+        if let Some(model) = &self.model {
+            args.extend(["--model", model]);
+        }
+        if let Some(effort) = &self.effort {
+            args.extend(["--effort", effort]);
+        }
+        args.extend(self.args.iter().map(String::as_str));
+        args.into_iter().map(str::to_string).collect()
+    }
+
+    /// `agy` reads the message from stdin as stream-json, which also runs it headless.
+    fn agy_arguments(&self) -> Vec<String> {
+        let mut args = vec![
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+        ];
+        if self.started {
+            args.extend(["--conversation", &self.session_id]);
+        }
         if let Some(model) = &self.model {
             args.extend(["--model", model]);
         }

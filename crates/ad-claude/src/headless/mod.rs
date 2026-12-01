@@ -9,6 +9,10 @@
 //!
 //! One lock guards the sessions and their running turns; it is never held across an await.
 //! Events go through a channel, so they arrive in order and without the lock.
+//!
+//! A session of [`Cli::Agy`] runs Antigravity's `agy` the same way (see [`crate::agy`]): its own
+//! flags and output (`run/agy.rs`), no check before the turn, and no message added to a running
+//! turn, since AGY takes a later line on stdin as a turn of its own.
 
 mod events;
 mod files;
@@ -24,7 +28,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use anyhow::{anyhow, bail};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
@@ -57,6 +61,41 @@ const DRAIN: Duration = Duration::from_secs(2);
 const CHECK_FAILED: &str =
     "Claude Code の認証確認に失敗しました。チームの設定で再確認してください。";
 const NOT_FOUND: &str = "このセッションは見つかりません";
+
+/// Which CLI a session runs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Cli {
+    #[default]
+    Claude,
+    /// Antigravity's `agy` (see [`crate::agy`]).
+    Agy,
+}
+
+impl Cli {
+    /// Its name in messages.
+    pub fn name(self) -> &'static str {
+        match self {
+            Cli::Claude => "Claude Code",
+            Cli::Agy => "Antigravity",
+        }
+    }
+
+    pub fn is_claude(&self) -> bool {
+        *self == Cli::Claude
+    }
+
+    fn not_found(self) -> &'static str {
+        match self {
+            Cli::Claude => {
+                "Claude Code（claude コマンド）が見つかりません。インストールしてから使ってください"
+            }
+            Cli::Agy => {
+                "Antigravity（agy コマンド）が見つかりません。インストールしてから使ってください"
+            }
+        }
+    }
+}
 
 /// Claude Code's flags for a worker the app drives with nobody at a terminal (the old
 /// claude-worker-args.js).
@@ -114,6 +153,8 @@ pub struct RunnerOptions {
     /// What runs start from.
     pub environment: Environment,
     pub find_claude: FindClaude,
+    /// Where `agy` is, for sessions of [`Cli::Agy`].
+    pub find_agy: FindClaude,
     pub pricer: Arc<dyn Pricer>,
     pub preflight: Option<Preflight>,
     pub waits: Waits,
@@ -134,17 +175,24 @@ pub struct SessionSummary {
     pub created_at: i64,
     pub updated_at: i64,
     pub score: Score,
+    #[serde(skip_serializing_if = "Cli::is_claude")]
+    pub cli: Cli,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct NewSession {
+    pub cli: Cli,
     pub workspace: String,
     pub model: Option<String>,
     pub effort: Option<String>,
     /// More flags for every turn (see [`worker_args`]).
     pub args: Vec<String>,
     /// A conversation the first turn continues a copy of (`--fork-session`), leaving it be.
+    /// Claude Code only.
     pub fork_from: Option<String>,
+    /// AGY only, which has no flag for a system prompt: sent before the first message of the
+    /// conversation, which keeps it from then on.
+    pub instructions: String,
 }
 
 /// What a turn starts with besides its text.
@@ -276,16 +324,20 @@ impl Runner {
     /// A new session in a folder; Claude Code starts on its first [`Runner::run`].
     pub fn create(&self, new: NewSession) -> SessionSummary {
         let now = now_ms();
+        let agy = new.cli == Cli::Agy;
         let session = Session {
             id: Uuid::new_v4().to_string(),
+            // AGY names its conversation itself; this one is replaced by that at the start.
             session_id: Uuid::new_v4().to_string(),
+            cli: new.cli,
             workspace: new.workspace,
             model: new.model,
             effort: new.effort,
             args: new.args,
             created_at: now,
             updated_at: now,
-            fork_from: new.fork_from.filter(|from| !from.is_empty()),
+            fork_from: new.fork_from.filter(|from| !from.is_empty() && !agy),
+            instructions: if agy { new.instructions } else { String::new() },
             ..Session::default()
         };
         let mut state = self.0.lock();
@@ -352,17 +404,24 @@ impl Runner {
         if state.live.contains_key(id) {
             bail!("作業中です。終わってから送ってください");
         }
+        let cli = session.cli;
         let mut env = (inner.options.environment)();
-        let claude = (inner.options.find_claude)(&env).ok_or_else(|| {
-            anyhow!(
-                "Claude Code（claude コマンド）が見つかりません。インストールしてから使ってください"
-            )
-        })?;
+        let find = match cli {
+            Cli::Claude => &inner.options.find_claude,
+            Cli::Agy => &inner.options.find_agy,
+        };
+        let claude = find(&env).ok_or_else(|| anyhow!(cli.not_found()))?;
         env.remove_session_markers();
         let command =
             launch::command_for(&claude, session.arguments(), &env, &|file| file.is_file())
-                .map_err(|error| anyhow!("Claude Code を起動できませんでした: {error}"))?;
-        let content = if extras.blocks.is_empty() && extras.prefix.is_empty() {
+                .map_err(|error| anyhow!("{} を起動できませんでした: {error}", cli.name()))?;
+        let content = if cli == Cli::Agy {
+            // Pictures do not go through AGY's stream input; only the words do.
+            let first = (!session.started).then_some(session.instructions.as_str());
+            let parts = [first.unwrap_or(""), &extras.prefix, text];
+            let parts: Vec<&str> = parts.into_iter().filter(|part| !part.is_empty()).collect();
+            Value::from(parts.join("\n\n"))
+        } else if extras.blocks.is_empty() && extras.prefix.is_empty() {
             Value::from(text)
         } else {
             let part =
@@ -402,7 +461,7 @@ impl Runner {
         state.live.insert(
             id.to_string(),
             Live {
-                run: Run::new(turn, inner.options.waits),
+                run: Run::new(turn, inner.options.waits, cli),
                 commands,
                 before,
             },
@@ -413,7 +472,13 @@ impl Runner {
             id: id.to_string(),
             turn: first,
         });
-        let check = inner.options.preflight.clone().map(|check| {
+        // The check is of Claude Code's sign-in.
+        let preflight = inner
+            .options
+            .preflight
+            .clone()
+            .filter(|_| cli == Cli::Claude);
+        let check = preflight.map(|check| {
             let request = PreflightRequest {
                 session: summary.clone(),
                 claude,
@@ -426,7 +491,12 @@ impl Runner {
             command,
             cwd,
             env,
-            prompt: run::user_line(&content, None),
+            prompt: match cli {
+                Cli::Claude => run::user_line(&content, None),
+                Cli::Agy => run::agy_line(&content),
+            },
+            // AGY would take another line as a turn of its own after this one.
+            close_input: cli == Cli::Agy,
         };
         tokio::spawn(drive(inner.clone(), id.to_string(), check, start, received));
         Ok(summary)
@@ -556,6 +626,9 @@ impl Inner {
             if effects.started {
                 let first = !session.started;
                 session.started = true;
+                if let Some(conversation) = effects.conversation {
+                    session.session_id = conversation;
+                }
                 if effects.model_in_use.is_some() {
                     session.model_in_use = effects.model_in_use;
                 }
@@ -657,6 +730,8 @@ struct Start {
     cwd: PathBuf,
     env: Env,
     prompt: String,
+    /// Closes the input once the prompt is written.
+    close_input: bool,
 }
 
 /// One turn's process, from the check before it to its end.
@@ -689,6 +764,9 @@ async fn drive(
         }
     };
     write(&process, start.prompt);
+    if start.close_input {
+        process.input = None;
+    }
     let mut output_open = true;
     let mut exit = None;
     let mut drained_by: Option<Instant> = None;

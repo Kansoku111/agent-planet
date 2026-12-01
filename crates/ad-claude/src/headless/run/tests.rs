@@ -53,7 +53,7 @@ impl Fed {
             wake_grace: Duration::from_secs(30),
         };
         Fed {
-            run: Run::new(turn, waits),
+            run: Run::new(turn, waits, Cli::Claude),
             start: Instant::now(),
         }
     }

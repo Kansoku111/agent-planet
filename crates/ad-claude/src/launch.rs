@@ -210,7 +210,7 @@ pub fn find_claude(env: &Env, exists: &dyn Fn(&Path) -> bool) -> Option<PathBuf>
         .find(|file| exists(file))
 }
 
-fn path_dirs(env: &Env) -> Vec<PathBuf> {
+pub(crate) fn path_dirs(env: &Env) -> Vec<PathBuf> {
     let separator = if cfg!(windows) { ';' } else { ':' };
     env.get("PATH")
         .unwrap_or_default()

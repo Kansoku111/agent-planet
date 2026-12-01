@@ -13,6 +13,7 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
+use super::Cli;
 use super::events::{self, ResultUsage, clip};
 use crate::speed::{Speed, SpeedMeter};
 use crate::transcript::{Item, ToolStatus, Turn, TurnError, TurnStatus, spends_elsewhere};
@@ -54,6 +55,12 @@ pub(super) fn user_line(content: &Value, uuid: Option<&str>) -> String {
     format!("{line}\n")
 }
 
+/// AGY's line for stdin.
+pub(super) fn agy_line(content: &Value) -> String {
+    let line = json!({ "event": "user", "message": { "role": "user", "content": content } });
+    format!("{line}\n")
+}
+
 /// What an event asks of the caller.
 #[derive(Debug, Default)]
 pub(super) struct Effects {
@@ -61,6 +68,8 @@ pub(super) struct Effects {
     /// Claude Code started: its session exists from now on.
     pub started: bool,
     pub model_in_use: Option<String>,
+    /// The conversation AGY named, which later runs resume.
+    pub conversation: Option<String>,
     pub close_input: bool,
     pub rate_limits: Option<Value>,
 }
@@ -113,6 +122,7 @@ struct Response {
 pub(super) struct Run {
     pub turn: Turn,
     pub stopping: bool,
+    cli: Cli,
     waits: Waits,
     /// In the order added.
     steers: Vec<Steer>,
@@ -132,13 +142,18 @@ pub(super) struct Run {
     steer_until: Option<Instant>,
     background_until: Option<Instant>,
     wake_until: Option<Instant>,
+    /// AGY's model, which its usage is of.
+    agy_model: Option<String>,
+    /// AGY's steps whose usage is counted.
+    agy_counted: HashSet<i64>,
 }
 
 impl Run {
-    pub fn new(turn: Turn, waits: Waits) -> Run {
+    pub fn new(turn: Turn, waits: Waits, cli: Cli) -> Run {
         Run {
             turn,
             stopping: false,
+            cli,
             waits,
             steers: Vec::new(),
             result: None,
@@ -154,12 +169,14 @@ impl Run {
             steer_until: None,
             background_until: None,
             wake_until: None,
+            agy_model: None,
+            agy_counted: HashSet::new(),
         }
     }
 
     /// The line that adds a message to this turn; None when it can no longer take one.
     pub fn steer(&mut self, text: &str) -> Option<String> {
-        if !self.input_open || self.stopping || text.trim().is_empty() {
+        if self.cli == Cli::Agy || !self.input_open || self.stopping || text.trim().is_empty() {
             return None;
         }
         let uuid = Uuid::new_v4().to_string();
@@ -417,6 +434,9 @@ impl Run {
         now_ms: i64,
         now: Instant,
     ) -> Effects {
+        if self.cli == Cli::Agy {
+            return self.on_agy_event(event, now_ms, now);
+        }
         let mut effects = Effects::default();
         // A subagent's own stream and replies are not this turn's model.
         let nested = event["parent_tool_use_id"].is_string();
@@ -499,7 +519,8 @@ impl Run {
                 id: steer.uuid.clone(),
                 level: "warning",
                 text: format!(
-                    "作業中に送ったメッセージは Claude Code に届きませんでした: {}",
+                    "作業中に送ったメッセージは {} に届きませんでした: {}",
+                    self.cli.name(),
                     clip(&steer.text, 200)
                 ),
             });
@@ -605,16 +626,16 @@ impl Run {
                 usage,
             };
         }
+        let name = self.cli.name();
         let message = match (result, not_started) {
             (Some(result), _) => ["result", "subtype"]
                 .iter()
                 .find_map(|name| result[*name].as_str().filter(|text| !text.is_empty()))
-                .unwrap_or("Claude Code がエラーで止まりました")
-                .to_string(),
-            (None, Some(error)) => format!("Claude Code を起動できませんでした: {error}"),
+                .map_or_else(|| format!("{name} がエラーで止まりました"), str::to_string),
+            (None, Some(error)) => format!("{name} を起動できませんでした: {error}"),
             (None, None) => {
                 let code = code.map_or("?".to_string(), |code| code.to_string());
-                let mut message = format!("Claude Code が終了しました（終了コード {code}）");
+                let mut message = format!("{name} が終了しました（終了コード {code}）");
                 if !stderr.trim().is_empty() {
                     message.push('\n');
                     message.push_str(stderr.trim());
@@ -631,5 +652,6 @@ impl Run {
     }
 }
 
+mod agy;
 #[cfg(test)]
 mod tests;
