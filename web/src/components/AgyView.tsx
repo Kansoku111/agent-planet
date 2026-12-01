@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { ArrowDown, ArrowUp, ChevronDown, FolderOpen, Loader2, PanelLeftOpen, Paperclip, Shield, ShieldAlert, ShieldCheck, ShieldQuestion, Square, X } from 'lucide-react'
 import { act, isImageAttachment, isTouch, setState, toast, uploadAttachment, upsertAgyTask, useStore } from '../store'
 import type { AgyMode, AgyTaskSummary, Attachment } from '../types'
@@ -8,6 +8,8 @@ import { TurnView } from './TurnView'
 import { OpenInMenu } from './ThreadView'
 import { TeamPanel, TeamToggle } from './TeamPanel'
 import { Dropdown, MenuHeading, MenuItem } from './Popover'
+import { CodexModelPicker } from './CodexModelPicker'
+import { agyFamilies, agyJoin, agySplit } from '../model-selection'
 import { useConversationScroll } from './useConversationScroll'
 
 const MODES: Record<AgyMode, { label: string; Icon: typeof Shield }> = {
@@ -18,19 +20,18 @@ const MODES: Record<AgyMode, { label: string; Icon: typeof Shield }> = {
 }
 const LOCKED = '作業中・チームのリーダーはここでは変更できません'
 
+/** Model and reasoning level, as the GP and CL pickers show them; null is AGY's own choice. */
 function AgyModelPicker({ value, disabled, onChange }: { value: string | null; disabled: boolean; onChange: (model: string | null) => void }) {
-  const models = useStore((state) => state.server?.agyModels) ?? []
-  const name = value ? models.find((model) => model.id === value)?.name ?? value : 'AGY の既定'
-  return <Dropdown width={280} portal trigger={({ open, toggle }) => (
-    <button type="button" className={`chip terminal-picker ${open ? 'active' : ''}`} aria-label="モデル" aria-haspopup="menu" aria-expanded={open}
-      disabled={disabled} title={disabled ? LOCKED : 'モデル'} onClick={toggle}>
-      <span className="terminal-picker-model">{name}</span><ChevronDown size={13} />
-    </button>
-  )}>{(close) => <div className="menu-scroll">
-    <MenuHeading>モデル</MenuHeading>
-    {[{ id: null, name: 'AGY の既定' }, ...models].map((model) => <MenuItem key={model.id ?? ''} label={model.name} selected={model.id === value}
-      onSelect={() => { close(); if (model.id !== value) onChange(model.id) }} />)}
-  </div>}</Dropdown>
+  const list = useStore((state) => state.server?.agyModels)
+  const families = useMemo(() => agyFamilies(list ?? []), [list])
+  const models = useMemo(() => [{ id: '', name: 'AGY の既定', efforts: [] }, ...families.map((family) => ({ id: family.id, name: family.name, efforts: family.levels.map((level) => level.effort), defaultEffort: 'medium' }))], [families])
+  const chosen = agySplit(families, value)
+  return <CodexModelPicker task={{ model: chosen?.family.id ?? (value ? value : ''), effort: chosen?.effort ?? null }} models={models} disabled={disabled}
+    onChange={async (choice) => {
+      const family = families.find((entry) => entry.id === choice.model)
+      onChange(family ? agyJoin(family, choice.effort) : null)
+      return true
+    }} />
 }
 
 function AgyModePicker({ value, disabled, onChange }: { value: AgyMode; disabled: boolean; onChange: (mode: AgyMode) => void }) {

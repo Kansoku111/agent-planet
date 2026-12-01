@@ -9,7 +9,7 @@ import type { AppState, TaskPresetKind, TaskPresetRun, TaskPresetSource, Turn } 
 import { effortLabel, parseModel, workspaceLabel } from '../util'
 import { workflowEffort, workflowEffortSupported, workflowLevels, workflowOptions } from '../../shared/workflow-effort.js'
 import { reviewModelChoice } from '../../shared/task-preset-models.js'
-import { ModelField, modelGroups } from './WorkflowModelField'
+import { ModelField, groupsHold, holds, modelGroups } from './WorkflowModelField'
 import { AGY_PREFIX, modelDisplayName } from '../model-selection'
 import { Modal } from './Modal'
 import { Markdown } from './Markdown'
@@ -42,7 +42,7 @@ export function TaskPresetModels() {
       const model = choice?.model ?? ''
       const levels = workflowLevels(server.catalog, model)
       const effort = workflowEffort(choice?.effort ?? '', levels)
-      const available = groups.some((group) => group.models.some((entry) => entry.value === model))
+      const available = groupsHold(groups, model)
       const label = role === 'delegate' ? LABEL.delegate : LABEL.review
       return <ModelField key={role} label={label + (model && !available ? '（利用不可）' : '')} value={model} groups={groups} disabled={saving}
         effort={effort} efforts={workflowOptions(effort, levels)} allowClearUnavailableEffort
@@ -80,7 +80,7 @@ function PresetModelPicker({ server, choice, disabled, onChange }: {
   const model = choice.model ?? ''
   const levels = workflowLevels(server.catalog, model)
   const effort = workflowEffort(choice.effort ?? '', levels)
-  const available = groups.some((group) => group.models.some((entry) => entry.value === model))
+  const available = groupsHold(groups, model)
   return <ModelField label={model && !available ? '担当モデル（利用不可）' : '担当モデル'} value={model} groups={groups} disabled={disabled}
     effort={effort} efforts={workflowOptions(effort, levels)} allowClearUnavailableEffort
     onEffort={(value) => onChange({ model, effort: value || null })}
@@ -135,8 +135,8 @@ function ReviewStartDialog({ source }: { source: TaskPresetSource }) {
   const model = preset.choice.model ?? ''
   const harness = model.startsWith('claude:') ? 'claude' : model.startsWith(AGY_PREFIX) ? 'agy' : 'dsh'
   const groups = modelGroups(server, false, true)
-  const group = groups.find((entry) => entry.models.some((item) => item.value === model))
-  const selected = group?.models.find((item) => item.value === model)
+  const group = groups.find((entry) => entry.models.some((item) => holds(item, model)))
+  const selected = group?.models.find((item) => holds(item, model))
   const effort = workflowEffort(preset.choice.effort ?? '', workflowLevels(server.catalog, model))
   const ready = selected && workflowEffortSupported(effort, workflowLevels(server.catalog, model))
   const start = async () => {
@@ -173,7 +173,7 @@ function StartDialog({ source, kind }: { source: TaskPresetSource; kind: TaskPre
   if (!server) return null
   const model = preset.choice.model ?? ''
   const groups = modelGroups(server, false, true)
-  const group = groups.find((entry) => entry.models.some((item) => item.value === model))
+  const group = groups.find((entry) => entry.models.some((item) => holds(item, model)))
   const selected = Boolean(group)
   const effort = workflowEffort(preset.choice.effort ?? '', workflowLevels(server.catalog, model))
   const claude = model.startsWith('claude:')

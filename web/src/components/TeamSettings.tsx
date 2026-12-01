@@ -2,7 +2,7 @@ import { type CSSProperties, type KeyboardEvent, useEffect, useState } from 'rea
 import { ChevronRight, Plus, Trash2 } from 'lucide-react'
 import { act, request, setState, startTeam, useStore } from '../store'
 import type { AppState, TeamModelChoice, TeamPersonalizeMode, TeamProvider, TeamSettings as Config, TeamSummary, TeamTier } from '../types'
-import { isModelVisible, isRetiredModel, isRetiredProvider, retiredLabel, retiredModelName } from '../model-selection'
+import { agyFamilies, agyJoin, agySplit, isModelVisible, isRetiredModel, isRetiredProvider, retiredLabel, retiredModelName } from '../model-selection'
 import { effortLabel, parseModel, pickableEfforts, workspaceLabel } from '../util'
 import { Modal } from './Modal'
 import { byNewest } from './Pickers'
@@ -11,7 +11,7 @@ import { ClaudeAuthConsent } from './ClaudeAuthConsent'
 import { TeamHarness } from './TeamHarness'
 import { ModeSection } from './ModeSections'
 import { FallbackSummary } from './FallbackSummary'
-import { ModelField, modelGroups } from './WorkflowModelField'
+import { ModelField, groupsHold, holds, modelGroups } from './WorkflowModelField'
 import { Dropdown, MenuDivider, MenuHeading, MenuItem } from './Popover'
 import { needsClaudeAuth, type AuthConsentState } from '../team-auth-consent'
 import { workflowEffortSupported, workflowLevels } from '../../shared/workflow-effort.js'
@@ -128,7 +128,8 @@ function ModelPickers({ models, levels, model, effort, unset, unsetEffort, label
   model: string | null
   effort: string | null
   unset: string
-  unsetEffort: string
+  /** null: a level is always chosen (AGY's levels are model IDs of their own). */
+  unsetEffort: string | null
   label: string
   disabled?: boolean
   onChange: (patch: { model?: string | null; effort?: string | null }) => void
@@ -141,7 +142,7 @@ function ModelPickers({ models, levels, model, effort, unset, unsetEffort, label
         {models.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
       </select>
       <select value={effort ?? ''} disabled={disabled} onChange={(event) => onChange({ effort: event.target.value || null })} aria-label={`${label}の推論の深さ`}>
-        <option value="">{unsetEffort}</option>
+        {unsetEffort !== null && <option value="">{unsetEffort}</option>}
         {effort && !levels.includes(effort) && <option value={effort}>{effortLabel(effort)}</option>}
         {levels.map((level) => <option key={level} value={level}>{effortLabel(level)}</option>)}
       </select>
@@ -161,10 +162,19 @@ function TierRow({ server, config, provider, tier, label, note, onChange }: {
   const chosen = part(config, provider)[tier]
   const on = tierOn(chosen)
   const other = part(config, provider)[tier === 'low' ? 'mid' : 'low']
+  const families = provider === 'agy' ? agyFamilies(server.agyModels ?? []) : []
+  // AGY saves one model ID per level; the row shows the model and its level apart, as for the others.
+  const agy = provider === 'agy' ? agySplit(families, chosen.model) : null
   const models = provider === 'claude'
     ? claudeModels(server).map((model) => ({ id: model.id, name: claudeModelName(server, model.id) ?? model.id }))
-    : provider === 'agy' ? server.agyModels ?? []
+    : provider === 'agy' ? families
     : dshModels(server, provider).map((model) => ({ id: model.id, name: model.name }))
+  const change = (patch: { model?: string | null; effort?: string | null }) => {
+    if (provider !== 'agy') return onChange({ [provider]: { [tier]: patch } })
+    const family = 'model' in patch ? families.find((entry) => entry.id === patch.model) : agy?.family
+    if ('model' in patch && !family) return onChange({ agy: { [tier]: { model: patch.model ?? null } } })
+    if (family) onChange({ agy: { [tier]: { model: agyJoin(family, 'effort' in patch ? patch.effort : agy?.effort), effort: null } } })
+  }
   const name = `${PROVIDER_NAME[provider]} の${label}`
   return (
     <div className={`setting compact team-tier-row ${on ? '' : 'off'}`}>
@@ -185,14 +195,14 @@ function TierRow({ server, config, provider, tier, label, note, onChange }: {
       </div>
       <ModelPickers
         models={models}
-        levels={provider === 'claude' ? claudeEfforts(server, chosen.model) : provider === 'agy' ? [] : dshEfforts(server, chosen.model, provider)}
-        model={chosen.model}
-        effort={chosen.effort}
+        levels={provider === 'claude' ? claudeEfforts(server, chosen.model) : agy ? agy.family.levels.map((level) => level.effort) : provider === 'agy' ? [] : dshEfforts(server, chosen.model, provider)}
+        model={agy ? agy.family.id : chosen.model}
+        effort={agy ? agy.effort : chosen.effort}
         unset="未設定（使わない）"
-        unsetEffort={provider === 'claude' ? 'Claude Code の既定' : 'モデルの既定'}
+        unsetEffort={agy?.family.levels.length ? null : provider === 'claude' ? 'Claude Code の既定' : 'モデルの既定'}
         label={name}
         disabled={!on}
-        onChange={(patch) => onChange({ [provider]: { [tier]: patch } })}
+        onChange={change}
       />
     </div>
   )
@@ -256,19 +266,20 @@ function ProviderCard({ server, config, provider, onChange }: { server: AppState
 function FreeModels({ server, config, onChange }: { server: AppState; config: Config; onChange: Change }) {
   const models = config.freeModels ?? []
   const groups = teamModelGroups(server)
+  const families = agyFamilies(server.agyModels ?? [])
   // Keep previously selected, now unavailable models visible and removable.
-  const missing = Array.from(new Map(models.filter((entry) => !groups.some((group) => group.models.some((model) => model.value === modelValue(entry))))
+  const missing = Array.from(new Map(models.filter((entry) => !groupsHold(groups, modelValue(entry)))
     .map((entry) => [modelValue(entry), entry])).values())
   if (missing.length) groups.unshift({ id: 'current', heading: '選択済み', note: '', models: missing.map((entry) => ({
     value: modelValue(entry), name: savedName(server, entry),
   })) })
-  const selected = new Set(models.map(modelValue))
-  const toggle = (value: string) => {
-    if (selected.has(value)) {
-      onChange({ freeModels: models.filter((entry) => modelValue(entry) !== value) })
+  const selected = models.map(modelValue)
+  const toggle = (model: { value: string; levels?: { effort: string; value: string }[] }) => {
+    if (selected.some((value) => holds(model, value))) {
+      onChange({ freeModels: models.filter((entry) => !holds(model, modelValue(entry))) })
       return
     }
-    const chosen = pickerChoice(value)
+    const chosen = pickerChoice(model.value)
     if (chosen && models.length < MAX_TEAM_MODELS) onChange({ freeModels: [...models, chosen] })
   }
   return <section className="account-card team-free-models">
@@ -282,8 +293,8 @@ function FreeModels({ server, config, onChange }: { server: AppState; config: Co
             <MenuHeading>{group.heading}<span className="menu-heading-note">{group.note}</span></MenuHeading>
             {group.status && <MenuItem label={group.status} disabled onSelect={() => {}} />}
             {group.empty && <MenuItem label={group.empty} disabled onSelect={() => {}} />}
-            {group.models.map((model) => <MenuItem key={model.value} label={model.name} checkable selected={selected.has(model.value)}
-              disabled={!selected.has(model.value) && models.length >= MAX_TEAM_MODELS} onSelect={() => toggle(model.value)} />)}
+            {group.models.map((model) => <MenuItem key={model.value} label={model.name} checkable selected={selected.some((value) => holds(model, value))}
+              disabled={!selected.some((value) => holds(model, value)) && models.length >= MAX_TEAM_MODELS} onSelect={() => toggle(model)} />)}
           </div>)}
         </div>}
       </Dropdown>
@@ -291,21 +302,25 @@ function FreeModels({ server, config, onChange }: { server: AppState; config: Co
     {models.map((entry, index) => {
       const value = modelValue(entry)
       const used = new Set(models.filter((other, i) => i !== index && modelValue(other) !== value).map(modelValue))
-      const choices = groups.map((group) => ({ ...group, models: group.models.filter((model) => !used.has(model.value)) })).filter((group) => group.models.length)
-      if (!choices.some((group) => group.models.some((model) => model.value === value))) {
+      const choices = groups.map((group) => ({ ...group, models: group.models.filter((model) => holds(model, value) || ![...used].some((other) => holds(model, other))) })).filter((group) => group.models.length)
+      if (!groupsHold(choices, value)) {
         choices.unshift({ id: 'current', heading: '選択済み', note: '', models: [{ value, name: savedName(server, entry) }] })
       }
       // A removed provider's row keeps its saved level: no other level is offered for it, so its level cannot change.
-      const levels = isRetiredProvider(entry.provider) || entry.provider === 'agy' ? [] : entry.provider === 'claude' ? claudeEfforts(server, entry.model) : dshEfforts(server, entry.model, entry.provider)
-      const otherEfforts = new Set(models.filter((other, i) => i !== index && modelValue(other) === value).map((other) => other.effort ?? null))
-      const currentLevel = levels.indexOf(entry.effort ?? '')
+      const family = entry.provider === 'agy' ? agySplit(families, entry.model)?.family : undefined
+      const levels = family ? family.levels.map((level) => level.effort) : isRetiredProvider(entry.provider) || entry.provider === 'agy' ? [] : entry.provider === 'claude' ? claudeEfforts(server, entry.model) : dshEfforts(server, entry.model, entry.provider)
+      const otherEfforts = new Set(family
+        ? models.filter((other, i) => i !== index && other.provider === 'agy' && agySplit(families, other.model)?.family === family).map((other) => agySplit(families, other.model)?.effort ?? null)
+        : models.filter((other, i) => i !== index && modelValue(other) === value).map((other) => other.effort ?? null))
+      const currentEffort = family ? agySplit(families, entry.model)?.effort ?? null : entry.effort ?? null
+      const currentLevel = levels.indexOf(currentEffort ?? '')
       const nextEffort = [...levels.slice(currentLevel + 1), ...levels.slice(0, currentLevel + 1)]
-        .find((level) => level !== entry.effort && !otherEfforts.has(level))
+        .find((level) => level !== currentEffort && !otherEfforts.has(level))
       const duplicate = <button type="button" className="icon-button team-model-duplicate"
         title={models.length >= MAX_TEAM_MODELS ? `モデルは${MAX_TEAM_MODELS}個まで` : nextEffort ? '別の推論レベルで追加' : '追加できる推論レベルがありません'}
         aria-label={`モデル ${index + 1}を別の推論レベルで追加`} disabled={models.length >= MAX_TEAM_MODELS || !nextEffort}
         onClick={() => {
-          if (nextEffort && models.length < MAX_TEAM_MODELS) onChange({ freeModels: [...models.slice(0, index + 1), { ...entry, effort: nextEffort }, ...models.slice(index + 1)] })
+          if (nextEffort && models.length < MAX_TEAM_MODELS) onChange({ freeModels: [...models.slice(0, index + 1), family ? { ...entry, model: agyJoin(family, nextEffort) } : { ...entry, effort: nextEffort }, ...models.slice(index + 1)] })
         }}><Plus size={14} /></button>
       return <div className="team-free-model-row" key={`${value}:${index}`}>
         <ModelField label={`モデル ${index + 1}`} labelAction={duplicate} value={value} groups={choices} disabled={false} effort={entry.effort ?? ''}
@@ -356,7 +371,7 @@ function LeaderSection({ server, config, onChange }: { server: AppState; config:
   const effort = provider === 'claude' ? config.leader.effort : provider === 'gpt' ? config.gptLeader.effort : config.dshLeader?.effort ?? null
   const value = provider === 'claude' ? modelValue({ provider, model: model ?? '' }) : model ? modelValue({ provider, model }) : ''
   const groups = leaderGroups(server)
-  if (value && !groups.some((group) => group.models.some((entry) => entry.value === value))) {
+  if (value && !groupsHold(groups, value)) {
     const name = provider === 'claude' ? claudeModelName(server, model ?? null) ?? 'Claude Code の既定'
       : model ? savedName(server, { provider, model }) : ''
     groups.unshift({ id: 'current', heading: '選択済み', note: '', models: [{ value, name }] })
@@ -386,7 +401,7 @@ function LeaderSection({ server, config, onChange }: { server: AppState; config:
 /** A running team's leader: Claude Code or a dsh model (Codex and AGY leaders are not switched). */
 function TeamLeaderField({ server, value, effort, disabled, onChange }: { server: AppState; value: string; effort: string; disabled: boolean; onChange: (model: string, effort: string) => void }) {
   const groups = leaderGroups(server).filter((group) => group.id !== 'codex' && group.id !== 'agy')
-  if (!groups.some((group) => group.models.some((entry) => entry.value === value))) {
+  if (!groupsHold(groups, value)) {
     const name = value.startsWith('claude:') ? claudeModelName(server, value.slice(7) || null) ?? 'Claude Code の既定' : isRetiredModel(value) ? retiredModelName(value) : server.catalog.models.find((entry) => entry.value === value)?.name ?? value
     groups.unshift({ id: 'current', heading: '選択済み', note: '', models: [{ value, name }] })
   }
@@ -569,7 +584,7 @@ export function TeamStartDialog({ workspace }: { workspace: string }) {
   const effort = draft.leaderProvider === 'agy' ? '' : shared ? target?.effort ?? '' : draft.fallbackEffort ?? ''
   const needsAuth = needsClaudeAuth({ ...draft, leaderFallback: fallback }) || Boolean(server.settings.usageFallbackRoutes?.some((route) => route.model.startsWith('claude:')))
   const noFallback = draft.leaderProvider === 'codex' || draft.leaderProvider === 'agy'
-  const fallbackReady = !fallback || (!noFallback && !fallback.startsWith('agy:') && !fallback.startsWith('codex:') && fallback !== leaderValue && teamModelGroups(server).some((group) => group.models.some((model) => model.value === fallback)) && workflowEffortSupported(effort, workflowLevels(server.catalog, fallback)))
+  const fallbackReady = !fallback || (!noFallback && !fallback.startsWith('agy:') && !fallback.startsWith('codex:') && fallback !== leaderValue && groupsHold(teamModelGroups(server), fallback) && workflowEffortSupported(effort, workflowLevels(server.catalog, fallback)))
   // A retired leader, or the children's removed settings, must be fixed first: nothing is started in its place.
   const blocked = isRetiredProvider(draft.leaderProvider) || retiredChildBlock(draft)
   const start = async () => {

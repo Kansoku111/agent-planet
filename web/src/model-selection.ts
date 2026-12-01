@@ -1,4 +1,4 @@
-import type { AppState, CatalogModel } from './types'
+import type { AgyModel, AppState, CatalogModel } from './types'
 
 /**
  * Removed providers and the names their saved choices keep. A saved choice on one is never
@@ -56,9 +56,54 @@ export function visibleModels(server: AppState) {
 /** How a worker, subagent or team child on Antigravity's `agy` is saved. */
 export const AGY_PREFIX = 'agy:'
 
-/** The models of the user's Antigravity plan, as the pickers offer them. */
+/**
+ * One model of the user's AGY plan and its reasoning levels. `agy models` lists a model once per
+ * level ("Gemini 4 Neon (High)", ID `…-high`); the pickers show the model and the level apart,
+ * as for every other provider, and the saved choice stays the ID AGY takes.
+ */
+export interface AgyFamily { id: string; name: string; levels: { effort: string; id: string }[] }
+
+const AGY_LEVELS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max']
+
+export function agyFamilies(models: readonly AgyModel[]): AgyFamily[] {
+  const families: AgyFamily[] = []
+  for (const model of models) {
+    const named = /^(.*\S)\s*\(([^()]+)\)$/.exec(model.name)
+    const effort = named?.[2].toLowerCase().replace(/[\s-]/g, '')
+    const level = named && effort && AGY_LEVELS.includes(effort) && model.id.endsWith('-' + effort)
+    const id = level ? model.id.slice(0, -(effort.length + 1)) : model.id
+    let family = families.find((entry) => entry.id === id)
+    if (!family) families.push(family = { id, name: level ? named[1] : model.name, levels: [] })
+    if (level) family.levels.push({ effort, id: model.id })
+  }
+  for (const family of families) family.levels.sort((a, b) => AGY_LEVELS.indexOf(a.effort) - AGY_LEVELS.indexOf(b.effort))
+  return families
+}
+
+/** The family and level of an AGY model ID (without `agy:`). */
+export function agySplit(families: readonly AgyFamily[], id: string | null | undefined) {
+  if (!id) return null
+  for (const family of families) {
+    if (family.id === id && !family.levels.length) return { family, effort: null }
+    const level = family.levels.find((entry) => entry.id === id)
+    if (level) return { family, effort: level.effort }
+  }
+  return null
+}
+
+/** The ID of a family at a level: the one asked for, else medium, else its first. */
+export function agyJoin(family: AgyFamily, effort: string | null | undefined) {
+  const level = family.levels.find((entry) => entry.effort === effort)
+    ?? family.levels.find((entry) => entry.effort === 'medium') ?? family.levels[0]
+  return level?.id ?? family.id
+}
+
+/** The models of the user's Antigravity plan, as the pickers offer them: one entry per model, its levels apart. */
 export function agyModels(server: AppState) {
-  return (server.agyModels ?? []).map((model) => ({ value: AGY_PREFIX + model.id, name: model.name }))
+  return agyFamilies(server.agyModels ?? []).map((family) => ({
+    value: AGY_PREFIX + agyJoin(family, null), name: family.name,
+    ...(family.levels.length ? { levels: family.levels.map((level) => ({ effort: level.effort, value: AGY_PREFIX + level.id })) } : {}),
+  }))
 }
 
 /** Claude Code's own aliases; they follow whatever model Claude Code maps them to. */

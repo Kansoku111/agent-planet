@@ -10,7 +10,18 @@ import { useWheelSelect } from './useWheelSelect'
 
 export const CLAUDE_CODE = CLAUDE_CODE_ALIASES
 
-interface ModelGroup { id: string; heading: string; note: string; models: { value: string; name: string }[]; empty?: string; status?: string }
+/** `levels`: a model whose reasoning levels are separate model values (AGY's); the field shows it as one model. */
+interface ModelEntry { value: string; name: string; levels?: { effort: string; value: string }[] }
+interface ModelGroup { id: string; heading: string; note: string; models: ModelEntry[]; empty?: string; status?: string }
+
+/** Whether an entry is the given value, at any of its levels. */
+export function holds(entry: Pick<ModelEntry, 'value' | 'levels'>, value: string | null | undefined) {
+  return entry.value === value || Boolean(entry.levels?.some((level) => level.value === value))
+}
+
+export function groupsHold(groups: ModelGroup[], value: string | null | undefined) {
+  return groups.some((group) => group.models.some((entry) => holds(entry, value)))
+}
 
 /** The models a field offers, grouped and named as in the composer's model menu. Antigravity is
  * offered only where it runs as its own harness (a worker, a subagent, a team's child or leader),
@@ -44,12 +55,12 @@ export function modelGroups(server: AppState, allowCodex = false, allowAgy = fal
 
 /** The model name alone: the provider prefix truncated it in narrow pickers, and the menu already groups by provider. */
 function selectedName(groups: ModelGroup[], value: string | null) {
-  return groups.flatMap((group) => group.models).find((entry) => entry.value === value)?.name ?? 'モデルを選択'
+  return groups.flatMap((group) => group.models).find((entry) => holds(entry, value))?.name ?? 'モデルを選択'
 }
 
 /** Provider and model, for the tooltip and screen readers where the same name can exist on several routes. */
 function routeName(groups: ModelGroup[], value: string | null) {
-  const model = groups.flatMap((group) => group.models).find((entry) => entry.value === value)
+  const model = groups.flatMap((group) => group.models).find((entry) => holds(entry, value))
   if (!model) return 'モデルを選択'
   if (value?.startsWith('claude:')) return model.name === 'Claude Code の既定' ? model.name : `Claude Code / ${model.name}`
   if (value?.startsWith(AGY_PREFIX)) return `Antigravity / ${model.name}`
@@ -58,16 +69,30 @@ function routeName(groups: ModelGroup[], value: string | null) {
   return model.name
 }
 
-export function ModelField({ label, labelAction, value, groups, disabled, onChange, effort, efforts, effortsKnown = true, onEffort, allowClearUnavailableEffort = false, allowDefaultEffort = false, unavailableEfforts = [] }: {
+export function ModelField(props: {
   label: string; labelAction?: ReactNode; value: string; groups: ModelGroup[]; disabled: boolean; onChange: (value: string) => void
   effort: string; efforts: string[]; effortsKnown?: boolean; onEffort: (value: string) => void; allowClearUnavailableEffort?: boolean; allowDefaultEffort?: boolean; unavailableEfforts?: string[]
 }) {
+  const { label, labelAction, value, groups, disabled, onChange } = props
+  const entries = groups.flatMap((group) => group.models)
+  const current = entries.find((entry) => holds(entry, value))
+  // A model whose levels are model values of their own: its level picks the value, never a separate effort.
+  const levels = current?.levels?.length ? current.levels : null
+  const level = levels?.find((entry) => entry.value === value) ?? null
+  const { effort, efforts, effortsKnown = true, onEffort, allowClearUnavailableEffort = false, allowDefaultEffort = false, unavailableEfforts = [] } = levels
+    ? { effort: level?.effort ?? '', efforts: levels.map((entry) => entry.effort), onEffort: (next: string) => { const chosen = levels.find((entry) => entry.effort === next); if (chosen && chosen.value !== value) onChange(chosen.value) } }
+    : props
+  const pick = (entry: ModelEntry | undefined) => {
+    if (!entry) return
+    const keep = level?.effort ?? effort
+    onChange(entry.levels?.find((candidate) => candidate.effort === keep)?.value ?? entry.value)
+  }
   const clearUnavailableEffort = allowClearUnavailableEffort && !efforts.length && Boolean(effort)
   const effortChoices = (clearUnavailableEffort ? [''] : allowDefaultEffort && efforts.length ? ['', ...efforts] : efforts)
     .filter((level) => !unavailableEfforts.includes(level))
   const effortName = !effortsKnown ? effort ? `${effortLabel(effort)}（未確認）` : '未確認' : clearUnavailableEffort ? `${effortLabel(effort)}（非対応）` : !efforts.length ? '指定不可' : effort ? `${effortLabel(effort)}${efforts.includes(effort) ? '' : '（非対応）'}` : allowDefaultEffort ? '既定' : '中'
   const name = routeName(groups, value)
-  const modelWheel = useWheelSelect<HTMLButtonElement>(disabled ? [] : groups.flatMap((group) => group.models.map((model) => model.value)), value, onChange)
+  const modelWheel = useWheelSelect<HTMLButtonElement>(disabled ? [] : entries.map((model) => model.value), current?.value ?? value, (next) => pick(entries.find((entry) => entry.value === next)))
   const effortWheel = useWheelSelect<HTMLButtonElement>(disabled || !value ? [] : effortChoices, effortChoices.includes(effort) ? effort : null, onEffort)
   const wheelName = selectedName(groups, modelWheel.shown ?? value)
   const shownEffort = effortWheel.pending && effortWheel.shown ? effortLabel(effortWheel.shown) : effortName
@@ -93,7 +118,7 @@ export function ModelField({ label, labelAction, value, groups, disabled, onChan
               {group.status && <MenuItem label={group.status} disabled onSelect={() => {}} />}
               {group.empty && <MenuItem label={group.empty} disabled onSelect={() => {}} />}
               {group.models.map((model) => (
-                <MenuItem key={model.value} label={model.name} selected={model.value === value} onSelect={() => { onChange(model.value); close() }} />
+                <MenuItem key={model.value} label={model.name} selected={holds(model, value)} onSelect={() => { if (!holds(model, value)) pick(model); close() }} />
               ))}
             </div>
           ))}

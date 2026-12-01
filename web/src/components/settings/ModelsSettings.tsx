@@ -6,7 +6,7 @@ import { isModelVisible, isRetiredModel, retiredModelName } from '../../model-se
 import { workflowLevels, workflowOptions } from '../../../shared/workflow-effort.js'
 import { DROP_TYPE, ROUTE_KINDS, routeTargets, routesOf, savedModelName, targetGroups, type RouteParent, type SubagentRoute } from '../../subagent-routes'
 import { Dropdown, MenuItem } from '../Popover'
-import { CLAUDE_CODE, ModelField, modelGroups } from '../WorkflowModelField'
+import { CLAUDE_CODE, ModelField, groupsHold, modelGroups } from '../WorkflowModelField'
 import { TaskPresetModels } from '../TaskPresets'
 import { UsageFallbackSettings } from './UsageFallbackSettings'
 
@@ -104,7 +104,7 @@ function Subagents() {
           ...(route.target === parent ? [{ id: 'same', heading: '', note: '', models: [{ value: '', name: '指定なし' }] }] : []),
           ...listed,
           // A saved model whose account is not connected stays visible instead of looking unset.
-          ...(model && !listed.some((group) => group.models.some((entry) => entry.value === model))
+          ...(model && !groupsHold(listed, model)
             ? [{ id: 'saved', heading: '', note: '', models: [{ value: model, name: isRetiredModel(model) ? retiredModelName(model) : `${savedModelName(model)}（利用不可）` }] }] : []),
         ]
         return (
