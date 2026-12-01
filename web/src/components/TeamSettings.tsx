@@ -414,6 +414,8 @@ export function TeamStartDialog({ workspace }: { workspace: string }) {
   const fallback = draft.leaderProvider === 'agy' ? '' : shared ? target?.model ?? '' : draft.leaderFallback ?? ''
   const effort = draft.leaderProvider === 'agy' ? '' : shared ? target?.effort ?? '' : draft.fallbackEffort ?? ''
   const needsAuth = needsClaudeAuth({ ...draft, leaderFallback: fallback }) || Boolean(server.settings.usageFallbackRoutes?.some((route) => route.model.startsWith('claude:')))
+  // Then the consent has to say that it is for the fallback, which this dialog does not show.
+  const fallbackOnlyAuth = !needsClaudeAuth({ ...draft, leaderFallback: '' })
   const noFallback = draft.leaderProvider === 'codex' || draft.leaderProvider === 'agy'
   const fallbackReady = !fallback || (!noFallback && !fallback.startsWith('agy:') && !fallback.startsWith('codex:') && fallback !== leaderValue && groupsHold(teamModelGroups(server), fallback) && workflowEffortSupported(effort, workflowLevels(server.catalog, fallback)))
   // A retired leader, or the children's removed settings, must be fixed first: nothing is started in its place.
@@ -435,8 +437,11 @@ export function TeamStartDialog({ workspace }: { workspace: string }) {
         </p>
         <p className="muted">Claude の自動処理には「Claude（API）」の子を推奨します。選択は自動で変更せず、API 利用は従量課金です。</p>
         <LeaderSection server={server} config={draft} onChange={change} />
-        {noFallback ? <p className="muted">{PROVIDER_NAME[draft.leaderProvider]}リーダーのフォールバックには対応していません。{fallback && 'フォールバック設定を解除してください。'}</p>
-          : <FallbackSummary server={server} value={fallback} effort={effort} shared={shared} sourceSelected={Boolean(leaderValue)} disabled={starting} />}
+        {/* The fallback is not shown here; only a choice that keeps the team from starting is. */}
+        {!fallbackReady && <p className="team-warning">
+          {noFallback ? `${PROVIDER_NAME[draft.leaderProvider]}リーダーは利用上限時の切り替えに対応していないため` : '利用上限時の切り替え先が使えないため'}、始められません。
+          <button type="button" className="link-button" onClick={() => setState({ settingsOpen: 'models' })}>設定 → モデルを開く</button>
+        </p>}
         <section className="account-card">
           <ChildCount config={draft} onChange={change} />
           <LeanChildrenSwitch config={draft} onChange={change} />
@@ -455,7 +460,7 @@ export function TeamStartDialog({ workspace }: { workspace: string }) {
             <BypassSwitch config={draft} onChange={change} />
           </section>
         )}
-        {needsAuth && <ClaudeAuthConsent key={authRevision} workspace={workspace} onChange={setAuth} />}
+        {needsAuth && <ClaudeAuthConsent key={authRevision} workspace={workspace} fallback={fallbackOnlyAuth} onChange={setAuth} />}
       </div>
       <div className="modal-actions">
         <button type="button" className="button" onClick={close}>キャンセル</button>
