@@ -26,10 +26,12 @@ export function AgentTaskHeader({ mark, markClass = '', title, workspace, state,
   leads: boolean
   tools?: ReactNode
   openTask?: TaskPresetSource
-  onRename: (title: string) => unknown
+  /** Omitted for team children and legacy workers whose titles cannot be changed here. */
+  onRename?: (title: string) => unknown
   /** Present while the task works. */
   onStop?: () => void
-  onRemove: () => void
+  /** Omitted for team children and legacy workers that cannot be removed on their own. */
+  onRemove?: () => void
 }) {
   const sidebarOpen = useStore((store) => store.sidebarOpen)
   const myPc = useStore((store) => store.server?.app.myPc)
@@ -40,31 +42,32 @@ export function AgentTaskHeader({ mark, markClass = '', title, workspace, state,
   useEffect(() => setDraft(title), [title])
   const save = async () => {
     setRenaming(false)
-    if (draft.trim() && draft.trim() !== title) await onRename(draft.trim())
+    if (onRename && draft.trim() && draft.trim() !== title) await onRename(draft.trim())
   }
+  const hasActions = Boolean(onRename || onStop || onRemove)
   return <header className="main-header">
     <div className="header-left">
       {!sidebarOpen && <button type="button" className="icon-button" aria-label="サイドバーを開く" title="サイドバーを開く (Ctrl+B)" onClick={() => setState({ sidebarOpen: true })}><PanelLeftOpen size={16} /></button>}
       {leads ? <span className="cl-mark tm-mark" title="エージェントチームのリーダー">TM</span> : <span className={`cl-mark ${markClass}`} aria-hidden="true">{mark}</span>}
-      {renaming
+      {renaming && onRename
         ? <RenameInput className="title-input" label="タスク名" value={draft} saved={title} onChange={setDraft} onSave={save} onCancel={() => setRenaming(false)} />
-        : <h1 className="thread-heading" onDoubleClick={() => setRenaming(true)} title={title}>{title || '新しいタスク'}</h1>}
+        : <h1 className="thread-heading" onDoubleClick={onRename ? () => setRenaming(true) : undefined} title={title}>{title || '新しいタスク'}</h1>}
       <span className="header-chip" title={workspace}><FolderOpen size={13} />{workspaceLabel(workspace, myPc, names)}</span>
       <span className={`header-chip terminal-status ${state}`}>{state === 'running' && <Loader2 size={12} className="spin" />}{LABEL[state]}</span>
     </div>
     <div className="header-right">
       {tools}
       <OpenInMenu workspace={workspace} task={openTask} />
-      <Dropdown placement="bottom" align="right" width={200} trigger={({ toggle }) => (
+      {hasActions && <Dropdown placement="bottom" align="right" width={200} trigger={({ toggle }) => (
         <button type="button" className="icon-button" aria-label="その他の操作" onClick={toggle}><MoreHorizontal size={16} /></button>
       )}>{(close) => <>
-        <MenuItem icon={<Pencil size={14} />} label="名前を変更" onSelect={() => { close(); setRenaming(true) }} />
+        {onRename && <MenuItem icon={<Pencil size={14} />} label="名前を変更" onSelect={() => { close(); setRenaming(true) }} />}
         {onStop && <MenuItem icon={<Square size={14} />} label="停止" onSelect={() => { close(); onStop() }} />}
-        <MenuItem icon={<Trash2 size={14} />} label={leads ? 'チームを削除' : '削除'} description={leads ? 'リーダーと子のタスクをすべて削除します' : undefined} danger
-          onSelect={() => { close(); if (leads) setRemoving(true); else onRemove() }} />
-      </>}</Dropdown>
+        {onRemove && <MenuItem icon={<Trash2 size={14} />} label={leads ? 'チームを削除' : '削除'} description={leads ? 'リーダーと子のタスクをすべて削除します' : undefined} danger
+          onSelect={() => { close(); if (leads) setRemoving(true); else onRemove() }} />}
+      </>}</Dropdown>}
     </div>
-    {removing && <ConfirmDialog title="チームを削除しますか？"
+    {removing && onRemove && <ConfirmDialog title="チームを削除しますか？"
       body={<p>リーダーと子 {team?.children.length ?? 0} 人のタスクと、報告の記録を削除します。この操作は元に戻せません。実行中の作業は停止します。</p>}
       confirmLabel="チームを削除" danger onClose={() => setRemoving(false)} onConfirm={onRemove} />}
   </header>

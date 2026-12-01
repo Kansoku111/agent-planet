@@ -80,7 +80,12 @@ export function ModelField(props: {
   const levels = current?.levels?.length ? current.levels : null
   const level = levels?.find((entry) => entry.value === value) ?? null
   const { effort, efforts, effortsKnown = true, onEffort, allowClearUnavailableEffort = false, allowDefaultEffort = false, unavailableEfforts = [] } = levels
-    ? { effort: level?.effort ?? '', efforts: levels.map((entry) => entry.effort), onEffort: (next: string) => { const chosen = levels.find((entry) => entry.effort === next); if (chosen && chosen.value !== value) onChange(chosen.value) } }
+    ? {
+        effort: level?.effort ?? '',
+        efforts: levels.map((entry) => entry.effort),
+        unavailableEfforts: props.unavailableEfforts,
+        onEffort: (next: string) => { const chosen = levels.find((entry) => entry.effort === next); if (chosen && chosen.value !== value) onChange(chosen.value) },
+      }
     : props
   const pick = (entry: ModelEntry | undefined) => {
     if (!entry) return

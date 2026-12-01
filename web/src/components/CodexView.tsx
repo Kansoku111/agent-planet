@@ -79,9 +79,9 @@ export function CodexView({ taskId }: { taskId: string }) {
         <TaskPresetToggle source={{ kind: 'codex', id: taskId }} open={presetOpen} onToggle={() => setPresetOpen((open) => !open)} />
       </>}
       openTask={!task.team && !team && !task.ab ? { kind: 'codex', id: taskId } : undefined}
-      onRename={(title) => act('codex.task.update', { taskId, title })}
+      onRename={teamChild || task.ab ? undefined : (title) => act('codex.task.update', { taskId, title })}
       onStop={working ? stop : undefined}
-      onRemove={() => void act('codex.task.remove', { taskId })} />
+      onRemove={teamChild || task.ab ? undefined : () => void act('codex.task.remove', { taskId })} />
     <div className="thread-body"><div className="thread-main"><div className="terminal-chat">
       <div className="scroller" ref={scroller} onScroll={onScroll}><div className="column">
         {!turns && <div className="loading-turns"><Loader2 size={14} className="spin" /> 読み込み中…</div>}
