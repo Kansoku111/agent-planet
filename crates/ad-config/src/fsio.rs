@@ -1,56 +1,22 @@
 //! Reading and writing the files of the data folder.
 
-use std::io::{self, Write as _};
+use std::io;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
+use ad_core::fs::{rename_with_retry, sibling, write_atomic_with};
 use serde::Serialize;
 
-/// Waits before trying a rename again: Windows refuses to replace a file that an
-/// antivirus or indexer has open for a moment (the old app's json-file.js).
-const RENAME_RETRY_MS: [u64; 8] = [20, 40, 80, 160, 200, 200, 200, 200];
+/// Here `OwnerOnly` also protects the file on Windows: readable by the current user (and
+/// the system) only, for secrets.
+pub(crate) use ad_core::fs::FileAccess as Access;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Access {
-    /// Whatever the folder gives new files.
-    Inherited,
-    /// Readable by the current user (and the system) only, for secrets.
-    OwnerOnly,
-}
-
-/// Replaces `path` with `bytes`, so that a reader sees the old file or the new
-/// one and never half of it. The data reaches the disk before the rename: the old
-/// app once got a zero-filled settings file out of an OS crash.
+/// Replaces `path` with `bytes` (`ad_core::fs::write_atomic`). An `OwnerOnly` file gets
+/// its protected access list before any content.
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8], access: Access) -> io::Result<()> {
-    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent)?;
-    }
-    let temp = sibling(path, &format!("{}.tmp", uuid::Uuid::new_v4().simple()));
-    let result = write_new(&temp, bytes, access).and_then(|()| rename_with_retry(&temp, path));
-    if result.is_err() {
-        let _ = std::fs::remove_file(&temp);
-    } else {
-        sync_folder(path);
-    }
-    result
-}
-
-fn write_new(path: &Path, bytes: &[u8], access: Access) -> io::Result<()> {
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    if access == Access::OwnerOnly {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.mode(0o600);
-    }
-    let mut file = options.open(path)?;
-    // Before any content, so that a secret is never readable by anyone else.
-    // Failing here fails the save: a secret is not written unprotected.
-    if access == Access::OwnerOnly {
-        restrict_to_owner(path)?;
-    }
-    file.write_all(bytes)?;
-    file.sync_all()
+    write_atomic_with(path, bytes, access, |file| match access {
+        Access::OwnerOnly => restrict_to_owner(file),
+        Access::Inherited => Ok(()),
+    })
 }
 
 /// The old app's JSON layout: two spaces and a final newline.
@@ -62,50 +28,6 @@ pub(crate) fn write_json_atomic<T: Serialize>(
     let mut bytes = serde_json::to_vec_pretty(value).map_err(io::Error::other)?;
     bytes.push(b'\n');
     write_atomic(path, &bytes, access)
-}
-
-/// Makes the rename itself survive a power loss. Windows has no such call.
-fn sync_folder(path: &Path) {
-    #[cfg(unix)]
-    if let Some(parent) = path.parent()
-        && let Ok(folder) = std::fs::File::open(parent)
-    {
-        let _ = folder.sync_all();
-    }
-    #[cfg(not(unix))]
-    let _ = path;
-}
-
-fn rename_with_retry(from: &Path, to: &Path) -> io::Result<()> {
-    let mut waits = RENAME_RETRY_MS.iter();
-    loop {
-        match std::fs::rename(from, to) {
-            Ok(()) => return Ok(()),
-            Err(error) => {
-                let held = matches!(
-                    error.kind(),
-                    io::ErrorKind::PermissionDenied | io::ErrorKind::ResourceBusy
-                ) || is_sharing_violation(&error);
-                match waits.next() {
-                    Some(&wait) if held => std::thread::sleep(Duration::from_millis(wait)),
-                    _ => return Err(error),
-                }
-            }
-        }
-    }
-}
-
-fn is_sharing_violation(error: &io::Error) -> bool {
-    // ERROR_SHARING_VIOLATION and ERROR_LOCK_VIOLATION.
-    cfg!(windows) && matches!(error.raw_os_error(), Some(32 | 33))
-}
-
-/// `settings.json` → `settings.json.<suffix>`.
-fn sibling(path: &Path, suffix: &str) -> PathBuf {
-    let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push(".");
-    name.push(suffix);
-    path.with_file_name(name)
 }
 
 /// Renames an unreadable file out of the way, keeping its content for the user,

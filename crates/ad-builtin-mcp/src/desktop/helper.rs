@@ -62,15 +62,8 @@ fn write_if_changed(file: &Path, content: &[u8]) -> anyhow::Result<()> {
     if std::fs::read(file).is_ok_and(|old| old == content) {
         return Ok(());
     }
-    let folder = file.parent().context("no parent folder")?;
-    std::fs::create_dir_all(folder)
-        .with_context(|| format!("cannot create {}", folder.display()))?;
-    let temporary = file.with_extension(format!("{}.tmp", std::process::id()));
-    std::fs::write(&temporary, content)
-        .with_context(|| format!("cannot write {}", temporary.display()))?;
-    let renamed = std::fs::rename(&temporary, file);
-    if let Err(error) = renamed {
-        let _ = std::fs::remove_file(&temporary);
+    let written = ad_core::fs::write_atomic(file, content, ad_core::fs::FileAccess::Inherited);
+    if let Err(error) = written {
         // Another process may have written the same content meanwhile.
         if !std::fs::read(file).is_ok_and(|now| now == content) {
             return Err(error).with_context(|| format!("cannot write {}", file.display()));

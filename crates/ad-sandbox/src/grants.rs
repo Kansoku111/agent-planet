@@ -64,19 +64,9 @@ impl GrantStore {
     }
 
     fn save(&self, grants: &[Grant]) -> Result<()> {
-        if let Some(parent) = self.file.parent() {
-            std::fs::create_dir_all(parent)
-                .with_context(|| format!("create {}", parent.display()))?;
-        }
-        let temporary = self.file.with_extension("json.tmp");
         let json = serde_json::to_vec_pretty(grants)?;
-        let write = || -> std::io::Result<()> {
-            let mut file = std::fs::File::create(&temporary)?;
-            std::io::Write::write_all(&mut file, &json)?;
-            file.sync_all()?;
-            std::fs::rename(&temporary, &self.file)
-        };
-        write().with_context(|| format!("write {}", self.file.display()))
+        ad_core::fs::write_atomic(&self.file, &json, ad_core::fs::FileAccess::Inherited)
+            .with_context(|| format!("write {}", self.file.display()))
     }
 
     /// Records `grant`, then runs `apply`. The record comes first so that an

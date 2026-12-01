@@ -84,9 +84,8 @@ pub fn read_json<T: for<'de> Deserialize<'de>>(file: &Path) -> Option<T> {
 
 /// Replaces a file in one step, so a reader never sees half of it.
 pub fn write_json<T: Serialize>(file: &Path, value: &T) -> anyhow::Result<()> {
-    let temporary = file.with_extension(format!("{}.tmp", std::process::id()));
-    std::fs::write(&temporary, serde_json::to_vec(value)?)
-        .and_then(|()| std::fs::rename(&temporary, file))
+    let bytes = serde_json::to_vec(value)?;
+    ad_core::fs::write_atomic(file, &bytes, ad_core::fs::FileAccess::Inherited)
         .with_context(|| format!("cannot write {}", file.display()))
 }
 

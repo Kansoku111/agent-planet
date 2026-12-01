@@ -2,7 +2,7 @@
 //! terminals.json; fields this version does not use (a team's, a usage
 //! fallback's) are kept as they are.
 
-use std::io::{self, Write as _};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::thread;
@@ -143,36 +143,7 @@ pub fn load(file: &Path) -> io::Result<Saved> {
 /// Writes a file so that a crash leaves the old or the new one, never half.
 /// Only the owner may read what is written (where the system has file modes).
 pub fn write_atomic(file: &Path, content: &[u8]) -> io::Result<()> {
-    let folder = file.parent().unwrap_or(Path::new("."));
-    std::fs::create_dir_all(folder)?;
-    let name = file.file_name().unwrap_or_default().to_string_lossy();
-    let temporary = folder.join(format!(".{name}.{}.tmp", std::process::id()));
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut out = options.open(&temporary)?;
-    out.write_all(content)?;
-    out.sync_all()?;
-    drop(out);
-    // Windows can refuse the rename while something reads the file.
-    let mut tries = 0;
-    loop {
-        match std::fs::rename(&temporary, file) {
-            Ok(()) => return Ok(()),
-            Err(error) if tries < 20 && error.kind() == io::ErrorKind::PermissionDenied => {
-                tries += 1;
-                thread::sleep(Duration::from_millis(25));
-            }
-            Err(error) => {
-                let _ = std::fs::remove_file(&temporary);
-                return Err(error);
-            }
-        }
-    }
+    ad_core::fs::write_atomic(file, content, ad_core::fs::FileAccess::OwnerOnly)
 }
 
 enum Job {

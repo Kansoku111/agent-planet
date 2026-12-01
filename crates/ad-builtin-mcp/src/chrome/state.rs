@@ -1,7 +1,6 @@
 //! The debugging port of the shared Chrome, remembered in one small JSON file (the old
 //! chrome-state.js).
 
-use std::io::Write as _;
 use std::net::{Ipv4Addr, TcpListener};
 use std::path::Path;
 
@@ -57,15 +56,9 @@ pub fn debug_port(file: &Path) -> anyhow::Result<u16> {
     }
     let port = free_port()?;
     state.insert("port".into(), port.into());
-    let temporary = file.with_extension(format!("{}.tmp", std::process::id()));
-    let written = std::fs::File::create(&temporary).and_then(|mut out| {
-        out.write_all(format!("{}\n", Value::Object(state)).as_bytes())?;
-        out.sync_all()
-    });
-    if let Err(error) = written.and_then(|()| std::fs::rename(&temporary, file)) {
-        let _ = std::fs::remove_file(&temporary);
-        return Err(error).with_context(|| format!("cannot write {}", file.display()));
-    }
+    let text = format!("{}\n", Value::Object(state));
+    ad_core::fs::write_atomic(file, text.as_bytes(), ad_core::fs::FileAccess::Inherited)
+        .with_context(|| format!("cannot write {}", file.display()))?;
     Ok(port)
 }
 

@@ -153,15 +153,8 @@ impl SystemDesktop {
     fn script(&self, (name, text): (&str, &str)) -> anyhow::Result<PathBuf> {
         let path = self.scripts.join(name);
         if std::fs::read_to_string(&path).ok().as_deref() != Some(text) {
-            let write = || -> std::io::Result<()> {
-                std::fs::create_dir_all(&self.scripts)?;
-                let temporary = self
-                    .scripts
-                    .join(format!("{name}.{}.tmp", uuid::Uuid::new_v4()));
-                std::fs::write(&temporary, text)?;
-                std::fs::rename(&temporary, &path)
-            };
-            write().with_context(|| format!("{} を書き込めません", path.display()))?;
+            ad_core::fs::write_atomic(&path, text.as_bytes(), ad_core::fs::FileAccess::Inherited)
+                .with_context(|| format!("{} を書き込めません", path.display()))?;
         }
         Ok(path)
     }

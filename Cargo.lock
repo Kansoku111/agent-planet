@@ -50,6 +50,7 @@ name = "ad-claude"
 version = "0.1.0"
 dependencies = [
  "ad-claude",
+ "ad-core",
  "alacritty_terminal",
  "anyhow",
  "base64 0.22.1",
@@ -120,6 +121,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio-util",
+ "uuid",
 ]
 
 [[package]]

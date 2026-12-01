@@ -15,6 +15,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 pub use tokio_util::sync::CancellationToken;
 
+pub mod fs;
+
 /// Milliseconds since the Unix epoch.
 pub type Timestamp = i64;
 

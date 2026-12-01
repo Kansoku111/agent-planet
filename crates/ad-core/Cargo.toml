@@ -13,3 +13,5 @@ tokio-util.workspace = true
 futures.workspace = true
 async-trait.workspace = true
 chrono.workspace = true
+# Unique names for the temporary files of atomic writes (src/fs.rs).
+uuid.workspace = true

@@ -10,7 +10,6 @@
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use ad_core::Message;
 use anyhow::{Context as _, bail};
@@ -45,47 +44,8 @@ fn safe_name(id: &str) -> anyhow::Result<&str> {
 
 /// Writes `bytes` as `file` so that a crash leaves either the old or the new content.
 pub fn write_atomic(file: &Path, bytes: &[u8]) -> anyhow::Result<()> {
-    let parent = file.parent().context("no parent folder")?;
-    std::fs::create_dir_all(parent)?;
-    // Unique per write: two writes of one file at once (a team child started from two
-    // places) must not share a temporary, or one renames the other's half-written file.
-    let temporary = file.with_file_name(format!(
-        "{}.{}.tmp",
-        file.file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("file"),
-        uuid::Uuid::new_v4().simple()
-    ));
-    let result = (|| -> std::io::Result<()> {
-        let mut out = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)?;
-        out.write_all(bytes)?;
-        out.sync_all()?;
-        drop(out);
-        rename(&temporary, file)
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&temporary);
-    }
-    result.with_context(|| format!("cannot write {}", file.display()))
-}
-
-/// Windows refuses to replace a file another program (a virus scanner, an indexer) has open for
-/// a moment.
-fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
-    let mut wait = Duration::from_millis(10);
-    for _ in 0..6 {
-        match std::fs::rename(from, to) {
-            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
-                std::thread::sleep(wait);
-                wait *= 2;
-            }
-            other => return other,
-        }
-    }
-    std::fs::rename(from, to)
+    ad_core::fs::write_atomic(file, bytes, ad_core::fs::FileAccess::Inherited)
+        .with_context(|| format!("cannot write {}", file.display()))
 }
 
 fn remove_if_present(file: &Path) -> anyhow::Result<()> {
@@ -427,32 +387,6 @@ mod tests {
             content: vec![ContentBlock::text(text)],
             timestamp: Default::default(),
         })
-    }
-
-    #[test]
-    fn writes_of_one_file_at_once_all_land_whole() {
-        let home = folder("atomic");
-        let file = home.join("child.md");
-        let writers: Vec<_> = (0..8)
-            .map(|writer| {
-                let file = file.clone();
-                std::thread::spawn(move || {
-                    let text = format!("writer {writer} ").repeat(2000);
-                    for _ in 0..20 {
-                        write_atomic(&file, text.as_bytes()).unwrap();
-                    }
-                })
-            })
-            .collect();
-        for writer in writers {
-            writer.join().unwrap();
-        }
-        let text = std::fs::read_to_string(&file).unwrap();
-        let first = text.split(' ').take(2).collect::<Vec<_>>().join(" ");
-        assert_eq!(text, format!("{first} ").repeat(2000));
-        let left: Vec<_> = std::fs::read_dir(&home).unwrap().collect();
-        assert_eq!(left.len(), 1, "no temporary file is left");
-        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[test]
