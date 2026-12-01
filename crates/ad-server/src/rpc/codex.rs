@@ -370,9 +370,6 @@ fn register_account(router: &mut Router) {
         ctx.app.gp.account.cancel_login().await;
         Ok(Value::Null)
     });
-    router.add("codex.account", |ctx: Ctx, _| async move {
-        Ok(json!({ "account": ctx.app.gp.account.read().await? }))
-    });
     router.add("codex.logout", |ctx: Ctx, _| async move {
         ctx.app.gp.logout().await?;
         Ok(json!({ "accounts": ctx.app.accounts_json() }))

@@ -9,9 +9,9 @@ use serde_json::{Map, Value};
 
 use super::team::is_claude_model;
 use super::{
-    BrowserBackend, CustomInstructionItem, FallbackRoute, InstructionTargets, LocalLlmSettings,
-    MAX_TEAM_PRESETS, Settings, SideChatChoice, SubagentRoute, SubagentRoutes, TeamPreset, Theme,
-    ToolMode, UsageCurrency,
+    CustomInstructionItem, FallbackRoute, InstructionTargets, LocalLlmSettings, MAX_TEAM_PRESETS,
+    Settings, SideChatChoice, SubagentRoute, SubagentRoutes, TeamPreset, Theme, ToolMode,
+    UsageCurrency,
 };
 use crate::model_value::{current_model_value, parse_model_value};
 
@@ -186,9 +186,6 @@ pub(super) fn apply(settings: &mut Settings, patch: &Value) -> Result<()> {
     }
     if let Some(value) = patch.get("theme") {
         next.theme = choose::<Theme>(value, "theme")?;
-    }
-    if let Some(value) = patch.get("browserBackend") {
-        next.browser_backend = choose::<BrowserBackend>(value, "browserBackend")?;
     }
     if let Some(value) = patch.get("usageCurrency") {
         next.usage_currency = choose::<UsageCurrency>(value, "usageCurrency")?;

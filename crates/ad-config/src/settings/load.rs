@@ -9,7 +9,7 @@ use crate::model_value::current_model_value;
 
 /// Settings of features that were removed, or old forms already moved into the
 /// current keys.
-const DROPPED: [&str; 18] = [
+const DROPPED: [&str; 19] = [
     "customInstructions",
     "customInstructionsEnabled",
     "fastMode",
@@ -23,6 +23,7 @@ const DROPPED: [&str; 18] = [
     "ecoParentHarnessEnabled",
     "ecoChildHarnessEnabled",
     "observerModel",
+    "browserBackend",
     "subagentModels",
     "subagentEfforts",
     "favoriteSkills",

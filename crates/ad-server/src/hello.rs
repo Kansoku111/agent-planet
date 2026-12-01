@@ -88,9 +88,6 @@ fn app_info(app: &App) -> Value {
         "myPc": app.paths.my_pc.to_string_lossy(),
         "uiBuild": app.ui_build,
         "remote": false,
-        // Browser control is not ported. With no install command the UI shows no install hint,
-        // and the Browser Use choice stays disabled.
-        "browserUse": { "status": "unsupported", "installCommand": "" },
         "codeModeConsented": app.claude.code_mode_consented(),
         // Whether PTC can be switched on, and why not (new in this app: Node is required for
         // PTC only, docs/ptc.md).

@@ -18,19 +18,10 @@ pub const CHROME: &str = "chrome";
 pub const DESKTOP: &str = "desktop";
 pub const HISTORY: &str = "history";
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum BrowserBackend {
-    #[default]
-    ChromeDevTools,
-    /// Not ported; choosing it gives no browser rather than another backend.
-    BrowserUse,
-}
-
 /// The switches of Settings → General.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ToolSwitches {
     pub browser: bool,
-    pub browser_backend: BrowserBackend,
     pub browser_headless: bool,
     pub desktop: bool,
     pub history: bool,
@@ -98,11 +89,6 @@ fn browser(
     builtins: &mut Builtins,
     programs: anyhow::Result<(PathBuf, PathBuf)>,
 ) -> anyhow::Result<()> {
-    if request.switches.browser_backend == BrowserBackend::BrowserUse {
-        anyhow::bail!(
-            "Browser Use はまだ移していません。設定 → 一般 で Chrome DevTools を選んでください"
-        );
-    }
     let (node, script) = programs?;
     let state = chrome::state_file(request.home);
     let profile = chrome::profile_dir(request.home);
@@ -282,7 +268,7 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_program_or_backend_is_said_not_replaced() {
+    fn a_missing_program_is_said_not_replaced() {
         let home = Path::new("unused");
         let browser = ToolSwitches {
             browser: true,
@@ -293,12 +279,5 @@ mod tests {
         });
         assert!(missing.servers.is_empty());
         assert!(missing.notices[0].contains("chrome-devtools-mcp"));
-        let other = ToolSwitches {
-            browser_backend: BrowserBackend::BrowserUse,
-            ..browser
-        };
-        let result = servers(&request(home, other, ChromeStart::ByHost), found);
-        assert!(result.servers.is_empty());
-        assert!(result.notices[0].contains("Browser Use"));
     }
 }

@@ -99,37 +99,35 @@ async fn folders_are_chosen_and_terminals_opened() {
     let desktop = Arc::new(FakeDesktop::default());
     let (running, mut window) = window_on(&folder, desktop.clone()).await;
 
-    // Cancelled: nothing is added.
     assert_eq!(
-        window.ok("workspace.pick", json!({})).await,
+        window.ok("folder.pick", json!({})).await,
         json!({ "path": null })
     );
     *desktop.picked.lock().unwrap() = Some(text(&project));
+    // Choosing a folder does not add it; the project dialog does when it creates.
     assert_eq!(
         window.ok("folder.pick", json!({})).await,
         json!({ "path": text(&project) })
     );
     let state = window.ok("state.get", json!({})).await;
     assert_eq!(state["settings"]["workspaces"], json!([]));
-    assert_eq!(
-        window.ok("workspace.pick", json!({})).await,
-        json!({ "path": text(&project) })
-    );
+    window
+        .ok(
+            "project.create",
+            json!({ "name": "one", "path": text(&project) }),
+        )
+        .await;
     let state = window.ok("state.get", json!({})).await;
     assert_eq!(state["settings"]["workspaces"], json!([text(&project)]));
     window.ok("folder.pick", json!({})).await;
     let seen = calls(&desktop);
     let beside = format!("from {}", project.parent().unwrap().display());
     assert!(
-        seen[0].starts_with("pick ワークスペースにするフォルダーを選択 from "),
-        "{seen:?}"
-    );
-    assert!(
-        seen[1].starts_with("pick ソースフォルダーを選択 from "),
+        seen[0].starts_with("pick ソースフォルダーを選択 from "),
         "{seen:?}"
     );
     // The next dialog starts beside the project just added.
-    assert!(seen[3].ends_with(&beside), "{seen:?}");
+    assert!(seen[2].ends_with(&beside), "{seen:?}");
 
     assert_eq!(state["openTargets"]["terminal"], has_terminal());
     let other = window

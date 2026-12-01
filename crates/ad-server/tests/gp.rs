@@ -181,7 +181,7 @@ async fn gp_tasks_run_over_the_socket() {
     })
     .await;
     assert_eq!(models["models"][0]["defaultEffort"], "medium");
-    let catalog = window.ok("catalog.refresh", json!({})).await;
+    let catalog = window.ok("state.get", json!({})).await;
     let luna = catalog["catalog"]["models"]
         .as_array()
         .unwrap()
@@ -510,8 +510,8 @@ async fn signing_in_to_codex_and_out() {
     let running = start_server(&folder, "s", TOKEN, backend, None).await;
     let mut window = Window::open(&running).await;
 
-    let account = window.ok("codex.account", json!({})).await;
-    assert_eq!(account["account"]["signedIn"], false);
+    let state = window.ok("state.get", json!({})).await;
+    assert_ne!(state["accounts"]["codex"]["signedIn"], true);
     window.events.clear();
     let started = window
         .ok("codex.login", json!({ "method": "browser" }))

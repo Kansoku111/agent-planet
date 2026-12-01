@@ -272,7 +272,6 @@ async fn requests_get_replies_after_hello() {
         ]
     );
     assert_eq!(state["runtime"]["danger-full-access"], "ready");
-    assert_eq!(state["app"]["browserUse"]["status"], "unsupported");
     assert_eq!(
         state["app"]["dataDir"],
         folder.paths().home.to_string_lossy().as_ref()

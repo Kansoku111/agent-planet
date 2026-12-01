@@ -1,8 +1,8 @@
 //! `settings.json` in the data folder, in the old app's shape
 //! (docs/spec/data-formats.md 3.1, `Settings` in web/src/types.ts).
 //!
-//! Keys of features this app does not have (the old app's PTC, the TM observer, fast mode,
-//! checkpoints, AB, eco) are dropped when read, after their user data was moved
+//! Keys of features this app does not have (the old app's PTC, the TM observer, Browser Use,
+//! fast mode, checkpoints, AB, eco) are dropped when read, after their user data was moved
 //! where it belongs now. Other unknown keys are kept and written back.
 
 mod load;
@@ -48,13 +48,6 @@ pub enum Theme {
 pub enum UsageCurrency {
     Usd,
     Jpy,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum BrowserBackend {
-    Chrome,
-    BrowserUse,
 }
 
 /// The tools of a task: the built-in ones, or PTC's `js` (docs/ptc.md).
@@ -213,7 +206,6 @@ pub struct Settings {
     /// Picker visibility by model value; a missing entry is visible.
     pub model_visibility: BTreeMap<String, bool>,
     pub browser_tool: bool,
-    pub browser_backend: BrowserBackend,
     pub browser_headless: bool,
     pub desktop_tool: bool,
     pub image_tool: bool,
@@ -270,7 +262,6 @@ impl Default for Settings {
             anthropic_workspace_id: None,
             model_visibility: BTreeMap::new(),
             browser_tool: true,
-            browser_backend: BrowserBackend::Chrome,
             browser_headless: false,
             desktop_tool: false,
             image_tool: true,

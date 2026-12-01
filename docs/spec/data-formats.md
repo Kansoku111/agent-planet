@@ -100,7 +100,7 @@
 | `notifications` | `true` | |
 | `anthropicWorkspaceId` | `null` | |
 | `modelVisibility` | `{}` | 選択欄での表示だけ。AG は `agy:<推論レベルを除いたモデル ID>`、推論レベルなしのモデルはその ID をキーにする |
-| `browserTool` / `browserBackend` / `browserHeadless` | `true` / `"chrome"` / `false` | backend は `chrome` / `browser-use` |
+| `browserTool` / `browserHeadless` | `true` / `false` | 旧版の `browserBackend`（`chrome` / `browser-use`）は読み込みで捨てる（Browser Use は対象外。ブラウザー操作は Chrome DevTools だけ） |
 | `desktopTool` / `imageTool` / `historyTool` | `false` / `true` / `false` | |
 | `claudeCodeMode` | `false` | |
 | `skillButtons` / `favoriteSkills` | `[]` / `{}` | ボタンは 5 個まで。`favoriteSkills` は旧版互換の写し |
@@ -121,7 +121,7 @@
 読み込み時の移行（`migrateSettings`、`settings.js:24-46`）。新版の取り込みも同じ規則にする。
 
 - `customInstructions` / `customInstructionsEnabled` → `customInstructionItems`（`id:"legacy"`、dsh と claude の両方が対象）。
-- `fastMode`、`checkpoints`、`ab*Harness*`、`eco*Harness*` は捨てる。
+- `fastMode`、`checkpoints`、`ab*Harness*`、`eco*Harness*` は捨てる。新版は `observerModel`、`browserBackend` も捨てる。
 - `subagentModels` / `subagentEfforts` → `subagentRoutes`（`subagent-routes.js:81-97`）。
 - `favoriteSkills` → `skillButtons`（先頭 5 件）。
 - 知らない権限モード（廃止した `chat-web` など）は `read-only`。**権限を広げる方向には移さない。**

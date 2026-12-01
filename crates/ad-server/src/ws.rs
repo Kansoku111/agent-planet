@@ -25,8 +25,7 @@ const DEV_HOSTS: [&str; 2] = ["127.0.0.1:5173", "localhost:5173"];
 /// Actions that happen on the PC (dialogs, windows, the PC's browser, sign-in) or change remote
 /// access or the installed app; a phone gets an explanation instead (docs/spec/protocol.md §1.4).
 /// Build-and-restart is allowed on both.
-pub const PC_ONLY: [&str; 16] = [
-    "workspace.pick",
+pub const PC_ONLY: [&str; 15] = [
     "folder.pick",
     "workspace.open",
     "file.open",

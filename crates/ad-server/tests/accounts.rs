@@ -279,7 +279,9 @@ async fn settings_and_projects_are_saved_and_shared() {
     assert_eq!(hidden["settings"]["hiddenProjects"], json!([dir]));
     assert_eq!(hidden["settings"]["workspaces"], json!([]));
     assert!(hidden["settings"]["lastWorkspace"].is_null());
-    window.ok("workspace.add", json!({ "path": dir })).await;
+    window
+        .ok("project.create", json!({ "name": "", "path": dir }))
+        .await;
     let removed = window.ok("workspace.remove", json!({ "path": dir })).await;
     assert_eq!(removed["settings"]["workspaces"], json!([]));
     assert!(removed["settings"]["projectColors"][&dir].is_null());
@@ -305,7 +307,6 @@ async fn every_settings_tab_saves_what_it_sends() {
         json!({ "theme": "light" }),
         json!({ "notifications": false }),
         json!({ "browserTool": false }),
-        json!({ "browserBackend": "browser-use" }),
         json!({ "browserHeadless": true }),
         json!({ "desktopTool": true }),
         json!({ "imageTool": false }),
@@ -349,7 +350,6 @@ async fn every_settings_tab_saves_what_it_sends() {
         ("theme", json!("light")),
         ("notifications", json!(false)),
         ("browserTool", json!(false)),
-        ("browserBackend", json!("browser-use")),
         ("browserHeadless", json!(true)),
         ("desktopTool", json!(true)),
         ("imageTool", json!(false)),

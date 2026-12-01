@@ -71,7 +71,7 @@ export interface ThreadSummary {
   status: ThreadStatus
   pendingApproval: boolean
   /** The agent team this task works for: as a child ({ id, childId }), or as a GPT leader ({ id, role: 'leader' }). */
-  team?: { id: string; childId?: string; role?: 'leader' | 'observer' }
+  team?: { id: string; childId?: string; role?: 'leader' }
 }
 
 /** A Claude Code task ("CL"): the user's own `claude` CLI in a terminal (server/terminals.js). */
@@ -174,7 +174,6 @@ export interface TeamSummary {
   score?: UsageScore
   /** `terminal`: Claude Code leads; `thread`: a dsh task leads; `codex` / `agy`: a GP or AGY task leads. */
   leaderKind: 'terminal' | 'thread' | 'codex' | 'agy'
-  observer?: { id: string; kind: 'thread' | 'agent'; model: string; effort: string | null; running: boolean; history: { id: string; kind: 'thread' | 'agent' }[] }
   /** The team's own settings: chosen when it started, changed in its panel since. */
   config?: TeamSettings
   toolModeBusy?: boolean
@@ -448,7 +447,6 @@ export interface Settings extends UsageDisplay {
   /** Picker visibility keyed by ACP model value; missing entries are visible. */
   modelVisibility: Record<string, boolean>
   browserTool: boolean
-  browserBackend: 'chrome' | 'browser-use'
   browserHeadless: boolean
   desktopTool: boolean
   imageTool: boolean
@@ -627,7 +625,6 @@ export interface AppState {
   /** `remote`: this page is a phone using remote access, not a window on the PC. */
   app: {
     version: string; dshVersion: string; platform: string; dataDir: string; myPc: string; uiBuild: string; remote: boolean
-    browserUse?: { status: 'ready' | 'missing' | 'unsupported'; installCommand: string }
     /** Claude Code has recorded the user's consent to Code Mode. */
     codeModeConsented?: boolean
     /** What the user should know about this start, such as a damaged file that was moved aside. */

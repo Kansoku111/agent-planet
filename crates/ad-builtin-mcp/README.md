@@ -104,7 +104,6 @@ ad-server（`src/builtin_mcp.rs`）は通常タスクに次のように登録す
 
 ## 旧版との違い
 
-- Browser Use は未移植。選ばれているときはブラウザーのツールを出さずに知らせ、Chrome DevTools には切り替えない。
 - 画像生成（`imagegen`）とサブエージェントの橋渡し（`agent-desk-subagent`）はアプリの状態が
   要るので、このクレートではなく `ad-server` が出す（`gp.rs`、`bridge/`）。チームのツール
   `agent-team` は、定義（`team.rs`）がこのクレートで、実行は `ad-server` の `teams/`。

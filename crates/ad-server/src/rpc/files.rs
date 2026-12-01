@@ -8,7 +8,6 @@ use anyhow::{Context as _, bail};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use super::settings::add_workspace;
 use super::{Ctx, Router, parse};
 use crate::app::App;
 use crate::desktop::{self, OpenHow};
@@ -103,14 +102,6 @@ async fn pick(app: &App, title: &str) -> anyhow::Result<Option<String>> {
 }
 
 pub fn register(router: &mut Router) {
-    router.add("workspace.pick", |ctx: Ctx, _| async move {
-        let path = match pick(&ctx.app, "ワークスペースにするフォルダーを選択").await?
-        {
-            Some(chosen) => Some(add_workspace(&ctx.app, Some(&chosen), None).await?),
-            None => None,
-        };
-        Ok(json!({ "path": path }))
-    });
     // Chooses a folder without adding it (the project dialog adds it when it creates).
     router.add("folder.pick", |ctx: Ctx, _| async move {
         let path = pick(&ctx.app, "ソースフォルダーを選択").await?;

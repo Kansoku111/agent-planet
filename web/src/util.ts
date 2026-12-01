@@ -325,11 +325,6 @@ function computeSummary(item: ToolItem, workspace?: string | null): ToolSummary 
     const text = [script, output].filter(Boolean).join('\n\n')
     return { icon: 'web', verb, target: firstLine(target), detail: text ? { kind: 'code', text } : null }
   }
-  if (name.startsWith('mcp__browser_use__')) {
-    const action = str(input.action) || name.slice('mcp__browser_use__'.length)
-    const target = str(input.url ?? input.selector ?? input.key ?? input.tab ?? '')
-    return { icon: 'web', verb: BROWSER_VERBS[action] ?? 'ブラウザ操作', target: firstLine(target), detail: output ? { kind: 'code', text: output } : null }
-  }
 
   // The desktop tool (desktop-mcp.js, mounted as the "desktop" MCP server).
   if (name.startsWith('mcp__desktop__')) {

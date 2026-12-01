@@ -186,8 +186,7 @@ function StartDialog({ source, kind }: { source: TaskPresetSource; kind: TaskPre
   const agy = model.startsWith(AGY_PREFIX)
   const cli = claude || agy
   // Antigravity has a browser of its own.
-  const browserAvailable = !agy && server.settings.browserTool &&
-    (server.settings.browserBackend !== 'browser-use' || server.app.browserUse?.status === 'ready')
+  const browserAvailable = !agy && server.settings.browserTool
   const refusal = agyRefusal(source, model)
   const ready = selected && !refusal && workflowEffortSupported(effort, workflowLevels(server.catalog, model))
   const start = async () => {

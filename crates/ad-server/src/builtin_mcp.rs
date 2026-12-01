@@ -7,11 +7,10 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use ad_builtin_mcp::chrome::SharedChrome;
 use ad_builtin_mcp::{
-    BrowserBackend, BuiltinRequest, CHROME, ChromeStart, HttpGrant, HttpHost, ServerSpec,
-    ToolServer, ToolSwitches, Transport, builtin_servers,
+    BuiltinRequest, CHROME, ChromeStart, HttpGrant, HttpHost, ServerSpec, ToolServer, ToolSwitches,
+    Transport, builtin_servers,
 };
 use ad_config::Settings;
-use ad_config::settings::BrowserBackend as ChosenBrowser;
 use ad_core::{CancellationToken, Tool, ToolContext, ToolOutput, ToolSpec};
 use ad_mcp::{McpServerConfig, McpTransport, normalize_server_name};
 use async_trait::async_trait;
@@ -101,10 +100,6 @@ impl Tool for NeedsBrowser {
 fn switches(settings: &Settings) -> ToolSwitches {
     ToolSwitches {
         browser: settings.browser_tool,
-        browser_backend: match settings.browser_backend {
-            ChosenBrowser::Chrome => BrowserBackend::ChromeDevTools,
-            ChosenBrowser::BrowserUse => BrowserBackend::BrowserUse,
-        },
         browser_headless: settings.browser_headless,
         desktop: settings.desktop_tool,
         history: settings.history_tool,

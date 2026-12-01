@@ -25,6 +25,5 @@ pub use server::{CallContext, ToolDef, ToolServer, ToolSet};
 pub use spec::{ServerSpec, Transport};
 pub use stdio::{serve, serve_stdio};
 pub use tasks::{
-    BrowserBackend, BuiltinRequest, Builtins, CHROME, ChromeStart, DESKTOP, HISTORY, ToolSwitches,
-    builtin_servers,
+    BuiltinRequest, Builtins, CHROME, ChromeStart, DESKTOP, HISTORY, ToolSwitches, builtin_servers,
 };

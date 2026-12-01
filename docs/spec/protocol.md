@@ -11,7 +11,7 @@
 |---|---|
 | 権限モードの名前 | 画面・旧データ・プロトコルは `read-only` / `workspace-write` / `danger-full-access`。`ad-core` の `PermissionMode::FullAccess` は今のままだと `full-access` に直列化される。`#[serde(rename = "danger-full-access")]` が必要（統合担当へ依頼）。 |
 | `toolMode` | `native`（組み込みのツール）か `ptc`（`js` ツール、`docs/ptc.md`）。`thread.create`・`thread.update` で指定し、`ThreadSummary.toolMode` は保存した値をそのまま返す（無い・不明な保存値は `native`）。`ptc` は Node.js が要り、無いときは作成・変更が理由つきのエラーになる（`native` に落とさない）。使えるかどうかは hello の `app.ptc`（`{available, nodeVersion?, reason?}`、新版で追加）。画面の下書きの初期値は設定の `defaultToolMode`（新版で追加。未選択なら `native`）。実行中は変えられない。サイドチャット・プリセットの担当は `native` のまま。チームのタスク（通常タスクのリーダーと子）はチーム設定の `toolMode` に従い、`thread.update` での変更は断る（`team.update` で変える。実行中は断る）。作成キーの指紋は旧版どおり `toolMode ?? "ptc"` で計算する。 |
-| 対象外の RPC | `team.observerTurns`、`team.observerMessage`、`POST /api/team-observer`。`ab` 系は旧版でも削除済み。 |
+| 対象外の RPC | `team.observerTurns`、`team.observerMessage`、`POST /api/team-observer`。`ab` 系は旧版でも削除済み。旧版の画面が使っていなかった `workspace.pick`、`workspace.add`、`codex.account`、`catalog.refresh` も作らない（フォルダーは `folder.pick` で選んで `project.create` で加える）。 |
 
 ## 1. 接続
 
@@ -49,7 +49,7 @@
 
 ### 1.4 リモートで拒否するメソッド（PC_ONLY、`websocket.js:11-15`）
 
-`workspace.pick` `folder.pick` `workspace.open` `file.open` `system.openUrl` `chatgpt.login` `codex.login` `codex.cancel` `codex.logout` `chatgpt.logout` `remote.set` `remote.rotate` `remote.recheck` `remote.allowFirewall` `updates.installApp`
+`workspace.pick`（新版にはない） `folder.pick` `workspace.open` `file.open` `system.openUrl` `chatgpt.login` `codex.login` `codex.cancel` `codex.logout` `chatgpt.logout` `remote.set` `remote.rotate` `remote.recheck` `remote.allowFirewall` `updates.installApp`
 
 エラー文は `この操作は PC の Agent Desk で行ってください`。`app.restart` は両方の受け口で使える。
 
@@ -117,7 +117,7 @@
 
 | キー | 型（types.ts） | 中身 |
 |---|---|---|
-| `app` | `AppState["app"]` | `version`、`dshVersion`、`platform`（Node の値。`win32` など）、`dataDir`、`myPc`、`uiBuild`、`remote`（この接続がスマホか）、`browserUse{status:"ready"\|"missing"\|"unsupported", installCommand}`、`codeModeConsented` |
+| `app` | `AppState["app"]` | `version`、`dshVersion`、`platform`（Node の値。`win32` など）、`dataDir`、`myPc`、`uiBuild`、`remote`（この接続がスマホか）、`codeModeConsented` |
 | `settings` | `Settings` | `data-formats.md` の settings.json。画面の型にない `favoriteSkills`、`fastModePeriods` も入る |
 | `accounts` | `Accounts` | `index.js:189-219`。`chatgpt{signedIn,email,plan:null,official,planEnabled,expiresAt,needsOfficialLogin}`、`codex`（Codex の `account/read` の状態）、`claude{configured,masked,workspaceId}`、`claudeAdmin`、`deepseek`、`opencodeGo`、`commandCode{…,modelsCheckedAt,modelsFailed,modelsSkipped}`、`localLlm{configured,keyed,masked}`、`error`。**鍵の本体は送らない**（伏せ字だけ） |
 | `catalog` | `Catalog` | `index.js:344-349`。`providers`、`models:[{value,provider,id,name,description,retired?}]`、`effortsByModel`、`fallbackEfforts`（`low`/`medium`/`high`） |
@@ -239,8 +239,6 @@
 
 | メソッド | 引数 | 戻り値 | 行 |
 |---|---|---|---|
-| `workspace.pick` †（画面は未使用） | `{}` | `{path \| null}`（OS のフォルダ選択） | :60 |
-| `workspace.add`（画面は未使用） | `{path}` | `{path}` | :65 |
 | `folder.pick` † | `{}` | `{path \| null}` | :68 |
 | `project.create` | `{name, path}` | `{path}` | :72 |
 | `project.rename` | `{path, name}` | `{settings}` | :77 |
@@ -274,7 +272,6 @@
 | `chatgpt.usage` | `{maxAgeMs? = 60000}` | `{usage}` | :145 |
 | `codex.login` † | `{method}` | `{codexLogin}` | :130 |
 | `codex.cancel` † | `{}` | | :134 |
-| `codex.account`（画面は未使用） | `{}` | `{account}` | :135 |
 | `codex.logout` † | `{}` | `{accounts}` | :136 |
 | `usage.get` | `{maxAgeMs? = 600000}` | `{usage}` | :150 |
 | `usage.setAdminKey` | `{key}` | `{check, usage}` | :155 |
@@ -398,7 +395,7 @@ eco（削除済み）のチームは、操作系がすべて `RETIRED_ECO` の�
 
 | メソッド | 引数 | 戻り値 | 行 |
 |---|---|---|---|
-| `state.get`（画面は未使用） | `{}` | `AppState` | :1029 |
+| `state.get`（画面は未使用。テストが状態を読み直すのに使う） | `{}` | `AppState` | :1029 |
 | `settings.update` | `{patch}`。検証は `settings.js:141-332`。`usageFallbackRoutes` と `customInstructionItems` は、`…Base`（画面が元にした値）が現在値と違えば拒否（別の画面の変更を消さないため）。`modelVisibility` はキー単位で併合。新版の `teamPresets` は名前単位で併合し（`{"名前": {maxChildren, models}}`、`null` で削除）、同じ名前は順番を変えずに上書きする | `{settings}` | :1031 |
 | `app.restart` | `{}` | `null` | :1039 |
 | `remote.set` † | `{enabled}` | `{remoteAccess}` | :1045 |
@@ -415,7 +412,6 @@ eco（削除済み）のチームは、操作系がすべて `RETIRED_ECO` の�
 | `updates.updateAgy`（新版のみ） | `{}` | `{updates}`。`agy update` のあと、agy の版とモデル一覧も読み直す（`agyModels`） | — |
 | `updates.installApp` † | `{}` | `{updates}` | :9 |
 | `modelUpdate.check` | `{}` | `{modelUpdate, busy}` | :11 |
-| `catalog.refresh`（画面は未使用） | `{}` | `{catalog}` | :20 |
 
 ## 6. HTTP の経路（`http-routes.js`）
 
@@ -476,7 +472,7 @@ eco（削除済み）のチームは、操作系がすべて `RETIRED_ECO` の�
 
 型と実データの食い違い（コードを正とする）:
 
-- 型には削除済み・対象外の `ab`、`retiredEco`、`observer`、`observerModel` が残っている。新版は送らなくてよい（いずれも省略可の項目）。
+- 型には削除済みの `ab` が残っている。新版は送らなくてよい（省略可の項目）。`retiredEco` は廃止したエコモードのチームを表示・削除するために送る。
 - `Settings` の型に `favoriteSkills` と `fastModePeriods` がない（保存と hello には入る）。
 - 保存する `Turn` には型にない `executedModel`、`usageFallbackRoutes`、`usageFallback`、`selectionChangedDuringRun`、`user.messageId` がある。
 - `TurnUsage` は camelCase（`cacheRead` など）で `requests`、`cost`、`score`、`models` を持つ。`ad-core` の `Usage`（`input/output/cache_read/cache_write/reasoning`）とは形が違うので、ad-server で対応づける。

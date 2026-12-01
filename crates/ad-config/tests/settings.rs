@@ -47,7 +47,6 @@ fn a_new_install_has_the_old_apps_shape() {
         "anthropicWorkspaceId",
         "modelVisibility",
         "browserTool",
-        "browserBackend",
         "browserHeadless",
         "desktopTool",
         "imageTool",
@@ -76,7 +75,6 @@ fn a_new_install_has_the_old_apps_shape() {
     }
     assert_eq!(value["theme"], "dark");
     assert_eq!(value["usageCurrency"], "USD");
-    assert_eq!(value["browserBackend"], "chrome");
     assert_eq!(value["defaultPermissionMode"], "workspace-write");
     assert_eq!(value["localLlm"], json!({"baseURL": null, "models": []}));
     assert_eq!(
@@ -288,6 +286,7 @@ fn an_old_save_is_moved_to_the_current_keys() {
     let old = json!({
         "customInstructions": "いつも日本語", "customInstructionsEnabled": false,
         "fastMode": {"anthropic": true}, "checkpoints": true, "observerModel": {"model": "x", "effort": null},
+        "browserBackend": "browser-use",
         "abParentHarness": "a", "ecoChildHarness": "b", "ecoChildHarnessEnabled": true,
         "favoriteSkills": {"b": true, "a": true, "c": false},
         "subagentModels": {"openai-codex": "gpt-6-luna"}, "subagentEfforts": {"openai-codex": "low"},
@@ -351,6 +350,7 @@ fn an_old_save_is_moved_to_the_current_keys() {
         "fastMode",
         "checkpoints",
         "observerModel",
+        "browserBackend",
         "abParentHarness",
         "ecoChildHarness",
         "ecoChildHarnessEnabled",

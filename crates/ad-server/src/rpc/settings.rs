@@ -135,11 +135,6 @@ pub fn register(router: &mut Router) {
         ctx.app.publish_config(&before);
         settings_reply(&ctx.app)
     });
-    router.add("workspace.add", |ctx: Ctx, params| async move {
-        let folder: Folder = parse(params)?;
-        let path = add_workspace(&ctx.app, folder.path.as_deref(), None).await?;
-        Ok(json!({ "path": path }))
-    });
     router.add("project.create", |ctx: Ctx, params| async move {
         let folder: Folder = parse(params)?;
         let name = folder.name.unwrap_or_default();
