@@ -108,7 +108,7 @@ fn updates_are_saved_and_read_back() {
             "defaultPermissionMode": "danger-full-access",
             "usageCurrency": "JPY", "usdJpyRate": 150,
             "contextLimits": {"anthropic": 200000},
-            "modelVisibility": {r#"["anthropic","claude-opus-5"]"#: false},
+            "modelVisibility": {r#"["anthropic","claude-opus-5"]"#: false, "agy:gemini-4-neon": false},
             "skillButtons": ["review", "docs"],
             "customInstructionItemsBase": base,
             "customInstructionItems": [{"id": "a", "title": " 題 ", "body": "本文", "enabled": true,
@@ -133,6 +133,7 @@ fn updates_are_saved_and_read_back() {
     assert_eq!(recovery, None);
     assert_eq!(*reopened.get(), *store.get());
     let settings = reopened.get();
+    assert_eq!(settings.model_visibility.get("agy:gemini-4-neon"), Some(&false));
     assert_eq!(
         settings.default_model.as_deref(),
         Some(r#"["deepseek","deepseek-v4-pro"]"#)

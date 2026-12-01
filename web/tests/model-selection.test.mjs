@@ -1,7 +1,7 @@
 // The AGY model helpers of web/src/model-selection.ts (run by Node, which strips the types).
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { agyFamilies, agyJoin, agyModels, agySplit } from '../src/model-selection.ts'
+import { agyFamilies, agyJoin, agyModels, agySplit, agyVisibilityModels, knownAgyModel, visibleAgyFamilies } from '../src/model-selection.ts'
 
 // `agy models` as the server lists it: one entry per level, in AGY's order.
 const listed = [
@@ -40,9 +40,22 @@ test('a model picked without its level takes the level asked for, else medium, e
 })
 
 test('the pickers offer one entry per model, holding every level as a value', () => {
-  const entries = agyModels({ agyModels: listed })
+  const entries = agyModels({ agyModels: listed, settings: { modelVisibility: {} } })
   assert.deepEqual(entries.map((entry) => entry.name), ['Gemini 4 Neon', 'Orchestrator (Neon)', 'Claude Opus 5.5'])
   assert.equal(entries[0].value, 'agy:gemini-4-neon-medium')
   assert.deepEqual(entries[0].levels.map((level) => level.value), ['agy:gemini-4-neon-low', 'agy:gemini-4-neon-medium', 'agy:gemini-4-neon-high', 'agy:gemini-4-neon-xhigh'])
   assert.equal(entries[1].levels, undefined)
+})
+
+test('visibility hides all levels of a family but keeps saved values and the settings list', () => {
+  const server = { agyModels: listed, settings: { modelVisibility: { 'agy:gemini-4-neon': false, 'agy:gemini-pro-orchestrator-neon': false } } }
+  assert.deepEqual(agyModels(server).map(({ name }) => name), ['Claude Opus 5.5'])
+  assert.deepEqual(agyVisibilityModels(server).map(({ value }) => value), ['agy:gemini-4-neon', 'agy:gemini-pro-orchestrator-neon', 'agy:claude-opus-5-5'])
+  assert.equal(knownAgyModel(server, 'agy:gemini-4-neon-xhigh')?.name, 'Gemini 4 Neon (XHigh)')
+  assert.equal(knownAgyModel(server, 'agy:gone'), undefined)
+  // A new level does not make the hidden family reappear.
+  const added = { id: 'gemini-4-neon-max', name: 'Gemini 4 Neon (Max)' }
+  assert.deepEqual(visibleAgyFamilies({ ...server, agyModels: [...listed, added] }).map(({ id }) => id), ['claude-opus-5-5'])
+  server.settings.modelVisibility['agy:gemini-4-neon'] = true
+  assert.equal(agyModels(server)[0].levels.length, 4)
 })

@@ -54,26 +54,26 @@ export function modelGroups(server: AppState, allowCodex = false, allowAgy = fal
 }
 
 /** The model name alone: the provider prefix truncated it in narrow pickers, and the menu already groups by provider. */
-function selectedName(groups: ModelGroup[], value: string | null) {
-  return groups.flatMap((group) => group.models).find((entry) => holds(entry, value))?.name ?? 'モデルを選択'
+function selectedName(groups: ModelGroup[], value: string | null, currentName?: string) {
+  return groups.flatMap((group) => group.models).find((entry) => holds(entry, value))?.name ?? currentName ?? 'モデルを選択'
 }
 
 /** Provider and model, for the tooltip and screen readers where the same name can exist on several routes. */
-function routeName(groups: ModelGroup[], value: string | null) {
-  const model = groups.flatMap((group) => group.models).find((entry) => holds(entry, value))
-  if (!model) return 'モデルを選択'
-  if (value?.startsWith('claude:')) return model.name === 'Claude Code の既定' ? model.name : `Claude Code / ${model.name}`
-  if (value?.startsWith(AGY_PREFIX)) return `Antigravity / ${model.name}`
-  if (parseModel(value)?.provider === 'anthropic') return `Claude（API） / ${model.name}`
-  if (['command-code', 'command-code-claude'].includes(parseModel(value)?.provider ?? '')) return `Command Code / ${model.name}`
-  return model.name
+function routeName(groups: ModelGroup[], value: string | null, currentName?: string) {
+  const name = groups.flatMap((group) => group.models).find((entry) => holds(entry, value))?.name ?? currentName
+  if (!name) return 'モデルを選択'
+  if (value?.startsWith('claude:')) return name === 'Claude Code の既定' ? name : `Claude Code / ${name}`
+  if (value?.startsWith(AGY_PREFIX)) return `Antigravity / ${name}`
+  if (parseModel(value)?.provider === 'anthropic') return `Claude（API） / ${name}`
+  if (['command-code', 'command-code-claude'].includes(parseModel(value)?.provider ?? '')) return `Command Code / ${name}`
+  return name
 }
 
 export function ModelField(props: {
-  label: string; labelAction?: ReactNode; value: string; groups: ModelGroup[]; disabled: boolean; onChange: (value: string) => void
+  label: string; labelAction?: ReactNode; value: string; groups: ModelGroup[]; currentName?: string; disabled: boolean; onChange: (value: string) => void
   effort: string; efforts: string[]; effortsKnown?: boolean; onEffort: (value: string) => void; allowClearUnavailableEffort?: boolean; allowDefaultEffort?: boolean; unavailableEfforts?: string[]
 }) {
-  const { label, labelAction, value, groups, disabled, onChange } = props
+  const { label, labelAction, value, groups, currentName, disabled, onChange } = props
   const entries = groups.flatMap((group) => group.models)
   const current = entries.find((entry) => holds(entry, value))
   // A model whose levels are model values of their own: its level picks the value, never a separate effort.
@@ -96,10 +96,11 @@ export function ModelField(props: {
   const effortChoices = (clearUnavailableEffort ? [''] : allowDefaultEffort && efforts.length ? ['', ...efforts] : efforts)
     .filter((level) => !unavailableEfforts.includes(level))
   const effortName = !effortsKnown ? effort ? `${effortLabel(effort)}（未確認）` : '未確認' : clearUnavailableEffort ? `${effortLabel(effort)}（非対応）` : !efforts.length ? '指定不可' : effort ? `${effortLabel(effort)}${efforts.includes(effort) ? '' : '（非対応）'}` : allowDefaultEffort ? '既定' : '中'
-  const name = routeName(groups, value)
+  const name = routeName(groups, value, currentName)
   const modelWheel = useWheelSelect<HTMLButtonElement>(disabled ? [] : entries.map((model) => model.value), current?.value ?? value, (next) => pick(entries.find((entry) => entry.value === next)))
   const effortWheel = useWheelSelect<HTMLButtonElement>(disabled || !value ? [] : effortChoices, effortChoices.includes(effort) ? effort : null, onEffort)
-  const wheelName = selectedName(groups, modelWheel.shown ?? value)
+  const shown = modelWheel.shown ?? value
+  const wheelName = selectedName(groups, shown, shown === value ? currentName : undefined)
   const shownEffort = effortWheel.pending && effortWheel.shown ? effortLabel(effortWheel.shown) : effortName
   return <div className="ab-field">
     <span>{labelAction ? <>{label}{labelAction}</> : label}</span>

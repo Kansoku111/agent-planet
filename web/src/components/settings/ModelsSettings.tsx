@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { ChevronDown, ChevronUp } from 'lucide-react'
 import { act, useStore } from '../../store'
 import { byNewest } from '../Pickers'
-import { isModelVisible, isRetiredModel, retiredModelName } from '../../model-selection'
+import { agyModels, agyVisibilityModels, isModelVisible, isRetiredModel, knownAgyModel, retiredModelName } from '../../model-selection'
 import { workflowLevels, workflowOptions } from '../../../shared/workflow-effort.js'
 import { DROP_TYPE, ROUTE_KINDS, routeTargets, routesOf, savedModelName, targetGroups, type RouteParent, type SubagentRoute } from '../../subagent-routes'
 import { Dropdown, MenuItem } from '../Popover'
@@ -74,8 +74,8 @@ function Subagents() {
   const save = (parent: RouteParent, change: Partial<SubagentRoute>) => void act('settings.update', { patch: { subagentRoutes: { [parent]: change } } })
   // Antigravity has no model of the task's own to fall back on, so it is chosen with one.
   const retarget = (parent: RouteParent, target: SubagentRoute['target']) => {
-    const first = target === 'agy' ? server.agyModels?.[0] : undefined
-    save(parent, first ? { target, model: `agy:${first.id}`, effort: null } : { target })
+    const first = target === 'agy' ? agyModels(server)[0] : undefined
+    save(parent, first ? { target, model: first.value, effort: null } : { target })
   }
   return (
     <section className="account-card">
@@ -104,7 +104,7 @@ function Subagents() {
           ...(route.target === parent ? [{ id: 'same', heading: '', note: '', models: [{ value: '', name: '指定なし' }] }] : []),
           ...listed,
           // A saved model whose account is not connected stays visible instead of looking unset.
-          ...(model && !groupsHold(listed, model)
+          ...(model && !groupsHold(listed, model) && !knownAgyModel(server, model)
             ? [{ id: 'saved', heading: '', note: '', models: [{ value: model, name: isRetiredModel(model) ? retiredModelName(model) : `${savedModelName(model)}（利用不可）` }] }] : []),
         ]
         return (
@@ -151,6 +151,7 @@ function Subagents() {
               }
               value={model}
               groups={choices}
+              currentName={knownAgyModel(server, model)?.name}
               disabled={false}
               effort={route.effort ?? ''}
               efforts={workflowOptions(route.effort ?? '', levels)}
@@ -187,6 +188,8 @@ function ModelVisibility() {
     list.push(model)
     groups.set(model.provider, list)
   }
+  const agy = agyVisibilityModels(server)
+  if (agy.length) groups.set('agy', agy)
   const providers = [...new Set(['claude-code', ...Object.keys(server.catalog.providers), ...groups.keys()])]
     .filter((provider) => groups.has(provider))
   const isVisible = (model: { value: string; retired?: boolean }) => isModelVisible(server, model)
@@ -216,10 +219,11 @@ function ModelVisibility() {
         <>
           {providers.map((provider) => {
             const models = [...groups.get(provider)!].sort(byNewest)
+            const name = provider === 'claude-code' ? 'Claude Code' : provider === 'anthropic' ? 'Claude（API）' : provider === 'agy' ? 'Antigravity' : server.catalog.providers[provider] ?? provider
             return (
               <div key={provider} className="model-visibility">
                 <div className="model-visibility-head">
-                  <span>{provider === 'claude-code' ? 'Claude Code' : provider === 'anthropic' ? 'Claude（API）' : server.catalog.providers[provider] ?? provider}</span>
+                  <span>{name}</span>
                   <span>
                     <button type="button" className="link-button" onClick={() => set(models, true)}>すべて表示</button>
                     <button type="button" className="link-button" onClick={() => set(models, false)}>すべて隠す</button>
@@ -234,7 +238,7 @@ function ModelVisibility() {
                           type="checkbox"
                           checked={visible}
                           onChange={(event) => set([model], event.target.checked)}
-                          aria-label={`${provider === 'claude-code' ? 'Claude Code ' : provider === 'anthropic' ? 'Claude（API） ' : ''}${model.name} をモデルピッカーに表示`}
+                          aria-label={`${['claude-code', 'anthropic', 'agy'].includes(provider) ? name + ' ' : ''}${model.name} をモデルピッカーに表示`}
                         />
                         <span>{model.name}{model.retired && <small className="muted"> · 提供終了の可能性</small>}</span>
                       </label>

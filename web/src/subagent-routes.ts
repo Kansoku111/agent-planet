@@ -1,5 +1,6 @@
 import type { AppState, Settings } from './types'
 import type { RouteParent, RouteTarget, SubagentRoute } from './types'
+import { visibleAgyFamilies } from './model-selection'
 
 export type { RouteParent, RouteTarget, SubagentRoute }
 
@@ -11,9 +12,9 @@ export const ROUTE_KINDS: { id: RouteParent; name: string }[] = [
 
 const AGY_TARGET: { id: RouteTarget; name: string } = { id: 'agy', name: 'Antigravity' }
 
-/** What a kind's subagents can be sent to: Antigravity once its `agy` is found, or while chosen. */
-export function routeTargets(server: Pick<AppState, 'agyModels'>, chosen?: RouteTarget): { id: RouteTarget; name: string }[] {
-  const agy = (server.agyModels?.length ?? 0) > 0 || chosen === 'agy'
+/** Antigravity needs a visible model to be a new target, but remains listed when already chosen. */
+export function routeTargets(server: Pick<AppState, 'agyModels' | 'settings'>, chosen?: RouteTarget): { id: RouteTarget; name: string }[] {
+  const agy = chosen === 'agy' || visibleAgyFamilies(server).length > 0
   return [...ROUTE_KINDS, ...(agy ? [AGY_TARGET] : [])]
 }
 

@@ -44,7 +44,7 @@ export function providerReady(server: AppState, provider: string) {
 }
 
 /** Explicit choices win; models possibly retired are hidden by default. */
-export function isModelVisible(server: AppState, model: Pick<CatalogModel, 'value' | 'retired'>) {
+export function isModelVisible(server: Pick<AppState, 'settings'>, model: Pick<CatalogModel, 'value' | 'retired'>) {
   return server.settings.modelVisibility?.[model.value] ?? !model.retired
 }
 
@@ -98,9 +98,25 @@ export function agyJoin(family: AgyFamily, effort: string | null | undefined) {
   return level?.id ?? family.id
 }
 
-/** The models of the user's Antigravity plan, as the pickers offer them: one entry per model, its levels apart. */
-export function agyModels(server: AppState) {
-  return agyFamilies(server.agyModels ?? []).map((family) => ({
+/** Visibility follows the base model, not today's default level or the levels the plan lists. */
+export function agyVisibilityModels(server: Pick<AppState, 'agyModels'>) {
+  return agyFamilies(server.agyModels ?? []).map(({ id, name }) => ({ id, name, value: AGY_PREFIX + id }))
+}
+
+export function visibleAgyFamilies(server: Pick<AppState, 'agyModels' | 'settings'>) {
+  return agyFamilies(server.agyModels ?? []).filter((family) => isModelVisible(server, { value: AGY_PREFIX + family.id }))
+}
+
+/** Look up an existing choice even if it was hidden from the menus. */
+export function knownAgyModel(server: Pick<AppState, 'agyModels'> | null | undefined, value: string | null | undefined) {
+  if (!value?.startsWith(AGY_PREFIX)) return undefined
+  const id = value.slice(AGY_PREFIX.length)
+  return server?.agyModels?.find((model) => model.id === id)
+}
+
+/** A picker has one entry per visible model, with its levels kept apart. */
+export function agyModels(server: Pick<AppState, 'agyModels' | 'settings'>) {
+  return visibleAgyFamilies(server).map((family) => ({
     value: AGY_PREFIX + agyJoin(family, null), name: family.name,
     ...(family.levels.length ? { levels: family.levels.map((level) => ({ effort: level.effort, value: AGY_PREFIX + level.id })) } : {}),
   }))
@@ -125,7 +141,7 @@ export function modelDisplayName(server: AppState | null | undefined, value: str
   }
   if (value.startsWith(AGY_PREFIX)) {
     const id = value.slice(AGY_PREFIX.length)
-    return server?.agyModels?.find((model) => model.id === id)?.name ?? id
+    return knownAgyModel(server, value)?.name ?? id
   }
   const model = server?.catalog.models.find((entry) => entry.value === value)
   if (model) return model.name

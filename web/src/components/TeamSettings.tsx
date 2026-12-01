@@ -2,7 +2,7 @@ import { type CSSProperties, type KeyboardEvent, useEffect, useState } from 'rea
 import { ChevronRight, Plus, Trash2 } from 'lucide-react'
 import { act, request, setState, startTeam, useStore } from '../store'
 import type { AppState, TeamModelChoice, TeamPersonalizeMode, TeamProvider, TeamSettings as Config, TeamSummary, TeamTier } from '../types'
-import { agyFamilies, agyJoin, agySplit, isModelVisible, isRetiredModel, isRetiredProvider, retiredLabel, retiredModelName } from '../model-selection'
+import { agyFamilies, agyJoin, agySplit, isModelVisible, isRetiredModel, isRetiredProvider, knownAgyModel, retiredLabel, retiredModelName, visibleAgyFamilies } from '../model-selection'
 import { effortLabel, parseModel, pickableEfforts, workspaceLabel } from '../util'
 import { Modal } from './Modal'
 import { byNewest } from './Pickers'
@@ -122,7 +122,7 @@ function dshEfforts(server: AppState, id: string | null, provider: DshProvider =
 }
 
 /** A model and its reasoning level, side by side. */
-function ModelPickers({ models, levels, model, effort, unset, unsetEffort, label, disabled = false, onChange }: {
+function ModelPickers({ models, levels, model, effort, unset, unsetEffort, currentName, label, disabled = false, onChange }: {
   models: { id: string; name: string }[]
   levels: string[]
   model: string | null
@@ -130,6 +130,7 @@ function ModelPickers({ models, levels, model, effort, unset, unsetEffort, label
   unset: string
   /** null: a level is always chosen (AGY's levels are model IDs of their own). */
   unsetEffort: string | null
+  currentName?: string
   label: string
   disabled?: boolean
   onChange: (patch: { model?: string | null; effort?: string | null }) => void
@@ -138,7 +139,7 @@ function ModelPickers({ models, levels, model, effort, unset, unsetEffort, label
     <div className="team-tier-pickers">
       <select value={model ?? ''} disabled={disabled} onChange={(event) => onChange({ model: event.target.value || null })} aria-label={`${label}のモデル`}>
         <option value="">{unset}</option>
-        {model && !models.some((entry) => entry.id === model) && <option value={model}>{model}</option>}
+        {model && !models.some((entry) => entry.id === model) && <option value={model} disabled={Boolean(currentName)}>{currentName ?? model}</option>}
         {models.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
       </select>
       <select value={effort ?? ''} disabled={disabled} onChange={(event) => onChange({ effort: event.target.value || null })} aria-label={`${label}の推論の深さ`}>
@@ -162,9 +163,10 @@ function TierRow({ server, config, provider, tier, label, note, onChange }: {
   const chosen = part(config, provider)[tier]
   const on = tierOn(chosen)
   const other = part(config, provider)[tier === 'low' ? 'mid' : 'low']
-  const families = provider === 'agy' ? agyFamilies(server.agyModels ?? []) : []
-  // AGY saves one model ID per level; the row shows the model and its level apart, as for the others.
-  const agy = provider === 'agy' ? agySplit(families, chosen.model) : null
+  const families = provider === 'agy' ? visibleAgyFamilies(server) : []
+  // Keep the saved level and name visible even when the family is not a new choice.
+  const agy = provider === 'agy' ? agySplit(agyFamilies(server.agyModels ?? []), chosen.model) : null
+  const visible = agy && families.some((family) => family.id === agy.family.id)
   const models = provider === 'claude'
     ? claudeModels(server).map((model) => ({ id: model.id, name: claudeModelName(server, model.id) ?? model.id }))
     : provider === 'agy' ? families
@@ -195,9 +197,10 @@ function TierRow({ server, config, provider, tier, label, note, onChange }: {
       </div>
       <ModelPickers
         models={models}
-        levels={provider === 'claude' ? claudeEfforts(server, chosen.model) : agy ? agy.family.levels.map((level) => level.effort) : provider === 'agy' ? [] : dshEfforts(server, chosen.model, provider)}
+        levels={provider === 'claude' ? claudeEfforts(server, chosen.model) : visible ? agy.family.levels.map((level) => level.effort) : provider === 'agy' ? [] : dshEfforts(server, chosen.model, provider)}
         model={agy ? agy.family.id : chosen.model}
         effort={agy ? agy.effort : chosen.effort}
+        currentName={agy?.family.name}
         unset="未設定（使わない）"
         unsetEffort={agy?.family.levels.length ? null : provider === 'claude' ? 'Claude Code の既定' : 'モデルの既定'}
         label={name}
@@ -266,9 +269,9 @@ function ProviderCard({ server, config, provider, onChange }: { server: AppState
 function FreeModels({ server, config, onChange }: { server: AppState; config: Config; onChange: Change }) {
   const models = config.freeModels ?? []
   const groups = teamModelGroups(server)
-  const families = agyFamilies(server.agyModels ?? [])
-  // Keep previously selected, now unavailable models visible and removable.
-  const missing = Array.from(new Map(models.filter((entry) => !groupsHold(groups, modelValue(entry)))
+  const families = visibleAgyFamilies(server)
+  // An unavailable selection may still be removed; a hidden AG model appears only in its own row.
+  const missing = Array.from(new Map(models.filter((entry) => !groupsHold(groups, modelValue(entry)) && !knownAgyModel(server, modelValue(entry)))
     .map((entry) => [modelValue(entry), entry])).values())
   if (missing.length) groups.unshift({ id: 'current', heading: '選択済み', note: '', models: missing.map((entry) => ({
     value: modelValue(entry), name: savedName(server, entry),
@@ -303,7 +306,8 @@ function FreeModels({ server, config, onChange }: { server: AppState; config: Co
       const value = modelValue(entry)
       const used = new Set(models.filter((other, i) => i !== index && modelValue(other) !== value).map(modelValue))
       const choices = groups.map((group) => ({ ...group, models: group.models.filter((model) => holds(model, value) || ![...used].some((other) => holds(model, other))) })).filter((group) => group.models.length)
-      if (!groupsHold(choices, value)) {
+      const currentName = knownAgyModel(server, value)?.name
+      if (!groupsHold(choices, value) && !currentName) {
         choices.unshift({ id: 'current', heading: '選択済み', note: '', models: [{ value, name: savedName(server, entry) }] })
       }
       // A removed provider's row keeps its saved level: no other level is offered for it, so its level cannot change.
@@ -323,7 +327,7 @@ function FreeModels({ server, config, onChange }: { server: AppState; config: Co
           if (nextEffort && models.length < MAX_TEAM_MODELS) onChange({ freeModels: [...models.slice(0, index + 1), family ? { ...entry, model: agyJoin(family, nextEffort) } : { ...entry, effort: nextEffort }, ...models.slice(index + 1)] })
         }}><Plus size={14} /></button>
       return <div className="team-free-model-row" key={`${value}:${index}`}>
-        <ModelField label={`モデル ${index + 1}`} labelAction={duplicate} value={value} groups={choices} disabled={false} effort={entry.effort ?? ''}
+        <ModelField label={`モデル ${index + 1}`} labelAction={duplicate} value={value} groups={choices} currentName={currentName} disabled={false} effort={entry.effort ?? ''}
           effortsKnown={entry.provider !== 'codex' || server.catalog.effortsByModel[value] !== undefined}
           efforts={levels} unavailableEfforts={Array.from(otherEfforts, (level) => level ?? '')} allowDefaultEffort
           onChange={(next) => {
@@ -371,7 +375,8 @@ function LeaderSection({ server, config, onChange }: { server: AppState; config:
   const effort = provider === 'claude' ? config.leader.effort : provider === 'gpt' ? config.gptLeader.effort : config.dshLeader?.effort ?? null
   const value = provider === 'claude' ? modelValue({ provider, model: model ?? '' }) : model ? modelValue({ provider, model }) : ''
   const groups = leaderGroups(server)
-  if (value && !groupsHold(groups, value)) {
+  const currentName = knownAgyModel(server, value)?.name
+  if (value && !groupsHold(groups, value) && !currentName) {
     const name = provider === 'claude' ? claudeModelName(server, model ?? null) ?? 'Claude Code の既定'
       : model ? savedName(server, { provider, model }) : ''
     groups.unshift({ id: 'current', heading: '選択済み', note: '', models: [{ value, name }] })
@@ -380,7 +385,7 @@ function LeaderSection({ server, config, onChange }: { server: AppState; config:
   return (
     <section className="account-card">
       <div className="team-leader-picker">
-        <ModelField label="リーダー" value={value} groups={groups} disabled={false} effort={effort ?? ''} efforts={levels} allowDefaultEffort allowClearUnavailableEffort
+        <ModelField label="リーダー" value={value} groups={groups} currentName={currentName} disabled={false} effort={effort ?? ''} efforts={levels} allowDefaultEffort allowClearUnavailableEffort
           onChange={(next) => {
             if (next === value) return
             const chosen = pickerChoice(next)

@@ -8,12 +8,14 @@ import { useWheelSelect } from './useWheelSelect'
 
 interface Draft extends CodexChoice { picked: { model: boolean; effort: boolean } }
 
-export function CodexModelPicker({ task, models, disabled, onChange }: {
+export function CodexModelPicker({ task, models, disabled, onChange, currentModelName }: {
   /** What is chosen now: a task's, or a side chat's. */
   task: Pick<CodexTaskSummary, 'model' | 'effort'>
   models: CodexModel[]
   disabled: boolean
   onChange: (choice: CodexChoice) => Promise<boolean>
+  /** A name to keep on the button when the current model is not in the menu. */
+  currentModelName?: string
 }) {
   const [draft, setDraft] = useState<Draft | null>(null)
   const latest = useRef({ task, models, disabled, onChange })
@@ -62,7 +64,7 @@ export function CodexModelPicker({ task, models, disabled, onChange }: {
     setDraft(null)
     commit({ model: draft.model, effort: draft.effort })
   }
-  const shownName = models.find((model) => model.id === shownModel)?.name ?? shownModel ?? 'モデルを選択'
+  const shownName = models.find((model) => model.id === shownModel)?.name ?? (shownModel === task.model ? currentModelName : undefined) ?? shownModel ?? 'モデルを選択'
   return <Dropdown width={420} portal onClose={apply} trigger={({ open, toggle }) => (
     <button type="button" className={'chip terminal-picker' + (open ? ' active' : '') + (modelWheel.pending || effortWheel.pending ? ' wheeling' : '')}
       disabled={disabled || !models.length} aria-label="モデルと推論の深さ" aria-haspopup="menu" aria-expanded={open} title={disabled ? '作業中・チームの担当はここでは変更できません' : 'モデルと推論の深さ（ホイールでも切り替え）'}
