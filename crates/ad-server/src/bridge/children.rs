@@ -1,11 +1,12 @@
-//! Running one bridged child: Claude Code without a terminal, a Codex task of its own, or one
-//! run of the app's own agent. Each shows in the panel while it works and leaves nothing
+//! Running one bridged child: Claude Code or Antigravity's `agy` without a terminal, a Codex task
+//! of its own, or one run of the app's own agent. Each shows in the panel while it works and leaves nothing
 //! behind.
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use ad_claude::headless::{Extras, NewSession, worker_args};
+use ad_claude::agy;
+use ad_claude::headless::{Cli, Extras, NewSession, worker_args};
 use ad_codex::NewTask;
 use ad_core::{CancellationToken, PermissionMode};
 use serde_json::{Value, json};
@@ -28,6 +29,8 @@ const NO_TEXT: &str = "(the subagent returned no text)";
 /// Claude Code has no sandbox here, so a child is full access or read-only; a task between
 /// the two gets neither.
 const NOT_UNSANDBOXED: &str = "This task may only write in its working folder, so a Claude Code subagent (which runs unsandboxed) is not allowed. Give the task full access or choose another kind in the settings.";
+/// AGY has no sandbox that keeps its writes in the folder either.
+const AGY_NOT_UNSANDBOXED: &str = "This task may only write in its working folder, so an Antigravity subagent (which runs unsandboxed) is not allowed. Give the task full access or choose another kind in the settings.";
 
 /// What a child's runtime reports.
 #[derive(Debug)]
@@ -72,7 +75,44 @@ impl Bridge {
                     .await
             }
             Target::Codex { .. } => self.run_codex(parent, child, view, prompt, stop).await,
+            Target::Agy { model } => self.run_agy(parent, model, view, prompt, stop).await,
         }
+    }
+
+    /// Antigravity's `agy` on the user's own plan, as one session that is removed at the end.
+    async fn run_agy(
+        self: &Arc<Self>,
+        parent: &Parent,
+        model: &str,
+        view: &str,
+        prompt: &str,
+        stop: CancellationToken,
+    ) -> Result<String, String> {
+        if parent.mode == PermissionMode::WorkspaceWrite {
+            return Err(AGY_NOT_UNSANDBOXED.into());
+        }
+        let custom = self.backend.settings.get().custom_instructions(true);
+        let parts = [agy::HEADLESS_NOTE, CHILD_NOTE, custom.as_str()];
+        let instructions: Vec<&str> = parts.into_iter().filter(|part| !part.is_empty()).collect();
+        let session = self.claude.create(NewSession {
+            cli: Cli::Agy,
+            workspace: parent.workspace.to_string_lossy().into_owned(),
+            model: Some(model.to_string()),
+            args: agy::worker_args(parent.mode == PermissionMode::FullAccess),
+            instructions: instructions.join("\n\n"),
+            ..NewSession::default()
+        });
+        let events = self.watch(&session.id);
+        let answer = match self.claude.run(&session.id, prompt, Extras::default()) {
+            Ok(_) => {
+                let running = Session::Claude(session.id.clone());
+                self.follow(parent, view, &running, events, stop).await
+            }
+            Err(error) => Err(format!("{error:#}")),
+        };
+        self.unwatch(&session.id);
+        self.claude.remove(&session.id);
+        answer
     }
 
     /// One run of the app's own agent. Its panel shows the answer once it has one, as the old

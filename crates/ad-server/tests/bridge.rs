@@ -430,6 +430,83 @@ async fn an_ordinary_task_delegates_to_claude_code_once_its_sign_in_is_agreed_to
     running.stop().await.unwrap();
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_ordinary_task_delegates_to_antigravity_on_the_model_chosen() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let script = Arc::new(Script::default());
+    script.subagents.lock().unwrap().route = SubagentRoute {
+        target: "agy".into(),
+        model: Some("agy:gemini-test-high".into()),
+        effort: None,
+    };
+    let log = folder.0.join("starts.jsonl");
+    let log_name = log.to_string_lossy().into_owned();
+    let mut config = common::config(
+        &folder,
+        "stamp",
+        TOKEN,
+        offline(),
+        Some(Arc::new(ScriptSetup(script.clone()))),
+        Arc::new(common::FakeDesktop::default()),
+    );
+    // The fake claude plays agy too.
+    config.claude = claude_options(
+        &folder,
+        Some(fake_claude()),
+        &[("FAKE_CLAUDE_LOG", &log_name)],
+    );
+    let running = server::start(config, server::bind(0, 1).await.unwrap()).unwrap();
+    let mut window = Window::open(&running).await;
+    let patch = json!({ "patch": { "subagentRoutes": { "dsh":
+        { "target": "agy", "model": "agy:gemini-test-high" } } } });
+    window.ok("settings.update", patch).await;
+
+    // AGY has no sandbox that keeps it in the folder.
+    script
+        .steps
+        .lock()
+        .unwrap()
+        .extend([Step::Delegate("書き換えて"), Step::Text("断られました")]);
+    let limited = create(&mut window, &work, "workspace-write", "任せて").await;
+    let output = tool_output(&window.turn_ended(&limited).await);
+    assert!(
+        output.starts_with("Ran on: Antigravity gemini-test-high\n"),
+        "{output}"
+    );
+    assert!(output.contains("an Antigravity subagent"), "{output}");
+
+    script
+        .steps
+        .lock()
+        .unwrap()
+        .extend([Step::Delegate("調べて"), Step::Text("できました")]);
+    let task = create(&mut window, &work, "read-only", "任せて").await;
+    let turn = window.turn_ended(&task).await;
+    assert_eq!(turn["status"], "done", "{turn}");
+    let output = tool_output(&turn);
+    assert!(
+        output.starts_with("Ran on: Antigravity gemini-test-high\n\necho: You run headless"),
+        "{output}"
+    );
+    assert!(output.ends_with("\n\n調べて"), "{output}");
+    let children = subagents(&mut window, &task).await;
+    assert_eq!(children[0]["status"], "done", "{children:?}");
+    assert_eq!(children[0]["modelName"], "Antigravity gemini-test-high");
+
+    // A read-only task's child may not write or run commands.
+    let args: Vec<String> = lines(&log)
+        .into_iter()
+        .filter_map(|start| serde_json::from_value::<Vec<String>>(start["args"].clone()).ok())
+        .rfind(|args| args.iter().any(|arg| arg == "--input-format"))
+        .unwrap();
+    let after = |flag: &str| args[args.iter().position(|arg| arg == flag).unwrap() + 1].clone();
+    assert_eq!(after("--model"), "gemini-test-high");
+    assert!(after("--settings").contains("write(**)"), "{args:?}");
+    assert!(!args.iter().any(|arg| arg == "--effort"), "{args:?}");
+    running.stop().await.unwrap();
+}
+
 /// ad-codex's scripted app-server, writing what it is sent to `codex.log`.
 fn scripted_codex(folder: &Folder) -> ad_server::backend::BackendOptions {
     let script = concat!(

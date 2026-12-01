@@ -4,7 +4,7 @@ import { act, useStore } from '../../store'
 import { byNewest } from '../Pickers'
 import { isModelVisible, isRetiredModel, retiredModelName } from '../../model-selection'
 import { workflowLevels, workflowOptions } from '../../../shared/workflow-effort.js'
-import { DROP_TYPE, ROUTE_KINDS, routesOf, savedModelName, targetGroups, type RouteParent, type SubagentRoute } from '../../subagent-routes'
+import { DROP_TYPE, ROUTE_KINDS, routeTargets, routesOf, savedModelName, targetGroups, type RouteParent, type SubagentRoute } from '../../subagent-routes'
 import { Dropdown, MenuItem } from '../Popover'
 import { CLAUDE_CODE, ModelField, modelGroups } from '../WorkflowModelField'
 import { TaskPresetModels } from '../TaskPresets'
@@ -70,7 +70,7 @@ function Subagents() {
   if (!server) return null
   const enabled = server.settings.subagentsEnabled ?? true
   const routes = routesOf(server.settings)
-  const groups = modelGroups(server, true)
+  const groups = modelGroups(server, true, true)
   const save = (parent: RouteParent, change: Partial<SubagentRoute>) => void act('settings.update', { patch: { subagentRoutes: { [parent]: change } } })
   return (
     <section className="account-card">
@@ -90,7 +90,8 @@ function Subagents() {
       </div>
       {enabled && <div className="subagent-routes">{ROUTE_KINDS.map(({ id: parent, name }) => {
         const route = routes[parent]
-        const target = ROUTE_KINDS.find((kind) => kind.id === route.target)!
+        const targets = routeTargets(server, route.target)
+        const target = targets.find((kind) => kind.id === route.target)!
         const model = route.model ?? ''
         const levels = model ? workflowLevels(server.catalog, model) : []
         const listed = targetGroups(groups, route.target)
@@ -114,7 +115,7 @@ function Subagents() {
             onDrop={(event) => {
               event.preventDefault()
               setOver(null)
-              const kind = ROUTE_KINDS.find((entry) => entry.id === event.dataTransfer.getData(DROP_TYPE))
+              const kind = targets.find((entry) => entry.id === event.dataTransfer.getData(DROP_TYPE))
               if (kind && kind.id !== route.target) save(parent, { target: kind.id })
             }}
           >
@@ -138,7 +139,7 @@ function Subagents() {
                     → {target.name}
                   </button>
                 )}>
-                  {(close) => ROUTE_KINDS.map((kind) => (
+                  {(close) => targets.map((kind) => (
                     <MenuItem key={kind.id} label={kind.name} selected={kind.id === route.target} onSelect={() => { if (kind.id !== route.target) save(parent, { target: kind.id }); close() }} />
                   ))}
                 </Dropdown>

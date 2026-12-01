@@ -1,13 +1,21 @@
-import type { Settings } from './types'
-import type { RouteParent, SubagentRoute } from './types'
+import type { AppState, Settings } from './types'
+import type { RouteParent, RouteTarget, SubagentRoute } from './types'
 
-export type { RouteParent, SubagentRoute }
+export type { RouteParent, RouteTarget, SubagentRoute }
 
 export const ROUTE_KINDS: { id: RouteParent; name: string }[] = [
   { id: 'dsh', name: 'DSH' },
   { id: 'cl', name: 'Claude Code' },
   { id: 'gp', name: 'GP' },
 ]
+
+const AGY_TARGET: { id: RouteTarget; name: string } = { id: 'agy', name: 'Antigravity' }
+
+/** What a kind's subagents can be sent to: Antigravity once its `agy` is found, or while chosen. */
+export function routeTargets(server: Pick<AppState, 'agyModels'>, chosen?: RouteTarget): { id: RouteTarget; name: string }[] {
+  const agy = (server.agyModels?.length ?? 0) > 0 || chosen === 'agy'
+  return [...ROUTE_KINDS, ...(agy ? [AGY_TARGET] : [])]
+}
 
 /** DSH providers a subagent can run on (server/dsh-config.js SUBAGENT_TOOLS); the server refuses any other. */
 const DSH_PROVIDERS = ['openai-codex', 'openai', 'anthropic', 'deepseek', 'opencode-go', 'command-code', 'command-code-claude', 'local-llm']
@@ -17,8 +25,8 @@ export const DROP_TYPE = 'application/x-agent-desk-subagent'
 interface Group { id: string; models: { value: string; name: string }[] }
 
 /** The groups of the model menu that a route to `target` can use; a model belongs to one kind of task. */
-export function targetGroups<T extends Group>(groups: T[], target: RouteParent): T[] {
-  const ids = target === 'cl' ? ['claude-code'] : target === 'gp' ? ['codex'] : DSH_PROVIDERS
+export function targetGroups<T extends Group>(groups: T[], target: RouteTarget): T[] {
+  const ids = target === 'cl' ? ['claude-code'] : target === 'gp' ? ['codex'] : target === 'agy' ? ['agy'] : DSH_PROVIDERS
   return groups.filter((group) => ids.includes(group.id))
 }
 
@@ -26,6 +34,7 @@ export function targetGroups<T extends Group>(groups: T[], target: RouteParent):
 export function savedModelName(model: string) {
   if (model.startsWith('claude:')) return model.slice(7)
   if (model.startsWith('codex:')) return model.slice(6)
+  if (model.startsWith('agy:')) return model.slice(4)
   try {
     const parts: unknown = JSON.parse(model)
     if (Array.isArray(parts) && typeof parts[1] === 'string') return parts[1]

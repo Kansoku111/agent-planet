@@ -535,6 +535,9 @@ fn local_llm(value: &Value) -> Result<LocalLlmSettings> {
 // ------------------------------------------------------------ subagent routes
 
 const ROUTE_KINDS: [&str; 3] = ["dsh", "cl", "gp"];
+/// Where a kind's subagents may go: a kind of task, or Antigravity's `agy`, which runs only as a
+/// subagent.
+const ROUTE_TARGETS: [&str; 4] = ["dsh", "cl", "gp", "agy"];
 
 /// Providers whose models this app's own agent can run as a subagent.
 const SUBAGENT_PROVIDERS: [&str; 8] = [
@@ -554,21 +557,25 @@ fn route_model_ok(target: &str, model: &str) -> bool {
             SUBAGENT_PROVIDERS.contains(&provider.as_str()) && is_model_id(&id)
         }),
         "cl" => model.strip_prefix("claude:").is_some_and(is_claude_model),
-        "gp" => model.strip_prefix("codex:").is_some_and(|id| {
-            id.len() <= 100
-                && id.starts_with(|c: char| c.is_ascii_alphanumeric())
-                && id
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
-        }),
+        "gp" => model.strip_prefix("codex:").is_some_and(plain_id),
+        "agy" => model.strip_prefix("agy:").is_some_and(plain_id),
         _ => false,
     }
+}
+
+/// A model ID of Codex's or Antigravity's list.
+fn plain_id(id: &str) -> bool {
+    id.len() <= 100
+        && id.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
 }
 
 fn checked_route(target: &Value, model: &Value, effort: &Value) -> Result<SubagentRoute> {
     let target = target
         .as_str()
-        .filter(|target| ROUTE_KINDS.contains(target))
+        .filter(|target| ROUTE_TARGETS.contains(target))
         .ok_or("サブエージェントの種類が不正です")?;
     let model = match model {
         Value::Null => None,

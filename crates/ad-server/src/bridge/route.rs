@@ -48,6 +48,8 @@ pub enum Target {
         model: Option<String>,
         effort: Option<String>,
     },
+    /// Antigravity's `agy`, headless. Its model's ID carries the reasoning level.
+    Agy { model: String },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -76,6 +78,19 @@ pub fn plan(parent: Kind, settings: &Settings) -> Plan {
 pub fn route_plan(parent: Kind, route: &SubagentRoute) -> Plan {
     let some = |value: &Option<String>| value.clone().filter(|value| !value.is_empty());
     let (model, effort) = (some(&route.model), some(&route.effort));
+    // Antigravity is never a kind of task, so it is always another kind; without a model it is
+    // not set up yet.
+    if route.target == "agy" {
+        return match model {
+            Some(model) => Plan::Bridge(Target::Agy {
+                model: model
+                    .strip_prefix(crate::agy::PREFIX)
+                    .unwrap_or(&model)
+                    .to_string(),
+            }),
+            None => Plan::Native(None),
+        };
+    }
     let target = match route.target.as_str() {
         "dsh" => Kind::Ordinary,
         "cl" => Kind::Claude,
@@ -187,6 +202,13 @@ pub fn child(target: &Target, own: (Option<&str>, Option<&str>)) -> Child {
             model: Some(model.clone()),
             effort: effort.clone(),
         },
+        Target::Agy { model } => Child {
+            label: format!("Antigravity {model}"),
+            note: "covered by the user's Antigravity plan",
+            provider: None,
+            model: Some(model.clone()),
+            effort: None,
+        },
         Target::Codex { model, effort } => {
             let chosen = model.clone().or_else(|| own.0.map(str::to_string));
             // The route's level belongs to the route's model.
@@ -247,6 +269,23 @@ mod tests {
             })
         );
         assert_eq!(plans(Codex, "dsh", None), Plan::Native(None));
+        assert_eq!(plans(Ordinary, "agy", None), Plan::Native(None));
+        assert_eq!(
+            plans(Ordinary, "agy", Some("agy:gemini-4-neon-high")),
+            Plan::Bridge(Target::Agy {
+                model: "gemini-4-neon-high".into()
+            })
+        );
+        assert_eq!(
+            child(
+                &Target::Agy {
+                    model: "gemini-4-neon-high".into()
+                },
+                (None, None)
+            )
+            .label,
+            "Antigravity gemini-4-neon-high"
+        );
         assert_eq!(
             plans(Claude, "gp", Some("codex:gpt-6-luna")),
             Plan::Bridge(Target::Codex {

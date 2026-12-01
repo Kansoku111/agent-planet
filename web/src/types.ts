@@ -422,7 +422,9 @@ export interface Accounts {
 }
 
 export type RouteParent = 'dsh' | 'cl' | 'gp'
-export interface SubagentRoute { target: RouteParent; model: string | null; effort: string | null }
+/** Where a kind's subagents go: a kind of task, or Antigravity, which runs only as a subagent. */
+export type RouteTarget = RouteParent | 'agy'
+export interface SubagentRoute { target: RouteTarget; model: string | null; effort: string | null }
 
 /** One standing instruction (設定 → パーソナライズ). Off keeps it saved; `targets.dsh` also covers Codex (GP). */
 export type CustomInstructionItem = {

@@ -114,7 +114,9 @@ fn updates_are_saved_and_read_back() {
                 "targets": {"dsh": true, "claude": false}}],
             "localLlm": {"baseURL": "http://127.0.0.1:11434/v1/", "models": [{"id": "qwen3:8b", "contextWindow": 8000}]},
             "agentTeams": {"maxChildren": 3, "deepseek": {"enabled": true, "low": {"model": "deepseek-flash"}}},
-            "subagentRoutes": {"cl": {"target": "gp", "model": "codex:gpt-6-luna", "effort": "low"}},
+            "subagentRoutes": {"cl": {"target": "gp", "model": "codex:gpt-6-luna", "effort": "low"},
+                "dsh": {"target": "agy", "model": "agy:gemini-4-neon-high"}},
+            "taskPresets": {"reviewAgy": {"model": "agy:gemini-4-neon-high", "effort": null}},
             "tmChildHarness": "短く",
             "sideChatChoices": {"thread": {"model": r#"["deepseek-official","deepseek-v4-pro"]"#, "effort": "high"},
                 "terminal": {"model": "opus", "effort": null}},
@@ -146,6 +148,11 @@ fn updates_are_saved_and_read_back() {
         Some("deepseek-flash")
     );
     assert_eq!(settings.subagent_routes.cl.target, "gp");
+    assert_eq!(settings.subagent_routes.dsh.target, "agy");
+    assert_eq!(
+        settings.task_presets["reviewAgy"].model.as_deref(),
+        Some("agy:gemini-4-neon-high")
+    );
     let side = &settings.side_chat_choices;
     assert_eq!(
         side["thread"].model.as_deref(),
@@ -213,6 +220,14 @@ fn a_rejected_update_changes_nothing() {
         (
             json!({"subagentRoutes": {"gp": {"model": "claude:opus"}}}),
             "この種類では使えないモデルです",
+        ),
+        (
+            json!({"subagentRoutes": {"dsh": {"target": "agy", "model": "claude:opus"}}}),
+            "この種類では使えないモデルです",
+        ),
+        (
+            json!({"taskPresets": {"reviewAgy": {"model": "claude:opus"}}}),
+            "選択したハーネスのモデルを指定してください",
         ),
         (
             json!({"customInstructions": "x"}),
