@@ -8,3 +8,5 @@ web/dist/
 # Built packages, and the shortcut icon a source checkout makes.
 /release/
 /icons/
+# Output of the image generation tool (icon drafts and the like).
+/generated-images/
