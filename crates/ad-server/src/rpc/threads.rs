@@ -244,6 +244,14 @@ pub fn register(router: &mut Router) {
     });
     router.add("permission.respond", |ctx: Ctx, params| async move {
         let request: Respond = parse(params)?;
+        // An AGY task's question: the same card in its view.
+        if ctx
+            .app
+            .agy_tasks
+            .respond(&request.request_id, request.option_id.as_deref())?
+        {
+            return Ok(Value::Null);
+        }
         ctx.app
             .tasks
             .respond(&request.request_id, request.option_id.as_deref())?;

@@ -173,7 +173,7 @@ impl Teams {
         };
         let codex = team.leader_kind == LeaderKind::Codex;
         let mut notice = json!({
-            "kind": kind, "codex": codex,
+            "kind": kind, "codex": codex, "agy": team.leader_kind == LeaderKind::Agy,
             "terminal": team.leader_kind == LeaderKind::Terminal,
             "threadId": team.leader_id, "title": title,
         });

@@ -247,6 +247,7 @@ async fn requests_get_replies_after_hello() {
             "accounts",
             "agyModels",
             "agyStatus",
+            "agyTasks",
             "app",
             "catalog",
             "chatgptUsage",

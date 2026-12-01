@@ -96,6 +96,7 @@ impl Running {
         );
         // After the tasks, which may be waiting for a subagent.
         self.app.bridge.shutdown().await;
+        self.app.agy_tasks.shutdown().await;
         // After them all: one may be drawing a picture.
         self.app.gp.shutdown().await;
         self.app.ops.shutdown();
@@ -199,6 +200,7 @@ pub fn start(config: ServerConfig, listener: TcpListener) -> anyhow::Result<Runn
     ops.start(shutdown.child_token());
     let claude_auth = claude::auth(&config.claude, &config.paths);
     let agy = crate::agy::Agy::new(&config.claude);
+    let agy_tasks = crate::agy_tasks::open(&config.paths, &config.claude, &backend, slot.clone());
     // Before the CL tasks, whose starts may ask it for the subagent tool.
     let bridge = Bridge::start(bridge::Options {
         agy: agy.clone(),
@@ -263,6 +265,7 @@ pub fn start(config: ServerConfig, listener: TcpListener) -> anyhow::Result<Runn
         ops,
         claude,
         agy,
+        agy_tasks,
         claude_auth,
         gp,
         bridge,

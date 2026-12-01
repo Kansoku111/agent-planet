@@ -6,6 +6,7 @@
 //! [`router`].
 
 mod accounts;
+mod agy;
 mod codex;
 mod files;
 mod models;
@@ -118,6 +119,7 @@ pub fn parse<T: DeserializeOwned>(params: Value) -> anyhow::Result<T> {
 pub fn router() -> Router {
     let mut router = Router::default();
     accounts::register(&mut router);
+    agy::register(&mut router);
     codex::register(&mut router);
     files::register(&mut router);
     models::register(&mut router);

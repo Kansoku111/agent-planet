@@ -10,9 +10,9 @@ pub const MAX_TEAM_MODELS: usize = 24;
 
 /// Team providers by their settings key. `gpt`, `claudeApi`, `deepseek` and the
 /// others run this app's own agent; `claude` runs Claude Code, `codex` the
-/// Codex CLI, `agy` Antigravity's CLI. Antigravity's terms let it be started as a
-/// harness but not serve another agent loop as a model, so it is a child only, never a
-/// leader.
+/// Codex CLI, `agy` Antigravity's CLI. Antigravity always runs as its own harness
+/// (a child headless, a leader over ACP with the team's tools as an MCP server); its
+/// terms forbid only serving another agent loop as a model.
 pub const TEAM_PROVIDERS: [&str; 10] = [
     "gpt",
     "codex",
@@ -31,8 +31,9 @@ pub const TEAM_PROVIDERS: [&str; 10] = [
 pub const RETIRED_PROVIDERS: [(&str, &str); 1] = [("openscale", "OpenScale")];
 
 /// Leaders other than GPT and Claude keep their model in `dshLeader`.
-const DSH_LEADERS: [&str; 7] = [
+const DSH_LEADERS: [&str; 8] = [
     "codex",
+    "agy",
     "claudeApi",
     "deepseek",
     "opencodeGo",
@@ -322,7 +323,6 @@ impl TeamSettings {
         let text = |key: &str| value.get(key).and_then(Value::as_str);
         // A retired leader is kept: resetting it would move the team to another billing route.
         if let Some(leader) = text("leaderProvider")
-            && leader != "agy"
             && (TEAM_PROVIDERS.contains(&leader) || is_retired(leader))
         {
             next.leader_provider = leader.to_owned();
@@ -508,8 +508,6 @@ impl TeamSettings {
                 if provider != next.leader_provider {
                     return Err(retired_error(&[provider]));
                 }
-            } else if provider == "agy" {
-                return Err("Antigravity はリーダーにできません".into());
             } else if !TEAM_PROVIDERS.contains(&provider) {
                 return Err("リーダーのプロバイダーが不正です".into());
             }

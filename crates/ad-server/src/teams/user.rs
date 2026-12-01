@@ -147,6 +147,7 @@ impl Teams {
         let kind = match config.leader_provider.as_str() {
             "claude" => LeaderKind::Terminal,
             "codex" => LeaderKind::Codex,
+            "agy" => LeaderKind::Agy,
             _ => LeaderKind::Thread,
         };
         let catalog = app.catalog();
@@ -161,6 +162,7 @@ impl Teams {
         let current = match kind {
             LeaderKind::Terminal => format!("claude:{model}"),
             LeaderKind::Codex => format!("codex:{model}"),
+            LeaderKind::Agy => format!("{}{model}", crate::agy::PREFIX),
             LeaderKind::Thread => tools::model_value_in(
                 &catalog,
                 prompts::catalog_provider(&config.leader_provider),
@@ -193,7 +195,16 @@ impl Teams {
             extra: Map::new(),
             delivery_failed: false,
         };
-        let routes = app.setup.fallback_routes();
+        // An AGY leader has no fallback (see `check_fallback`): the shared list and the
+        // saved choice stay for the other teams.
+        let routes = match kind {
+            LeaderKind::Agy => {
+                config.leader_fallback.clear();
+                config.fallback_effort.clear();
+                Vec::new()
+            }
+            _ => app.setup.fallback_routes(),
+        };
         if !routes.is_empty() {
             // The whole ordered list is kept, so that a later change of the leader's model
             // still passes over the provider whose limit was reached.
@@ -230,6 +241,7 @@ impl Teams {
                     .await?
             }
             LeaderKind::Thread => self.lead_with_task(team, &config, current, effort).await?,
+            LeaderKind::Agy => self.lead_with_agy(team, &config, &model).await?,
         };
         self.remember(&config, &workspace, !app.setup.fallback_routes().is_empty())?;
         self.changed(&id).await;
@@ -391,6 +403,69 @@ impl Teams {
             Err(error) => {
                 self.lock().teams.retain(|team| team.id != team_id);
                 let _ = app.gp.runner.remove(&task_id).await;
+                Err(error)
+            }
+        }
+    }
+
+    /// Antigravity's own agent over ACP, with the team's tools as an MCP server. AGY asks
+    /// for permissions in the leader's view as it is set up to; a full-access team runs it in
+    /// AGY's `auto` mode.
+    async fn lead_with_agy(
+        self: &Arc<Self>,
+        mut team: Team,
+        config: &TeamSettings,
+        model: &str,
+    ) -> anyhow::Result<Value> {
+        let app = self.app()?;
+        if let Some(reason) = app
+            .agy
+            .unusable(model)
+            .or_else(|| app.agy.credits_refusal())
+        {
+            bail!(reason);
+        }
+        let mode = if config.leader_bypass {
+            "auto"
+        } else {
+            "default"
+        };
+        let summary = app.agy_tasks.create(ad_claude::agy_tasks::NewTask {
+            workspace: team.workspace.clone(),
+            model: Some(model.to_string()),
+            mode: Some(mode.into()),
+            team: Some(json!({ "id": team.id, "role": "leader" })),
+            ..Default::default()
+        })?;
+        let task_id = summary["id"]
+            .as_str()
+            .context("AGY タスクを作れませんでした")?
+            .to_string();
+        team.leader_id = task_id.clone();
+        let team_id = team.id.clone();
+        self.lock().teams.push(team.clone());
+        let ready = async {
+            self.mount_agy_leader(&team).await?;
+            app.agy_tasks
+                .update(
+                    &task_id,
+                    ad_claude::agy_tasks::Patch {
+                        title: Some(LEADER_TITLE.into()),
+                        ..Default::default()
+                    },
+                )
+                .await
+        }
+        .await;
+        match ready {
+            Ok(mut summary) => {
+                self.decorate_agy(&mut summary);
+                app.hub.broadcast("agyTask", json!({ "task": summary }));
+                Ok(json!({ "agy": summary }))
+            }
+            Err(error) => {
+                self.lock().teams.retain(|team| team.id != team_id);
+                let _ = app.agy_tasks.remove(&task_id).await;
                 Err(error)
             }
         }

@@ -838,7 +838,9 @@ impl Runner {
                 }
                 // The app offers agy no files or terminals of its own: agy uses its own.
                 Incoming::Request { id: asked, .. } => conn.refuse(&asked, -32601, "not supported"),
+                Incoming::Answer { id: asked, answer } => conn.settle(asked, answer),
                 Incoming::Closed(_) => {
+                    conn.close_pending();
                     let mut state = self.state();
                     if let Some(entry) = state.entries.get_mut(&id)
                         && entry.generation == generation

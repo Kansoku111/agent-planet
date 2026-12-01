@@ -105,9 +105,9 @@ impl Teams {
         if leader_kind == LeaderKind::Codex || target.starts_with("codex:") {
             bail!("Codexリーダーのフォールバックはまだ利用できません");
         }
-        // Antigravity runs only as a child: a leader's work never moves to it.
-        if target.starts_with(crate::agy::PREFIX) {
-            bail!("Antigravity はフォールバック先にできません");
+        // A switch hands the conversation to a new leader; AGY's is not carried over yet.
+        if leader_kind == LeaderKind::Agy || target.starts_with(crate::agy::PREFIX) {
+            bail!("Antigravity のリーダーにはフォールバックを使えません");
         }
         let app = self.app()?;
         if validate_model(&app, target).is_err() {
@@ -134,6 +134,14 @@ impl Teams {
                 Some(format!("codex:{model}"))
             }
             LeaderKind::Thread => app.tasks.model_of(&team.leader_id),
+            LeaderKind::Agy => {
+                let model = app.agy_tasks.meta(&team.leader_id)?.model;
+                Some(format!(
+                    "{}{}",
+                    crate::agy::PREFIX,
+                    model.unwrap_or_default()
+                ))
+            }
         }
     }
 
@@ -341,6 +349,7 @@ impl Teams {
                 serde_json::from_value(found["turns"].take())?
             }
             LeaderKind::Codex => app.gp.runner.turns(task)?,
+            LeaderKind::Agy => app.agy_tasks.turns(task)?,
         })
     }
 
@@ -581,8 +590,8 @@ impl Teams {
         if team.leader_kind == LeaderKind::Codex || model.starts_with("codex:") {
             bail!("Codexのリーダーはまだ変更できません");
         }
-        if model.starts_with(crate::agy::PREFIX) {
-            bail!("Antigravity はリーダーにできません");
+        if team.leader_kind == LeaderKind::Agy || model.starts_with(crate::agy::PREFIX) {
+            bail!("Antigravity のリーダーはまだ切り替えられません");
         }
         let app = self.app()?;
         // `claude:` is Claude Code's own default model.

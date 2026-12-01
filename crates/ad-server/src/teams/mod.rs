@@ -29,6 +29,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
+use ad_claude::agy_tasks::Event as AgyEvent;
 use ad_claude::headless::{Runner as ClaudeRunner, RunnerEvent, RunnerOptions, Waits};
 use ad_claude::manager::RunState;
 use ad_codex::runner::Event as CodexEvent;
@@ -195,6 +196,7 @@ impl State {
 enum Event {
     Task(Heard),
     Codex(CodexEvent),
+    Agy(AgyEvent),
     Terminal(TerminalReport),
 }
 
@@ -307,6 +309,7 @@ impl Teams {
                 match next {
                     Next::Event(Event::Task(heard)) => teams.on_task(heard).await,
                     Next::Event(Event::Codex(event)) => teams.on_codex(event).await,
+                    Next::Event(Event::Agy(event)) => teams.on_agy(event).await,
                     Next::Event(Event::Terminal(report)) => teams.on_terminal(report).await,
                     Next::Claude(event) => teams.on_claude(event).await,
                 }
@@ -774,6 +777,15 @@ impl Teams {
             LeaderKind::Thread => ChildKind::Thread,
             LeaderKind::Codex => ChildKind::Codex,
             LeaderKind::Terminal => return self.remove_terminal_leader(team_id, task),
+            LeaderKind::Agy => {
+                let Ok(app) = self.app() else { return };
+                if app.agy_tasks.meta(task).is_some()
+                    && let Err(error) = app.agy_tasks.remove(task).await
+                {
+                    tracing::warn!("removing a team's leader: {error:#}");
+                }
+                return;
+            }
         };
         if self.task_exists(kind, task)
             && let Err(error) = self.remove_task(kind, task).await
@@ -897,6 +909,48 @@ impl Teams {
     pub fn is_codex_child(&self, task_id: &str) -> bool {
         self.codex_team(task_id)
             .is_some_and(|team| team["childId"].is_string())
+    }
+
+    // ------------------------------------------------------------- AGY
+
+    /// What an AGY task reports, handled here in order. Never calls back into the runner.
+    pub fn agy_event(&self, event: &AgyEvent) {
+        if matches!(event, AgyEvent::Finished { .. } | AgyEvent::Removed(_)) {
+            let _ = self.events.send(Event::Agy(event.clone()));
+        }
+    }
+
+    /// `{id, role: "leader"}` of an AGY task a team leads with. AGY is no other member's
+    /// task: a child runs headless.
+    pub fn agy_team(&self, task_id: &str) -> Option<Value> {
+        let state = self.lock();
+        let (team_id, child_id) = state.by_task(task_id)?;
+        let team = state.team(&team_id)?;
+        (child_id.is_none() && team.leader_kind == LeaderKind::Agy)
+            .then(|| json!({ "id": team_id, "role": "leader" }))
+    }
+
+    pub fn decorate_agy(&self, summary: &mut Value) {
+        let Some(id) = summary["id"].as_str() else {
+            return;
+        };
+        if let Some(team) = self.agy_team(id)
+            && let Some(summary) = summary.as_object_mut()
+        {
+            summary.insert("team".into(), team);
+        }
+    }
+
+    /// Whether the user's custom instructions go to an AGY task: its team's choice for a
+    /// leader.
+    pub fn personalizes_agy(&self, task: &ad_claude::agy_tasks::Meta) -> bool {
+        let Some(mark) = task.team.clone().or_else(|| self.agy_team(&task.id)) else {
+            return true;
+        };
+        match mark["id"].as_str().and_then(|id| self.team(id)) {
+            Some(team) if !team.is_retired_eco() => self.personalizes(&team, true),
+            _ => true,
+        }
     }
 }
 

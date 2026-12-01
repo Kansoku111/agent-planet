@@ -2,6 +2,7 @@
 //! on 127.0.0.1 only, in the old app's protocol.
 
 pub mod agy;
+pub mod agy_tasks;
 pub mod app;
 pub mod attachments;
 pub mod backend;

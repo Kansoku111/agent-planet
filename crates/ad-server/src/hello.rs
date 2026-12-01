@@ -39,6 +39,7 @@ pub fn full_state(app: &App) -> Value {
         // Antigravity's models, as `agy:<id>` in the pickers; empty without agy.
         "agyModels": app.agy.view(),
         "agyStatus": app.agy.status().name(),
+        "agyTasks": crate::agy_tasks::task_list(app),
         "terminals": app.claude.list(),
         "teams": app.teams.list(),
         // The old app ran one dsh process per mode; here the agent runs in this process.

@@ -119,6 +119,12 @@ impl Agy {
         }
     }
 
+    /// Why AGY may not start now: it would spend the user's AI credits after the plan's quota.
+    pub fn credits_refusal(&self) -> Option<String> {
+        let env = (self.claude.environment)();
+        agy::credits_on(&env).then(|| agy::CREDITS_ON.to_string())
+    }
+
     /// The model's name in the views.
     pub fn name_of(&self, id: &str) -> String {
         let found = self.models().into_iter().find(|model| model.id == id);

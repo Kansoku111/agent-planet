@@ -30,10 +30,15 @@ pub(super) const TOOL_LIMIT: std::time::Duration = std::time::Duration::from_sec
 /// The leader started a turn of its own, or its settings are being changed, between the idle
 /// check and the hand-over: the reports wait for it to end instead of counting as
 /// undeliverable.
+/// AGY names an MCP server's tools its own way.
+const AGY_TOOLS: &str = "In Antigravity, the team tools named `mcp__agent-team__<tool>` above are the tools of your MCP server `agent-team`, under the names Antigravity gives them.";
+
 fn is_busy(error: &anyhow::Error) -> bool {
-    error
-        .chain()
-        .any(|cause| cause.is::<crate::tasks::Busy>() || cause.is::<ad_codex::runner::Busy>())
+    error.chain().any(|cause| {
+        cause.is::<crate::tasks::Busy>()
+            || cause.is::<ad_codex::runner::Busy>()
+            || cause.is::<ad_claude::agy_tasks::Busy>()
+    })
 }
 
 /// What a queued report carries besides its text.
@@ -193,6 +198,10 @@ impl Teams {
             LeaderKind::Codex => {
                 app.gp.runner.get(&team.leader_id).is_some()
                     && !app.gp.runner.running(&team.leader_id)
+            }
+            LeaderKind::Agy => {
+                app.agy_tasks.get(&team.leader_id).is_some()
+                    && !app.agy_tasks.running(&team.leader_id)
             }
             // Pumped apart: what it takes depends on how its terminal is.
             LeaderKind::Terminal => false,
@@ -372,9 +381,65 @@ impl Teams {
                     .run_to_start(&team.leader_id, &message, Vec::new(), "")
                     .await?;
             }
+            LeaderKind::Agy => {
+                self.mount_agy_leader(&team).await?;
+                guard.check(self)?;
+                self.preset_guard(&team.workspace, Some(&team.leader_id))?;
+                // A turn of its own: one the user started meanwhile refuses it as busy, and it
+                // goes once that one ends.
+                app.agy_tasks
+                    .send(&team.leader_id, &message, Vec::new(), "")?;
+            }
             LeaderKind::Terminal => bail!("端末のリーダーには入力欄から渡します"),
         }
         Ok(())
+    }
+
+    /// Gives an AGY leader the team's tools, as an MCP server of its ACP session, and the
+    /// leader's instructions. As for a Codex leader, the grant ends with the app.
+    pub(super) async fn mount_agy_leader(self: &Arc<Self>, team: &Team) -> anyhow::Result<()> {
+        if self.lock().codex_mounts.contains_key(&team.leader_id) {
+            return Ok(());
+        }
+        let app = self.app()?;
+        let server = tools::server(self.weak(), &team.id, None);
+        let (grant, spec) = app.builtin_mcp.grant(SERVER_NAME, server)?;
+        let instructions = format!("{}\n\n{AGY_TOOLS}", self.leader_prompt(team, false));
+        let updated = app
+            .agy_tasks
+            .update(
+                &team.leader_id,
+                ad_claude::agy_tasks::Patch {
+                    instructions: Some(instructions),
+                    mcp_servers: Some(vec![crate::agy_tasks::mcp_entry(&spec)]),
+                    ..Default::default()
+                },
+            )
+            .await;
+        if let Err(error) = updated {
+            app.builtin_mcp.http.revoke(&grant.id);
+            return Err(error);
+        }
+        let mut state = self.lock();
+        if let Some(old) = state.codex_mounts.insert(team.leader_id.clone(), grant.id) {
+            app.builtin_mcp.http.revoke(&old);
+        }
+        Ok(())
+    }
+
+    /// Before the user's own message to an AGY task: a leader needs its tools first.
+    pub async fn prepare_agy(self: &Arc<Self>, task_id: &str) -> anyhow::Result<()> {
+        let team = {
+            let state = self.lock();
+            match state.by_task(task_id) {
+                Some((id, None)) => state.team(&id).cloned(),
+                _ => None,
+            }
+        };
+        let Some(team) = team.filter(|team| team.leader_kind == LeaderKind::Agy) else {
+            return Ok(());
+        };
+        self.mount_agy_leader(&team).await
     }
 
     /// Gives a Codex leader the team's tools. Their grant ends with the app, and a task's

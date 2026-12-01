@@ -46,6 +46,8 @@ pub struct App {
     pub claude: Manager,
     /// Antigravity's `agy`, which runs as a worker, a subagent or a team's child.
     pub agy: Arc<crate::agy::Agy>,
+    /// AGY tasks: Antigravity's own agent over ACP, with this app as its window.
+    pub agy_tasks: Arc<ad_claude::agy_tasks::Runner>,
     /// The user's consent to how Claude Code runs without a terminal are paid.
     pub claude_auth: Arc<Auth>,
     /// GP (Codex) tasks, the Codex sign-in and image generation.
@@ -83,6 +85,7 @@ impl App {
             || self.presets.busy()
             || self.claude.busy()
             || self.gp.busy()
+            || self.agy_tasks.busy()
             || self.bridge.busy()
             || self.side_copies.busy()
     }

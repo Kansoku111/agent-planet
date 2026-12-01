@@ -1,0 +1,106 @@
+//! AGY tasks (`ad_claude::agy_tasks`): Antigravity's own agent with this app as its window.
+//! This module gives the runner the user's agy and settings, and turns what it reports into
+//! the protocol's frames (`agyTask`, `agyTurn`, `agyTaskRemoved`).
+//!
+//! agy runs only while it may not spend the user's AI credits, and on the model the user chose
+//! (or AGY's own default): nothing switches it to another one.
+
+use std::sync::{Arc, Weak};
+
+use ad_claude::agy_tasks::{Event, Options, Runner};
+use anyhow::Context as _;
+use serde_json::{Value, json};
+
+use crate::app::App;
+use crate::backend::Backend;
+use crate::claude::ClaudeOptions;
+use crate::config::AppPaths;
+use crate::gp::AppSlot;
+
+pub fn open(
+    paths: &AppPaths,
+    claude: &ClaudeOptions,
+    backend: &Arc<Backend>,
+    app: AppSlot,
+) -> Arc<Runner> {
+    let (request_timeout, stop_timeout, idle) = Options::timing_defaults();
+    let (environment, find_agy) = (claude.environment.clone(), claude.find_agy.clone());
+    let settings = backend.clone();
+    let teams = app.clone();
+    Runner::open(Options {
+        data_home: paths.home.clone(),
+        attachments: paths.attachments.clone(),
+        launch: Arc::new(move || {
+            let env = environment();
+            let program = find_agy(&env).context("Antigravity の agy が見つかりません。")?;
+            if ad_claude::agy::credits_on(&env) {
+                anyhow::bail!(ad_claude::agy::CREDITS_ON);
+            }
+            Ok((program, env))
+        }),
+        // The instructions meant for AGY, but for a leader whose team keeps them from it.
+        instructions: Arc::new(move |task| {
+            let app = teams.get().and_then(Weak::upgrade);
+            if app.is_some_and(|app| !app.teams.personalizes_agy(task)) {
+                return String::new();
+            }
+            settings.settings.get().agy_instructions()
+        }),
+        // A leader's own team tools, which the user chose by starting the team.
+        trusted_mcp: vec![ad_builtin_mcp::team::SERVER_NAME.to_string()],
+        sink: Arc::new(move |event| {
+            if let Some(app) = app.get().and_then(Weak::upgrade) {
+                forward(&app, event);
+            }
+        }),
+        request_timeout,
+        stop_timeout,
+        idle,
+    })
+}
+
+/// Tells the windows and the teams what the runner reports. Only reads the runner back.
+fn forward(app: &App, event: Event) {
+    // Only queued: the team handles it after the runner is done with it.
+    app.teams.agy_event(&event);
+    match event {
+        Event::Task(mut task) => {
+            app.teams.decorate_agy(&mut task);
+            app.hub.broadcast("agyTask", json!({ "task": task }));
+        }
+        Event::Turn { task_id, turn } => {
+            app.hub
+                .broadcast("agyTurn", json!({ "taskId": task_id, "turn": turn }));
+        }
+        Event::Removed(id) => {
+            app.hub.broadcast("agyTaskRemoved", json!({ "taskId": id }));
+        }
+        Event::Approval { .. } | Event::Finished { .. } => {}
+    }
+}
+
+/// The AGY tasks of the hello frame, with the team that leads with each.
+pub fn task_list(app: &App) -> Vec<Value> {
+    app.agy_tasks
+        .list()
+        .into_iter()
+        .map(|(_, mut task)| {
+            app.teams.decorate_agy(&mut task);
+            task
+        })
+        .collect()
+}
+
+/// An MCP server the app serves, as ACP's `mcpServers` entry.
+pub fn mcp_entry(spec: &ad_builtin_mcp::ServerSpec) -> Value {
+    match &spec.transport {
+        ad_builtin_mcp::Transport::Http { url, headers } => json!({
+            "type": "http", "name": spec.name, "url": url,
+            "headers": headers.iter().map(|(name, value)| json!({ "name": name, "value": value })).collect::<Vec<_>>(),
+        }),
+        ad_builtin_mcp::Transport::Stdio { command, args, env } => json!({
+            "name": spec.name, "command": command, "args": args,
+            "env": env.iter().map(|(name, value)| json!({ "name": name, "value": value })).collect::<Vec<_>>(),
+        }),
+    }
+}

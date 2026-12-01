@@ -327,6 +327,29 @@ impl Teams {
         self.drop_approvals(task_id, &open).await;
     }
 
+    /// An AGY leader's turn ended, or its task went.
+    pub(super) async fn on_agy(self: &Arc<Self>, event: ad_claude::agy_tasks::Event) {
+        use ad_claude::agy_tasks::Event as AgyEvent;
+        match event {
+            AgyEvent::Finished { task_id, status } => {
+                if status == "stopped" && self.closing() {
+                    return;
+                }
+                let Some((team_id, None)) = self.lock().by_task(&task_id) else {
+                    return;
+                };
+                if self
+                    .team(&team_id)
+                    .is_some_and(|team| team.leader_kind == LeaderKind::Agy)
+                {
+                    self.on_leader_finished(&team_id).await;
+                }
+            }
+            AgyEvent::Removed(id) => self.on_task_removed(&id).await,
+            _ => {}
+        }
+    }
+
     async fn on_codex_finished(self: &Arc<Self>, task_id: &str, status: &str) {
         if status == "stopped" && self.closing() {
             return;

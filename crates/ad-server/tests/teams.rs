@@ -931,16 +931,6 @@ async fn antigravity_children_take_their_instructions_once_and_resume() {
         (!running.app.agy.models().is_empty()).then_some(())
     })
     .await;
-    // Antigravity may not lead: its terms do not let it serve another agent loop.
-    let refused = window
-        .request(
-            "team.create",
-            json!({ "workspace": work, "choices": choices(json!({ "leaderProvider": "agy" })) }),
-        )
-        .await
-        .unwrap_err();
-    assert_eq!(refused, "Antigravity はリーダーにできません");
-
     let agy = json!({ "agy": { "enabled": true,
         "low": { "enabled": true, "model": "gemini-test-high" }, "mid": { "enabled": false } } });
     let team = create_team(
@@ -998,6 +988,164 @@ async fn antigravity_children_take_their_instructions_once_and_resume() {
         starts[1].iter().any(|arg| arg == "--conversation"),
         "{starts:?}"
     );
+    running.stop().await.unwrap();
+}
+
+/// The ACP requests the fake agy was sent, by method.
+fn acp_requests(folder: &Folder, method: &str) -> Vec<Value> {
+    entries(&folder.0.join("starts.jsonl"))
+        .into_iter()
+        .filter(|entry| entry["acp"] == method)
+        .map(|entry| entry["params"].clone())
+        .collect()
+}
+
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_antigravity_leader_runs_its_team_over_acp() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let script = Script::new();
+    script.push("alpha", [Step::Text("数えました")]);
+    let extras = Extras {
+        claude: Some(fake_claude()),
+        ..Extras::default()
+    };
+    let (running, mut window) = start_with(&folder, &script, &extras).await;
+    eventually("agy's models", || {
+        (!running.app.agy.models().is_empty()).then_some(())
+    })
+    .await;
+    let leader = |model: &str| {
+        choices(json!({ "leaderProvider": "agy", "leaderBypass": true,
+            "dshLeader": { "provider": "agy", "model": model } }))
+    };
+    let refused = window
+        .request(
+            "team.create",
+            json!({ "workspace": work, "choices": leader("gemini-gone") }),
+        )
+        .await
+        .unwrap_err();
+    assert!(refused.contains("gemini-gone"), "{refused}");
+    let created = window
+        .ok(
+            "team.create",
+            json!({ "workspace": work, "choices": leader("gemini-test-high") }),
+        )
+        .await;
+    let team = Team {
+        id: created["team"]["id"].as_str().unwrap().to_string(),
+        leader: created["agy"]["id"].as_str().unwrap().to_string(),
+    };
+    assert_eq!(summary(&running, &team)["leaderKind"], "agy");
+    assert_eq!(
+        created["agy"]["team"],
+        json!({ "id": team.id, "role": "leader" })
+    );
+    assert_eq!(created["agy"]["mode"], "auto");
+    let hello = Window::open(&running).await.hello;
+    assert!(
+        hello["agyTasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|task| task["id"] == team.leader.as_str())
+    );
+
+    window
+        .ok(
+            "agy.task.send",
+            json!({ "taskId": team.leader, "text": "said" }),
+        )
+        .await;
+    let turns = eventually("the leader's turn", || {
+        let turns = running.app.agy_tasks.turns(&team.leader).ok()?;
+        (turns.first()?["status"] != "running").then_some(turns)
+    })
+    .await;
+    let answer = running
+        .app
+        .agy_tasks
+        .last_answer(&team.leader)
+        .unwrap_or_default();
+    assert!(answer.contains("you are the leader"), "{turns:?}");
+    let opened = &acp_requests(&folder, "session/new")[0];
+    let server = &opened["mcpServers"][0];
+    assert_eq!(server["name"], "agent-team", "{opened}");
+    assert_eq!(
+        acp_requests(&folder, "session/set_model")[0]["modelId"],
+        "gemini-test-high"
+    );
+    assert_eq!(
+        acp_requests(&folder, "session/set_mode")[0]["modeId"],
+        "auto"
+    );
+    let headers: serde_json::Map<String, Value> = server["headers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|header| {
+            (
+                header["name"].as_str().unwrap().to_string(),
+                header["value"].clone(),
+            )
+        })
+        .collect();
+    let tools = connect_tools(&server["url"], &Value::Object(headers)).await;
+    let spawned = tools
+        .call_tool(
+            "spawn",
+            json!({ "name": "alpha", "title": "数える", "task": "数を数えて" }),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        spawned.to_string().contains("子「alpha」を起動しました"),
+        "{spawned}"
+    );
+    eventually("the report reaching the AGY leader", || {
+        acp_requests(&folder, "session/prompt")
+            .iter()
+            .any(|params| {
+                let text = params["prompt"].to_string();
+                text.contains("[Agent Desk チーム]") && text.contains("数えました")
+            })
+            .then_some(())
+    })
+    .await;
+    tools.shutdown().await;
+
+    let refused = window
+        .request(
+            "agy.task.update",
+            json!({ "taskId": team.leader, "model": "gemini-test-low" }),
+        )
+        .await;
+    assert_eq!(
+        refused.unwrap_err(),
+        "チームの実行設定はチーム設定から変更してください"
+    );
+    let refused = window
+        .request(
+            "team.changeLeader",
+            json!({ "teamId": team.id, "model": "claude:", "effort": "" }),
+        )
+        .await;
+    assert_eq!(
+        refused.unwrap_err(),
+        "Antigravity のリーダーはまだ切り替えられません"
+    );
+    eventually("the leader at rest", || {
+        (!running.app.agy_tasks.running(&team.leader)).then_some(())
+    })
+    .await;
+    window
+        .ok("agy.task.remove", json!({ "taskId": team.leader }))
+        .await;
+    assert!(running.app.teams.list().is_empty());
+    assert!(running.app.agy_tasks.meta(&team.leader).is_none());
     running.stop().await.unwrap();
 }
 

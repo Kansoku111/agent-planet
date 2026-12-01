@@ -7,13 +7,15 @@ use serde_json::{Map, Value, json};
 
 use ad_config::settings::TeamSettings;
 
-/// Who leads: an ordinary task (`thread`), a Codex task or a Claude Code terminal.
+/// Who leads: an ordinary task (`thread`), a Codex task, a Claude Code terminal or an AGY
+/// task (Antigravity over ACP).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LeaderKind {
     Terminal,
     Thread,
     Codex,
+    Agy,
 }
 
 /// What runs a child: an ordinary task, Claude Code without a terminal, or Codex.

@@ -33,7 +33,14 @@ pub enum Incoming {
         method: String,
         params: Value,
     },
-    /// Its output ended: the process is gone. What it wrote to stderr last.
+    /// The answer to a request. Comes in order with the rest, so that what agy reported
+    /// before it is handled before the one who asked goes on; [`Conn::settle`] hands it over.
+    Answer {
+        id: u64,
+        answer: Result<Value, String>,
+    },
+    /// Its output ended: the process is gone. What it wrote to stderr last. What still waits
+    /// is failed with [`Conn::close_pending`].
     Closed(String),
 }
 
@@ -87,13 +94,7 @@ impl Conn {
                                 .map_or_else(|| error.to_string(), str::to_string)),
                             _ => Ok(message["result"].clone()),
                         };
-                        let waiter = waiting
-                            .lock()
-                            .unwrap_or_else(PoisonError::into_inner)
-                            .remove(&id);
-                        if let Some(waiter) = waiter {
-                            let _ = waiter.send(answer);
-                        }
+                        let _ = incoming.send(Incoming::Answer { id, answer });
                     }
                     (None, None) => {}
                 }
@@ -101,11 +102,13 @@ impl Conn {
             // The note first: what still waits fails with it.
             let said = ended.lock().await.stderr().await;
             *noted.lock().unwrap_or_else(PoisonError::into_inner) = Some(said.clone());
-            waiting
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clear();
-            let _ = incoming.send(Incoming::Closed(said));
+            if incoming.send(Incoming::Closed(said)).is_err() {
+                // Nobody reads on: nobody would fail what waits either.
+                waiting
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clear();
+            }
         });
         let conn = Conn {
             input,
@@ -166,6 +169,26 @@ impl Conn {
                 bail!("agy が終了しました: {said}")
             }
         }
+    }
+
+    /// Hands an answer to the request that waits for it.
+    pub fn settle(&self, id: u64, answer: Result<Value, String>) {
+        let waiter = self
+            .pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&id);
+        if let Some(waiter) = waiter {
+            let _ = waiter.send(answer);
+        }
+    }
+
+    /// Fails every request still waiting: agy is gone.
+    pub fn close_pending(&self) {
+        self.pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
     }
 
     pub fn notify(&self, method: &str, params: Value) -> anyhow::Result<()> {
