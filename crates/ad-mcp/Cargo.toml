@@ -20,25 +20,17 @@ tracing.workspace = true
 # Official MCP SDK (Apache-2.0, partly MIT; github.com/modelcontextprotocol/rust-sdk).
 # Only the wire protocol and transports are used; the child process, timeouts,
 # reconnection and result projection are ours so they match the old app.
-rmcp = { version = "3.12", default-features = false, features = [
+rmcp = { workspace = true, features = [
     "client",
     "transport-async-rw",
     "transport-streamable-http-client-reqwest",
     "reqwest",
 ] }
-http = "1"
-# Kills the whole process tree (npx.cmd -> cmd.exe -> node) on Windows and Unix.
-process-wrap = { version = "10", default-features = false, features = [
-    "tokio1",
-    "creation-flags",
-    "job-object",
-    "kill-on-drop",
-    "process-group",
-] }
+http.workspace = true
+process-wrap.workspace = true
 base64.workspace = true
 sha2.workspace = true
 unicode-normalization = "0.1"
 
 [target.'cfg(windows)'.dependencies]
-# Must match process-wrap's version: CreationFlags takes this crate's type.
-windows = { version = "0.62", features = ["Win32_System_Threading"] }
+windows.workspace = true

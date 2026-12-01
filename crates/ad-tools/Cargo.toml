@@ -19,17 +19,15 @@ grep-searcher = "0.1"
 
 # Hunk diffs for write/edit details (Apache-2.0).
 similar = "2"
-# Drops Windows' \\?\ prefix from canonical paths when that is safe
-# (CC0-1.0 OR MIT-0 OR Apache-2.0).
-dunce = "1"
+dunce.workspace = true
 # Image results (MIT OR Apache-2.0).
 base64.workspace = true
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 
 [target.'cfg(windows)'.dependencies]
 # ReplaceFileW keeps the replaced file's ACL and attributes (MIT OR Apache-2.0).
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
 anyhow.workspace = true
-tempfile = "3"
+tempfile.workspace = true

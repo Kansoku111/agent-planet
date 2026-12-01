@@ -18,25 +18,25 @@ chrono.workspace = true
 
 # Official MCP SDK (Apache-2.0, partly MIT), the same version as ad-mcp. Only the
 # server side and its stdio and Streamable HTTP transports.
-rmcp = { version = "3.12", default-features = false, features = [
+rmcp = { workspace = true, features = [
     "server",
     "transport-io",
     "transport-async-rw",
     "transport-streamable-http-server",
 ] }
 # MIT OR Apache-2.0: the request and response types of the HTTP endpoint.
-http = "1"
+http.workspace = true
 # MIT: the body trait of the HTTP endpoint.
 http-body = "1"
 http-body-util = "0.1"
 # MIT: the body bytes of the HTTP endpoint.
 bytes = "1"
 # MIT OR Apache-2.0: the endpoint tokens.
-getrandom = "0.3"
+getrandom.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 # MIT OR Apache-2.0: starting the browser without passing on this process's handles.
-windows-sys = { version = "0.61", features = [
+windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_System_Threading",

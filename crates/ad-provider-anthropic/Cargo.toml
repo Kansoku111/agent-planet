@@ -16,6 +16,4 @@ serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 
-# MIT OR Apache-2.0. The OS trust store is used so that roots added on the
-# machine (corporate proxy, antivirus) are honoured.
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "http2"] }
+reqwest.workspace = true

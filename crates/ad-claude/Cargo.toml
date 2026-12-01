@@ -20,15 +20,15 @@ regex.workspace = true
 # MIT OR Apache-2.0: IDs of the questions on screen, and consent records.
 sha2.workspace = true
 # MIT OR Apache-2.0: the secrets of the hooks.
-getrandom = "0.3"
+getrandom.workspace = true
 # MIT OR Apache-2.0: images sent to AGY over ACP.
 base64.workspace = true
 # MIT OR Apache-2.0: the frontmatter of skills and agent definitions.
-yaml-rust2 = { version = "0.10", default-features = false }
+yaml-rust2.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 # MIT OR Apache-2.0: the pseudo console that runs the claude CLI.
-windows-sys = { version = "0.61", features = [
+windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_System_Console",
@@ -48,4 +48,4 @@ required-features = ["fake"]
 [dev-dependencies]
 # The crate's own tests run the fake claude.
 ad-claude = { path = ".", features = ["fake"] }
-tempfile = "3"
+tempfile.workspace = true

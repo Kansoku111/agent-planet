@@ -29,6 +29,38 @@ base64 = "0.22"
 regex = "1"
 # MIT OR Apache-2.0: the same version as rmcp's, so that one copy is built.
 sha2 = "0.11"
+# MIT OR Apache-2.0: rustls with the OS certificate store, so that roots added on the
+# machine (corporate proxy, antivirus, self-hosted servers) are honoured. Each crate
+# adds the features it uses.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "http2"] }
+# MIT OR Apache-2.0: tokens and secrets.
+getrandom = "0.3"
+# MIT OR Apache-2.0: each crate names the Win32 features it calls.
+windows-sys = "0.61"
+# MIT OR Apache-2.0: only for process-wrap's CreationFlags, which takes this crate's
+# type, so it must match process-wrap's version.
+windows = { version = "0.62", features = ["Win32_System_Threading"] }
+# Apache-2.0 OR MIT: ends a child's whole process tree (npx.cmd -> cmd.exe -> node) on
+# Windows and Unix.
+process-wrap = { version = "10", default-features = false, features = [
+    "tokio1",
+    "creation-flags",
+    "job-object",
+    "kill-on-drop",
+    "process-group",
+] }
+# Official MCP SDK (Apache-2.0, partly MIT; github.com/modelcontextprotocol/rust-sdk).
+# Each crate picks its side and transports.
+rmcp = { version = "3.12", default-features = false }
+# MIT OR Apache-2.0
+http = "1"
+# CC0-1.0 OR MIT-0 OR Apache-2.0: drops Windows' \\?\ prefix from canonical paths when
+# that is safe.
+dunce = "1"
+# MIT OR Apache-2.0: the frontmatter of skills and agent definitions.
+yaml-rust2 = { version = "0.10", default-features = false }
+# MIT OR Apache-2.0: temporary folders in tests.
+tempfile = "3"
 
 # Full debug info made each worktree's target folder grow past 30 GB and once
 # filled the drive; line tables still give file:line in backtraces.

@@ -19,15 +19,8 @@ chrono.workspace = true
 sha2.workspace = true
 # MIT OR Apache-2.0: images returned inline.
 base64.workspace = true
-# Apache-2.0 OR MIT: kills the whole app-server process tree (as in ad-mcp).
-process-wrap = { version = "10", default-features = false, features = [
-    "tokio1",
-    "creation-flags",
-    "job-object",
-    "kill-on-drop",
-    "process-group",
-] }
+# Ends the whole app-server process tree.
+process-wrap.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-# Must match process-wrap's version: CreationFlags takes this crate's type.
-windows = { version = "0.62", features = ["Win32_System_Threading"] }
+windows.workspace = true
