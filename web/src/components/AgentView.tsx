@@ -56,7 +56,7 @@ export function AgentView({ taskId }: { taskId: string }) {
               <PanelLeftOpen size={16} />
             </button>
           )}
-          <span className="cl-mark" aria-hidden="true">{steerable ? 'CL' : 'AG'}</span>
+          <span className={`cl-mark${steerable ? '' : ' ag-mark'}`} aria-hidden="true">{steerable ? 'CL' : 'AG'}</span>
           <h1 className="thread-heading" title={child.title}>{child.name === child.title ? child.title : `${child.name}: ${child.title}`}</h1>
           <span className="header-chip" title={team.workspace}><FolderOpen size={13} />{workspaceLabel(team.workspace, myPc, names)}</span>
           <span className="header-chip" title={`${child.modelName}${child.effort ? ` · ${child.effort}` : ''}`}>{child.modelName}</span>

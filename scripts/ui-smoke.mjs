@@ -5,7 +5,8 @@
 //
 // Options: --bin <ad-server executable>  --web-dist <built UI>  --out <folder for screenshots>
 // The server gets a temporary data folder and a free port; it and the browser are stopped at the end.
-// The CL task it opens runs the fake claude; the real one is never run.
+// The CL and AG tasks it opens run the fake claude (which also plays `agy`), and the GP task the
+// scripted Codex app-server of crates/ad-codex/tests; the real ones are never run.
 import { execFile } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -44,6 +45,18 @@ try {
   const fake = path.join(path.dirname(binary), 'examples', `fake-claude-server${path.extname(binary)}`)
   if (!fs.existsSync(fake)) throw new Error(`build the fake claude first (see the top of this file): ${fake} is missing`)
   env.AGENT_PLANET_CLAUDE = fake
+  env.AGENT_PLANET_AGY = fake
+  // GP: the scripted app-server. Only the presence of codex-home/auth.json says "signed in
+  // before" (nothing is read from it); the fake answers the account itself.
+  const fakeCodex = path.join(root, 'crates', 'ad-codex', 'tests', 'fake', 'app-server.mjs')
+  const codexArgs = [fakeCodex, '--log', path.join(scratch, 'codex.log'), '--control', path.join(scratch, 'codex-control.json')]
+  const codex = path.join(scratch, process.platform === 'win32' ? 'codex.cmd' : 'codex.sh')
+  fs.writeFileSync(codex, process.platform === 'win32'
+    ? `@"${process.execPath}" ${codexArgs.map((arg) => `"${arg}"`).join(' ')} %*\r\n`
+    : `#!/bin/sh\nexec "${process.execPath}" ${codexArgs.map((arg) => `'${arg}'`).join(' ')} "$@"\n`, { mode: 0o755 })
+  env.AGENT_PLANET_CODEX = codex
+  fs.mkdirSync(path.join(scratch, 'home', 'codex-home'), { recursive: true })
+  fs.writeFileSync(path.join(scratch, 'home', 'codex-home', 'auth.json'), '{}')
   server = await startServer({ binary, webDist, home: path.join(scratch, 'home'), env })
   browser = await openBrowser(scratch, problems)
   const { evaluate, settle, rpc, click } = browser
@@ -86,6 +99,17 @@ try {
   // The team dialog, the new-task buttons of "My PC", and the composer's menus.
   await need('.tm-button')
   await shot('team-start')
+  // The leader's Antigravity models: each model once, its levels in the level picker (AGY lists
+  // one model per level). Nothing is saved: the dialog is closed without starting.
+  await need('.team-leader-picker .ab-picker')
+  const leaderMenu = await evaluate(`[...document.querySelectorAll('.menu-scroll')].map((menu) => menu.innerText).join('\\n')`)
+  if ((leaderMenu.match(/^Gemini Test$/gm) ?? []).length !== 1 || /\((High|Low)\)/.test(leaderMenu)) problems.push(`the leader's Antigravity models: ${JSON.stringify(leaderMenu)}`)
+  await evaluate(`[...document.querySelectorAll('.menu-scroll [role^=menuitem], .menu-scroll button')].find((item) => item.textContent.trim() === 'Gemini Test')?.click()`)
+  await settle()
+  await need('.team-leader-picker .ab-effort')
+  const leaderLevels = await evaluate(`[...document.querySelectorAll('[role="menu"] [role^="menuitem"]')].map((item) => item.textContent.trim())`)
+  if (leaderLevels.join() !== '低,高') problems.push(`the levels of the leader's Gemini Test: ${JSON.stringify(leaderLevels)}`)
+  await escape()
   await closeDialog()
   await need('.cl-button')
   await need('.gp-button')
@@ -99,6 +123,91 @@ try {
     await escape()
   }
   await closeDialog()
+
+  // GP and AG tasks are laid out as a CL task: the field mid-screen until something is said and
+  // then in the column, the task's state and actions in the header, rows aligned with CL's.
+  const layout = () => evaluate(`(() => {
+    const view = document.querySelector('.agent-view')
+    const row = document.querySelector('.task-group .thread-row.active .thread-button')
+    return {
+      fresh: view?.classList.contains('fresh') ?? null,
+      docked: Boolean(view?.querySelector('.dock .column > .composer')),
+      state: view?.querySelector('.main-header .terminal-status')?.textContent.trim() ?? null,
+      actions: Boolean(view?.querySelector('.main-header button[aria-label="その他の操作"]')),
+      mark: view?.querySelector('.main-header .cl-mark')?.textContent ?? null,
+      rowPadding: row ? getComputedStyle(row).paddingLeft : null,
+    }
+  })()`)
+  const expectLayout = async (what, want) => {
+    const got = await layout()
+    for (const [key, value] of Object.entries(want)) if (got[key] !== value) problems.push(`${what}: ${key} is ${JSON.stringify(got[key])}, expected ${JSON.stringify(value)}`)
+  }
+  const send = async (text) => {
+    await evaluate(`(() => { const field = document.querySelector('.agent-view .composer textarea'); const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set; set.call(field, ${JSON.stringify(text)}); field.dispatchEvent(new Event('input', { bubbles: true })) })()`)
+    await settle()
+    await need('.agent-view .send-button')
+  }
+  const picker = 'button[aria-label="モデルと推論の深さ"]'
+  const pickerText = () => evaluate(`document.querySelector('${picker}')?.innerText.replace(/\\s+/g, ' ').trim() ?? ''`)
+  /** Picks an entry of the open model menu's column (0: models, 1: levels). */
+  const pick = (column, label) => evaluate(`(() => {
+    const items = [...(document.querySelectorAll('.terminal-picker-columns .menu-scroll')[${column}]?.querySelectorAll('[role=menuitem], [role=menuitemradio], button') ?? [])]
+    const item = items.find((entry) => entry.textContent.trim() === ${JSON.stringify(label)})
+    item?.click()
+    return Boolean(item)
+  })()`)
+
+  // A dsh task leading a team starts with its TM mark too: it lines up like the others.
+  const markedRow = await evaluate(`(() => {
+    const button = document.createElement('button')
+    button.className = 'thread-button'
+    button.innerHTML = '<span class="cl-mark tm-mark small">TM</span><span class="thread-title">x</span>'
+    document.querySelector('.task-group').appendChild(button)
+    const padding = getComputedStyle(button).paddingLeft
+    button.remove()
+    return padding
+  })()`)
+  if (markedRow !== '10px') problems.push(`a row that starts with a mark: padding ${markedRow}, expected 10px`)
+
+  await need('.ag-button')
+  await until('the AG task', () => evaluate(`document.querySelector('.agent-view .main-header .cl-mark')?.textContent === 'AG'`))
+  await settle()
+  await expectLayout('a new AG task', { fresh: true, docked: true, state: '待機中', actions: true, mark: 'AG', rowPadding: '10px' })
+  await shot('ag-new')
+  // AGY lists a model once per level; the menu shows the model once and its levels apart.
+  await need(picker)
+  const columns = await evaluate(`[...document.querySelectorAll('.terminal-picker-columns .menu-scroll')].map((column) => column.innerText)`)
+  if (!columns[0]?.includes('Gemini Test') || columns[0].includes('(High)') || columns[0].includes('(Low)')) problems.push(`the AG models: ${JSON.stringify(columns[0])}`)
+  if (!await pick(0, 'Gemini Test')) problems.push('the AG model menu has no Gemini Test')
+  await settle()
+  const levels = await evaluate(`document.querySelectorAll('.terminal-picker-columns .menu-scroll')[1]?.innerText ?? ''`)
+  if (!levels.includes('低') || !levels.includes('高')) problems.push(`the levels of Gemini Test: ${JSON.stringify(levels)}`)
+  if (!await pick(1, '高')) problems.push('no level 高 to pick')
+  await until('the AG model to be saved', async () => /Gemini Test.*高/.test(await pickerText())).catch((error) => problems.push(error.message))
+  await settle()
+  await send('hello')
+  await until('the AG reply', () => evaluate(`document.querySelector('.agent-view')?.innerText.includes('echo: hello')`)).catch((error) => problems.push(error.message))
+  await settle()
+  await expectLayout('an AG task after a turn', { fresh: false, docked: true, state: '待機中', mark: 'AG' })
+  await shot('ag-turn')
+  // Away and back: the model and level are the saved ones.
+  await need('.new-task-button')
+  await evaluate(`document.querySelector('.task-group .thread-row .ag-mark')?.closest('button')?.click()`)
+  await until('the AG task again', () => evaluate(`document.querySelector('.agent-view .main-header .cl-mark')?.textContent === 'AG'`)).catch((error) => problems.push(error.message))
+  await settle()
+  if (!/Gemini Test.*高/.test(await pickerText())) problems.push(`the AG model after coming back: ${JSON.stringify(await pickerText())}`)
+
+  await need('.gp-button')
+  await until('the GP task', () => evaluate(`document.querySelector('.agent-view .main-header .cl-mark')?.textContent === 'GP' && !document.querySelector('.agent-view .turn')`))
+  await settle()
+  await expectLayout('a new GP task', { fresh: true, docked: true, state: '待機中', actions: true, mark: 'GP', rowPadding: '10px' })
+  await shot('gp-new')
+  await send('hello')
+  await until('the GP reply', () => evaluate(`document.querySelector('.agent-view')?.innerText.includes('Hello from the fake.')`)).catch((error) => problems.push(error.message))
+  await settle()
+  await expectLayout('a GP task after a turn', { fresh: false, docked: true, state: '待機中', mark: 'GP' })
+  await shot('gp-turn')
+  await need('.new-task-button')
 
   if (!rpc.hello) problems.push('no hello frame')
   else {
@@ -115,7 +224,7 @@ try {
 } finally {
   await browser?.close()
   await stopServer(server, problems)
-  await removeScratch(scratch, out, ['home', 'user', 'browser', 'hello.ts', 'tsconfig.json'])
+  await removeScratch(scratch, out, ['home', 'user', 'browser', 'hello.ts', 'tsconfig.json', 'codex.cmd', 'codex.sh', 'codex.log', 'codex-control.json'])
 }
 
 if (problems.length) {

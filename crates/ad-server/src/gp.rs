@@ -236,6 +236,8 @@ pub fn add_models(catalog: &mut Value, models: &[Model]) {
             json!({
                 "provider": "codex", "id": model.id, "name": model.name,
                 "value": format!("codex:{}", model.id), "templates": [],
+                // Every catalog entry has the key; Codex gives no description.
+                "description": null,
             })
         }));
     }
@@ -419,6 +421,9 @@ mod tests {
         add_models(&mut catalog, std::slice::from_ref(&model));
         assert_eq!(catalog["models"][1]["value"], "codex:gpt-6-luna");
         assert_eq!(catalog["models"][1]["provider"], "codex");
+        // The UI's CatalogModel has every key (the hello check rejects a missing one).
+        let entry = catalog["models"][1].as_object().unwrap();
+        assert!(entry["description"].is_null() && entry["templates"] == json!([]));
         assert_eq!(
             catalog["effortsByModel"]["codex:gpt-6-luna"],
             json!([{ "value": "low", "name": "low" }])

@@ -12,7 +12,8 @@
     "e2e:task": "node scripts/e2e-task.mjs",
     "e2e:team": "node scripts/e2e-team.mjs",
     "shortcut": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-shortcut.ps1 -Build",
-    "test:ptc": "node --test ptc/engine/engine.test.mjs"
+    "test:ptc": "node --test ptc/engine/engine.test.mjs",
+    "test:web": "node --test web/tests/*.test.mjs"
   },
   "engines": {
     "node": "^22.19.0 || >=24.0.0"

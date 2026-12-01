@@ -1,15 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowDown, ArrowUp, ChevronDown, FolderOpen, Loader2, MoreHorizontal, PanelLeftOpen, Paperclip, Pencil, Shield, ShieldAlert, ShieldCheck, ShieldQuestion, Square, Trash2, X } from 'lucide-react'
-import { act, isImageAttachment, isTouch, setState, toast, uploadAttachment, upsertAgyTask, useStore } from '../store'
+import { useMemo, useRef, useState } from 'react'
+import { ArrowDown, ArrowUp, ChevronDown, Loader2, Paperclip, Shield, ShieldAlert, ShieldCheck, ShieldQuestion, X } from 'lucide-react'
+import { act, isImageAttachment, isTouch, toast, uploadAttachment, upsertAgyTask, useStore } from '../store'
 import type { AgyMode, AgyTaskSummary, Attachment } from '../types'
 import { getDraft, useDraft, useImeField, imeComposing } from '../drafts'
-import { workspaceLabel } from '../util'
 import { TurnView } from './TurnView'
-import { OpenInMenu } from './ThreadView'
 import { TeamPanel, TeamToggle } from './TeamPanel'
 import { Dropdown, MenuHeading, MenuItem } from './Popover'
-import { ConfirmDialog } from './Modal'
-import { RenameInput } from './RenameInput'
+import { AgentTaskHeader, StopButton } from './AgentTaskHeader'
 import { CodexModelPicker } from './CodexModelPicker'
 import { agyFamilies, agyJoin, agySplit } from '../model-selection'
 import { useConversationScroll } from './useConversationScroll'
@@ -53,57 +50,6 @@ function AgyModePicker({ value, disabled, onChange }: { value: AgyMode; disabled
   </>}</Dropdown>
 }
 
-function statusLabel(task: AgyTaskSummary) {
-  if (task.pendingApproval) return '承認待ち'
-  if (task.state === 'running') return '作業中'
-  if (task.status === 'error') return 'エラー'
-  return '待機中'
-}
-
-/** Laid out as a CL task's header: name (double-click to rename), folder, state, then the task's actions. */
-function Header({ task, working }: { task: AgyTaskSummary; working: boolean }) {
-  const sidebarOpen = useStore((state) => state.sidebarOpen)
-  const myPc = useStore((state) => state.server?.app.myPc)
-  const names = useStore((state) => state.server?.settings.projectNames)
-  const team = useStore((state) => state.server?.teams?.find((entry) => entry.leaderId === task.id))
-  const [renaming, setRenaming] = useState(false)
-  const [removing, setRemoving] = useState(false)
-  const [title, setTitle] = useState(task.title)
-  useEffect(() => setTitle(task.title), [task.title])
-  const save = async () => {
-    setRenaming(false)
-    if (title.trim() && title.trim() !== task.title) await act('agy.task.update', { taskId: task.id, title: title.trim() })
-  }
-  const leads = task.team?.role === 'leader' || Boolean(team)
-  const state = task.pendingApproval ? 'approval' : working ? 'running' : 'idle'
-  return <header className="main-header">
-    <div className="header-left">
-      {!sidebarOpen && <button type="button" className="icon-button" aria-label="サイドバーを開く" title="サイドバーを開く (Ctrl+B)" onClick={() => setState({ sidebarOpen: true })}><PanelLeftOpen size={16} /></button>}
-      {leads ? <span className="cl-mark tm-mark" title="エージェントチームのリーダー（Antigravity）">TM</span> : <span className="cl-mark ag-mark" aria-hidden="true">AG</span>}
-      {renaming
-        ? <RenameInput className="title-input" label="タスク名" value={title} saved={task.title} onChange={setTitle} onSave={save} onCancel={() => setRenaming(false)} />
-        : <h1 className="thread-heading" onDoubleClick={() => setRenaming(true)} title={task.title}>{task.title || '新しいタスク'}</h1>}
-      <span className="header-chip" title={task.workspace}><FolderOpen size={13} />{workspaceLabel(task.workspace, myPc, names)}</span>
-      <span className={`header-chip terminal-status ${state}`}>{working && <Loader2 size={12} className="spin" />}{statusLabel(task)}</span>
-    </div>
-    <div className="header-right">
-      {team && <TeamToggle team={team} />}
-      <OpenInMenu workspace={task.workspace} />
-      <Dropdown placement="bottom" align="right" width={200} trigger={({ toggle }) => (
-        <button type="button" className="icon-button" aria-label="その他の操作" onClick={toggle}><MoreHorizontal size={16} /></button>
-      )}>{(close) => <>
-        <MenuItem icon={<Pencil size={14} />} label="名前を変更" onSelect={() => { close(); setRenaming(true) }} />
-        {working && <MenuItem icon={<Square size={14} />} label="停止" onSelect={() => { close(); void act('agy.task.stop', { taskId: task.id }) }} />}
-        <MenuItem icon={<Trash2 size={14} />} label={leads ? 'チームを削除' : '削除'} description={leads ? 'リーダーと子のタスクをすべて削除します' : undefined} danger
-          onSelect={() => { close(); if (leads) setRemoving(true); else void act('agy.task.remove', { taskId: task.id }) }} />
-      </>}</Dropdown>
-    </div>
-    {removing && <ConfirmDialog title="チームを削除しますか？"
-      body={<p>リーダーと子 {team?.children.length ?? 0} 人のタスクと、報告の記録を削除します。この操作は元に戻せません。実行中の作業は停止します。</p>}
-      confirmLabel="チームを削除" danger onClose={() => setRemoving(false)} onConfirm={() => void act('agy.task.remove', { taskId: task.id })} />}
-  </header>
-}
-
 /** A task on the user's Antigravity (`agy acp`), or a team's AGY leader. */
 export function AgyView({ taskId }: { taskId: string }) {
   const task = useStore((state) => state.server?.agyTasks?.find((entry) => entry.id === taskId))
@@ -122,6 +68,7 @@ export function AgyView({ taskId }: { taskId: string }) {
   // AGY takes one prompt at a time: a new message waits for the turn to end.
   const working = task.state === 'running'
   const owned = Boolean(task.team || team)
+  const stop = () => void act('agy.task.stop', { taskId })
   const update = async (patch: Partial<AgyTaskSummary>) => {
     const result = await act<{ task: AgyTaskSummary }>('agy.task.update', { taskId, ...patch })
     if (result) upsertAgyTask(result.task)
@@ -146,7 +93,12 @@ export function AgyView({ taskId }: { taskId: string }) {
   // Nothing said yet: the field sits mid-screen, as in a new CL task.
   const fresh = Boolean(turns) && turns!.length === 0 && !working
   return <div className={`thread-view terminal-view agent-view${fresh ? ' fresh' : ''}`}>
-    <Header task={task} working={working} />
+    <AgentTaskHeader mark="AG" markClass="ag-mark" title={task.title} workspace={task.workspace} team={team} leads={task.team?.role === 'leader' || Boolean(team)}
+      state={task.pendingApproval ? 'approval' : working ? 'running' : task.status === 'error' ? 'error' : 'idle'}
+      tools={team && <TeamToggle team={team} />}
+      onRename={(title) => act('agy.task.update', { taskId, title })}
+      onStop={working ? stop : undefined}
+      onRemove={() => void act('agy.task.remove', { taskId })} />
     <div className="thread-body"><div className="thread-main"><div className="terminal-chat">
       <div className="scroller" ref={scroller} onScroll={onScroll}><div className="column">
         {!turns && <div className="loading-turns"><Loader2 size={14} className="spin" /> 読み込み中…</div>}
@@ -161,8 +113,7 @@ export function AgyView({ taskId }: { taskId: string }) {
         <AgyModelPicker value={task.model} disabled={working || owned} onChange={(model) => void update({ model: model ?? '' })} />
         <AgyModePicker value={task.mode} disabled={working || owned} onChange={(mode) => void update({ mode })} />
       </div><div className="composer-right">{working
-        // As in a CL task: while it works, the send button stops it.
-        ? <button type="button" className="send-button stop" title="停止" aria-label="停止" onPointerDown={(event) => event.preventDefault()} onClick={() => void act('agy.task.stop', { taskId })}><Square size={12} fill="currentColor" /></button>
+        ? <StopButton onStop={stop} />
         : <button type="button" className="send-button" title="送信" aria-label="送信" disabled={busy || uploading || (!text.trim() && !images.length)} onPointerDown={(event) => { event.preventDefault(); ime.confirm() }} onClick={() => void send()}><ArrowUp size={17} /></button>}</div></div>
     </div></div></div></div>{team && teamPanel && <TeamPanel team={team} />}</div>
   </div>

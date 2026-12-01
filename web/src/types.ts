@@ -32,9 +32,10 @@ export interface CodexQuestion {
   options: { label: string; description: string }[] | null
 }
 export interface CodexPermission { requestId: string; kind: 'command' | 'file' | 'tool' | 'user-input'; title: string; details?: string; questions?: CodexQuestion[] }
-export interface CodexModel { id: string; name: string; efforts: string[]; defaultEffort?: string; fast?: string }
-/** A model of the user's Antigravity plan (`agy models`); its ID carries the reasoning level. */
+/** `isDefault`: Codex's own default model, which a new GP task starts on. */
+export interface CodexModel { id: string; name: string; efforts: string[]; defaultEffort?: string; fast?: string; isDefault?: boolean }
 export type AgyStatus = 'loading' | 'missing' | 'failed' | 'ready'
+/** A model of the user's Antigravity plan (`agy models`); its ID carries the reasoning level. */
 export interface AgyModel { id: string; name: string }
 /** How much AGY may do without asking (ACP's session modes). */
 export type AgyMode = 'default' | 'accept-edits' | 'auto' | 'plan'
@@ -405,6 +406,8 @@ export interface CatalogModel {
   description: string | null
   /** The ChatGPT account's own model list no longer has this model (OpenAI retired it). */
   retired?: boolean
+  /** Codex's models (`codex:<id>`) carry an empty list, as the old catalog's entries did. */
+  templates?: unknown[]
 }
 
 export interface Effort {

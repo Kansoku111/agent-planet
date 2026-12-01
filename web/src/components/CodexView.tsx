@@ -1,19 +1,19 @@
 import { useEffect, useRef, useState } from 'react'
-import { ArrowDown, ArrowUp, FolderOpen, Loader2, PanelLeftOpen, Paperclip, Square, X } from 'lucide-react'
-import { act, isImageAttachment, isNarrow, isTouch, loadCodexPermissions, request, setState, toast, uploadAttachment, upsertCodexTask, useStore } from '../store'
+import { ArrowDown, ArrowUp, Loader2, Paperclip, X } from 'lucide-react'
+import { act, isImageAttachment, isNarrow, isTouch, loadCodexPermissions, request, toast, uploadAttachment, upsertCodexTask, useStore } from '../store'
 import type { Attachment, CodexTaskSummary } from '../types'
 import { getDraft, useDraft, useImeField, imeComposing } from '../drafts'
-import { workspaceLabel } from '../util'
 import { TurnView } from './TurnView'
 import { CodexModelPicker } from './CodexModelPicker'
 import { CodexPermissionPicker } from './CodexPermissionPicker'
 import { CodexQuestionCard } from './CodexQuestionCard'
-import { OpenInMenu, SubagentToggle } from './ThreadView'
+import { SubagentToggle } from './ThreadView'
 import { SubagentPanel } from './SubagentPanel'
 import { SideChatPanel, SideChatToggle } from './SideChat'
 import { TeamPanel, TeamToggle } from './TeamPanel'
 import { TaskPresetRuns, TaskPresetToggle } from './TaskPresets'
 import { useConversationScroll } from './useConversationScroll'
+import { AgentTaskHeader, StopButton } from './AgentTaskHeader'
 import { insertSkill, SkillPicker } from './SkillPicker'
 
 export function CodexView({ taskId }: { taskId: string }) {
@@ -21,13 +21,10 @@ export function CodexView({ taskId }: { taskId: string }) {
   const turns = useStore((state) => state.codexTurns[taskId])
   const permissions = useStore((state) => state.codexPermissions[taskId])
   const initialModels = useStore((state) => state.server?.codexModels)
-  const sidebarOpen = useStore((state) => state.sidebarOpen)
   const team = useStore((state) => state.server?.teams?.find((entry) => entry.leaderId === taskId || entry.children.some((child) => child.kind === 'codex' && child.taskId === taskId)))
   const teamPanel = useStore((state) => state.teamPanel)
   const subagentPanel = useStore((state) => state.subagentPanel)
   const sideOpen = useStore((state) => state.sideChatPanel)
-  const myPc = useStore((state) => state.server?.app.myPc)
-  const names = useStore((state) => state.server?.settings.projectNames)
   const draftKey = `codex:${taskId}`
   const [text, setText] = useDraft(draftKey)
   const ime = useImeField()
@@ -43,6 +40,9 @@ export function CodexView({ taskId }: { taskId: string }) {
   const working = task.status === 'running'
   const teamChild = team?.children.find((entry) => entry.kind === 'codex' && entry.taskId === taskId)
   const owned = Boolean(task.team || team || task.ab)
+  const stop = () => void (teamChild ? act('team.stopChild', { teamId: team!.id, childId: teamChild.id }) : act('codex.task.stop', { taskId }))
+  // Nothing said yet: the field sits mid-screen, as in a new CL task.
+  const fresh = Boolean(turns) && turns!.length === 0 && !working && !permissions?.length
   const update = async (patch: Partial<CodexTaskSummary>) => {
     const result = await act<{ task: CodexTaskSummary }>('codex.task.update', { taskId, ...patch })
     if (result) upsertCodexTask(result.task)
@@ -69,19 +69,19 @@ export function CodexView({ taskId }: { taskId: string }) {
     }
     setUploading(false)
   }
-  return <div className="thread-view terminal-view agent-view">
-    <header className="main-header"><div className="header-left">
-      {!sidebarOpen && <button type="button" className="icon-button" aria-label="サイドバーを開く" onClick={() => setState({ sidebarOpen: true })}><PanelLeftOpen size={16} /></button>}
-      <span className="cl-mark">GP</span><h1 className="thread-heading" title={task.title}>{task.title}</h1>
-      <span className="header-chip" title={task.workspace}><FolderOpen size={13} />{workspaceLabel(task.workspace, myPc, names)}</span>
-    </div><div className="header-right">
-      {team && <TeamToggle team={team} />}
-      <SubagentToggle threadId={taskId} />
-      {!owned && <SideChatToggle kind="codex" id={taskId} />}
-      <TaskPresetToggle source={{ kind: 'codex', id: taskId }} open={presetOpen} onToggle={() => setPresetOpen((open) => !open)} />
-      {working && <button type="button" className="button ghost" onClick={() => void (teamChild ? act('team.stopChild', { teamId: team!.id, childId: teamChild.id }) : act('codex.task.stop', { taskId }))}><Square size={13} /> 停止</button>}
-      <OpenInMenu workspace={task.workspace} task={!task.team && !team && !task.ab ? { kind: 'codex', id: taskId } : undefined} />
-    </div></header>
+  return <div className={`thread-view terminal-view agent-view${fresh ? ' fresh' : ''}`}>
+    <AgentTaskHeader mark="GP" title={task.title} workspace={task.workspace} team={team} leads={team?.leaderId === taskId}
+      state={task.pendingApproval || permissions?.length ? 'approval' : working ? 'running' : task.status === 'error' ? 'error' : 'idle'}
+      tools={<>
+        {team && <TeamToggle team={team} />}
+        <SubagentToggle threadId={taskId} />
+        {!owned && <SideChatToggle kind="codex" id={taskId} />}
+        <TaskPresetToggle source={{ kind: 'codex', id: taskId }} open={presetOpen} onToggle={() => setPresetOpen((open) => !open)} />
+      </>}
+      openTask={!task.team && !team && !task.ab ? { kind: 'codex', id: taskId } : undefined}
+      onRename={(title) => act('codex.task.update', { taskId, title })}
+      onStop={working ? stop : undefined}
+      onRemove={() => void act('codex.task.remove', { taskId })} />
     <div className="thread-body"><div className="thread-main"><div className="terminal-chat">
       <div className="scroller" ref={scroller} onScroll={onScroll}><div className="column">
         {!turns && <div className="loading-turns"><Loader2 size={14} className="spin" /> 読み込み中…</div>}
@@ -99,7 +99,7 @@ export function CodexView({ taskId }: { taskId: string }) {
       {showJump && <button type="button" className="jump terminal-chat-jump" aria-label="最新へ移動" onClick={() => scroller.current?.scrollTo({ top: scroller.current.scrollHeight, behavior: 'smooth' })}><ArrowDown size={15} /></button>}
     </div><div className="dock terminal-dock"><div className="column"><div className="composer">
       {images.length > 0 && <div className="attachments">{images.map((image) => <div className="attachment" key={image.file}><img src={image.previewUrl} alt={image.name} /><button type="button" className="attachment-remove" aria-label="添付を外す" onClick={() => setImages((current) => current.filter((entry) => entry.file !== image.file))}><X size={12} /></button></div>)}</div>}
-      <textarea {...ime.fieldProps} rows={2} value={text} aria-label="メッセージ" placeholder={working ? '追加指示を入力…' : 'メッセージを入力…'} onChange={(event) => setText(event.target.value)} onPaste={(event) => { if (event.clipboardData.files.length) { event.preventDefault(); void addFiles([...event.clipboardData.files]) } }} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey && !imeComposing(event) && !isTouch()) { event.preventDefault(); void send() } }} />
+      <textarea {...ime.fieldProps} rows={2} value={text} aria-label="メッセージ" placeholder={working ? '追加指示を入力…' : 'Codex に送るメッセージ'} onChange={(event) => setText(event.target.value)} onPaste={(event) => { if (event.clipboardData.files.length) { event.preventDefault(); void addFiles([...event.clipboardData.files]) } }} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey && !imeComposing(event) && !isTouch()) { event.preventDefault(); void send() } }} />
       <div className="composer-bar"><div className="composer-left">
         <button type="button" className="icon-button" aria-label="画像を添付" disabled={Boolean(teamChild)} onClick={() => input.current?.click()}><Paperclip size={16} /></button><input ref={input} type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden onChange={(event) => { void addFiles([...event.target.files ?? []]); event.target.value = '' }} />
         {!task.ab && !teamChild && <SkillPicker source={{ kind: 'codex', taskId }} onSelect={(name) => {
@@ -111,7 +111,9 @@ export function CodexView({ taskId }: { taskId: string }) {
         }} />}
         <CodexModelPicker task={task} models={choices} disabled={working || owned} onChange={update} />
         <CodexPermissionPicker value={task.permissionMode} disabled={working || owned} onChange={(permissionMode) => void update({ permissionMode })} />
-      </div><div className="composer-right"><button type="button" className="send-button" title={working ? '追加指示を送信' : '送信'} aria-label={working ? '追加指示を送信' : '送信'} disabled={busy || uploading || (!text.trim() && !images.length)} onPointerDown={(event) => { event.preventDefault(); ime.confirm() }} onClick={() => void send()}><ArrowUp size={17} /></button></div></div>
+      </div><div className="composer-right">{working && !text && !images.length && !uploading
+        ? <StopButton onStop={stop} />
+        : <button type="button" className="send-button" title={working ? '追加指示を送信' : '送信'} aria-label={working ? '追加指示を送信' : '送信'} disabled={busy || uploading || (!text.trim() && !images.length)} onPointerDown={(event) => { event.preventDefault(); ime.confirm() }} onClick={() => void send()}><ArrowUp size={17} /></button>}</div></div>
     </div></div></div></div>{sideOpen && !owned ? <SideChatPanel kind="codex" id={taskId} workspace={task.workspace} /> : team && teamPanel ? <TeamPanel team={team} /> : subagentPanel && <SubagentPanel taskId={taskId} workspace={task.workspace} />}{presetOpen && <TaskPresetRuns source={{ kind: 'codex', id: taskId }} onClose={() => setPresetOpen(false)} />}</div>
   </div>
 }

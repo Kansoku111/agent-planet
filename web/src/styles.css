@@ -1079,6 +1079,12 @@ select:focus {
   padding-left: 33px;
 }
 
+/* A row that starts with its kind's mark (CL, GP, AG, TM) puts the mark where the others leave
+   space, so every title starts at the same place. */
+.task-group .thread-button:has(> .cl-mark:first-child) {
+  padding-left: 10px;
+}
+
 .draft-row .thread-title {
   color: var(--text);
 }
@@ -1130,6 +1136,7 @@ select:focus {
 .task-tree.selecting { user-select: none; }
 .task-tree.selecting .task-group-actions { position: static; opacity: 1; }
 .task-tree.selecting .thread-checkbox + .thread-button { padding-left: 8px; }
+.task-tree.selecting .thread-checkbox + .thread-button:has(> .cl-mark:first-child) { padding-left: 8px; }
 
 .thread-row.selected {
   background: var(--bg-active);
