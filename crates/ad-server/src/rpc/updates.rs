@@ -3,6 +3,7 @@
 use serde_json::{Value, json};
 
 use super::{Ctx, Router};
+use crate::ops::update::Cli;
 
 pub fn register(router: &mut Router) {
     router.add("updates.check", |ctx: Ctx, _| async move {
@@ -11,7 +12,14 @@ pub fn register(router: &mut Router) {
         Ok(json!({ "updates": updates }))
     });
     router.add("updates.updateClaude", |ctx: Ctx, _| async move {
-        Ok(json!({ "updates": ctx.app.ops.update.update_claude().await }))
+        Ok(json!({ "updates": ctx.app.ops.update.update_cli(Cli::Claude).await }))
+    });
+    router.add("updates.updateAgy", |ctx: Ctx, _| async move {
+        let app = &ctx.app;
+        let updates = app.ops.update.update_cli(Cli::Agy).await;
+        // A new agy may offer other models.
+        app.agy.refresh(&app.hub).await;
+        Ok(json!({ "updates": updates }))
     });
     // Replaces this PC's program: refused to phones (src/ws.rs).
     router.add("updates.installApp", |ctx: Ctx, _| async move {

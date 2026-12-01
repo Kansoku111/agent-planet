@@ -5,7 +5,9 @@ mod common;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
+use axum::http::StatusCode;
 use common::{Folder, TOKEN, Window, claude_options, config, offline, start_config};
 use serde_json::{Value, json};
 
@@ -366,6 +368,110 @@ async fn agy_version_is_visible_even_when_models_fail_and_is_checked_again_on_re
     assert_eq!(frame["version"], Value::Null);
     assert_eq!(frame["models"], json!([]));
     drop(after_probe);
+    running.stop().await.unwrap();
+}
+
+/// npm and agy's release manifests on this PC; both answer 500 while `down`.
+async fn serve_publishers(down: Arc<AtomicBool>) -> String {
+    let app = axum::Router::new().fallback(move |uri: axum::http::Uri| {
+        let down = down.load(Ordering::Relaxed);
+        async move {
+            let version = match uri.path() {
+                path if path.starts_with("/manifests/") => "1.5.21",
+                "/@openai%2Fcodex/latest" => "999.0.0",
+                _ => return (StatusCode::NOT_FOUND, String::new()),
+            };
+            if down {
+                return (StatusCode::INTERNAL_SERVER_ERROR, String::new());
+            }
+            (StatusCode::OK, json!({ "version": version }).to_string())
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    origin
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn newer_agy_and_codex_are_offered_and_agy_updates_from_the_settings() {
+    let folder = Folder::new();
+    let down = Arc::new(AtomicBool::new(false));
+    let origin = serve_publishers(down.clone()).await;
+    let installed = folder.0.join("agy-version");
+    let file = installed.to_string_lossy().into_owned();
+    let mut claude = claude_options(
+        &folder,
+        Some(fake_agy()),
+        &[("FAKE_AGY_VERSION_FILE", &file)],
+    );
+    claude.find_claude = Arc::new(|_| None);
+    let desktop = Arc::new(common::FakeDesktop::default());
+    let mut config = config(&folder, "s", TOKEN, offline(), None, desktop);
+    config.claude = claude.clone();
+    config.ops.update.claude = Some(claude);
+    config.ops.update.npm_registry = origin.clone();
+    config.ops.update.agy_manifests = origin;
+    let running = start_config(config).await;
+    let mut window = Window::open(&running).await;
+
+    let checked = window.ok("updates.check", json!({})).await["updates"].clone();
+    let offered = json!({
+        "installed": "1.5.20", "available": "1.5.21", "error": null, "updating": false
+    });
+    assert_eq!(checked["agy"], offered, "{checked}");
+    assert_eq!(checked["codex"]["installed"], ad_codex::CODEX_VERSION);
+    assert_eq!(checked["codex"]["available"], "999.0.0", "{checked}");
+
+    // A failed update says why and can be tried again.
+    std::fs::write(installed.with_extension("fail"), "").unwrap();
+    let failed = window.ok("updates.updateAgy", json!({})).await["updates"].clone();
+    assert_eq!(
+        failed["agy"]["error"],
+        "更新に失敗しました: Error: failed to check for updates: failed to fetch manifest",
+        "{failed}"
+    );
+    assert_eq!(failed["agy"]["available"], "1.5.21");
+    assert_eq!(failed["agy"]["updating"], false);
+    std::fs::remove_file(installed.with_extension("fail")).unwrap();
+
+    std::fs::write(installed.with_extension("hold"), "").unwrap();
+    let mut other = Window::open(&running).await;
+    let (updated, ()) = tokio::join!(window.ok("updates.updateAgy", json!({})), async {
+        other
+            .wait_for("the update under way", |frame| {
+                frame["event"] == "updates" && frame["updates"]["agy"]["updating"] == true
+            })
+            .await;
+        // A check meanwhile leaves the row to the update.
+        down.store(true, Ordering::Relaxed);
+        let during = other.ok("updates.check", json!({})).await["updates"].clone();
+        assert_eq!(
+            during["agy"],
+            json!({ "installed": "1.5.20", "available": "1.5.21", "error": null, "updating": true }),
+        );
+        std::fs::remove_file(installed.with_extension("hold")).unwrap();
+    });
+    assert_eq!(
+        updated["updates"]["agy"],
+        json!({ "installed": "1.5.21", "available": null, "error": null, "updating": false })
+    );
+    // The model list and the version beside it are read again.
+    assert_eq!(running.app.agy.view()["version"], "1.5.21");
+
+    let unreachable = window.ok("updates.check", json!({})).await["updates"].clone();
+    assert_eq!(unreachable["agy"]["installed"], "1.5.21");
+    assert_eq!(unreachable["agy"]["available"], Value::Null);
+    assert_eq!(
+        unreachable["agy"]["error"],
+        "確認に失敗しました: Antigravity の配布元が 500 を返しました"
+    );
+    assert_eq!(unreachable["codex"]["available"], Value::Null);
+    assert_eq!(
+        unreachable["codex"]["error"],
+        "確認に失敗しました: npm が 500 を返しました"
+    );
+    drop(other);
     running.stop().await.unwrap();
 }
 

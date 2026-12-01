@@ -7,7 +7,8 @@
 //! runtime and turning it into a raw model backend for another agent loop. So the app only starts
 //! the user's own `agy` and reads what it prints: it never reads AGY's credentials, never calls
 //! Google's API itself, never feeds AGY's model into the app's own agent loop, and never switches
-//! between accounts.
+//! between accounts. (The update check reads only the public release manifest the official
+//! installer reads, without a sign-in: ad-server's ops/update/agy.rs.)
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;

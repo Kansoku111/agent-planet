@@ -52,6 +52,7 @@ impl OpsOptions {
             remote: RemoteOptions::offline(),
             update: UpdateOptions {
                 npm_registry: "http://127.0.0.1:9".to_string(),
+                agy_manifests: "http://127.0.0.1:9".to_string(),
                 ..UpdateOptions::default()
             },
         }

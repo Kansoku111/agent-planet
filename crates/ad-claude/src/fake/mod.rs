@@ -17,10 +17,13 @@ mod terminal;
 
 use std::fs::OpenOptions;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
+/// A file for `agy update`: it writes the version it installed there, and `--version` says it.
+/// While `<file>.hold` exists the update waits, and while `<file>.fail` exists it fails.
+pub const AGY_VERSION_ENV: &str = "FAKE_AGY_VERSION_FILE";
 /// A JSON line per start: what the fake was started with.
 pub const LOG_ENV: &str = "FAKE_CLAUDE_LOG";
 /// What `auth status` prints, and its exit code.
@@ -43,8 +46,16 @@ pub fn main() -> i32 {
     // `agy --version`, which the server asks at its start: the version read-only runs were
     // checked on.
     if args.len() == 1 && args[0] == "--version" {
-        println!("1.5.20");
+        let updated =
+            std::env::var_os(AGY_VERSION_ENV).and_then(|file| std::fs::read_to_string(file).ok());
+        println!("{}", updated.as_deref().unwrap_or("1.5.20"));
         return 0;
+    }
+    if args.len() == 1
+        && args[0] == "update"
+        && let Some(file) = std::env::var_os(AGY_VERSION_ENV)
+    {
+        return agy_update(&PathBuf::from(file));
     }
     // `agy models`, which the server runs at its start. Not logged, so that the tests' first
     // start stays the one they made.
@@ -76,6 +87,24 @@ pub fn main() -> i32 {
     } else {
         terminal::run(flags)
     }
+}
+
+/// `agy update`, printing in the order agy 1.5.21 does: the reason of a failure comes last.
+fn agy_update(file: &Path) -> i32 {
+    println!("⟳ Checking for updates... (current version 1.5.20)");
+    while file.with_extension("hold").exists() {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    if file.with_extension("fail").exists() {
+        eprintln!("ERROR: logging before google.Init: Failed to check for updates");
+        eprintln!("Error: failed to check for updates: failed to fetch manifest");
+        return 1;
+    }
+    if std::fs::write(file, "1.5.21").is_err() {
+        return 1;
+    }
+    println!("✓ Updated to 1.5.21");
+    0
 }
 
 #[derive(Debug, Default)]

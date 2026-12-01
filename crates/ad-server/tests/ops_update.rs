@@ -1,7 +1,7 @@
 //! Starting, updating and restarting the real program: an install in a temporary folder, started
 //! with `launch`, takes releases from a stand-in for GitHub on 127.0.0.1. Nothing of the user's
-//! is read: every folder the program looks at is inside the temporary one, and Claude Code and
-//! Codex are pointed at files that do not exist.
+//! is read: every folder the program looks at is inside the temporary one, and Claude Code,
+//! agy and Codex are pointed at files that do not exist.
 #![cfg(windows)]
 
 mod common;
@@ -167,7 +167,10 @@ fn isolate(command: &mut std::process::Command, base: &Path) {
         .env("CLAUDE_CONFIG_DIR", user.join(".claude"))
         .env("CODEX_HOME", user.join(".codex"))
         .env("AGENT_PLANET_CLAUDE", base.join("no-claude.exe"))
-        .env("AGENT_PLANET_CODEX", base.join("no-codex.exe"));
+        .env("AGENT_PLANET_CODEX", base.join("no-codex.exe"))
+        .env("AGENT_PLANET_AGY", base.join("no-agy.exe"))
+        // Its update checks ask npm and agy's publisher over HTTPS: nothing leaves this PC.
+        .env("HTTPS_PROXY", "http://127.0.0.1:9");
 }
 
 fn server_info(home: &Path) -> Option<ServerInfo> {

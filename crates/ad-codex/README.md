@@ -104,6 +104,9 @@ app-server は 2 つ。作業用（GP タスク。`work-state/` は残す）と�
 
 ## Codex の版を上げる
 
+設定 → 情報の「Codex（同梱）」の行は、npm に新しい版があると知らせる（画面からは上げられない）。
+上げるときは次の順に行う。
+
 1. `package.json` と `install.rs` の `CODEX_VERSION` を同じ版にする。
 2. 一時フォルダを `CODEX_HOME` にして、`codex app-server generate-json-schema --experimental
    --out <dir>` を実行し、`schema/` の同じ名前のファイルを置き換える。

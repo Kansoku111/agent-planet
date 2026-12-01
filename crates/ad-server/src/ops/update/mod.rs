@@ -3,11 +3,14 @@
 //!
 //! The app updates itself only from a source someone configured ([`release::Source`]), and only
 //! an install made from a release can be replaced ([`apply`]). The bundled Codex comes with the
-//! app's releases, and dsh is no part of this version, so neither has an update of its own.
-//! Claude Code is the user's own program and updates itself with `claude update`.
+//! app's releases, so a newer one is only announced, and dsh is no part of this version.
+//! Claude Code and Antigravity's agy are the user's own programs and update themselves
+//! (`claude update`, `agy update`).
 
+mod agy;
 pub mod apply;
 mod claude;
+mod cli;
 mod packages;
 mod process;
 pub mod release;
@@ -24,6 +27,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
+pub use agy::AGY_MANIFESTS;
 pub use claude::NPM_REGISTRY;
 pub(crate) use packages::{InstallError, install as install_packages, needed as packages_needed};
 pub(crate) use process::kill_tree;
@@ -43,8 +47,8 @@ const NOTHING_TO_INSTALL: &str = "入れられる新しい版がありません"
 const UPDATING: &str = "更新の準備中です";
 const RESTARTING: &str = "再起動の準備中です";
 
-/// What updates work with. By default nothing: no program to start again, no source and no
-/// Claude Code (tests, and until the app says otherwise in src/main.rs).
+/// What updates work with. By default nothing: no program to start again, no source and none of
+/// the user's programs (tests, and until the app says otherwise in src/main.rs).
 pub struct UpdateOptions {
     /// The running program: it applies updates from a copy of itself, and is started again.
     pub program: Option<PathBuf>,
@@ -52,8 +56,11 @@ pub struct UpdateOptions {
     pub args: Vec<String>,
     /// [`release::REPOSITORY_ENV`]; without it the data folder's `update-source.json` counts.
     pub repository: Option<String>,
+    /// Where the user's Claude Code and agy are.
     pub claude: Option<ClaudeOptions>,
     pub npm_registry: String,
+    /// Where agy's release manifests are.
+    pub agy_manifests: String,
     /// The checkout the program was built from (src/ops/source.rs): a restart builds it anew.
     pub source: Option<SourceRun>,
     /// What builds it: `cargo` on PATH, or [`restart::CARGO_ENV`].
@@ -68,6 +75,7 @@ impl Default for UpdateOptions {
             repository: None,
             claude: None,
             npm_registry: NPM_REGISTRY.to_string(),
+            agy_manifests: AGY_MANIFESTS.to_string(),
             source: None,
             cargo: PathBuf::from("cargo"),
         }
@@ -83,8 +91,9 @@ struct ReleaseItem {
     prompt: Option<String>,
 }
 
+/// One of the user's own programs; `installed` is None when it is not there.
 #[derive(Clone, Debug, Default, Serialize)]
-struct ClaudeItem {
+struct CliItem {
     installed: Option<String>,
     available: Option<String>,
     error: Option<String>,
@@ -122,8 +131,47 @@ struct View {
     source: bool,
     dsh: ReleaseItem,
     codex: ReleaseItem,
-    claude: ClaudeItem,
+    claude: CliItem,
+    agy: CliItem,
     app: Option<AppItem>,
+}
+
+/// A program of the user's that updates itself.
+#[derive(Clone, Copy, Debug)]
+pub enum Cli {
+    Claude,
+    Agy,
+}
+
+impl Cli {
+    fn name(self) -> &'static str {
+        match self {
+            Cli::Claude => "Claude Code",
+            Cli::Agy => "agy",
+        }
+    }
+
+    fn item(self, view: &mut View) -> &mut CliItem {
+        match self {
+            Cli::Claude => &mut view.claude,
+            Cli::Agy => &mut view.agy,
+        }
+    }
+
+    async fn installed(self, options: &ClaudeOptions) -> anyhow::Result<Option<String>> {
+        match self {
+            Cli::Claude => claude::installed(options).await,
+            Cli::Agy => agy::installed(options).await,
+        }
+    }
+
+    /// Runs the program's own updater; false when it is not installed.
+    async fn update(self, options: &ClaudeOptions) -> anyhow::Result<bool> {
+        match self {
+            Cli::Claude => claude::update(options).await,
+            Cli::Agy => agy::update(options).await,
+        }
+    }
 }
 
 struct State {
@@ -211,7 +259,8 @@ impl Updates {
                 installed: ad_codex::CODEX_VERSION.to_string(),
                 ..ReleaseItem::default()
             },
-            claude: ClaudeItem::default(),
+            claude: CliItem::default(),
+            agy: CliItem::default(),
             app: None,
         };
         let updates = Updates {
@@ -327,19 +376,40 @@ impl Updates {
         self.apply_app(&mut state, found);
     }
 
-    async fn check_claude(&self, client: &reqwest::Client) {
+    /// There is no button for it: the app is built against one version of Codex (ad-codex's
+    /// `CODEX_VERSION`), so a newer one is only announced.
+    async fn check_codex(&self, client: &reqwest::Client) {
+        let found = cli::npm_latest(client, &self.options.npm_registry, "@openai/codex").await;
+        let item = &mut self.state().view.codex;
+        (item.available, item.error) = match found {
+            Ok(latest) => (
+                version::newer(&item.installed, &latest).map(str::to_string),
+                None,
+            ),
+            Err(error) => (None, Some(format!("確認に失敗しました: {}", said(&error)))),
+        };
+    }
+
+    async fn latest_of(&self, client: &reqwest::Client, cli: Cli) -> anyhow::Result<String> {
+        match cli {
+            Cli::Claude => claude::latest(client, &self.options.npm_registry).await,
+            Cli::Agy => agy::latest(client, &self.options.agy_manifests).await,
+        }
+    }
+
+    async fn check_cli(&self, client: &reqwest::Client, cli: Cli) {
         let Some(options) = &self.options.claude else {
             return;
         };
-        let (installed, available, error) = match claude::installed(options).await {
+        let (installed, available, error) = match cli.installed(options).await {
             Err(error) => (
                 None,
                 None,
                 Some(format!("バージョンを読めません: {}", said(&error))),
             ),
-            // Not installed: nothing is asked of npm.
+            // Not installed: nothing is asked of its publisher.
             Ok(None) => (None, None, None),
-            Ok(Some(installed)) => match claude::latest(client, &self.options.npm_registry).await {
+            Ok(Some(installed)) => match self.latest_of(client, cli).await {
                 Ok(latest) => {
                     let newer = version::newer(&installed, &latest).map(str::to_string);
                     (Some(installed), newer, None)
@@ -351,7 +421,12 @@ impl Updates {
                 ),
             },
         };
-        let item = &mut self.state().view.claude;
+        let mut state = self.state();
+        let item = cli.item(&mut state.view);
+        // A program being replaced may not answer; the update says where it ends.
+        if item.updating {
+            return;
+        }
         item.installed = installed;
         item.available = available;
         item.error = error;
@@ -367,7 +442,12 @@ impl Updates {
         self.edit(|state| state.view.checking = true);
         match release::client() {
             Ok(client) => {
-                tokio::join!(self.check_app(&client), self.check_claude(&client));
+                tokio::join!(
+                    self.check_app(&client),
+                    self.check_codex(&client),
+                    self.check_cli(&client, Cli::Claude),
+                    self.check_cli(&client, Cli::Agy),
+                );
             }
             Err(error) => tracing::warn!("{error:#}"),
         }
@@ -392,29 +472,31 @@ impl Updates {
         }
     }
 
-    /// `updates.updateClaude`: runs `claude update`, then reads the version again.
-    pub async fn update_claude(&self) -> Value {
+    /// `updates.updateClaude` and `updates.updateAgy`: runs the program's own updater, then
+    /// reads the version again.
+    pub async fn update_cli(&self, cli: Cli) -> Value {
         {
             let mut state = self.state();
-            if state.view.claude.updating {
+            let item = cli.item(&mut state.view);
+            if item.updating {
                 drop(state);
                 return self.view();
             }
-            state.view.claude.updating = true;
-            state.view.claude.error = None;
+            item.updating = true;
+            item.error = None;
         }
         self.publish();
         let updated = async {
-            let missing = || anyhow!("Claude Code が見つかりません");
+            let missing = || anyhow!("{} が見つかりません", cli.name());
             let options = self.options.claude.as_ref().ok_or_else(missing)?;
-            if !claude::update(options).await? {
+            if !cli.update(options).await? {
                 return Err(missing());
             }
-            claude::installed(options).await
+            cli.installed(options).await
         }
         .await;
         self.edit(|state| {
-            let item = &mut state.view.claude;
+            let item = cli.item(&mut state.view);
             item.updating = false;
             match updated {
                 Ok(installed) => {

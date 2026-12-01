@@ -51,8 +51,9 @@ GitHub の releases API の形を読む。下書きとプレリリースは除�
 ### その他
 
 - Claude Code の行は `claude --version` と npm の `@anthropic-ai/claude-code` の最新版を比べる（入っていなければ npm に問い合わせない）。「更新」は `claude update` を実行する。
-- Antigravity（agy）の行はインストール済みの版を表示する。未検出とモデル一覧の取得失敗は区別する。「今すぐ確認」で版とモデル一覧を読み直す。CLI の更新は公式手順（`agy update`）で行う。
-- 同梱の Codex は版を表示するだけ（アプリの更新で変わる）。dsh は新版にないので行を出さない。
+- Antigravity（agy）の行は `agy --version` と、公式インストーラー（`antigravity.google/cli/install.ps1`）が読む配布情報の版を比べる（入っていなければ問い合わせず、インストール手順へのリンクを出す）。`agy update` には確認だけの形がないため。配布情報はサインインなしで読める公開ファイル（`antigravity-cli-auto-updater-….run.app/manifests/<OS_CPU>.json`）。「更新」は `agy update` を実行し、版とモデル一覧を読み直す。失敗したときは出力の最後の行を出す。agy は裏で自分でも更新する。未検出とモデル一覧の取得失敗は区別し、「今すぐ確認」で両方を読み直す。
+- 同梱の Codex の行は npm の `@openai/codex` の最新版と比べて知らせるだけで、ボタンはない。アプリは Codex の特定の版に合わせて作るので、版はアプリの更新で変わる（上げ方は `crates/ad-codex/README.md`）。dsh は新版にないので行を出さない。
+- どれかに新しい版があると、サイドバーの「設定」に点が付き、「設定」を押すと「情報」が開く。
 - `app.restart`（ビルドして再起動）: 旧版はサーバーをソースのまま動かしていたので再起動で変更が入った。同じ体験にするため、ソースから動かしているときは次の順に行う。実行中のタスクは止まる（確認と「ビルドして再起動しています…」の表示は旧版と同じ）。`--dev` では使えない。
   1. `cargo build --release -p ad-server --bin ad-server --target-dir <元の exe の target>`（元の exe が debug などならそのプロファイル。`cargo` は PATH から、テストでは `AGENT_PLANET_CARGO`。30 分で打ち切り）。先に本体なのは、時間がかかり失敗しやすいほうを先にして、動いているサーバーが配る画面を本体のビルドが通ってから変えるため。
   2. 動いている写しを `app-run/previous-<時刻>.exe` に写す。

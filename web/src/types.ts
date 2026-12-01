@@ -560,7 +560,15 @@ export interface AppRelease {
   error: string | null
 }
 
-/** Newer releases of Agent Planet, dsh, the bundled Codex and Claude Code. */
+/** One of the user's own programs, which update themselves; `installed` is null when it is not found. */
+export interface CliRelease {
+  installed: string | null
+  available: string | null
+  error: string | null
+  updating: boolean
+}
+
+/** Newer releases of Agent Planet, dsh, the bundled Codex, Claude Code and agy. */
 export interface Updates {
   checking: boolean
   checkedAt: number | null
@@ -568,8 +576,8 @@ export interface Updates {
   source: boolean
   dsh: ReleaseItem
   codex: ReleaseItem
-  /** `installed` is null when Claude Code is not installed. */
-  claude: { installed: string | null; available: string | null; error: string | null; updating: boolean }
+  claude: CliRelease
+  agy: CliRelease
   /** Null when package.json names no GitHub repository. */
   app: AppRelease | null
 }

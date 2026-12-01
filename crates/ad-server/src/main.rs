@@ -91,7 +91,7 @@ async fn serve_mcp(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> ! {
     std::process::exit(code)
 }
 
-/// The user's services: Tailscale, their Claude Code, and this program for updates.
+/// The user's services: Tailscale, their Claude Code and agy, and this program for updates.
 fn ops_options(
     options: &Options,
     args: &[String],

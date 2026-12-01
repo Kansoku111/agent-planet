@@ -139,7 +139,7 @@
 | `usage` | `UsageState` | `{local, claude}` |
 | `openTargets` | `{terminal: boolean}` | 「ターミナルで開く」が使えるか |
 | `permissionModes` | `PermissionMode[]` | `["read-only","workspace-write","danger-full-access"]` |
-| `updates` | `Updates` | |
+| `updates` | `Updates` | 新版は `agy`（`claude` と同じ `{installed, available, error, updating}`）も持つ |
 | `modelUpdate` | `ModelUpdate` | `index.js:319-342` |
 | `remoteAccess` | `RemoteAccessState` | リモートの閲覧者には `{enabled:true,phase:"listening",viewer:true}` だけ（`index.js:926-930`） |
 
@@ -412,6 +412,7 @@ eco（削除済み）のチームは、操作系がすべて `RETIRED_ECO` の�
 |---|---|---|---|
 | `updates.check` | `{}` | `{updates}` | :7 |
 | `updates.updateClaude` | `{}` | `{updates}` | :8 |
+| `updates.updateAgy`（新版のみ） | `{}` | `{updates}`。`agy update` のあと、agy の版とモデル一覧も読み直す（`agyModels`） | — |
 | `updates.installApp` † | `{}` | `{updates}` | :9 |
 | `modelUpdate.check` | `{}` | `{modelUpdate, busy}` | :11 |
 | `catalog.refresh`（画面は未使用） | `{}` | `{catalog}` | :20 |

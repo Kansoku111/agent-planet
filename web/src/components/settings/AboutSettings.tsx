@@ -24,6 +24,14 @@ function Latest() {
   return <Check size={15} className="update-ok" aria-label="最新" />
 }
 
+function UpdateButton({ busy, onClick }: { busy: boolean; onClick: () => void }) {
+  return (
+    <button type="button" className="button" disabled={busy} onClick={onClick}>
+      {busy ? <Loader2 size={14} className="spin" /> : <Download size={14} />} 更新
+    </button>
+  )
+}
+
 /** Installed app and CLI versions, updates, and model list sync. */
 function UpdatesCard({ updates }: { updates: Updates }) {
   const models = useStore((state) => state.server?.modelUpdate)
@@ -42,7 +50,9 @@ function UpdatesCard({ updates }: { updates: Updates }) {
   const commandStatus = commandCodeStatus(Boolean(commandConfigured), autoSync, command && { ...command, checking: command.checking || checking })
   const opencode = models?.opencodeGo
   const opencodeMissing = opencode?.missing?.length ?? 0
-  const { codex, claude, app } = updates
+  const { codex, claude, agy, app } = updates
+  // The update check reads it again each time; agy may have updated itself since the model list was read.
+  const agyInstalled = agy.installed ?? agyVersion
 
   const check = async () => {
     setChecking(true)
@@ -68,21 +78,18 @@ function UpdatesCard({ updates }: { updates: Updates }) {
             <Versions installed={app.installed} available={app.available} url={app.url} />
             <span className="update-action">
               {app.available && app.method
-                ? (
-                  <button type="button" className="button" disabled={app.phase !== 'idle'} onClick={() => void act('updates.installApp')}>
-                    {app.phase === 'idle' ? <Download size={14} /> : <Loader2 size={14} className="spin" />} 更新
-                  </button>
-                )
+                ? <UpdateButton busy={app.phase !== 'idle'} onClick={() => void act('updates.installApp')} />
                 : !app.available && updates.checkedAt && !app.error && <Latest />}
             </span>
             {app.error && <p className="form-error">{app.error}</p>}
           </div>
         )}
-        {/* Not checked on its own: it comes with the app's releases. */}
+        {/* No button: the app is built against one version of Codex, so a newer one is only announced. */}
         <div className="update-row">
           <span className="update-name">Codex（同梱）</span>
           <Versions installed={codex.installed} available={codex.available} />
-          <span className="update-action" />
+          <span className="update-action">{!codex.available && updates.checkedAt && !codex.error && <Latest />}</span>
+          {codex.error && <p className="form-error">{codex.error}</p>}
         </div>
         {(claude.installed || claude.error) && (
           <div className="update-row">
@@ -90,11 +97,7 @@ function UpdatesCard({ updates }: { updates: Updates }) {
             <Versions installed={claude.installed} available={claude.available} />
             <span className="update-action">
               {claude.available
-                ? (
-                  <button type="button" className="button" disabled={claude.updating} onClick={() => void act('updates.updateClaude')}>
-                    {claude.updating ? <Loader2 size={14} className="spin" /> : <Download size={14} />} 更新
-                  </button>
-                )
+                ? <UpdateButton busy={claude.updating} onClick={() => void act('updates.updateClaude')} />
                 : !claude.error && <Latest />}
             </span>
             {claude.error && <p className="form-error">{claude.error}</p>}
@@ -102,14 +105,19 @@ function UpdatesCard({ updates }: { updates: Updates }) {
         )}
         <div className="update-row">
           <span className="update-name">Antigravity（agy）</span>
-          <span className="update-versions">
-            {agyVersion ? <code>{agyVersion}</code> : agyStatus === 'loading' ? '確認中…' : agyStatus === 'missing' ? '未検出' : 'バージョン不明'}
-          </span>
+          {agyInstalled
+            ? <Versions installed={agyInstalled} available={agy.available} />
+            : <span className="update-versions">{agyStatus === 'loading' ? '確認中…' : agyStatus === 'missing' ? '未検出' : 'バージョン不明'}</span>}
           <span className="update-action">
-            <button type="button" className="link-button" onClick={() => openExternal(agyStatus === 'missing' ? 'https://antigravity.google/download' : 'https://antigravity.google/docs/cli/reference')}>
-              {agyStatus === 'missing' ? 'インストール手順' : '更新手順'}
-            </button>
+            {agy.available
+              ? <UpdateButton busy={agy.updating} onClick={() => void act('updates.updateAgy')} />
+              : agy.installed
+                ? !agy.error && <Latest />
+                : agyStatus === 'missing' && (
+                  <button type="button" className="link-button" onClick={() => openExternal('https://antigravity.google/download')}>インストール手順</button>
+                )}
           </span>
+          {agy.error && <p className="form-error">{agy.error}</p>}
           {agyStatus === 'failed' && <p className="form-error">モデル一覧を取得できませんでした。</p>}
         </div>
         <div className="update-row">

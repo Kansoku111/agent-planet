@@ -77,6 +77,9 @@ fn isolate(command: &mut std::process::Command, base: &Path) {
         .env("CODEX_HOME", user.join(".codex"))
         .env("AGENT_PLANET_CLAUDE", base.join("no-claude.exe"))
         .env("AGENT_PLANET_CODEX", base.join("no-codex.exe"))
+        .env("AGENT_PLANET_AGY", base.join("no-agy.exe"))
+        // Its update checks ask npm and agy's publisher over HTTPS: nothing leaves this PC.
+        .env("HTTPS_PROXY", "http://127.0.0.1:9")
         .env("AGENT_PLANET_CARGO", base.join("cargo.cmd"));
 }
 
