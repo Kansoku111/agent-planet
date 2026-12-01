@@ -1,14 +1,15 @@
-import { useMemo, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
 import { ArrowDown, ArrowUp, ChevronDown, Loader2, Paperclip, Shield, ShieldAlert, ShieldCheck, ShieldQuestion, X } from 'lucide-react'
-import { act, isImageAttachment, isTouch, toast, uploadAttachment, upsertAgyTask, useStore } from '../store'
+import { act, isImageAttachment, isNarrow, isTouch, toast, uploadAttachment, upsertAgyTask, useStore } from '../store'
 import type { AgyMode, AgyTaskSummary, Attachment } from '../types'
 import { getDraft, useDraft, useImeField, imeComposing } from '../drafts'
 import { TurnView } from './TurnView'
 import { TeamPanel, TeamToggle } from './TeamPanel'
 import { Dropdown, MenuHeading, MenuItem } from './Popover'
 import { AgentTaskHeader, StopButton } from './AgentTaskHeader'
-import { CodexModelPicker } from './CodexModelPicker'
-import { agyFamilies, agyJoin, agySplit } from '../model-selection'
+import { AgyModelPicker } from './AgyModelPicker'
+import { SideChatPanel, SideChatToggle } from './SideChat'
+import { TaskPresetRuns, TaskPresetToggle } from './TaskPresets'
 import { useConversationScroll } from './useConversationScroll'
 import { insertSkill, SkillPicker } from './SkillPicker'
 
@@ -19,20 +20,6 @@ const MODES: Record<AgyMode, { label: string; Icon: typeof Shield }> = {
   plan: { label: '計画のみ', Icon: Shield },
 }
 const LOCKED = '作業中・チームのリーダーはここでは変更できません'
-
-/** Model and reasoning level, as the GP and CL pickers show them; null is AGY's own choice. */
-function AgyModelPicker({ value, disabled, onChange }: { value: string | null; disabled: boolean; onChange: (model: string | null) => void }) {
-  const list = useStore((state) => state.server?.agyModels)
-  const families = useMemo(() => agyFamilies(list ?? []), [list])
-  const models = useMemo(() => [{ id: '', name: 'AGY の既定', efforts: [] }, ...families.map((family) => ({ id: family.id, name: family.name, efforts: family.levels.map((level) => level.effort), defaultEffort: 'medium' }))], [families])
-  const chosen = agySplit(families, value)
-  return <CodexModelPicker task={{ model: chosen?.family.id ?? (value ? value : ''), effort: chosen?.effort ?? null }} models={models} disabled={disabled}
-    onChange={async (choice) => {
-      const family = families.find((entry) => entry.id === choice.model)
-      onChange(family ? agyJoin(family, choice.effort) : null)
-      return true
-    }} />
-}
 
 function AgyModePicker({ value, disabled, onChange }: { value: AgyMode; disabled: boolean; onChange: (mode: AgyMode) => void }) {
   const { label, Icon } = MODES[value] ?? MODES.default
@@ -57,6 +44,8 @@ export function AgyView({ taskId }: { taskId: string }) {
   const turns = useStore((state) => state.agyTurns[taskId])
   const team = useStore((state) => state.server?.teams?.find((entry) => entry.leaderId === taskId))
   const teamPanel = useStore((state) => state.teamPanel)
+  const sideOpen = useStore((state) => state.sideChatPanel)
+  const [presetOpen, setPresetOpen] = useState(() => !isNarrow())
   const draftKey = `agy:${taskId}`
   const [text, setText] = useDraft(draftKey)
   const ime = useImeField()
@@ -69,6 +58,7 @@ export function AgyView({ taskId }: { taskId: string }) {
   // AGY takes one prompt at a time: a new message waits for the turn to end.
   const working = task.state === 'running'
   const owned = Boolean(task.team || team)
+  const source = { kind: 'agy', id: taskId } as const
   const stop = () => void act('agy.task.stop', { taskId })
   const update = async (patch: Partial<AgyTaskSummary>) => {
     const result = await act<{ task: AgyTaskSummary }>('agy.task.update', { taskId, ...patch })
@@ -96,7 +86,11 @@ export function AgyView({ taskId }: { taskId: string }) {
   return <div className={`thread-view terminal-view agent-view${fresh ? ' fresh' : ''}`}>
     <AgentTaskHeader mark="AG" markClass="ag-mark" title={task.title} workspace={task.workspace} team={team} leads={task.team?.role === 'leader' || Boolean(team)}
       state={task.pendingApproval ? 'approval' : working ? 'running' : task.status === 'error' ? 'error' : 'idle'}
-      tools={team && <TeamToggle team={team} />}
+      tools={team ? <TeamToggle team={team} /> : !owned && <>
+        <SideChatToggle kind="agy" id={taskId} />
+        <TaskPresetToggle source={source} open={presetOpen} onToggle={() => setPresetOpen((open) => !open)} />
+      </>}
+      openTask={!owned ? source : undefined}
       onRename={(title) => act('agy.task.update', { taskId, title })}
       onStop={working ? stop : undefined}
       onRemove={() => void act('agy.task.remove', { taskId })} />
@@ -122,6 +116,7 @@ export function AgyView({ taskId }: { taskId: string }) {
       </div><div className="composer-right">{working
         ? <StopButton onStop={stop} />
         : <button type="button" className="send-button" title="送信" aria-label="送信" disabled={busy || uploading || (!text.trim() && !images.length)} onPointerDown={(event) => { event.preventDefault(); ime.confirm() }} onClick={() => void send()}><ArrowUp size={17} /></button>}</div></div>
-    </div></div></div></div>{team && teamPanel && <TeamPanel team={team} />}</div>
+    </div></div></div></div>{sideOpen && !owned ? <SideChatPanel kind="agy" id={taskId} workspace={task.workspace} /> : team && teamPanel && <TeamPanel team={team} />}
+    {!owned && presetOpen && <TaskPresetRuns source={source} onClose={() => setPresetOpen(false)} />}</div>
   </div>
 }

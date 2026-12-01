@@ -44,7 +44,7 @@
 | `codex-home/` | 同梱 Codex の `CODEX_HOME`（認証、スレッドの記録） | `codex-app-server.js`、`codex-work-server.js`、`imagegen.js` | 確認（4.2） |
 | `agy-tasks/<id>.json` | AG タスク（新版のみ。3.4.1） | `ad-claude` の `agy_tasks` | 不要（旧版にない） |
 | `terminals.json` | CL タスクの一覧 | `terminals.js`、`history.js` | CL を移すとき必要 |
-| `team-agents/`、`task-preset-agents/`、`side-chat-agents/`、`subagent-agents/` | 画面を持たない Claude の記録 | `claude-runner.js` | 任意（各機能と一緒に） |
+| `team-agents/`、`task-preset-agents/`、`side-chat-agents/`、`subagent-agents/` | 画面を持たない Claude・Antigravity の記録 | `claude-runner.js` | 任意（各機能と一緒に） |
 | `teams.json`、`teams/<teamId>/`、`claude-auth-consent.json` | チーム | `teams.js`、`teams-store.js`、`teams-launch.js` | 任意 |
 | `side-chats.json` | サイドチャット | `side-chat.js` | 任意 |
 | `task-presets/` | 委託・レビュー | `task-presets.js`、`checkpoints.js`、`execution.js` | 任意 |
@@ -93,7 +93,7 @@
 | `defaultToolMode` | `"native"` | 新版で追加。新しいタスクの `toolMode`（最後に選んだ値） |
 | `codexDefaults` | `null` | GP の前回の選択 |
 | `agyDefaults` | `null` | 新版で追加。AG の前回の選択 `{model, mode}`（`model` は推論レベルを含む ID、`null` は AGY の既定）。チームのリーダーは変えない |
-| `sideChatChoices` | `{}` | 新版で追加。`{thread?, codex?, terminal?}` それぞれ `{model, effort}`。新しいサイドチャットの最初の選択（その種類で最後に選んだもの） |
+| `sideChatChoices` | `{}` | 新版で追加。`{thread?, codex?, terminal?, agy?}` それぞれ `{model, effort}`。新しいサイドチャットの最初の選択（その種類で最後に選んだもの） |
 | `usageFallbackRoutes` | `null` | `[{model, effort}]` 順の利用上限フォールバック |
 | `workspaces` / `hiddenProjects` / `lastWorkspace` | `[]` / `[]` / `null` | 絶対パス。`workspaces` は 30 件まで |
 | `projectNames` / `projectColors` | `{}` / `{}` | キーは絶対パス。色は番号（0〜23）、`-1` は色なし。起動時とプロジェクトが一覧に加わるときに、未割り当てへ使われていない色を割り当てる（全色が使用中なら最も少ない色）。画面は他のプロジェクトの色を選べなくする（全色が使用中なら選べる） |
@@ -213,7 +213,7 @@ Item =
 
 ### 3.4.1 AG タスク（新版のみ）
 
-`agy-tasks/<id>.json`。会話の本体は AGY 自身が持ち、ここには画面に出すものと再開に要る ID だけを置く:
+`agy-tasks/<id>.json`。AGY 自身が持つ会話とは別に、画面表示とローカル履歴検索用のターン、および再開に要る ID を保存する:
 
 ```ts
 { id, title, workspace, model: string|null /* null は AGY の既定 */,
@@ -282,7 +282,7 @@ Child = { id, name, title, provider, tier: "low"|"mid"|null, model, effort: stri
 
 ### 3.9 `side-chats.json`
 
-`{chats: {"<kind>:<id>": {kind, id, targetId, cursor, copy, asked, createdAt, copiedWhileRunning?}}}`。`targetId` はサイドチャット側の内部タスク（dsh のタスク、Codex のタスク、または `side-chat-agents/` の記録）。
+`{chats: {"<kind>:<id>": {kind, id, targetId, cursor, copy, asked, createdAt, copiedWhileRunning?}}}`。`targetId` はサイドチャット側の内部タスク（dsh のタスク、Codex のタスク、または CL・AG 用の `side-chat-agents/` の記録）。
 
 ### 3.10 `task-presets/`
 

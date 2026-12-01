@@ -354,11 +354,13 @@ eco（削除済み）のチームは、操作系がすべて `RETIRED_ECO` の�
 
 ### 5.7 サイドチャット（`rpc-handlers-side-chat.js`）
 
-`kind` は `thread` / `codex` / `terminal`、`id` はそのタスクの ID。
+`kind` は `thread` / `codex` / `terminal` / `agy`（新版）、`id` はそのタスクの ID。
 
 新版では対象のタスクを `taskId` で送る（`{kind, taskId, ...}`）。旧版の `{kind, id}` は、JSON-RPC の要求番号の `id` に上書きされ、旧版の画面からは動かなかったとみられるため。下の表の `id` は旧版の記録。
 
 `terminal`（CL タスク）のサイドチャットは画面なしの Claude Code で動く。新版は、支払い方法が確認されていないと `sideChat.send` を断る（`team.claudeAuth` と `fallback.confirmClaude` で確認する。サイドチャット欄に同じ確認欄がある）。旧版は確かめていなかったが、`claude -p` は環境変数の API キーを確認なしで使うため。
+
+`agy` は本編の ACP セッションを複製せず、別の読み取り専用 agy を使う。最初の質問に会話の抜粋、その後は新しい動きを添える。`model` は推論レベルを含んだ agy の ID（`null` は agy の既定）、`effort` は使わない。
 
 新版の `sideChat.send` は、任意の `choice: {model, effort}` でサイドチャットのモデルと推論の深さを選べる。
 
@@ -377,6 +379,8 @@ eco（削除済み）のチームは、操作系がすべて `RETIRED_ECO` の�
 
 ### 5.8 プリセット（委託・レビュー）（`index.js`、実体は `task-presets.js`）
 
+`source.kind` は `thread` / `terminal` / `codex` / `agy`（新版）。AG の場合、親とのやり取りは元の ACP セッションで行う。担当には親が作成したブリーフだけを渡す。DeepSeek 系の担当は選べない。同じ AG モデルの推論レベル違いは独立レビューに使えない。
+
 | メソッド | 引数 | 戻り値 | 行（index.js） |
 |---|---|---|---|
 | `preset.inspect` | `{source:{kind, id}}` | `{workspace, title, model}` | :1020 |
@@ -389,6 +393,8 @@ eco（削除済み）のチームは、操作系がすべて `RETIRED_ECO` の�
 | `preset.deliver`（画面は未使用） | `{runId}` | `{sent:true}` | :1027 |
 
 ### 5.9 設定・全体（`index.js`）
+
+サイドバーの `history.search`（新版）は `{query, offset?}` を取り、AG タスクを含むローカルの保存済み会話から `{results, next_offset, ...}` を最大 20 件返す。モデル向けの履歴 MCP とは別の経路。
 
 | メソッド | 引数 | 戻り値 | 行 |
 |---|---|---|---|

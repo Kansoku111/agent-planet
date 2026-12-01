@@ -2547,6 +2547,14 @@ select:focus {
   color: var(--text-muted);
 }
 
+.history-search-form { display: flex; gap: 8px; margin-bottom: 12px; }
+.history-search-form input { flex: 1; min-width: 0; }
+.history-search-results { min-height: 0; overflow: auto; padding-bottom: 16px; }
+.history-hit { display: grid; gap: 4px; width: 100%; padding: 9px; border: 0; border-radius: 8px; background: transparent; color: var(--text); text-align: left; overflow-wrap: anywhere; }
+button.history-hit:hover { background: var(--bg-hover); }
+.history-hit small, .history-hit span { color: var(--text-muted); }
+.history-hit span { white-space: pre-wrap; }
+
 .history-copy-text {
   width: 100%;
   resize: vertical;

@@ -63,6 +63,7 @@ pub fn open(
 fn forward(app: &App, event: Event) {
     // Only queued: the team handles it after the runner is done with it.
     app.teams.agy_event(&event);
+    app.presets.agy_event(&event);
     match event {
         Event::Task(mut task) => {
             app.teams.decorate_agy(&mut task);
@@ -74,6 +75,10 @@ fn forward(app: &App, event: Event) {
         }
         Event::Removed(id) => {
             app.hub.broadcast("agyTaskRemoved", json!({ "taskId": id }));
+            let tasks = app.tasks.clone();
+            tokio::spawn(
+                async move { tasks.side_chat_source_removed(crate::tasks::AGY, &id).await },
+            );
         }
         Event::Approval { task_id } => notify(app, &task_id, "approval"),
         Event::Finished { task_id, status } => {

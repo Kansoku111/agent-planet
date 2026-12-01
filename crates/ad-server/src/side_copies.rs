@@ -1,14 +1,15 @@
-//! The runtimes behind the side chats of GP and CL tasks (tasks/side_chat keeps which stands
-//! beside which task), which start from a copy of the task's conversation: Codex's own copy
-//! for GP (`thread/fork`), and for CL `claude -p` continuing a copy of the task's Claude Code
-//! session, with tools that only read (the old side-chat.js).
+//! The runtimes behind the side chats of GP, CL and AG tasks. GP and CL start from a copy of
+//! their conversation. AG starts its own read-only conversation with an excerpt: ACP cannot fork
+//! the original. tasks/side_chat keeps which stands beside which task.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 
+use ad_claude::agy;
 use ad_claude::auth::{AUTH_REQUIRED, Auth};
 use ad_claude::headless::{
-    Extras, NewSession, Runner, RunnerEvent, RunnerOptions, Waits, side_chat_args,
+    Cli, Extras, NewSession, Runner, RunnerEvent, RunnerOptions, SessionSummary, Waits,
+    side_chat_args,
 };
 use ad_claude::manager::check_choice;
 use ad_codex::Patch;
@@ -21,10 +22,9 @@ use crate::backend::Backend;
 use crate::claude::ClaudeOptions;
 use crate::gp;
 use crate::ops::usage::Usage;
-use crate::tasks::{CODEX, SideChoice, SideCopy, SideEngines, SideSeen, SideTarget, TERMINAL};
+use crate::tasks::{AGY, CODEX, SideChoice, SideCopy, SideEngines, SideSeen, SideTarget, TERMINAL};
 
-/// The records of CL side chats, apart from every other run without a terminal (the old
-/// app's folder).
+/// The records of CL and AG side chats, apart from every other run without a terminal.
 const DIR: &str = "side-chat-agents";
 /// `claude -p` uses an API key of the environment without asking, which the terminal asks
 /// about first: like every run without a terminal it needs the user's consent. The usual
@@ -47,7 +47,7 @@ pub struct Options {
 pub struct SideCopies {
     app: gp::AppSlot,
     claude_auth: Arc<Auth>,
-    claude: Runner,
+    headless: Runner,
 }
 
 fn ids<'a>(turns: impl IntoIterator<Item = &'a Value>) -> Vec<String> {
@@ -61,10 +61,17 @@ fn finished(turns: &[Value]) -> Vec<String> {
     ids(turns.iter().filter(|turn| turn["status"] != "running"))
 }
 
+fn headless_kind(cli: Cli) -> &'static str {
+    match cli {
+        Cli::Claude => TERMINAL,
+        Cli::Agy => AGY,
+    }
+}
+
 impl SideCopies {
     /// Must be called inside a Tokio runtime.
     pub fn start(options: Options) -> anyhow::Result<Arc<SideCopies>> {
-        let (claude, mut events) = Runner::load(RunnerOptions {
+        let (headless, mut events) = Runner::load(RunnerOptions {
             dir: options.home.join(DIR),
             environment: options.claude.environment,
             find_claude: options.claude.find_claude,
@@ -86,10 +93,14 @@ impl SideCopies {
                 };
                 match event {
                     RunnerEvent::Session(session) => {
-                        app.tasks.side_copy_changed(TERMINAL, &session.id);
+                        app.tasks
+                            .side_copy_changed(headless_kind(session.cli), &session.id);
                     }
                     RunnerEvent::Turn { id, turn } => {
-                        app.tasks.side_copy_turn(TERMINAL, &id, &turn);
+                        if let Some(session) = app.side_copies.headless.get(&id) {
+                            app.tasks
+                                .side_copy_turn(headless_kind(session.cli), &id, &turn);
+                        }
                     }
                     _ => {}
                 }
@@ -98,17 +109,17 @@ impl SideCopies {
         Ok(Arc::new(SideCopies {
             app: options.app,
             claude_auth: options.claude_auth,
-            claude,
+            headless,
         }))
     }
 
-    /// Whether a CL side chat is answering. A GP one counts among GP's tasks.
+    /// Whether a headless side chat is answering. A GP one counts among GP's tasks.
     pub fn busy(&self) -> bool {
-        self.claude.busy()
+        self.headless.busy()
     }
 
     pub async fn shutdown(&self) {
-        self.claude.shutdown().await;
+        self.headless.shutdown().await;
     }
 
     fn app(&self) -> anyhow::Result<Arc<App>> {
@@ -116,6 +127,46 @@ impl SideCopies {
             .get()
             .and_then(Weak::upgrade)
             .context("アプリを終了しています")
+    }
+
+    fn headless_target(&self, kind: &str, id: &str) -> Option<SessionSummary> {
+        self.headless
+            .get(id)
+            .filter(|session| headless_kind(session.cli) == kind)
+    }
+
+    fn check_agy_model(app: &App, model: Option<&str>) -> anyhow::Result<()> {
+        if let Some(model) = model
+            && let Some(reason) = app.agy.unusable(model)
+        {
+            bail!(reason);
+        }
+        Ok(())
+    }
+
+    fn new_agy(
+        &self,
+        id: &str,
+        turns: &[Value],
+        choice: Option<&SideChoice>,
+    ) -> anyhow::Result<SideCopy> {
+        let app = self.app()?;
+        let source = app.agy_tasks.meta(id).context(GONE)?;
+        let model = choice.map_or(source.model, |pick| pick.model.clone());
+        Self::check_agy_model(&app, model.as_deref())?;
+        let session = self.headless.create(NewSession {
+            cli: Cli::Agy,
+            workspace: source.workspace,
+            model,
+            args: agy::worker_args(false),
+            instructions: format!("{}\nYou are a read-only side chat. Answer questions about the task without changing its files or conversation.", agy::HEADLESS_NOTE),
+            ..NewSession::default()
+        });
+        Ok(SideCopy {
+            target: session.id,
+            copy: false,
+            seen: SideSeen::Turns(finished(turns)),
+        })
     }
 
     async fn check_consent(&self, workspace: &str) -> anyhow::Result<()> {
@@ -172,7 +223,7 @@ impl SideCopies {
             Some(choice) => (choice.model.clone(), choice.effort.clone()),
             None => (source.model, source.effort),
         };
-        let session = self.claude.create(NewSession {
+        let session = self.headless.create(NewSession {
             workspace: source.workspace,
             model,
             effort,
@@ -205,6 +256,10 @@ impl SideEngines for SideCopies {
                 (of_its_own && app.teams.codex_team(id).is_none()).then_some(meta.title)
             }
             TERMINAL => app.claude.side_source(id).map(|source| source.title),
+            AGY => {
+                let meta = app.agy_tasks.meta(id)?;
+                (meta.team.is_none() && app.teams.agy_team(id).is_none()).then_some(meta.title)
+            }
             _ => None,
         }
     }
@@ -216,8 +271,11 @@ impl SideEngines for SideCopies {
     ) -> BoxFuture<'a, anyhow::Result<(Vec<Value>, bool)>> {
         Box::pin(async move {
             let app = self.app()?;
-            if kind == CODEX {
-                return Ok((app.gp.runner.turns(id)?, app.gp.runner.running(id)));
+            match kind {
+                CODEX => return Ok((app.gp.runner.turns(id)?, app.gp.runner.running(id))),
+                AGY => return Ok((app.agy_tasks.turns(id)?, app.agy_tasks.running(id))),
+                TERMINAL => {}
+                _ => bail!(UNKNOWN),
             }
             let (snapshot, _) = app.claude.conversation(id, None, 0, None).await?;
             let turns: Vec<Value> = snapshot
@@ -242,6 +300,7 @@ impl SideEngines for SideCopies {
             match kind {
                 CODEX => self.copy_codex(id, turns, choice).await,
                 TERMINAL => self.copy_claude(id, turns, choice).await,
+                AGY => self.new_agy(id, turns, choice),
                 _ => bail!(UNKNOWN),
             }
         })
@@ -264,8 +323,15 @@ impl SideEngines for SideCopies {
                 self.app()?.gp.runner.update(target, patch).await?;
                 return Ok(());
             }
+            self.headless_target(kind, target).context(GONE)?;
+            if kind == AGY {
+                let app = self.app()?;
+                Self::check_agy_model(&app, choice.model.as_deref())?;
+                // The model ID itself holds the reasoning level.
+                return self.headless.configure(target, choice.model.clone(), None);
+            }
             check_choice(choice.model.as_deref(), choice.effort.as_deref())?;
-            self.claude
+            self.headless
                 .configure(target, choice.model.clone(), choice.effort.clone())
         })
     }
@@ -281,11 +347,13 @@ impl SideEngines for SideCopies {
                     effort: meta.effort,
                 })
             }
-            TERMINAL => self.claude.get(target).map(|session| SideTarget {
-                running: session.state == "running",
-                model: session.model,
-                effort: session.effort,
-            }),
+            TERMINAL | AGY => self
+                .headless_target(kind, target)
+                .map(|session| SideTarget {
+                    running: session.state == "running",
+                    model: session.model,
+                    effort: session.effort,
+                }),
             _ => None,
         }
     }
@@ -294,7 +362,8 @@ impl SideEngines for SideCopies {
         if kind == CODEX {
             return self.app()?.gp.runner.turns(target);
         }
-        Ok(self.claude.turns(target).unwrap_or_default())
+        self.headless_target(kind, target).context(GONE)?;
+        Ok(self.headless.turns(target).unwrap_or_default())
     }
 
     fn ask<'a>(
@@ -312,13 +381,21 @@ impl SideEngines for SideCopies {
             // Checked before the turn: a refusal by the runner's own check would count as
             // asked, and what only the first question carries would be lost. A side chat made
             // for this question is dropped again.
-            let session = self.claude.get(target).context(GONE)?;
-            self.check_consent(&session.workspace).await?;
+            let session = self.headless_target(kind, target).context(GONE)?;
+            if kind == AGY {
+                let app = self.app()?;
+                Self::check_agy_model(&app, session.model.as_deref())?;
+                if let Some(reason) = app.agy.read_only_refusal().await {
+                    bail!(reason);
+                }
+            } else {
+                self.check_consent(&session.workspace).await?;
+            }
             let extras = Extras {
                 prefix: context.to_string(),
                 ..Extras::default()
             };
-            self.claude.run(target, text, extras)?;
+            self.headless.run(target, text, extras)?;
             Ok(())
         })
     }
@@ -328,7 +405,8 @@ impl SideEngines for SideCopies {
             if kind == CODEX {
                 self.app()?.gp.runner.stop(target).await?;
             } else {
-                self.claude.stop(target);
+                self.headless_target(kind, target).context(GONE)?;
+                self.headless.stop(target);
             }
             Ok(())
         })
@@ -339,8 +417,9 @@ impl SideEngines for SideCopies {
             if kind == CODEX {
                 return self.app()?.gp.runner.remove(target).await;
             }
-            self.claude.remove(target);
-            self.claude.flush().await;
+            self.headless_target(kind, target).context(GONE)?;
+            self.headless.remove(target);
+            self.headless.flush().await;
             Ok(())
         })
     }
@@ -350,8 +429,12 @@ impl SideEngines for SideCopies {
         let codex = codex
             .filter(|(meta, _)| meta.is_side_chat())
             .map(|(meta, _)| (CODEX, meta.id));
-        let claude = self.claude.ids().into_iter().map(|id| (TERMINAL, id));
-        codex.chain(claude).collect()
+        let headless = self.headless.ids().into_iter().filter_map(|id| {
+            self.headless
+                .get(&id)
+                .map(|session| (headless_kind(session.cli), id))
+        });
+        codex.chain(headless).collect()
     }
 
     fn complete(&self, kind: &str) -> bool {
@@ -361,6 +444,9 @@ impl SideEngines for SideCopies {
         match kind {
             CODEX => app.gp.runner.damaged().is_empty(),
             TERMINAL => app.claude.recovery().is_none(),
+            // AG task loading skips unreadable records. A missing parent here could be a
+            // record the user can recover, so only an explicit deletion removes its side copy.
+            AGY => false,
             _ => false,
         }
     }

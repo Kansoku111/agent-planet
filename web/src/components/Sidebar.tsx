@@ -2,7 +2,7 @@ import { createPortal } from 'react-dom'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import {
   Archive, ArchiveRestore, ArrowLeft, Folder, FolderOpen, FolderPlus, Loader2, Monitor, MoreHorizontal, PanelLeftClose, Palette, Pencil, Plus,
-  CheckSquare, ChevronDown, ChevronUp, Copy, Pin, PinOff, Search, Settings, SquarePen, Trash2, X,
+  CheckSquare, ChevronDown, ChevronUp, Copy, History, Pin, PinOff, Search, Settings, SquarePen, Trash2, X,
 } from 'lucide-react'
 import { act, getState, isNarrow, navigate, request, setState, startAgyTask, startCodexTask, startTerminal, toast, useStore } from '../store'
 import { selectThreadRange } from '../thread-selection'
@@ -17,6 +17,7 @@ import { Dropdown, MenuItem } from './Popover'
 import { openProjectDialog } from './ProjectDialog'
 import { teamNeedsUser, useLedTeam } from './TeamPanel'
 import { RenameInput } from './RenameInput'
+import { HistorySearch } from './HistorySearch'
 
 const COLLAPSED_KEY = 'agentdesk.sidebar.collapsed'
 
@@ -592,6 +593,7 @@ export function Sidebar() {
   const route = useStore((state) => state.route)
   const draftWorkspace = useStore((state) => state.draft.workspace)
   const [query, setQuery] = useState('')
+  const [historyOpen, setHistoryOpen] = useState(false)
   const [archived, setArchived] = useState(false)
   const [collapsed, setCollapsed] = useState(readCollapsed)
   const [expandedPaths, setExpandedPaths] = useState(() => [...expandedGroups])
@@ -738,10 +740,12 @@ export function Sidebar() {
         <span>新しいタスク</span>
         <kbd>Ctrl N</kbd>
       </button>
-      <label className="search">
-        <Search size={14} />
+      <div className="search">
+        <Search size={14} aria-hidden="true" />
         <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="タスクを検索" aria-label="タスクを検索" />
-      </label>
+        <button type="button" className="icon-button small" aria-label="会話履歴を検索" title="会話履歴を検索" onClick={() => setHistoryOpen(true)}><History size={15} /></button>
+      </div>
+      {historyOpen && <HistorySearch initial={query} onClose={() => setHistoryOpen(false)} />}
 
       <div className="tasks-head">
         {archived

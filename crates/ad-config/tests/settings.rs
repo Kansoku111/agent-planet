@@ -122,7 +122,7 @@ fn updates_are_saved_and_read_back() {
             "taskPresets": {"reviewAgy": {"model": "agy:gemini-4-neon-high", "effort": null}},
             "tmChildHarness": "短く",
             "sideChatChoices": {"thread": {"model": r#"["deepseek-official","deepseek-v4-pro"]"#, "effort": "high"},
-                "terminal": {"model": "opus", "effort": null}},
+                "terminal": {"model": "opus", "effort": null}, "agy": {"model": "gemini-4-neon-high", "effort": null}},
             "unknownKey": 1,
         }))
         .unwrap();
@@ -165,6 +165,8 @@ fn updates_are_saved_and_read_back() {
     );
     assert_eq!(side["terminal"].model.as_deref(), Some("opus"));
     assert_eq!(side["terminal"].effort, None);
+    assert_eq!(side["agy"].model.as_deref(), Some("gemini-4-neon-high"));
+    assert_eq!(side["agy"].effort, None);
     assert!(!side.contains_key("codex"));
     assert!(settings.other.is_empty(), "unknown patch keys are ignored");
     assert_eq!(

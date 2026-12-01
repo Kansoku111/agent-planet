@@ -9,6 +9,7 @@ mod accounts;
 mod agy;
 mod codex;
 mod files;
+mod history;
 mod models;
 mod presets;
 mod remote;
@@ -122,6 +123,7 @@ pub fn router() -> Router {
     agy::register(&mut router);
     codex::register(&mut router);
     files::register(&mut router);
+    history::register(&mut router);
     models::register(&mut router);
     presets::register(&mut router);
     updates::register(&mut router);

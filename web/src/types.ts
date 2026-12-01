@@ -7,7 +7,7 @@ export type ToolMode = 'native' | 'ptc'
 export type ThreadStatus = 'idle' | 'running' | 'error'
 export type Theme = 'system' | 'light' | 'dark'
 
-export interface TaskPresetSource { kind: 'thread' | 'terminal' | 'codex'; id: string }
+export interface TaskPresetSource { kind: 'thread' | 'terminal' | 'codex' | 'agy'; id: string }
 export type TaskPresetKind = 'delegate' | 'review'
 export interface TaskPresetRun {
   id: string; source: TaskPresetSource; sourceGone?: boolean; kind: TaskPresetKind; title: string; workspace: string
@@ -334,12 +334,12 @@ export interface Turn {
 }
 
 /** The kind of ordinary task a side chat sits beside (server/side-chat.js). */
-export type SideChatKind = 'thread' | 'codex' | 'terminal'
+export type SideChatKind = 'thread' | 'codex' | 'terminal' | 'agy'
 
 export interface SideChatSummary {
   kind: SideChatKind
   id: string
-  engine: 'dsh' | 'codex' | 'claude'
+  engine: 'dsh' | 'codex' | 'claude' | 'agy'
   running: boolean
   model: string | null
   effort: string | null

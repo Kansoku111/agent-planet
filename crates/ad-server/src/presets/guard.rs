@@ -177,6 +177,20 @@ impl Presets {
         self.check_target(&target, &Context::default())
     }
 
+    /// A message to an AGY task. A team's leader is not on its own, as a team's Codex task is
+    /// not. AGY has no read-only mode, so nothing about it reads only.
+    pub fn guard_agy(&self, meta: &ad_claude::agy_tasks::Meta) -> anyhow::Result<()> {
+        let member = meta.team.is_some() || self.app()?.teams.agy_team(&meta.id).is_some();
+        let target = Target {
+            id: Some(&meta.id),
+            workspace: &meta.workspace,
+            preset: None,
+            ordinary: !member,
+            read_only: false,
+        };
+        self.check_target(&target, &Context::default())
+    }
+
     /// Something typed or sent into a Claude Code task.
     pub fn guard_terminal(&self, id: &str, workspace: &str, member: bool) -> anyhow::Result<()> {
         let target = Target {

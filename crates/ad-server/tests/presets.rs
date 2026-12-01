@@ -1,7 +1,8 @@
 //! Task presets through the WebSocket: a scripted model is the parent and the ordinary
-//! worker, the fake claude a Claude Code worker and parent, ad-codex's scripted app-server a
-//! Codex parent. The check and the snapshots run for real in the test's own folder. No
-//! model, network or sign-in of the user's is used.
+//! worker, the fake claude a Claude Code worker and parent, the fake claude's `agy acp` an
+//! Antigravity parent, ad-codex's scripted app-server a Codex parent. The check and the
+//! snapshots run for real in the test's own folder. No model, network or sign-in of the
+//! user's is used.
 
 mod common;
 
@@ -1039,5 +1040,432 @@ async fn a_claude_code_terminal_parent_is_asked_in_its_terminal() {
     window.ok("preset.deliver", json!({ "runId": id })).await;
     let delivered = in_phase(&mut window, &id, "completed").await;
     assert!(delivered["deliveredAt"].is_number(), "{delivered:#}");
+    running.stop().await.unwrap();
+}
+
+/// The refusals of a preset that waits for the parent's turn.
+#[cfg(windows)]
+const BUSY_PARENT: &str = "元タスクが待機中になってから操作してください（作業中・承認待ち）";
+#[cfg(windows)]
+const NO_DEEPSEEK: &str = "Antigravity のタスクの会話は DeepSeek 系へ渡せないため、担当・レビューに使えません。モデルを選び直してください。";
+#[cfg(windows)]
+const AGY_DEFAULT_UNKNOWN: &str = "Antigravity のタスクの既定モデルは確かめられないため、Antigravity のモデルでは独立レビューできません。このタスクのモデルを選んでから始めてください。";
+/// The brief the fake agy gives: it echoes the request, whose example block carries this.
+#[cfg(windows)]
+const EXAMPLE_BRIEF: &str = "委託指示";
+
+#[cfg(windows)]
+fn agy_source(task: &str) -> Value {
+    json!({ "kind": "agy", "id": task })
+}
+
+/// Antigravity's models, once the fake agy has listed them.
+#[cfg(windows)]
+async fn agy_listed(running: &Running) {
+    eventually("Antigravity's models", || {
+        running.app.agy.offers("agy:gemini-test-high").then_some(())
+    })
+    .await;
+}
+
+/// An Antigravity task that has had one turn (`first`), so that it can be a parent.
+#[cfg(windows)]
+async fn agy_parent(window: &mut Window, work: &Path, model: Option<&str>, first: &str) -> String {
+    let created = window
+        .ok(
+            "agy.task.create",
+            json!({ "workspace": work, "model": model }),
+        )
+        .await;
+    let id = created["task"]["id"].as_str().unwrap().to_string();
+    // A new task starts with the model last chosen, so AGY's own default (no model) is set
+    // here by choosing none.
+    if model.is_none() {
+        window
+            .ok("agy.task.update", json!({ "taskId": id, "model": "" }))
+            .await;
+    }
+    window
+        .ok("agy.task.send", json!({ "taskId": id, "text": first }))
+        .await;
+    let task = id.clone();
+    window
+        .wait_for("the first turn", move |frame| {
+            frame["event"] == "agyTurn"
+                && frame["taskId"] == task.as_str()
+                && frame["turn"]["status"] == "done"
+        })
+        .await;
+    id
+}
+
+/// The turns of an Antigravity task, as the window reads them.
+#[cfg(windows)]
+async fn agy_turns(window: &mut Window, task: &str) -> Vec<Value> {
+    let got = window.ok("agy.task.get", json!({ "taskId": task })).await;
+    got["turns"].as_array().unwrap().clone()
+}
+
+/// Whether a message the app sent to the task (a user text of its turns) has `part`.
+#[cfg(windows)]
+fn sent_to(turns: &[Value], part: &str) -> bool {
+    turns.iter().any(|turn| {
+        turn["user"]["text"]
+            .as_str()
+            .is_some_and(|text| text.contains(part))
+    })
+}
+
+/// A delegate from an Antigravity task: its brief is written by the task itself, its report
+/// goes back to it, and the worker has only the brief, never the task's conversation.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agy_task_is_the_parent_of_a_delegate_and_gets_its_report_back() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let script = Script::new();
+    let extras = Extras {
+        claude: true,
+        ..Extras::default()
+    };
+    let (running, mut window) = start(&folder, &script, &extras).await;
+    agy_listed(&running).await;
+    let source = agy_parent(&mut window, &work, Some("gemini-test-high"), "方針を決めて").await;
+    choose(&mut window, "delegate", MODEL, "medium").await;
+
+    let first = work.join("work.txt").to_string_lossy().into_owned();
+    let done = work.join("done.txt").to_string_lossy().into_owned();
+    let (first, done): (&'static str, &'static str) = (first.leak(), done.leak());
+    script.push(
+        WORKER,
+        [
+            Step::Write(first, "one\n"),
+            Step::Report("complete", "", "", "作りました"),
+            Step::Write(done, "two\n"),
+            Step::Report("complete", "", "", "done.txt も作りました"),
+        ],
+    );
+    let request = json!({ "requestId": new_id(), "source": agy_source(&source),
+        "kind": "delegate", "instruction": "小さく", "permissionMode": "danger-full-access",
+        "command": CHECK, "expectedModel": MODEL, "expectedEffort": "medium" });
+    let created = window.ok("preset.create", request).await;
+    let id = created["run"]["id"].as_str().unwrap().to_string();
+    let run = in_phase(&mut window, &id, "completed").await;
+    assert_eq!(run["result"]["status"], "complete", "{run:#}");
+    assert_eq!(run["verification"]["status"], "passed", "{run:#}");
+    assert!(
+        run["deliveredAt"].is_null(),
+        "a delegate waits for the user"
+    );
+
+    // The request for the brief was the task's own message; the worker had the brief only.
+    let turns = agy_turns(&mut window, &source).await;
+    assert!(sent_to(&turns, "[Agent Desk: 子に委託 / "), "{turns:?}");
+    let worker = script.requests(WORKER);
+    assert!(worker[0].has(&format!("依頼:\n{EXAMPLE_BRIEF}")));
+    assert!(
+        !worker[0].has("方針を決めて"),
+        "the worker had the conversation"
+    );
+
+    // While the task is busy its report waits: the button is refused, then goes once free.
+    window
+        .ok("agy.task.send", json!({ "taskId": source, "text": "slow" }))
+        .await;
+    let refused = window
+        .request("preset.deliver", json!({ "runId": id }))
+        .await
+        .unwrap_err();
+    assert_eq!(refused, BUSY_PARENT);
+    window
+        .ok("agy.task.stop", json!({ "taskId": source }))
+        .await;
+    window.ok("preset.deliver", json!({ "runId": id })).await;
+    let turns = agy_turns(&mut window, &source).await;
+    assert!(sent_to(&turns, "子に委託の結果"), "{turns:?}");
+    assert!(sent_to(&turns, "done.txt も作りました"), "{turns:?}");
+    assert!(sent_to(&turns, "検証: passed"), "{turns:?}");
+    assert!(sent_to(&turns, "changes.patch"), "{turns:?}");
+    let run = in_phase(&mut window, &id, "completed").await;
+    assert!(run["deliveredAt"].is_number(), "{run:#}");
+
+    // Its task gone, the run stays to be read.
+    window
+        .ok("agy.task.remove", json!({ "taskId": source }))
+        .await;
+    let orphan = run_where(&mut window, &id, "the parent going", |run| {
+        run["sourceGone"] == true
+    })
+    .await;
+    assert_eq!(orphan["phase"], "completed", "{orphan:#}");
+    running.stop().await.unwrap();
+}
+
+/// What an Antigravity task may not start: DeepSeek's models (its conversation goes nowhere
+/// near them), its own model as the independent reviewer, and any preset while it works.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agy_task_refuses_deepseek_its_own_model_and_any_preset_while_it_works() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let script = Script::new();
+    let extras = Extras {
+        claude: true,
+        ..Extras::default()
+    };
+    let (running, mut window) = start(&folder, &script, &extras).await;
+    agy_listed(&running).await;
+    let source = agy_parent(&mut window, &work, Some("gemini-test-high"), "方針を決めて").await;
+    let request_for = |kind: &str, review: Option<&str>| {
+        let mut request = json!({ "requestId": new_id(), "source": agy_source(&source),
+            "kind": kind, "permissionMode": "danger-full-access" });
+        if let Some(mode) = review {
+            request["reviewMode"] = mode.into();
+        }
+        request
+    };
+
+    // DeepSeek's own API, and DeepSeek's models through another service.
+    choose(
+        &mut window,
+        "delegate",
+        r#"["deepseek","deepseek-v4-pro"]"#,
+        "high",
+    )
+    .await;
+    let refused = window
+        .request("preset.create", request_for("delegate", None))
+        .await
+        .unwrap_err();
+    assert_eq!(refused, NO_DEEPSEEK);
+    choose(
+        &mut window,
+        "reviewSelected",
+        r#"["command-code","deepseek/deepseek-v4-pro"]"#,
+        "",
+    )
+    .await;
+    let refused = window
+        .request("preset.create", request_for("review", Some("opinion")))
+        .await
+        .unwrap_err();
+    assert_eq!(refused, NO_DEEPSEEK);
+
+    // The task's own model, or the same model at another level, is no independent opinion.
+    choose(&mut window, "reviewSelected", "agy:gemini-test-high", "").await;
+    let refused = window
+        .request("preset.create", request_for("review", Some("opinion")))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        refused,
+        "独立レビューには実装とは別のモデルを選択してください"
+    );
+    choose(&mut window, "reviewSelected", "agy:gemini-test-low", "").await;
+    let refused = window
+        .request("preset.create", request_for("review", Some("opinion")))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        refused,
+        "独立レビューには実装とは別のモデルを選択してください"
+    );
+
+    // On AGY's own default the app cannot tell the models apart: the user chooses one first.
+    let default_task = agy_parent(&mut window, &work, None, "方針を決めて").await;
+    let got = window
+        .ok("agy.task.get", json!({ "taskId": default_task }))
+        .await;
+    assert_eq!(got["task"]["model"], Value::Null, "{got:#}");
+    choose(&mut window, "reviewSelected", "agy:gemini-test-high", "").await;
+    let refused = window
+        .request(
+            "preset.create",
+            json!({ "requestId": new_id(), "source": agy_source(&default_task),
+                "kind": "review", "reviewMode": "opinion" }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refused, AGY_DEFAULT_UNKNOWN);
+
+    // Busy: a preset waits for the task's turn to end.
+    choose(&mut window, "delegate", MODEL, "medium").await;
+    window
+        .ok("agy.task.send", json!({ "taskId": source, "text": "slow" }))
+        .await;
+    let refused = window
+        .request("preset.create", request_for("delegate", None))
+        .await
+        .unwrap_err();
+    assert_eq!(refused, BUSY_PARENT);
+    window
+        .ok("agy.task.stop", json!({ "taskId": source }))
+        .await;
+    running.stop().await.unwrap();
+}
+
+/// An opinion review from an Antigravity task: a reviewer of another model reads it, and the
+/// opinion goes back to the task by itself, into its conversation.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agy_task_gets_its_opinion_back_in_its_conversation() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let script = Script::new();
+    let extras = Extras {
+        claude: true,
+        ..Extras::default()
+    };
+    let (running, mut window) = start(&folder, &script, &extras).await;
+    agy_listed(&running).await;
+    let source = agy_parent(&mut window, &work, Some("gemini-test-high"), "方針を決めて").await;
+    choose(&mut window, "reviewSelected", REVIEWER, "high").await;
+    script.push(
+        WORKER,
+        [Step::Report("complete", "", "", "方針で問題ありません")],
+    );
+    let request = json!({ "requestId": new_id(), "source": agy_source(&source),
+        "kind": "review", "reviewMode": "opinion" });
+    let created = window.ok("preset.create", request).await;
+    let id = created["run"]["id"].as_str().unwrap().to_string();
+    let run = run_where(&mut window, &id, "delivered", |run| {
+        run["deliveredAt"].is_number()
+    })
+    .await;
+    assert_eq!(run["phase"], "completed", "{run:#}");
+    assert_eq!(run["permissionMode"], "read-only");
+    assert_eq!(run["changedFiles"], json!([]), "{run:#}");
+    assert_eq!(run["verification"]["status"], "unverified", "{run:#}");
+
+    let turns = agy_turns(&mut window, &source).await;
+    assert!(sent_to(&turns, "独立レビューの結果"), "{turns:?}");
+    assert!(sent_to(&turns, "方針で問題ありません"), "{turns:?}");
+    let worker = script.requests(WORKER);
+    assert!(worker[0].has(&format!("依頼:\n{EXAMPLE_BRIEF}")));
+    assert!(
+        !worker[0].has("方針を決めて"),
+        "the worker had the conversation"
+    );
+    running.stop().await.unwrap();
+}
+
+/// A writing delegate holds its Antigravity parent's folder: the parent's own messages wait
+/// until the delegate has stopped.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agy_parent_waits_while_its_delegate_writes_in_the_folder() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let script = Script::new();
+    let extras = Extras {
+        claude: true,
+        ..Extras::default()
+    };
+    let (running, mut window) = start(&folder, &script, &extras).await;
+    agy_listed(&running).await;
+    let source = agy_parent(&mut window, &work, Some("gemini-test-high"), "方針を決めて").await;
+    choose(&mut window, "delegate", MODEL, "medium").await;
+    script.push(WORKER, [Step::Hang]);
+    let created = window
+        .ok(
+            "preset.create",
+            json!({ "requestId": new_id(), "source": agy_source(&source),
+                "kind": "delegate", "permissionMode": "danger-full-access" }),
+        )
+        .await;
+    let id = created["run"]["id"].as_str().unwrap().to_string();
+    in_phase(&mut window, &id, "running").await;
+    eventually("the worker working", || {
+        (!script.requests(WORKER).is_empty()).then_some(())
+    })
+    .await;
+
+    let refused = window
+        .request(
+            "agy.task.send",
+            json!({ "taskId": source, "text": "並行して" }),
+        )
+        .await
+        .unwrap_err();
+    assert!(refused.contains("子に委託が実行中です"), "{refused}");
+    let stopped = window.ok("preset.stop", json!({ "runId": id })).await;
+    assert_eq!(stopped["run"]["phase"], "stopped", "{stopped:#}");
+    window
+        .ok(
+            "agy.task.send",
+            json!({ "taskId": source, "text": "並行して" }),
+        )
+        .await;
+    running.stop().await.unwrap();
+}
+
+/// An opinion that completes while its Antigravity task is busy waits for the task, and goes
+/// back to it by itself once the task's turn ends (as a Claude Code parent's does).
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_opinion_waits_for_a_busy_agy_task_and_goes_back_when_its_turn_ends() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let script = Script::new();
+    let extras = Extras {
+        claude: true,
+        ..Extras::default()
+    };
+    let (running, mut window) = start(&folder, &script, &extras).await;
+    agy_listed(&running).await;
+    let source = agy_parent(&mut window, &work, Some("gemini-test-high"), "方針を決めて").await;
+    choose(&mut window, "reviewSelected", REVIEWER, "high").await;
+    script.push(WORKER, [Step::Hang]);
+    let created = window
+        .ok(
+            "preset.create",
+            json!({ "requestId": new_id(), "source": agy_source(&source),
+                "kind": "review", "reviewMode": "opinion" }),
+        )
+        .await;
+    let id = created["run"]["id"].as_str().unwrap().to_string();
+    in_phase(&mut window, &id, "running").await;
+    eventually("the reviewer working", || {
+        (!script.requests(WORKER).is_empty()).then_some(())
+    })
+    .await;
+
+    // An opinion only reads, so its task may take a message while it runs; that turn keeps
+    // the task busy until it is stopped.
+    window
+        .ok("agy.task.send", json!({ "taskId": source, "text": "slow" }))
+        .await;
+    let stopped = window.ok("preset.stop", json!({ "runId": id })).await;
+    assert_eq!(stopped["run"]["phase"], "stopped", "{stopped:#}");
+    script.push(
+        WORKER,
+        [Step::Report("complete", "", "", "方針で問題ありません")],
+    );
+    window.ok("preset.resume", json!({ "runId": id })).await;
+
+    // Complete, but the task is busy: the opinion waits.
+    let waiting = run_where(&mut window, &id, "the opinion waiting", |run| {
+        run["phase"] == "completed"
+            && run["deliveryError"]
+                .as_str()
+                .is_some_and(|error| error.contains("自動で返送します"))
+    })
+    .await;
+    assert!(waiting["deliveredAt"].is_null(), "{waiting:#}");
+    let turns = agy_turns(&mut window, &source).await;
+    assert!(!sent_to(&turns, "独立レビューの結果"), "{turns:?}");
+
+    // The task's turn ends: the opinion goes back by itself.
+    window
+        .ok("agy.task.stop", json!({ "taskId": source }))
+        .await;
+    let delivered = run_where(&mut window, &id, "the opinion going back", |run| {
+        run["deliveredAt"].is_number()
+    })
+    .await;
+    assert_eq!(delivered["deliveryError"], Value::Null, "{delivered:#}");
+    let turns = agy_turns(&mut window, &source).await;
+    assert!(sent_to(&turns, "独立レビューの結果"), "{turns:?}");
+    assert!(sent_to(&turns, "方針で問題ありません"), "{turns:?}");
     running.stop().await.unwrap();
 }

@@ -39,6 +39,8 @@ pub enum SourceKind {
     Thread,
     Terminal,
     Codex,
+    /// An AGY task (`agy`, as the runner and the notices name it).
+    Agy,
 }
 
 /// The task a run was started from.

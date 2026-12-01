@@ -392,7 +392,7 @@ fn task_presets(next: &mut Settings, patch: &Map<String, Value>) -> Result<()> {
 fn side_chat_choices(next: &mut Settings, patch: &Map<String, Value>) -> Result<()> {
     let invalid = "サイドチャットのモデル・推論設定が不正です";
     for (kind, value) in patch {
-        if !["thread", "codex", "terminal"].contains(&kind.as_str()) {
+        if !["thread", "codex", "terminal", "agy"].contains(&kind.as_str()) {
             return Err(invalid.into());
         }
         let value = record(value, &format!("sideChatChoices.{kind}"))?;

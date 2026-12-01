@@ -54,8 +54,10 @@ pub struct App {
     pub gp: Arc<Gp>,
     /// Subagents that run as another kind of task.
     pub bridge: Arc<Bridge>,
-    /// What the side chats of GP and CL tasks run on.
+    /// What the side chats of GP, CL and AG tasks run on.
     pub side_copies: Arc<SideCopies>,
+    /// Local, browser-initiated conversation search; not exposed to the model's history MCP.
+    pub history: ad_builtin_mcp::history::HistoryStore,
     /// The built-in MCP servers, and those the app serves itself.
     pub builtin_mcp: Arc<BuiltinMcp>,
     /// Japanese descriptions of skills, made when the user asks.

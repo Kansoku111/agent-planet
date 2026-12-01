@@ -6,6 +6,7 @@ import { getDraft, useDraft, useImeField, imeComposing } from '../drafts'
 import { TurnView } from './TurnView'
 import { EffortPicker, ModelPicker } from './Pickers'
 import { CodexModelPicker } from './CodexModelPicker'
+import { AgyModelPicker } from './AgyModelPicker'
 import { ClaudeModelPicker } from './TerminalPickers'
 import { ClaudeAuthConsent } from './ClaudeAuthConsent'
 import type { AuthConsentState } from '../team-auth-consent'
@@ -39,6 +40,9 @@ function SideChatModel({ kind, shown, onPick }: { kind: SideChatKind; shown: Sid
   if (kind === 'codex') {
     return <CodexModelPicker task={shown} models={codexModels ?? []} disabled={false} onChange={async (choice) => { onPick(choice); return true }} />
   }
+  if (kind === 'agy') {
+    return <AgyModelPicker value={shown.model} disabled={false} onChange={(model) => onPick({ model, effort: null })} />
+  }
   if (kind === 'terminal') {
     return <ClaudeModelPicker model={shown.model} effort={shown.effort} portal note="両方を選ぶか、外側を押すと反映します。"
       onChange={(patch) => onPick({ ...shown, ...patch })} />
@@ -63,7 +67,7 @@ export const SideChatPanel = memo(function SideChatPanel({ kind, id, workspace }
   const [authRevision, setAuthRevision] = useState(0)
   const ready = !claude || auth.ready
   useEffect(() => { void loadSideChat(kind, id) }, [kind, id])
-  const own = useStore((state) => (kind === 'thread' ? state.server?.threads : kind === 'codex' ? state.server?.codexTasks : state.server?.terminals)
+  const own = useStore((state) => (kind === 'thread' ? state.server?.threads : kind === 'codex' ? state.server?.codexTasks : kind === 'agy' ? state.server?.agyTasks : state.server?.terminals)
     ?.find((task) => task.id === id))
   const pick = useStore((state) => state.sideChatPicks[key])
   const remembered = useStore((state) => state.server?.settings.sideChatChoices?.[kind])
@@ -72,7 +76,7 @@ export const SideChatPanel = memo(function SideChatPanel({ kind, id, workspace }
   // A side chat that exists keeps its own otherwise, which another window may have changed since.
   const fresh = Boolean(entry && !entry.chat)
   const carried = pick?.pending ? pick.choice : fresh ? (remembered ?? pick?.choice) : undefined
-  const shown: SideChatChoice = carried ?? entry?.chat ?? { model: own?.model ?? null, effort: own?.effort ?? null }
+  const shown: SideChatChoice = carried ?? entry?.chat ?? { model: own?.model ?? null, effort: own && 'effort' in own ? own.effort ?? null : null }
   const turns = entry?.turns ?? []
   const { scroller, stick, showJump, onScroll } = useConversationScroll(draftKey, Boolean(entry), turns)
   const running = Boolean(entry?.chat?.running) || turns.at(-1)?.status === 'running'

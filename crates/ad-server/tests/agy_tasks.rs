@@ -368,3 +368,184 @@ async fn agy_version_is_visible_even_when_models_fail_and_is_checked_again_on_re
     drop(after_probe);
     running.stop().await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn agy_side_chat_is_read_only_and_resumes_separately_from_its_parent() {
+    let folder = Folder::new();
+    let work = folder.0.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let (running, mut window) = start(&folder).await;
+    if window.hello["agyStatus"] != "ready" {
+        window
+            .wait_for("the AGY models", |frame| {
+                frame["event"] == "agyModels" && frame["status"] == "ready"
+            })
+            .await;
+    }
+    let parent = create(&mut window, &work, json!({ "model": "gemini-test-low" })).await;
+    let id = parent["id"].as_str().unwrap();
+    let source = json!({ "kind": "agy", "taskId": id });
+    let ask = |text: &str, choice: Value| json!({ "kind": "agy", "taskId": id, "text": text, "choice": choice });
+    window
+        .ok(
+            "agy.task.send",
+            json!({ "taskId": id, "text": "violet origami" }),
+        )
+        .await;
+    turn(&mut window, id, |value| value["status"] == "done").await;
+
+    let rejected = window
+        .request(
+            "sideChat.send",
+            ask("refused", json!({ "model": "gemini-gone" })),
+        )
+        .await
+        .unwrap_err();
+    assert!(rejected.contains("gemini-gone"), "{rejected}");
+    assert!(window.ok("sideChat.get", source.clone()).await["chat"].is_null());
+    let first = window
+        .ok("sideChat.send", ask("first question", Value::Null))
+        .await;
+    assert_eq!(first["chat"]["model"], "gemini-test-low");
+    let answer = wait_for_side_answer(&mut window, id, "first question").await;
+    assert!(
+        answer["items"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("<task_conversation>\nUser: violet origami")
+    );
+    let got = window.ok("agy.task.get", json!({ "taskId": id })).await;
+    assert_eq!(got["turns"].as_array().unwrap().len(), 1);
+    running.stop().await.unwrap();
+
+    let (running, mut window) = start(&folder).await;
+    if window.hello["agyStatus"] != "ready" {
+        window
+            .wait_for("the AGY models", |frame| {
+                frame["event"] == "agyModels" && frame["status"] == "ready"
+            })
+            .await;
+    }
+    let previous = window.ok("sideChat.get", source.clone()).await;
+    assert_eq!(previous["turns"][0]["user"]["text"], "first question");
+    window
+        .ok(
+            "sideChat.send",
+            ask("second question", json!({ "model": "gemini-test-high" })),
+        )
+        .await;
+    let answer = wait_for_side_answer(&mut window, id, "second question").await;
+    assert!(
+        !answer["items"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("<task_conversation>")
+    );
+    let got = window.ok("agy.task.get", json!({ "taskId": id })).await;
+    assert_eq!(got["task"]["model"], "gemini-test-low");
+    let log = std::fs::read_to_string(folder.0.join("agy.jsonl")).unwrap();
+    let starts: Vec<Value> = log
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .filter(|entry: &Value| {
+            entry["args"]
+                .as_array()
+                .is_some_and(|args| args.iter().any(|arg| arg == "--input-format"))
+        })
+        .collect();
+    assert_eq!(starts.len(), 2, "{log}");
+    for start in &starts {
+        let args = start["args"].as_array().unwrap();
+        assert!(
+            args.iter()
+                .any(|arg| arg.as_str().is_some_and(|arg| arg.contains("\"deny\"")))
+        );
+    }
+    assert!(
+        starts[1]["args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|arg| arg == "--conversation")
+    );
+    window.ok("sideChat.reset", source.clone()).await;
+    assert_eq!(
+        window.ok("sideChat.get", source.clone()).await["turns"],
+        json!([])
+    );
+    window
+        .ok("sideChat.send", ask("another question", Value::Null))
+        .await;
+    wait_for_side_answer(&mut window, id, "another question").await;
+    window.ok("agy.task.remove", json!({ "taskId": id })).await;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    let chats = folder.paths().home.join("side-chats.json");
+    loop {
+        let saved: Value = serde_json::from_slice(&std::fs::read(&chats).unwrap()).unwrap();
+        if saved["chats"]
+            .as_object()
+            .is_some_and(|chats| chats.is_empty())
+        {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "{saved}");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    running.stop().await.unwrap();
+}
+
+async fn wait_for_side_answer(window: &mut Window, id: &str, question: &str) -> Value {
+    let frame = window
+        .wait_for("AG side chat answer", |frame| {
+            frame["event"] == "sideChatTurn"
+                && frame["kind"] == "agy"
+                && frame["id"] == id
+                && frame["turn"]["status"] == "done"
+                && frame["turn"]["user"]["text"] == question
+        })
+        .await;
+    frame["turn"].clone()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn browser_history_finds_saved_ag_messages_across_projects_without_enabling_the_mcp() {
+    let folder = Folder::new();
+    let work = folder.0.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let (running, mut window) = start(&folder).await;
+    let parent = create(&mut window, &work, json!({})).await;
+    let id = parent["id"].as_str().unwrap();
+    window
+        .ok(
+            "agy.task.send",
+            json!({ "taskId": id, "text": "test-only origami" }),
+        )
+        .await;
+    turn(&mut window, id, |value| value["status"] == "done").await;
+    assert_ne!(window.hello["settings"]["historyTool"], true);
+    let hits = window
+        .ok("history.search", json!({ "query": "test-only origami" }))
+        .await;
+    let hits = hits["results"].as_array().unwrap();
+    assert_eq!(hits.len(), 2, "{hits:?}");
+    assert!(
+        hits.iter()
+            .all(|hit| hit["session_id"] == format!("agy:{id}"))
+    );
+    assert!(
+        hits.iter()
+            .any(|hit| hit["role"] == "assistant" && hit["snippet"] == "echo: test-only origami")
+    );
+    assert!(
+        window
+            .request("history.search", json!({ "query": "é".repeat(201) }))
+            .await
+            .is_err()
+    );
+    window.ok("agy.task.remove", json!({ "taskId": id })).await;
+    let gone = window
+        .ok("history.search", json!({ "query": "test-only origami" }))
+        .await;
+    assert_eq!(gone["results"], json!([]));
+    running.stop().await.unwrap();
+}

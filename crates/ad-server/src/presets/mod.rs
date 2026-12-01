@@ -23,6 +23,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
+use ad_claude::agy_tasks::Event as AgyEvent;
 use ad_claude::headless::{Runner as ClaudeRunner, RunnerEvent, RunnerOptions, Waits};
 use ad_claude::manager::Summary as TerminalSummary;
 use ad_codex::runner::Event as CodexEvent;
@@ -90,6 +91,7 @@ enum Signal {
     Task(Box<TurnEnded>),
     TaskRemoved(String),
     Codex(CodexEvent),
+    Agy(AgyEvent),
     Terminal(TerminalSignal),
 }
 
@@ -125,6 +127,7 @@ fn source_key(source: &Source) -> String {
         SourceKind::Thread => "thread",
         SourceKind::Terminal => "terminal",
         SourceKind::Codex => "codex",
+        SourceKind::Agy => "agy",
     };
     format!("{kind}:{}", source.id)
 }
@@ -494,6 +497,11 @@ impl Presets {
                 self.source_removed(SourceKind::Codex, &id);
             }
             Signal::Codex(_) => {}
+            Signal::Agy(AgyEvent::Finished { task_id, status }) => {
+                self.parent_turn_ended(SourceKind::Agy, &task_id, status != "done");
+            }
+            Signal::Agy(AgyEvent::Removed(id)) => self.source_removed(SourceKind::Agy, &id),
+            Signal::Agy(_) => {}
             Signal::Terminal(TerminalSignal::TurnFinished { id, failed }) => {
                 self.parent_turn_ended(SourceKind::Terminal, &id, failed);
             }
@@ -585,6 +593,13 @@ impl Presets {
     pub fn codex_event(&self, event: &CodexEvent) {
         if matches!(event, CodexEvent::Finished { .. } | CodexEvent::Removed(_)) {
             let _ = self.signals.send(Signal::Codex(event.clone()));
+        }
+    }
+
+    /// What an AGY task reports, from the runner's sink: only queued, as Codex's are.
+    pub fn agy_event(&self, event: &AgyEvent) {
+        if matches!(event, AgyEvent::Finished { .. } | AgyEvent::Removed(_)) {
+            let _ = self.signals.send(Signal::Agy(event.clone()));
         }
     }
 

@@ -23,6 +23,9 @@ const LABEL = { delegate: '子に委託', review: '独立レビュー' }
 const PHASE: Record<string, string> = { preparing: '親が指示を作成中', running: '作業中', verifying: '検証中', stopping: '停止中', completed: '完了', 'needs-attention': '要確認', stopped: '停止' }
 const CHECK: Record<string, string> = { passed: '成功', failed: '失敗', unverified: 'コマンド未選択', cancelled: '中断', timeout: '時間切れ', stale: '検証中にファイルが変わりました', invalidated: '再検証が必要', error: '取得できません' }
 const active = (run: TaskPresetRun) => ['preparing', 'running', 'verifying', 'stopping'].includes(run.phase)
+// The same words as the server's refusal: an AGY task's conversation never goes to DeepSeek's models.
+const AGY_NO_DEEPSEEK = 'Antigravity のタスクの会話は DeepSeek 系へ渡せないため、担当・レビューに使えません。モデルを選び直してください。'
+const agyRefusal = (source: TaskPresetSource, model: string) => source.kind === 'agy' && /deepseek/i.test(model) ? AGY_NO_DEEPSEEK : ''
 interface Inspection { workspace: string; title: string }
 
 export function TaskPresetModels() {
@@ -138,7 +141,8 @@ function ReviewStartDialog({ source }: { source: TaskPresetSource }) {
   const group = groups.find((entry) => entry.models.some((item) => holds(item, model)))
   const selected = group?.models.find((item) => holds(item, model))
   const effort = workflowEffort(preset.choice.effort ?? '', workflowLevels(server.catalog, model))
-  const ready = selected && workflowEffortSupported(effort, workflowLevels(server.catalog, model))
+  const refusal = agyRefusal(source, model)
+  const ready = selected && !refusal && workflowEffortSupported(effort, workflowLevels(server.catalog, model))
   const start = async () => {
     if (preset.saving) return
     await create({ source, kind: 'review', ...(legacyChoice.current ? { harness } : {}), instruction, reviewMode: mode, permissionMode: mode === 'opinion' ? 'workspace-write' : harness === 'dsh' ? permission : 'danger-full-access', expectedModel: model, expectedEffort: effort }, auth.confirmation)
@@ -153,7 +157,7 @@ function ReviewStartDialog({ source }: { source: TaskPresetSource }) {
       {harness === 'dsh' && mode === 'fix' && <label>権限<select value={permission} disabled={busy} onChange={(event) => setPermission(event.target.value)}><option value="workspace-write">作業フォルダーへの書き込み</option><option value="danger-full-access">フルアクセス</option></select></label>}
       <textarea aria-label="追加指示" rows={3} maxLength={8000} placeholder="追加指示（任意）" value={instruction} disabled={busy} onChange={(event) => setInstruction(event.target.value)} />
       {harness === 'claude' && inspection && selected && <ClaudeAuthConsent workspace={inspection.workspace} taskPreset onChange={setAuth} />}
-      {(preset.saveError || error) && <p className="team-warning" role="alert">{preset.saveError || error}</p>}
+      {(preset.saveError || error || refusal) && <p className="team-warning" role="alert">{preset.saveError || error || refusal}</p>}
       {busy ? <div className="preset-start-note muted">閉じても開始処理は続きます。</div> : mode === 'opinion' && <div className="preset-start-note muted">完了後、元のセッションへ自動で返します。</div>}
       <div className="modal-actions"><button type="button" className="button" onClick={close}>{busy ? '閉じる' : 'キャンセル'}</button>
         <button type="button" className="button primary" disabled={busy || preset.saving || !inspection || !ready || (harness === 'claude' && !auth.ready)} onClick={() => void start()}>{busy && <Loader2 size={14} className="spin" />}始める</button></div>
@@ -182,7 +186,8 @@ function StartDialog({ source, kind }: { source: TaskPresetSource; kind: TaskPre
   // Antigravity has a browser of its own.
   const browserAvailable = !agy && server.settings.browserTool &&
     (server.settings.browserBackend !== 'browser-use' || server.app.browserUse?.status === 'ready')
-  const ready = selected && workflowEffortSupported(effort, workflowLevels(server.catalog, model))
+  const refusal = agyRefusal(source, model)
+  const ready = selected && !refusal && workflowEffortSupported(effort, workflowLevels(server.catalog, model))
   const start = async () => {
     if (preset.saving) return
     await create({ source, kind, instruction, browser: browserAvailable && browser, permissionMode: cli ? 'danger-full-access' : permission, command, expectedModel: model, expectedEffort: effort }, auth.confirmation)
@@ -199,7 +204,7 @@ function StartDialog({ source, kind }: { source: TaskPresetSource; kind: TaskPre
         <label>検証コマンド<input value={command} maxLength={4000} placeholder="例: npm test" disabled={busy} onChange={(event) => setCommand(event.target.value)} /></label>
       </div></details>
       {claude && inspection && <ClaudeAuthConsent workspace={inspection.workspace} taskPreset onChange={setAuth} />}
-      {(preset.saveError || error) && <p className="team-warning" role="alert">{preset.saveError || error}</p>}
+      {(preset.saveError || error || refusal) && <p className="team-warning" role="alert">{preset.saveError || error || refusal}</p>}
       <div className="preset-start-note muted">{busy ? '閉じても開始処理は続きます。' : '現在のモデルが指示を作り、子が実際に作業して確認します。完了後、親には自動送信しません。'}</div>
       <div className="modal-actions"><button type="button" className="button" onClick={close}>{busy ? '閉じる' : 'キャンセル'}</button>
         <button type="button" className="button primary" disabled={busy || preset.saving || !inspection || !ready || (claude && !auth.ready)} onClick={() => void start()}>{busy && <Loader2 size={14} className="spin" />}始める</button></div>
@@ -230,7 +235,7 @@ export function TaskPresetRuns({ source, onClose }: { source: TaskPresetSource; 
   const route = useStore((state) => state.route)
   const runs = usePresetRuns(source)
   if (!server || !runs.length) return null
-  const parent = source.kind === 'thread' ? server.threads.find((entry) => entry.id === source.id) : source.kind === 'codex' ? server.codexTasks.find((entry) => entry.id === source.id) : server.terminals.find((entry) => entry.id === source.id)
+  const parent = source.kind === 'thread' ? server.threads.find((entry) => entry.id === source.id) : source.kind === 'codex' ? server.codexTasks.find((entry) => entry.id === source.id) : source.kind === 'agy' ? server.agyTasks?.find((entry) => entry.id === source.id) : server.terminals.find((entry) => entry.id === source.id)
   const here = (view: string, id: string) => route.view === view && 'id' in route && route.id === id ? 'page' as const : undefined
   return <>
     <div className="subagent-backdrop" aria-hidden="true" onClick={onClose} />

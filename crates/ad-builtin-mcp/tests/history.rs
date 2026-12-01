@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ad_builtin_mcp::history::{HistoryServer, HistoryStore};
 use ad_builtin_mcp::{CallContext, ToolServer};
+use ad_core::{ContentBlock, ToolOutput};
 use common::{App, call, config, connect, text};
 use serde_json::{Value, json};
 
@@ -461,4 +462,195 @@ async fn the_server_follows_the_saved_switch() {
     assert_eq!(off["isError"], true);
     assert!(text(&off).contains("オフ"), "{off}");
     client.shutdown().await;
+}
+
+/// An Antigravity task as `agy-tasks/<id>.json` keeps it. Every `AG_PRIVATE` value must stay
+/// in the file: the instructions, the MCP server with its token, the conversation ID, the
+/// model, tool calls, thoughts, plans, notices and images.
+fn agy_task(id: &str, workspace: &str, asked: &str, answered: &str) -> Value {
+    json!({
+        "id": id, "title": "AG 検索", "workspace": workspace, "archived": true,
+        "createdAt": AT, "updatedAt": AT, "status": "idle", "mode": "default",
+        "model": "AG_PRIVATE_MODEL", "sessionId": "AG_PRIVATE_SESSION",
+        "instructions": "AG_PRIVATE_INSTRUCTIONS",
+        "mcpServers": [{ "type": "http", "name": "agent-team", "url": "http://127.0.0.1:1/mcp",
+            "headers": [{ "name": "Authorization", "value": "Bearer AG_PRIVATE_TOKEN" }] }],
+        "usage": { "used": 1, "size": 2 },
+        "turns": [{
+            "id": format!("{id}-turn"), "startedAt": AT, "endedAt": AT + 1000,
+            "status": "done", "stopReason": null, "error": null,
+            "user": { "text": asked, "images": [{ "data": "AG_PRIVATE_IMAGE" }] },
+            "items": [
+                { "type": "thought", "id": "t", "text": "AG_PRIVATE_THOUGHT" },
+                { "type": "tool", "id": "c", "name": "shell", "input": { "command": "AG_PRIVATE_INPUT" },
+                  "output": "AG_PRIVATE_OUTPUT", "agy": { "rawInput": { "CommandLine": "AG_PRIVATE_RAW" } } },
+                { "type": "plan", "id": "p", "entries": [{ "content": "AG_PRIVATE_PLAN" }] },
+                { "type": "notice", "id": "n", "level": "warning", "text": "AG_PRIVATE_NOTICE" },
+                { "type": "agent", "id": "a", "text": answered },
+            ],
+        }],
+    })
+}
+
+fn said(output: &ToolOutput) -> String {
+    output
+        .content
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::Text { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn agy_tasks_are_searched_only_when_the_caller_asks() {
+    let f = Fixture::new();
+    f.write(
+        "agy-tasks/ag-1.json",
+        agy_task("ag-1", &f.workspace, "ag-needle 質問", "ag-needle 回答"),
+    );
+    let all = json!({ "query": "ag-needle", "all_workspaces": true });
+    assert!(f.hits(all).is_empty());
+    assert!(
+        f.refusal(json!({ "session_id": "agy:ag-1" }))
+            .contains("not found")
+    );
+
+    let store = f.store().with_agy();
+    let found = store.search(&json!({ "query": "ag-needle" })).unwrap();
+    let hits = found["results"].as_array().unwrap();
+    assert_eq!(hits.len(), 2);
+    assert_eq!(hits[0]["session_id"], "agy:ag-1");
+    assert_eq!(hits[0]["role"], "user");
+    assert_eq!(hits[0]["message"], 0);
+    assert_eq!(hits[0]["title"], "AG 検索");
+    assert_eq!(hits[0]["archived"], true);
+    assert_eq!(hits[0]["at"], AT);
+    assert_eq!(hits[1]["role"], "assistant");
+    assert_eq!(hits[1]["at"], AT + 1000);
+    assert!(!found.to_string().contains("AG_PRIVATE"));
+
+    let read = store
+        .read(&json!({ "session_id": "agy:ag-1", "message": 1 }))
+        .unwrap();
+    assert_eq!(read["text"], "ag-needle 回答");
+    assert_eq!(read["message_count"], 2);
+    assert_eq!(read["next_message"], Value::Null);
+    assert!(!read.to_string().contains("AG_PRIVATE"));
+    for query in ["AG_PRIVATE_TOKEN", "AG_PRIVATE_INPUT", "AG_PRIVATE_THOUGHT"] {
+        let args = json!({ "query": query, "all_workspaces": true });
+        assert!(
+            store.search(&args).unwrap()["results"][0].is_null(),
+            "{query}"
+        );
+    }
+}
+
+#[test]
+fn agy_tasks_follow_the_workspace_and_deletion() {
+    let f = Fixture::new();
+    f.write(
+        "agy-tasks/ag-1.json",
+        agy_task("ag-1", &f.workspace, "ag-scope 質問", "回答"),
+    );
+    f.write(
+        "agy-tasks/ag-2.json",
+        agy_task("ag-2", &f.other, "ag-scope 別件", "回答"),
+    );
+    let store = f.store().with_agy();
+    let ids = |args: Value| -> Vec<String> {
+        let found = store.search(&args).unwrap();
+        let mut ids: Vec<String> = found["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|hit| hit["session_id"].as_str().unwrap().to_string())
+            .collect();
+        ids.sort();
+        ids
+    };
+    assert_eq!(ids(json!({ "query": "ag-scope" })), ["agy:ag-1"]);
+    assert_eq!(
+        ids(json!({ "query": "ag-scope", "workspace": f.other })),
+        ["agy:ag-2"]
+    );
+    assert_eq!(
+        ids(json!({ "query": "ag-scope", "all_workspaces": true })),
+        ["agy:ag-1", "agy:ag-2"]
+    );
+
+    std::fs::remove_file(f.home.join("agy-tasks").join("ag-1.json")).unwrap();
+    assert!(ids(json!({ "query": "ag-scope" })).is_empty());
+    let gone = store
+        .read(&json!({ "session_id": "agy:ag-1" }))
+        .unwrap_err();
+    assert!(format!("{gone:#}").contains("not found"), "{gone:#}");
+}
+
+#[test]
+fn agy_ids_and_files_are_checked_strictly() {
+    let f = Fixture::new();
+    let store = f.store().with_agy();
+    // A file that names another task is not that task.
+    f.write(
+        "agy-tasks/ag-3.json",
+        agy_task("ag-4", &f.workspace, "ag-id 質問", "回答"),
+    );
+    // A name that is not a safe ID is never listed, nor a file that is not JSON.
+    f.write(
+        "agy-tasks/ag.dot.json",
+        agy_task("ag.dot", &f.workspace, "ag-id 質問", "回答"),
+    );
+    f.write_text("agy-tasks/ag-5.json", "{broken");
+    f.write_text("agy-tasks/notes.txt", "ag-id 質問");
+
+    let result = store
+        .search(&json!({ "query": "ag-id", "all_workspaces": true }))
+        .unwrap();
+    assert!(result["results"].as_array().unwrap().is_empty());
+    assert_eq!(result["skipped_sessions"], 2);
+
+    let refused = |id: &str| {
+        format!(
+            "{:#}",
+            store.read(&json!({ "session_id": id })).unwrap_err()
+        )
+    };
+    assert!(refused("agy:ag-3").contains("unavailable"));
+    assert!(refused("agy:ag-4").contains("not found"));
+    assert!(refused("agy:ag-5").contains("damaged"));
+    assert!(refused("agy:ag.dot").contains("Invalid session_id"));
+    assert!(refused("agy:../ag-1").contains("Invalid session_id"));
+    assert!(refused("agy:").contains("Invalid session_id"));
+}
+
+#[tokio::test]
+async fn agy_tasks_come_with_the_same_switch_as_the_other_history() {
+    let f = Fixture::new();
+    f.write(
+        "agy-tasks/ag-1.json",
+        agy_task("ag-1", &f.workspace, "ag-switch 質問", "回答"),
+    );
+    let server = HistoryServer::new(f.store().with_agy(), f.home.join("settings.json"));
+    let search = json!({ "query": "ag-switch" });
+
+    f.write("settings.json", json!({ "historyTool": false }));
+    let off = server
+        .call_tool("search", search.clone(), CallContext::default())
+        .await
+        .unwrap();
+    assert!(off.is_error);
+    assert!(said(&off).contains("オフ"), "{}", said(&off));
+
+    f.write("settings.json", json!({ "historyTool": true }));
+    let on = server
+        .call_tool("search", search, CallContext::default())
+        .await
+        .unwrap();
+    assert!(!on.is_error);
+    let found: Value = serde_json::from_str(&said(&on)).unwrap();
+    assert_eq!(found["results"][0]["session_id"], "agy:ag-1");
+    assert!(!said(&on).contains("AG_PRIVATE"));
 }

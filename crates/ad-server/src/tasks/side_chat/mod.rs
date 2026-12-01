@@ -15,7 +15,7 @@
 //!
 //! Those of GP and CL tasks copy their conversation, which is their runtimes' business
 //! ([`SideEngines`], crate::side_copies). What each has seen of its task is kept here for all
-//! three.
+//! kinds. AG side chats start on a separate read-only conversation with an excerpt (no ACP fork).
 
 mod log;
 
@@ -33,11 +33,12 @@ use super::model::{Payload, SideChatOf, Thread, Turn, now_ms};
 use super::{Changes, LiveTask, Origin, Tasks, blocking, handoff, lock, model};
 
 const MAX_QUESTION: usize = 20_000;
-/// The kinds of task, as the windows and `side-chats.json` name them: ordinary, GP and CL.
+/// The kinds of task, as the windows and `side-chats.json` name them.
 pub(super) const THREAD: &str = "thread";
 pub const CODEX: &str = "codex";
 pub const TERMINAL: &str = "terminal";
-const KINDS: [&str; 3] = [THREAD, CODEX, TERMINAL];
+pub const AGY: &str = "agy";
+const KINDS: [&str; 4] = [THREAD, CODEX, TERMINAL, AGY];
 pub(super) const REFUSED: &str =
     "サイドチャットは読み取り専用のため、権限が必要な操作は拒否しました。";
 const ORDINARY_ONLY: &str = "サイドチャットは通常のタスクでだけ使えます";
@@ -63,7 +64,7 @@ impl SideChoice {
     }
 }
 
-/// The side chats of GP and CL tasks: `kind` is the task's, [`CODEX`] or [`TERMINAL`].
+/// The runtimes for the side chats of GP, CL and AG tasks.
 pub trait SideEngines: Send + Sync {
     /// The title of the task, if a side chat may stand beside it: one of its own, not part of
     /// something else.
@@ -189,6 +190,7 @@ fn engine_of(kind: &str) -> &'static str {
     match kind {
         CODEX => "codex",
         TERMINAL => "claude",
+        AGY => "agy",
         _ => "dsh",
     }
 }
@@ -305,7 +307,7 @@ impl Tasks {
         }
     }
 
-    /// Gives the side chats of GP and CL tasks their runtimes, and removes what an earlier
+    /// Gives the side chats of GP, CL and AG tasks their runtimes, and removes what an earlier
     /// run of the app left of them. Called before any window can ask, so that only what was
     /// left is removed.
     pub fn side_chat_engines(self: &Arc<Self>, engines: Arc<dyn SideEngines>) {
@@ -329,7 +331,7 @@ impl Tasks {
         });
     }
 
-    /// Forgets the side chats of GP and CL tasks whose task or conversation is gone (the
+    /// Forgets the side chats of foreign runtimes whose task or conversation is gone (the
     /// first value: any was), and names the conversations to delete: a deleted task's, and
     /// those no side chat names.
     fn leftover_copies(&self, engines: &dyn SideEngines) -> (bool, Vec<(String, String)>) {

@@ -30,6 +30,16 @@ const CHOOSE_MODEL: &str = "モデルを選び直してください";
 const AGY_FULL_ACCESS: &str =
     "Antigravity は作業フォルダーの外にも書き込めます。フルアクセスを選んでから始めてください。";
 const NOT_INDEPENDENT: &str = "独立レビューには実装とは別のモデルを選択してください";
+/// The conversation of an AGY task is never handed to DeepSeek's models, whichever way they
+/// are reached: the brief is written from that conversation.
+const AGY_NO_DEEPSEEK: &str = "Antigravity のタスクの会話は DeepSeek 系へ渡せないため、担当・レビューに使えません。モデルを選び直してください。";
+/// An AGY task on AGY's own default: the app does not know that model, so an AGY reviewer
+/// could be the very model it is meant to check.
+const AGY_DEFAULT_UNKNOWN: &str = "Antigravity のタスクの既定モデルは確かめられないため、Antigravity のモデルでは独立レビューできません。このタスクのモデルを選んでから始めてください。";
+const CHANGED_GP: &str = "元のGPタスクが変更されました。確認してから開始してください。";
+const CHANGED_AGY: &str = "元のAGタスクが変更されました。確認してから開始してください。";
+/// The reasoning levels an AGY model ID may end with (`AGY_LEVELS` in web/src/model-selection.ts).
+const AGY_LEVELS: [&str; 6] = ["minimal", "low", "medium", "high", "xhigh", "max"];
 const SETTINGS_CHANGED: &str = "担当の設定が更新されました。表示を確認し、新しく開始してください。";
 const NO_ANSWER: &str = "対応する親の正常な最終回答を確認できません。自動起動しません。";
 const SESSION_CHANGED: &str = "元セッションが変更されました。起動しません。";
@@ -141,6 +151,33 @@ pub(crate) fn harness_of(model: &str) -> &'static str {
         "agy"
     } else {
         "dsh"
+    }
+}
+
+/// Whether a model is DeepSeek's, on its own API or through another service (its provider
+/// or its ID names it: `["deepseek",…]`, `["command-code","deepseek/…"]`).
+fn deepseek_family(model: &str) -> bool {
+    model.to_ascii_lowercase().contains("deepseek")
+}
+
+/// An AGY model ID without its reasoning level: `gemini-4-neon-high` is `gemini-4-neon`.
+fn agy_family(id: &str) -> &str {
+    match id.rsplit_once('-') {
+        Some((family, level)) if AGY_LEVELS.contains(&level) && !family.is_empty() => family,
+        _ => id,
+    }
+}
+
+/// Whether two model values are one model. AGY's levels of a model are one model: an
+/// independent review may not take the level of the model it checks. Any other value is
+/// compared as it is.
+fn same_model(a: &str, b: &str) -> bool {
+    match (
+        a.strip_prefix(crate::agy::PREFIX),
+        b.strip_prefix(crate::agy::PREFIX),
+    ) {
+        (Some(a), Some(b)) => !a.is_empty() && agy_family(a) == agy_family(b),
+        _ => a == b,
     }
 }
 
@@ -322,6 +359,9 @@ impl Presets {
         let Some(model) = config.model.filter(|model| !model.is_empty()) else {
             bail!(CHOOSE_WORKER);
         };
+        if source.kind == SourceKind::Agy && deepseek_family(&model) {
+            bail!(AGY_NO_DEEPSEEK);
+        }
         // Claude Code and Antigravity run unsandboxed: their workers have full access.
         let cli = harness_of(&model) != "dsh";
         if harness.is_some_and(|harness| harness != harness_of(&model)) {
@@ -354,12 +394,19 @@ impl Presets {
         }
         if kind == Kind::Review {
             // Independent only means: not a model that already worked on this task, the
-            // parent itself or one of its delegates.
+            // parent itself or one of its delegates. A Claude Code or Codex parent on its own
+            // default has no model the app knows, so its model is compared with nothing.
             let own = parent.model.clone().unwrap_or_default();
+            // An AGY reviewer is judged against the parent's AGY model: on AGY's own default
+            // the app cannot tell the two apart, so the user chooses the task's model first.
+            if source.kind == SourceKind::Agy && own.is_empty() && harness_of(&model) == "agy" {
+                bail!(AGY_DEFAULT_UNKNOWN);
+            }
             let mut worked = vec![own.clone()];
             match source.kind {
                 SourceKind::Terminal => worked.push(format!("claude:{own}")),
                 SourceKind::Codex => worked.push(json!(["openai-codex", own]).to_string()),
+                SourceKind::Agy => worked.push(format!("{}{own}", crate::agy::PREFIX)),
                 SourceKind::Thread => {}
             }
             worked.extend(
@@ -373,7 +420,7 @@ impl Presets {
                     })
                     .map(|run| run.model.clone()),
             );
-            if worked.contains(&model) {
+            if worked.iter().any(|worked| same_model(worked, &model)) {
                 bail!(NOT_INDEPENDENT);
             }
         }
@@ -390,12 +437,14 @@ impl Presets {
         // The check above took a while: the parent is looked at again.
         let current = self.parent(&source)?;
         current.assert_free()?;
-        if source.kind == SourceKind::Codex
-            && (current.model != parent.model
-                || current.session != parent.session
-                || current.workspace != parent.workspace)
-        {
-            bail!("元のGPタスクが変更されました。確認してから開始してください。");
+        let changed = current.model != parent.model
+            || current.session != parent.session
+            || current.workspace != parent.workspace;
+        if changed && source.kind == SourceKind::Codex {
+            bail!(CHANGED_GP);
+        }
+        if changed && source.kind == SourceKind::Agy {
+            bail!(CHANGED_AGY);
         }
         self.room(&parent.workspace, opinion, &source)?;
 
@@ -464,7 +513,9 @@ impl Presets {
         {
             // The folder is taken before any wait; the parent's goal waits for the user.
             let mut state = self.lock();
-            if source.kind != SourceKind::Codex {
+            // Only a thread's goal is parked (`goal_parked` reads and clears thread keys). A
+            // Codex or AGY key would stay for ever, so none is taken for them.
+            if !matches!(source.kind, SourceKind::Codex | SourceKind::Agy) {
                 state.held.insert(source_key(&source));
             }
             state.runs.push(run);
@@ -502,6 +553,12 @@ impl Presets {
             });
         }
         self.assert_live(id)?;
+        // The review's independence was judged on the task's model then: a change stops the
+        // run before its brief is asked, as a Codex task's change does.
+        if run.source.kind == SourceKind::Agy && self.parent(&run.source)?.model != run.source_model
+        {
+            bail!(CHANGED_AGY);
+        }
         let prompt = run.prepare_prompt.clone().unwrap_or_default();
         let turn = self.ask_parent(id, &run.source, &prompt).await?;
         self.edit(id, |run| run.parent_turn_id = turn);
@@ -521,7 +578,7 @@ impl Presets {
                 .filter(|(_, turn)| !run.parent_turn_ids.contains(&turn.id))
                 .filter(|(_, turn)| match run.source.kind {
                     SourceKind::Thread => turn.message_id.as_deref() == Some(run.id.as_str()),
-                    SourceKind::Codex => {
+                    SourceKind::Codex | SourceKind::Agy => {
                         run.parent_turn_id.as_deref() == Some(turn.id.as_str())
                             && turn.text == prompt
                     }
@@ -549,6 +606,10 @@ impl Presets {
         let parent = self.parent(&run.source)?;
         if run.source_session.is_some() && parent.session != run.source_session {
             bail!(SESSION_CHANGED);
+        }
+        // Read again before the worker starts on the brief: the model may have changed since.
+        if run.source.kind == SourceKind::Agy && parent.model != run.source_model {
+            bail!(CHANGED_AGY);
         }
         self.edit(id, |run| {
             run.source_session = run.source_session.take().or(parent.session);
@@ -687,6 +748,28 @@ mod tests {
             model: Some(model.into()),
             effort: None,
         }
+    }
+
+    #[test]
+    fn an_agy_model_at_another_level_is_the_same_model() {
+        assert!(same_model("agy:gemini-test-high", "agy:gemini-test-low"));
+        assert!(same_model(
+            "agy:claude-opus-5-5-low",
+            "agy:claude-opus-5-5-high"
+        ));
+        // A name without a level is a model of its own, and a bare task model is no AGY model.
+        assert!(!same_model(
+            "agy:gemini-pro-orchestrator-neon",
+            "agy:gemini-pro-orchestrator"
+        ));
+        assert!(!same_model("agy:", "agy:gemini-test-high"));
+        assert!(!same_model("gemini-test-high", "agy:gemini-test-high"));
+        assert!(!same_model("claude:opus", "claude:sonnet"));
+        assert_eq!(agy_family("gemini-4-neon-xhigh"), "gemini-4-neon");
+        assert!(deepseek_family(
+            r#"["command-code","deepseek/deepseek-v4-pro"]"#
+        ));
+        assert!(!deepseek_family(r#"["openai-codex","gpt-6-luna"]"#));
     }
 
     #[test]

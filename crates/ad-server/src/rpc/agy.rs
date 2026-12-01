@@ -133,6 +133,7 @@ async fn create(app: &App, request: Create) -> Reply {
 async fn send(ctx: Ctx, message: Message) -> Reply {
     let app = &ctx.app;
     let (meta, _) = task(app, &message.task_id)?;
+    app.presets.guard_agy(&meta)?;
     check_model(app, meta.model.as_deref())?;
     let images: Vec<Image> = super::codex::check_images(&app.paths.attachments, &message.images)?
         .into_iter()

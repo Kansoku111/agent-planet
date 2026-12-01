@@ -11,6 +11,7 @@ use serde_json::Value;
 
 use super::model::{Source, SourceKind};
 use super::{ACTING, Presets};
+use crate::app::App;
 use crate::tasks::model::Payload;
 
 pub(super) const BAD_SOURCE: &str = "元タスクが不正です";
@@ -169,6 +170,21 @@ impl Presets {
                     session: Some(task.session_id),
                 }
             }
+            SourceKind::Agy => {
+                let meta = app.agy_tasks.meta(&source.id).context(NOT_ORDINARY)?;
+                if meta.team.is_some() {
+                    bail!(NOT_ORDINARY);
+                }
+                Parent {
+                    busy: app.agy_tasks.running(&source.id),
+                    unready: false,
+                    workspace: meta.workspace,
+                    title: meta.title,
+                    model: meta.model,
+                    model_in_use: None,
+                    session: meta.session_id,
+                }
+            }
         })
     }
 
@@ -187,6 +203,7 @@ impl Presets {
                     .map(serde_json::to_value)
                     .collect::<Result<_, _>>()?
             }
+            SourceKind::Agy => app.agy_tasks.turns(&source.id)?,
         };
         Ok(turns.iter().map(ParentTurn::read).collect())
     }
@@ -206,6 +223,10 @@ impl Presets {
             SourceKind::Terminal => {
                 let task = app.claude.summary(&source.id)?;
                 self.guard_terminal(&source.id, &task.workspace, false)
+            }
+            SourceKind::Agy => {
+                let meta = app.agy_tasks.meta(&source.id).context(NOT_ORDINARY)?;
+                self.guard_agy(&meta)
             }
         }
     }
@@ -241,6 +262,13 @@ impl Presets {
                     .send_message(&source.id, prompt.to_string())
                     .await?;
                 Ok(None)
+            }
+            SourceKind::Agy => {
+                send_to_agy(&app, &source.id, prompt)?;
+                // The turn just taken is the last one: a message sent meanwhile is refused as busy.
+                let turns = app.agy_tasks.turns(&source.id)?;
+                let turn = turns.last().and_then(|turn| turn["id"].as_str());
+                Ok(turn.map(str::to_string))
             }
         }
     }
@@ -291,6 +319,11 @@ impl Presets {
                     });
                 }
             }
+            SourceKind::Agy => {
+                if let Err(error) = send_to_agy(&app, &source.id, &text) {
+                    return Err(Unsent(error).into());
+                }
+            }
         }
         Ok(())
     }
@@ -309,9 +342,28 @@ impl Presets {
             SourceKind::Terminal => {
                 app.claude.interrupt(&source.id, 0);
             }
+            SourceKind::Agy => {
+                app.agy_tasks.stop(&source.id).await?;
+            }
         }
         Ok(())
     }
+}
+
+/// A message to an AGY task as the user's own reaches it: a model the plan no longer offers is
+/// refused, as the task's own sends do. Fails before anything is taken, so nothing was sent.
+fn send_to_agy(app: &App, id: &str, text: &str) -> anyhow::Result<()> {
+    let model = app
+        .agy_tasks
+        .meta(id)
+        .and_then(|meta| meta.model)
+        .filter(|model| !model.is_empty());
+    if let Some(model) = model
+        && let Some(why) = app.agy.unusable(&model)
+    {
+        bail!(why);
+    }
+    app.agy_tasks.send(id, text, Vec::new(), "")
 }
 
 #[cfg(test)]

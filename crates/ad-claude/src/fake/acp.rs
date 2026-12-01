@@ -140,7 +140,7 @@ pub fn run() -> i32 {
                     "said" => (system.clone(), "end_turn"),
                     _ => (format!("echo: {text}"), "end_turn"),
                 };
-                let (head, tail) = answer.split_at(answer.len() / 2);
+                let (head, tail) = answer.split_at(answer.floor_char_boundary(answer.len() / 2));
                 for chunk in [head, tail] {
                     update(
                         &session,

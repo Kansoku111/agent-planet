@@ -4,7 +4,9 @@
 //!
 //! Ordinary tasks are `threads.json` + `threads/<id>.json`, as this app saves them. The
 //! other kinds follow the old app's layout (docs/spec/data-formats.md); GP, CL and team
-//! storage must keep these shapes or add their reader here.
+//! storage must keep these shapes or add their reader here. Antigravity tasks
+//! (`agy-tasks/<id>.json`) keep the same turn shape and are read only with
+//! [`HistoryStore::with_agy`].
 
 use std::path::{Path, PathBuf};
 
@@ -152,6 +154,7 @@ enum Kind {
     Terminal(Value),
     Codex(String),
     Team(PathBuf),
+    Agy(String),
 }
 
 struct Session {
@@ -164,7 +167,7 @@ impl Session {
     fn record(&self) -> Option<&Value> {
         match &self.kind {
             Kind::Thread(record) | Kind::Terminal(record) => Some(record),
-            Kind::Codex(_) | Kind::Team(_) => None,
+            Kind::Codex(_) | Kind::Team(_) | Kind::Agy(_) => None,
         }
     }
 }
@@ -251,6 +254,8 @@ pub struct HistoryStore {
     workspace: String,
     /// Claude Code's folder, for the transcripts of this app's terminal tasks.
     claude_home: Option<PathBuf>,
+    /// Whether Antigravity tasks are searched too; see [`HistoryStore::with_agy`].
+    agy: bool,
 }
 
 impl HistoryStore {
@@ -259,7 +264,15 @@ impl HistoryStore {
             home: home.to_path_buf(),
             workspace: workspace.to_string(),
             claude_home,
+            agy: false,
         }
+    }
+
+    /// Includes Antigravity in the browser's local search. The model-facing MCP does not
+    /// opt in: its results may be replayed as model context later on.
+    pub fn with_agy(mut self) -> Self {
+        self.agy = true;
+        self
     }
 
     fn sessions(&self) -> anyhow::Result<Vec<Session>> {
@@ -328,6 +341,36 @@ impl HistoryStore {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(error).context("cannot list the team records"),
         }
+        if self.agy {
+            match std::fs::read_dir(self.home.join("agy-tasks")) {
+                Ok(entries) => {
+                    for entry in entries {
+                        let entry = entry.context("cannot list the AGY tasks")?;
+                        if !entry
+                            .file_type()
+                            .context("cannot list the AGY tasks")?
+                            .is_file()
+                        {
+                            continue;
+                        }
+                        let name = entry.file_name();
+                        let Some(id) = name
+                            .to_str()
+                            .and_then(|name| name.strip_suffix(".json"))
+                            .filter(|id| safe_id(id))
+                        else {
+                            continue;
+                        };
+                        sessions.push(Session {
+                            id: format!("agy:{id}"),
+                            kind: Kind::Agy(id.to_string()),
+                        });
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error).context("cannot list the AGY tasks"),
+            }
+        }
         Ok(sessions)
     }
 
@@ -371,6 +414,17 @@ impl HistoryStore {
                 }
                 record
             }
+            // Only the turns, the title, the folder and the archive flag leave this process:
+            // the instructions, MCP servers (their tokens), the conversation ID and the model
+            // stay in the file.
+            Kind::Agy(id) => {
+                let file = self.home.join("agy-tasks").join(format!("{id}.json"));
+                let record = read_json(&file)?.unwrap_or_default();
+                if record["id"].as_str() != Some(id) {
+                    return Err(unavailable("Session is unavailable"));
+                }
+                record
+            }
         };
         let Some(workspace) = record["workspace"].as_str() else {
             return Err(unavailable("Session is unavailable"));
@@ -394,7 +448,7 @@ impl HistoryStore {
                 };
                 turn_messages(&saved["turns"])
             }
-            Kind::Codex(_) | Kind::Team(_) => turn_messages(&record["turns"]),
+            Kind::Codex(_) | Kind::Team(_) | Kind::Agy(_) => turn_messages(&record["turns"]),
         };
         let team = matches!(session.kind, Kind::Team(_));
         let title = match record["title"].as_str().filter(|title| !title.is_empty()) {
@@ -524,7 +578,7 @@ impl HistoryStore {
                 }
                 let start = terms
                     .first()
-                    .and_then(|term| lower.find(term))
+                    .and_then(|term| lower.find(lowered.trim()).or_else(|| lower.find(term)))
                     .map_or(0, |at| {
                         lower[..at]
                             .chars()
@@ -560,7 +614,7 @@ impl HistoryStore {
         };
         let id = args.get("session_id").and_then(Value::as_str).filter(|id| {
             id.split_once(':').is_some_and(|(kind, rest)| {
-                matches!(kind, "thread" | "terminal" | "team" | "codex") && safe_id(rest)
+                matches!(kind, "thread" | "terminal" | "team" | "codex" | "agy") && safe_id(rest)
             })
         });
         let Some(id) = id else {

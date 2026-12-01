@@ -239,6 +239,12 @@ pub fn start(config: ServerConfig, listener: TcpListener) -> anyhow::Result<Runn
         &claude_auth,
     )?;
     tasks.owned_by(Arc::new(Owners(vec![teams.clone(), presets.clone()])));
+    let history = ad_builtin_mcp::history::HistoryStore::new(
+        &config.paths.home,
+        &config.paths.my_pc.to_string_lossy(),
+        ad_claude::launch::claude_home(&(config.claude.environment)()),
+    )
+    .with_agy();
     let claude = claude::start(
         config.claude,
         &config.paths,
@@ -270,6 +276,7 @@ pub fn start(config: ServerConfig, listener: TcpListener) -> anyhow::Result<Runn
         gp,
         bridge,
         side_copies: side_copies.clone(),
+        history,
         builtin_mcp,
         translator,
         desktop: config.desktop,
