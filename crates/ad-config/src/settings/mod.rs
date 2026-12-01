@@ -154,6 +154,10 @@ pub struct InstructionTargets {
     /// Also covers Codex (GP).
     pub dsh: bool,
     pub claude: bool,
+    /// Antigravity's workers, subagents and team children. Older saves lack it: an instruction
+    /// written for Claude Code is not handed to another harness unasked.
+    #[serde(default)]
+    pub agy: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -321,16 +325,18 @@ impl Settings {
     /// The enabled instructions for one kind of agent, joined (`dsh` covers
     /// this app's own agent and Codex; `claude` Claude Code).
     pub fn custom_instructions(&self, claude: bool) -> String {
+        self.instructions_for(|targets| if claude { targets.claude } else { targets.dsh })
+    }
+
+    /// The enabled instructions for Antigravity.
+    pub fn agy_instructions(&self) -> String {
+        self.instructions_for(|targets| targets.agy)
+    }
+
+    fn instructions_for(&self, chosen: impl Fn(&InstructionTargets) -> bool) -> String {
         self.custom_instruction_items
             .iter()
-            .filter(|item| {
-                item.enabled
-                    && if claude {
-                        item.targets.claude
-                    } else {
-                        item.targets.dsh
-                    }
-            })
+            .filter(|item| item.enabled && chosen(&item.targets))
             .map(|item| item.body.as_str())
             .filter(|body| !body.trim().is_empty())
             .collect::<Vec<_>>()

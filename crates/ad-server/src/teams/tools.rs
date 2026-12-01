@@ -527,13 +527,9 @@ impl Teams {
             }
             // Only the models of the user's plan, as `agy models` listed them, run.
             if choice.provider == "agy"
-                && !app
-                    .agy
-                    .offers(&format!("{}{}", crate::agy::PREFIX, choice.model))
+                && let Some(why) = app.agy.unusable(&choice.model)
             {
-                bail!(
-                    "選択したモデルは Antigravity で利用できません。Antigravity の子モデルを選び直してください"
-                );
+                bail!(why);
             }
             check_room(team)?;
             let name = child_name(team, &text_of(args, "name"))?;

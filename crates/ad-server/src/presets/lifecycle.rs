@@ -27,6 +27,8 @@ const BAD_SETTINGS: &str = "委託の設定が不正です";
 const OLD_CHECKS: &str = "登録済みの検証コマンドは使えなくなりました。画面を読み込み直し、検証コマンドを入力してください";
 const CHOOSE_WORKER: &str = "開始画面で担当モデルを選択してください";
 const CHOOSE_MODEL: &str = "モデルを選び直してください";
+const AGY_FULL_ACCESS: &str =
+    "Antigravity は作業フォルダーの外にも書き込めます。フルアクセスを選んでから始めてください。";
 const NOT_INDEPENDENT: &str = "独立レビューには実装とは別のモデルを選択してください";
 const SETTINGS_CHANGED: &str = "担当の設定が更新されました。表示を確認し、新しく開始してください。";
 const NO_ANSWER: &str = "対応する親の正常な最終回答を確認できません。自動起動しません。";
@@ -144,11 +146,11 @@ pub(crate) fn harness_of(model: &str) -> &'static str {
 
 /// Refuses a model the pickers do not offer now.
 pub(crate) fn validate_model(app: &App, model: &str) -> anyhow::Result<()> {
-    if model.starts_with(crate::agy::PREFIX) {
-        if app.agy.offers(model) {
-            return Ok(());
-        }
-        bail!(CHOOSE_MODEL);
+    if let Some(id) = model.strip_prefix(crate::agy::PREFIX) {
+        return match app.agy.unusable(id) {
+            Some(why) => bail!(why),
+            None => Ok(()),
+        };
     }
     let Some(id) = model.strip_prefix("claude:") else {
         if app.setup.offers(model) {
@@ -326,6 +328,17 @@ impl Presets {
             bail!("選択したハーネスのモデルを設定してください");
         }
         validate_model(&app, &model)?;
+        if model.starts_with(crate::agy::PREFIX) {
+            // A read-only opinion leans on limits checked on one version of agy; one that writes
+            // reaches past the folder, so the user has to have chosen full access.
+            if opinion {
+                if let Some(why) = app.agy.read_only_refusal() {
+                    bail!(why);
+                }
+            } else if permission != "danger-full-access" {
+                bail!(AGY_FULL_ACCESS);
+            }
+        }
         let levels = worker_levels(&app.catalog(), &model);
         let effort = workflow_effort(&config.effort.unwrap_or_default(), levels.as_deref());
         if !effort_supported(&effort, levels.as_deref()) {

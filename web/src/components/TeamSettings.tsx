@@ -208,7 +208,7 @@ const PROVIDER_NOTE: Record<TeamProvider, string> = {
   commandCode: 'Command Code Provider API',
   commandCodeClaude: 'Command Code Provider API',
   local: '課金なし。小さく明確な作業向け',
-  agy: 'Google AI プラン（agy）',
+  agy: 'Google AI プラン（agy）· フルアクセス',
 }
 
 function ProviderCard({ server, config, provider, onChange }: { server: AppState; config: Config; provider: TeamProvider; onChange: Change }) {
@@ -219,6 +219,7 @@ function ProviderCard({ server, config, provider, onChange }: { server: AppState
     || (['commandCode', 'commandCodeClaude'].includes(provider) && !server.accounts.commandCode?.configured)
     || (provider === 'local' && !server.accounts.localLlm?.configured)
   const noAgy = provider === 'agy' && !server.agyModels?.length
+  const agyProblem = !noAgy ? '' : server.agyStatus === 'loading' ? ' · 読み込み中' : server.agyStatus === 'failed' ? ' · モデル一覧を取得できません' : ' · agy が見つかりません'
   return (
     <section className={`account-card team-provider-card ${on ? '' : 'off'}`}>
       <div className="setting compact">
@@ -228,7 +229,7 @@ function ProviderCard({ server, config, provider, onChange }: { server: AppState
             {PROVIDER_NOTE[provider]}
             {signedOut && ' · 要サインイン'}
             {noKey && (provider === 'local' ? ' · 要 URL 登録' : ' · 要 API キー')}
-            {noAgy && ' · agy が見つかりません'}
+            {agyProblem}
           </p>
         </div>
         <label className="switch">

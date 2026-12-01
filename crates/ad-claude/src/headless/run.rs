@@ -72,6 +72,8 @@ pub(super) struct Effects {
     pub conversation: Option<String>,
     pub close_input: bool,
     pub rate_limits: Option<Value>,
+    /// The run broke a limit it was started with: its process is stopped.
+    pub stop: bool,
 }
 
 /// How a run came to its end.
@@ -146,6 +148,13 @@ pub(super) struct Run {
     agy_model: Option<String>,
     /// AGY's steps whose usage is counted.
     agy_counted: HashSet<i64>,
+    /// The conversation AGY named at its start, kept until it takes the prompt.
+    agy_conversation: Option<String>,
+    agy_started: bool,
+    /// A read-only AGY worker: only [`crate::agy::READ_TOOLS`] may succeed.
+    pub agy_read_only: bool,
+    /// The tool a read-only AGY worker ran anyway.
+    agy_breach: Option<String>,
 }
 
 impl Run {
@@ -171,6 +180,10 @@ impl Run {
             wake_until: None,
             agy_model: None,
             agy_counted: HashSet::new(),
+            agy_conversation: None,
+            agy_started: false,
+            agy_read_only: false,
+            agy_breach: None,
         }
     }
 
@@ -577,6 +590,11 @@ impl Run {
             denials: Vec::new(),
             usage: None,
         };
+        if let Some(tool) = self.agy_breach.take() {
+            return failed(format!(
+                "読み取り専用の Antigravity がツール「{tool}」を使ったため止めました。読み取り専用の制限が効いていない可能性があります。"
+            ));
+        }
         let (code, stderr, not_started) = match ended {
             Ended::Refused(refusal) => return failed(refusal),
             // Nobody hears of it before the next start.
@@ -592,10 +610,12 @@ impl Run {
             Ended::Exited { code, stderr } => (code, stderr, None),
         };
         // An answer from before a later turn that then crashed is not how the run ended.
+        // AGY's success counts only if it also exits cleanly.
         let result = self
             .result
             .as_ref()
-            .filter(|_| self.answered || code == Some(0));
+            .filter(|_| self.answered || code == Some(0))
+            .filter(|result| self.cli != Cli::Agy || code == Some(0) || result["is_error"] == true);
         let usage = result.and_then(events::result_usage);
         let denials = std::mem::take(&mut self.denials);
         if let Some(result) = result.filter(|result| result["is_error"] != true) {

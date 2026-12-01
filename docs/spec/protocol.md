@@ -125,7 +125,8 @@
 | `terminals` | `TerminalSummary[]` | Claude Code の端末タスク（CL） |
 | `codexTasks` | `CodexTaskSummary[]` | GP タスク。サブエージェントの子は除き、チーム等が持つものは含む |
 | `codexModels` | `CodexModel[]` | |
-| `agyModels` | `AgyModel[]` | 新版のみ。利用者の `agy models` が返した `{id,name}`。agy が見つからなければ空。`catalog` には入れない（下の注） |
+| `agyModels` | `AgyModel[]` | 新版のみ。利用者の `agy models` が返した `{id,name}`。`catalog` には入れない（下の注） |
+| `agyStatus` | `"loading"\|"missing"\|"failed"\|"ready"` | 新版のみ。agy を確かめている途中、見つからない、一覧を取れなかった、取れた |
 | `teams` | `TeamSummary[]` | |
 | `taskPresets` | `TaskPresetRun[]` | |
 | `runtime` | `Record<PermissionMode,"stopped"\|"starting"\|"ready"\|"failed">` | dsh プロセスの状態。新版では常に `ready` でよい |
@@ -140,7 +141,7 @@
 | `modelUpdate` | `ModelUpdate` | `index.js:319-342` |
 | `remoteAccess` | `RemoteAccessState` | リモートの閲覧者には `{enabled:true,phase:"listening",viewer:true}` だけ（`index.js:926-930`） |
 
-不透明な値の形: `catalog.models[].value` は文字列 `["<provider>","<id>"]`（JSON 配列を文字列にしたもの）。Codex は `codex:<id>`（provider `codex`、`templates:[]` を追加）、Claude Code は `claude:<id>`、Antigravity は `agy:<id>`（ID に推論レベルを含む。委託・独立レビューの担当、サブエージェント、チームの子にだけ使う。Antigravity の規約は、その CLI を外部のエージェントループのモデルとして使うことを禁じるので、通常タスク自身・リーダー・フォールバック先のモデルにはしない）。表示名は `catalog.js:7-15` の `PROVIDER_LABELS`（`openai-codex`、`anthropic`、`deepseek-official`、`opencode-go`、`command-code`、`command-code-claude`、`local-llm`）。
+不透明な値の形: `catalog.models[].value` は文字列 `["<provider>","<id>"]`（JSON 配列を文字列にしたもの）。Codex は `codex:<id>`（provider `codex`、`templates:[]` を追加）、Claude Code は `claude:<id>`、Antigravity は `agy:<id>`（ID に推論レベルを含む。委託・独立レビューの担当、サブエージェント、チームの子にだけ使う。Antigravity の規約は、そのハーネスを外部のエージェントループの生のモデルとして使うことを禁じる。このアプリ自身のループに差し込むことになる通常タスクのモデルとフォールバック先は規約上できない。リーダーは、AGY 自身がループを持つ形なら規約上は可能だが、現行設計では提供しない）。表示名は `catalog.js:7-15` の `PROVIDER_LABELS`（`openai-codex`、`anthropic`、`deepseek-official`、`opencode-go`、`command-code`、`command-code-claude`、`local-llm`）。
 
 ## 4. 通知イベント
 
@@ -162,7 +163,7 @@
 | `codexTask` / `codexTurn` / `codexTurnSpeed` | `{task: CodexTaskSummary}` / `{taskId, turn}` / `{taskId, turnId, speed}` | サイドチャット用のタスクは送らない（`index.js:564-567`） |
 | `codexTaskRemoved` | `{taskId}` | `index.js:568-571` |
 | `codexModels` | `{models: CodexModel[]}` | `index.js:581-584` |
-| `agyModels` | `{models: AgyModel[]}` | 新版のみ。起動時に `agy models` を読み終えたとき |
+| `agyModels` | `{models: AgyModel[], status}` | 新版のみ。起動時に agy を確かめ終えたとき（`status` は `agyStatus` と同じ） |
 | `taskPreset` | `{run: TaskPresetRun}` | `index.js:607` |
 | `catalog` | `{catalog: Catalog}` | `index.js:584, 672-676, 889` |
 | `modelUpdate` | `{modelUpdate: ModelUpdate}` | `index.js:463, 675, 791-897` |

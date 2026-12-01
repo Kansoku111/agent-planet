@@ -141,7 +141,7 @@ function ReviewStartDialog({ source }: { source: TaskPresetSource }) {
   const ready = selected && workflowEffortSupported(effort, workflowLevels(server.catalog, model))
   const start = async () => {
     if (preset.saving) return
-    await create({ source, kind: 'review', ...(legacyChoice.current ? { harness } : {}), instruction, reviewMode: mode, permissionMode: harness === 'dsh' && mode === 'fix' ? permission : 'workspace-write', expectedModel: model, expectedEffort: effort }, auth.confirmation)
+    await create({ source, kind: 'review', ...(legacyChoice.current ? { harness } : {}), instruction, reviewMode: mode, permissionMode: mode === 'opinion' ? 'workspace-write' : harness === 'dsh' ? permission : 'danger-full-access', expectedModel: model, expectedEffort: effort }, auth.confirmation)
   }
   return <Modal title="独立レビュー" onClose={close} width={560}>
     <div className="modal-body preset-form">

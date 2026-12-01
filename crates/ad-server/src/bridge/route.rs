@@ -78,18 +78,17 @@ pub fn plan(parent: Kind, settings: &Settings) -> Plan {
 pub fn route_plan(parent: Kind, route: &SubagentRoute) -> Plan {
     let some = |value: &Option<String>| value.clone().filter(|value| !value.is_empty());
     let (model, effort) = (some(&route.model), some(&route.effort));
-    // Antigravity is never a kind of task, so it is always another kind; without a model it is
-    // not set up yet.
+    // Antigravity is never a kind of task, so it is always another kind. Without a model the
+    // task still gets the tool, which says why nothing runs: falling back to the task's own
+    // subagents would run the work somewhere the user did not choose.
     if route.target == "agy" {
-        return match model {
-            Some(model) => Plan::Bridge(Target::Agy {
-                model: model
-                    .strip_prefix(crate::agy::PREFIX)
-                    .unwrap_or(&model)
-                    .to_string(),
-            }),
-            None => Plan::Native(None),
-        };
+        let model = model.unwrap_or_default();
+        return Plan::Bridge(Target::Agy {
+            model: model
+                .strip_prefix(crate::agy::PREFIX)
+                .unwrap_or(&model)
+                .to_string(),
+        });
     }
     let target = match route.target.as_str() {
         "dsh" => Kind::Ordinary,
@@ -203,8 +202,12 @@ pub fn child(target: &Target, own: (Option<&str>, Option<&str>)) -> Child {
             effort: effort.clone(),
         },
         Target::Agy { model } => Child {
-            label: format!("Antigravity {model}"),
-            note: "covered by the user's Antigravity plan",
+            label: if model.is_empty() {
+                "Antigravity (no model chosen)".to_string()
+            } else {
+                format!("Antigravity {model}")
+            },
+            note: "covered by the user's Antigravity plan quota (the app does not run it while AGY may spend AI credits)",
             provider: None,
             model: Some(model.clone()),
             effort: None,
@@ -269,7 +272,12 @@ mod tests {
             })
         );
         assert_eq!(plans(Codex, "dsh", None), Plan::Native(None));
-        assert_eq!(plans(Ordinary, "agy", None), Plan::Native(None));
+        assert_eq!(
+            plans(Ordinary, "agy", None),
+            Plan::Bridge(Target::Agy {
+                model: String::new()
+            })
+        );
         assert_eq!(
             plans(Ordinary, "agy", Some("agy:gemini-4-neon-high")),
             Plan::Bridge(Target::Agy {

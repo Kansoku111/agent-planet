@@ -72,6 +72,11 @@ function Subagents() {
   const routes = routesOf(server.settings)
   const groups = modelGroups(server, true, true)
   const save = (parent: RouteParent, change: Partial<SubagentRoute>) => void act('settings.update', { patch: { subagentRoutes: { [parent]: change } } })
+  // Antigravity has no model of the task's own to fall back on, so it is chosen with one.
+  const retarget = (parent: RouteParent, target: SubagentRoute['target']) => {
+    const first = target === 'agy' ? server.agyModels?.[0] : undefined
+    save(parent, first ? { target, model: `agy:${first.id}`, effort: null } : { target })
+  }
   return (
     <section className="account-card">
       <div className="account-head">
@@ -116,7 +121,7 @@ function Subagents() {
               event.preventDefault()
               setOver(null)
               const kind = targets.find((entry) => entry.id === event.dataTransfer.getData(DROP_TYPE))
-              if (kind && kind.id !== route.target) save(parent, { target: kind.id })
+              if (kind && kind.id !== route.target) retarget(parent, kind.id)
             }}
           >
             <ModelField
@@ -140,7 +145,7 @@ function Subagents() {
                   </button>
                 )}>
                   {(close) => targets.map((kind) => (
-                    <MenuItem key={kind.id} label={kind.name} selected={kind.id === route.target} onSelect={() => { if (kind.id !== route.target) save(parent, { target: kind.id }); close() }} />
+                    <MenuItem key={kind.id} label={kind.name} selected={kind.id === route.target} onSelect={() => { if (kind.id !== route.target) retarget(parent, kind.id); close() }} />
                   ))}
                 </Dropdown>
               }

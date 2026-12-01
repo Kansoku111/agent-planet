@@ -298,7 +298,7 @@ async fn every_settings_tab_saves_what_it_sends() {
     let (running, mut window) = start(&folder).await;
     let model = model_value("openai-codex", "gpt-6-luna");
     let instruction = json!([{ "id": "a1", "title": "口調", "body": "短く答える", "enabled": true,
-        "targets": { "dsh": true, "claude": false } }]);
+        "targets": { "dsh": true, "claude": false, "agy": false } }]);
     let route = json!({ "target": "dsh", "model": &model, "effort": "low" });
     let patches = [
         // 一般

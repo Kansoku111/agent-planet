@@ -91,14 +91,21 @@ impl Bridge {
         if parent.mode == PermissionMode::WorkspaceWrite {
             return Err(AGY_NOT_UNSANDBOXED.into());
         }
-        let custom = self.backend.settings.get().custom_instructions(true);
+        if let Some(why) = self.agy.unusable(model) {
+            return Err(why);
+        }
+        let writable = parent.mode == PermissionMode::FullAccess;
+        if !writable && let Some(why) = self.agy.read_only_refusal() {
+            return Err(why);
+        }
+        let custom = self.backend.settings.get().agy_instructions();
         let parts = [agy::HEADLESS_NOTE, CHILD_NOTE, custom.as_str()];
         let instructions: Vec<&str> = parts.into_iter().filter(|part| !part.is_empty()).collect();
         let session = self.claude.create(NewSession {
             cli: Cli::Agy,
             workspace: parent.workspace.to_string_lossy().into_owned(),
             model: Some(model.to_string()),
-            args: agy::worker_args(parent.mode == PermissionMode::FullAccess),
+            args: agy::worker_args(writable),
             instructions: instructions.join("\n\n"),
             ..NewSession::default()
         });

@@ -34,7 +34,7 @@ use uuid::Uuid;
 
 use self::children::ChildEvent;
 use self::panel::{Panel, View, now_ms, usage_of};
-use self::route::{Child, Kind, Plan};
+use self::route::{Child, Kind, Plan, Target};
 use crate::backend::Backend;
 use crate::builtin_mcp::BuiltinMcp;
 use crate::claude::ClaudeOptions;
@@ -65,6 +65,9 @@ const CHILD_NOTE: &str = "You are a subagent another agent started. Do the task 
 const PROMPT_REQUIRED: &str = "prompt is required";
 const SETTING_CHANGED: &str =
     "This task's subagent setting changed. Use a task started after the change.";
+/// The tool told the model one child; the setting now names another. Sending the work there
+/// would run it on a model the caller did not pick.
+const TARGET_CHANGED: &str = "The subagent setting changed after this tool was described, so nothing ran. The new setting applies from the task's next turn (a Claude Code or Codex task picks it up when it starts again).";
 const PARENT_GONE: &str = "The task that started this subagent was not found.";
 const LIMIT_NOTE: &str =
     "\nThe usage limit of this model was reached. Do not retry with the same settings.";
@@ -80,9 +83,13 @@ pub struct Parent {
     /// A Codex task's own, which its route may leave to it.
     pub model: Option<String>,
     pub effort: Option<String>,
+    /// The child the tool's description named, when it named one.
+    pub described: Option<Target>,
 }
 
 pub struct Options {
+    /// Antigravity's models, which its children are checked against.
+    pub agy: Arc<crate::agy::Agy>,
     pub home: PathBuf,
     pub backend: Arc<Backend>,
     pub hub: Arc<Hub>,
@@ -103,6 +110,7 @@ struct Mounted {
 }
 
 pub struct Bridge {
+    agy: Arc<crate::agy::Agy>,
     backend: Arc<Backend>,
     gp: Arc<Gp>,
     tasks: Weak<Tasks>,
@@ -165,6 +173,7 @@ impl Bridge {
             }
         });
         let bridge = Arc::new(Bridge {
+            agy: options.agy,
             backend: options.backend,
             gp: options.gp,
             tasks: options.tasks,
@@ -304,6 +313,13 @@ impl Bridge {
             Plan::Native(_) => return Err(SETTING_CHANGED.into()),
             Plan::Bridge(target) => target,
         };
+        if parent
+            .described
+            .as_ref()
+            .is_some_and(|described| *described != target)
+        {
+            return Err(TARGET_CHANGED.into());
+        }
         let child = route::child(&target, (parent.model.as_deref(), parent.effort.as_deref()));
         let header = match &child.effort {
             Some(effort) => format!("Ran on: {} (reasoning {effort})", child.label),
@@ -399,6 +415,7 @@ impl Bridge {
                 task: task.to_string(),
                 workspace: workspace.to_path_buf(),
             },
+            listed: Mutex::default(),
         };
         let (grant, spec) = self.builtin_mcp.grant(SERVER, Arc::new(delegate))?;
         Ok(Some((grant.id, spec.with_tool_timeout(TOOL_TIMEOUT))))
@@ -451,6 +468,7 @@ impl Bridge {
             who: Who::Codex {
                 task: task.to_string(),
             },
+            listed: Mutex::default(),
         };
         let (grant, spec) = self.builtin_mcp.grant(SERVER, Arc::new(delegate))?;
         let spec = spec.with_tool_timeout(TOOL_TIMEOUT);
@@ -499,6 +517,8 @@ enum Who {
 struct Delegate {
     bridge: Weak<Bridge>,
     who: Who,
+    /// The child the tool list last named.
+    listed: Mutex<Option<Target>>,
 }
 
 impl Delegate {
@@ -513,6 +533,7 @@ impl Delegate {
                 mode: PermissionMode::FullAccess,
                 model: None,
                 effort: None,
+                described: lock(&self.listed).clone(),
             }),
             Who::Codex { task } => {
                 let meta = bridge.gp.runner.meta(task)?;
@@ -523,6 +544,7 @@ impl Delegate {
                     mode: parse_mode(&meta.permission_mode)?,
                     model: meta.model,
                     effort: meta.effort,
+                    described: lock(&self.listed).clone(),
                 })
             }
         }
@@ -546,6 +568,7 @@ impl ToolServer for Delegate {
             Plan::Bridge(target) => target,
             _ => return Vec::new(),
         };
+        *lock(&self.listed) = Some(target.clone());
         let child = route::child(&target, (parent.model.as_deref(), parent.effort.as_deref()));
         vec![ToolDef::new(
             TOOL,
@@ -591,6 +614,7 @@ impl SubagentBridge for Ordinary {
                 mode: context.mode,
                 model: None,
                 effort: None,
+                described: Some(target),
             },
         };
         Ok(BridgeTools {

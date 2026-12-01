@@ -10,15 +10,16 @@ import './PersonalizeSettings.css'
 const TARGETS = [
   { key: 'dsh', label: 'dsh・Codex（GP）', short: 'dsh・GP' },
   { key: 'claude', label: 'Claude Code（CL）', short: 'CL' },
+  { key: 'agy', label: 'Antigravity', short: 'AG' },
 ] as const
 
 /** What the editor changes. `enabled` is not part of it: the switch saves at once. */
 type Draft = Pick<CustomInstructionItem, 'title' | 'body' | 'targets'>
 type Undo = { item: CustomInstructionItem; index: number }
 
-const draftOf = (item: CustomInstructionItem): Draft => ({ title: item.title, body: item.body, targets: { ...item.targets } })
+const draftOf = (item: CustomInstructionItem): Draft => ({ title: item.title, body: item.body, targets: { agy: false, ...item.targets } })
 const sameDraft = (a: Draft, b: Draft) => a.title === b.title && a.body === b.body
-  && a.targets.dsh === b.targets.dsh && a.targets.claude === b.targets.claude
+  && a.targets.dsh === b.targets.dsh && a.targets.claude === b.targets.claude && !!a.targets.agy === !!b.targets.agy
 const messageOf = (cause: unknown) => cause instanceof Error ? cause.message : String(cause)
 const sameItems = (a: CustomInstructionItem[], b: CustomInstructionItem[]) => a === b || JSON.stringify(a) === JSON.stringify(b)
 
@@ -27,7 +28,7 @@ function problemOf(draft: Draft, bodyTotal: number): string | null {
   const title = draft.title.trim()
   if (!title) return '題名を入力してください'
   if (title.length > INSTRUCTION_TITLE_MAX) return `題名は${INSTRUCTION_TITLE_MAX}文字までです`
-  if (!draft.targets.dsh && !draft.targets.claude) return '適用先を1つ以上選んでください'
+  if (!draft.targets.dsh && !draft.targets.claude && !draft.targets.agy) return '適用先を1つ以上選んでください'
   if (bodyTotal > INSTRUCTIONS_MAX) return `本文は合計${INSTRUCTIONS_MAX.toLocaleString()}文字までです`
   return null
 }
@@ -140,7 +141,7 @@ function InstructionList({ saved }: { saved: CustomInstructionItem[] }) {
             </>
           )}
           <button type="button" className="button" disabled={newDraft !== null}
-            onClick={() => setNewDraft({ title: '', body: '', targets: { dsh: true, claude: true } })}>
+            onClick={() => setNewDraft({ title: '', body: '', targets: { dsh: true, claude: true, agy: false } })}>
             <Plus size={14} />追加
           </button>
         </div>
@@ -277,7 +278,7 @@ function InstructionEditor({ draft, dirty, bodyElsewhere, locked, autoFocus = fa
         <div className="instruction-targets">
           {TARGETS.map((target) => (
             <label key={target.key} className="instruction-target">
-              <input type="checkbox" checked={draft.targets[target.key]}
+              <input type="checkbox" checked={!!draft.targets[target.key]}
                 onChange={(event) => change({ ...draft, targets: { ...draft.targets, [target.key]: event.target.checked } })} />
               {target.label}
             </label>

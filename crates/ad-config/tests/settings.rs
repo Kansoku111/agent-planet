@@ -111,7 +111,9 @@ fn updates_are_saved_and_read_back() {
             "skillButtons": ["review", "docs"],
             "customInstructionItemsBase": base,
             "customInstructionItems": [{"id": "a", "title": " 題 ", "body": "本文", "enabled": true,
-                "targets": {"dsh": true, "claude": false}}],
+                "targets": {"dsh": true, "claude": false}},
+                {"id": "b", "title": "AG", "body": "AGY だけ", "enabled": true,
+                "targets": {"dsh": false, "claude": false, "agy": true}}],
             "localLlm": {"baseURL": "http://127.0.0.1:11434/v1/", "models": [{"id": "qwen3:8b", "contextWindow": 8000}]},
             "agentTeams": {"maxChildren": 3, "deepseek": {"enabled": true, "low": {"model": "deepseek-flash"}}},
             "subagentRoutes": {"cl": {"target": "gp", "model": "codex:gpt-6-luna", "effort": "low"},
@@ -139,6 +141,8 @@ fn updates_are_saved_and_read_back() {
     assert_eq!(settings.custom_instruction_items[0].title, "題");
     assert_eq!(settings.custom_instructions(false), "本文");
     assert_eq!(settings.custom_instructions(true), "");
+    // An instruction without the target (older windows) is not Antigravity's.
+    assert_eq!(settings.agy_instructions(), "AGY だけ");
     assert_eq!(
         settings.local_llm.base_url.as_deref(),
         Some("http://127.0.0.1:11434/v1")

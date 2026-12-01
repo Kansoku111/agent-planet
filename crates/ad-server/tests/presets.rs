@@ -884,9 +884,17 @@ async fn an_antigravity_reviewer_reads_only_and_gets_its_instructions_first() {
         .request("preset.create", request(new_id()))
         .await
         .unwrap_err();
-    assert_eq!(refused, "モデルを選び直してください");
+    assert_eq!(
+        refused,
+        "Antigravity のモデル「gemini-not-offered」は、いまのプランで使えません。選び直してください。"
+    );
 
     choose(&mut window, "reviewAgy", "agy:gemini-test-high", "").await;
+    // Writing reaches past the folder, so it takes full access chosen as such.
+    let fix = json!({ "requestId": new_id(), "source": thread_source(&source), "kind": "review",
+        "reviewMode": "fix", "harness": "agy", "permissionMode": "workspace-write" });
+    let refused = window.request("preset.create", fix).await.unwrap_err();
+    assert!(refused.contains("フルアクセスを選んでから"), "{refused}");
     script.push(PARENT, [Step::Brief("echo me")]);
     let created = window.ok("preset.create", request(new_id())).await;
     let id = created["run"]["id"].as_str().unwrap().to_string();

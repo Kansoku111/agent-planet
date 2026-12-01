@@ -504,6 +504,47 @@ async fn an_ordinary_task_delegates_to_antigravity_on_the_model_chosen() {
     assert_eq!(after("--model"), "gemini-test-high");
     assert!(after("--settings").contains("write(**)"), "{args:?}");
     assert!(!args.iter().any(|arg| arg == "--effort"), "{args:?}");
+
+    // The setting changed after the tool was described: nothing runs on the other model.
+    let patch = json!({ "patch": { "subagentRoutes": { "dsh":
+        { "target": "agy", "model": "agy:gemini-test-low" } } } });
+    window.ok("settings.update", patch).await;
+    let started = lines(&log).len();
+    script
+        .steps
+        .lock()
+        .unwrap()
+        .extend([Step::Delegate("後から"), Step::Text("止まりました")]);
+    let task = create(&mut window, &work, "danger-full-access", "任せて").await;
+    let output = tool_output(&window.turn_ended(&task).await);
+    assert!(
+        output.contains("setting changed after this tool was described"),
+        "{output}"
+    );
+    assert_eq!(lines(&log).len(), started, "nothing started");
+
+    // Without a model the task gets no other subagent instead, and the tool says why.
+    script.subagents.lock().unwrap().route = SubagentRoute {
+        target: "agy".into(),
+        model: None,
+        effort: None,
+    };
+    let patch =
+        json!({ "patch": { "subagentRoutes": { "dsh": { "target": "agy", "model": null } } } });
+    window.ok("settings.update", patch).await;
+    script
+        .steps
+        .lock()
+        .unwrap()
+        .extend([Step::Delegate("モデルなし"), Step::Text("止まりました")]);
+    let task = create(&mut window, &work, "danger-full-access", "任せて").await;
+    let output = tool_output(&window.turn_ended(&task).await);
+    assert!(
+        output.starts_with("Ran on: Antigravity (no model chosen)"),
+        "{output}"
+    );
+    assert!(output.contains("モデルが選ばれていません"), "{output}");
+    assert_eq!(lines(&log).len(), started, "nothing started");
     running.stop().await.unwrap();
 }
 

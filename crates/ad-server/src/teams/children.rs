@@ -196,7 +196,8 @@ impl Teams {
             "awaiting": child.awaiting,
             "pending": child.pending.len(),
             "followups": child.followups.iter()
-                .map(|followup| json!({ "id": followup.id, "text": followup.text }))
+                .map(|followup| json!({ "id": followup.id, "text": followup.text,
+                    "error": followup.extra.get("error") }))
                 .collect::<Vec<_>>(),
             "createdAt": child.created_at,
             "updatedAt": child.updated_at,
@@ -366,7 +367,7 @@ impl Teams {
     fn agy_instructions(&self, team: &Team, child: &Child) -> anyhow::Result<String> {
         let mut text = prompts::child_prompt(Some(&child.name), false, &self.harness(Side::Child));
         if self.personalizes(team, false) {
-            let own = self.app()?.backend.settings.get().custom_instructions(true);
+            let own = self.app()?.backend.settings.get().agy_instructions();
             if !own.is_empty() {
                 text = format!("{text}\n\n{own}");
             }
@@ -770,7 +771,16 @@ impl Teams {
         };
         if let Err(error) = sent {
             if let Some(child) = self.lock().child_mut(team_id, child_id) {
-                child.followups = followups;
+                // The user's messages stay queued, saying why, ahead of any written since.
+                let mut kept = followups;
+                for followup in &mut kept {
+                    followup.extra.insert(
+                        "error".into(),
+                        Value::from(format!("渡せませんでした: {error:#}")),
+                    );
+                }
+                kept.append(&mut child.followups);
+                child.followups = kept;
                 if from_leader {
                     child.awaiting = false;
                 }

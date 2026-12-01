@@ -30,6 +30,8 @@ export function AgentView({ taskId }: { taskId: string }) {
 
   if (!team || !child) return <div className="main-empty">この子は見つかりません</div>
   const working = child.state === 'running'
+  // Antigravity takes a message only as a turn of its own.
+  const steerable = child.provider !== 'agy'
   const followups = child.followups ?? []
   const submit = async () => {
     // Read from the store: the IME's last text settles into it as the button is pressed.
@@ -54,7 +56,7 @@ export function AgentView({ taskId }: { taskId: string }) {
               <PanelLeftOpen size={16} />
             </button>
           )}
-          <span className="cl-mark" aria-hidden="true">CL</span>
+          <span className="cl-mark" aria-hidden="true">{steerable ? 'CL' : 'AG'}</span>
           <h1 className="thread-heading" title={child.title}>{child.name === child.title ? child.title : `${child.name}: ${child.title}`}</h1>
           <span className="header-chip" title={team.workspace}><FolderOpen size={13} />{workspaceLabel(team.workspace, myPc, names)}</span>
           <span className="header-chip" title={`${child.modelName}${child.effort ? ` · ${child.effort}` : ''}`}>{child.modelName}</span>
@@ -108,8 +110,8 @@ export function AgentView({ taskId }: { taskId: string }) {
                   <div key={followup.id} className="queued-item">
                     <Clock3 size={13} />
                     <span className="queued-text">{followup.text}</span>
-                    <span className="queued-note">{working ? '作業が終わったら送信' : '送信待ち'}</span>
-                    {working && (
+                    <span className={followup.error ? 'queued-note form-error' : 'queued-note'}>{followup.error ?? (working ? '作業が終わったら送信' : '送信待ち')}</span>
+                    {working && steerable && (
                       <button
                         type="button"
                         className="steer-button"

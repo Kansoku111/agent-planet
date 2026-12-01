@@ -198,8 +198,10 @@ pub fn start(config: ServerConfig, listener: TcpListener) -> anyhow::Result<Runn
     tasks.count_usage(ops.usage.clone());
     ops.start(shutdown.child_token());
     let claude_auth = claude::auth(&config.claude, &config.paths);
+    let agy = crate::agy::Agy::new(&config.claude);
     // Before the CL tasks, whose starts may ask it for the subagent tool.
     let bridge = Bridge::start(bridge::Options {
+        agy: agy.clone(),
         home: config.paths.home.clone(),
         backend: backend.clone(),
         hub: hub.clone(),
@@ -235,7 +237,6 @@ pub fn start(config: ServerConfig, listener: TcpListener) -> anyhow::Result<Runn
         &claude_auth,
     )?;
     tasks.owned_by(Arc::new(Owners(vec![teams.clone(), presets.clone()])));
-    let agy = crate::agy::Agy::new(&config.claude);
     let claude = claude::start(
         config.claude,
         &config.paths,

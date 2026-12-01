@@ -36,7 +36,8 @@ export function modelGroups(server: AppState, allowCodex = false, allowAgy = fal
       ...(['command-code', 'command-code-claude'].includes(provider) && commandNotice ? { status: commandNotice } : {}),
     })),
     ...placeholder,
-    ...(allowAgy ? [{ id: 'agy', heading: 'Antigravity', note: '', models: agyModels(server) }] : []),
+    ...(allowAgy && server.agyStatus !== 'missing' ? [{ id: 'agy', heading: 'Antigravity', note: '', models: agyModels(server),
+      ...(server.agyStatus === 'loading' ? { empty: '読み込み中…' } : server.agyStatus === 'failed' ? { empty: 'モデル一覧を取得できません' } : {}) }] : []),
   ].filter((group) => group.models.length || ('empty' in group && group.empty))
 }
 

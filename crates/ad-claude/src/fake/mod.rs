@@ -38,6 +38,12 @@ pub fn main() -> i32 {
     {
         return 0;
     }
+    // `agy --version`, which the server asks at its start: the version read-only runs were
+    // checked on.
+    if args.len() == 1 && args[0] == "--version" {
+        println!("1.5.20");
+        return 0;
+    }
     // `agy models`, which the server runs at its start. Not logged, so that the tests' first
     // start stays the one they made.
     if args.first().map(String::as_str) == Some("models") {

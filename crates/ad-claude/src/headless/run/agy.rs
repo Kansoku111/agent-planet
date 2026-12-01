@@ -1,7 +1,12 @@
 //! What `agy --output-format stream-json` prints, folded into the turn: `init`, then
 //! `step_update`s (the reply as text deltas, each tool call as it starts and ends), then one
 //! `result`. The result's usage counts the whole conversation, so a turn's usage is the sum of
-//! its own steps. AGY's plan has no per-token price here: its usage is counted, never priced.
+//! its own finished steps (replies and checkpoints alike). AGY's plan has no per-token price here:
+//! its usage is counted, never priced.
+//!
+//! The conversation counts as started only once AGY took the prompt (its first step): a run that
+//! ends before sends its instructions again in a new conversation rather than resume one that
+//! never had them.
 
 use std::time::Instant;
 
@@ -20,10 +25,8 @@ impl Run {
         let mut effects = Effects::default();
         match event["event"].as_str() {
             Some("init") => {
-                effects.started = true;
-                effects.model_in_use = event["init"]["model"].as_str().map(str::to_string);
-                self.agy_model.clone_from(&effects.model_in_use);
-                effects.conversation = event["conversation_id"]
+                self.agy_model = event["init"]["model"].as_str().map(str::to_string);
+                self.agy_conversation = event["conversation_id"]
                     .as_str()
                     .filter(|id| !id.is_empty())
                     .map(str::to_string);
@@ -31,7 +34,15 @@ impl Run {
                 self.clear_waits();
             }
             Some("step_update") => {
-                effects.turn_changed = self.on_agy_step(&event["step_update"], now_ms, now);
+                // Without a conversation of its own there is nothing to resume.
+                if !self.agy_started && self.agy_conversation.is_some() {
+                    self.agy_started = true;
+                    effects.started = true;
+                    effects.conversation.clone_from(&self.agy_conversation);
+                    effects.model_in_use.clone_from(&self.agy_model);
+                }
+                effects.turn_changed =
+                    self.on_agy_step(&event["step_update"], now_ms, now, &mut effects);
             }
             Some("result") => {
                 self.speed.pause(false);
@@ -52,81 +63,96 @@ impl Run {
         effects
     }
 
-    fn on_agy_step(&mut self, step: &Value, now_ms: i64, now: Instant) -> bool {
+    fn on_agy_step(
+        &mut self,
+        step: &Value,
+        now_ms: i64,
+        now: Instant,
+        effects: &mut Effects,
+    ) -> bool {
         let index = step["step_index"].as_i64().unwrap_or(-1);
         let id = format!("step-{index}");
         let state = step["state"].as_str().unwrap_or("");
         let ended = state != "ACTIVE";
-        match step["step_type"].as_str() {
-            Some("agent_response") => {
-                let mut changed = false;
-                if let Some(delta) = step["thinking_delta"].as_str() {
-                    changed |= self.append_agy(&format!("{id}-thought"), delta, true, now);
+        let counted = state == "DONE" && self.count_agy_usage(index, &step["usage"]);
+        counted
+            | match step["step_type"].as_str() {
+                Some("agent_response") => {
+                    let mut changed = false;
+                    if let Some(delta) = step["thinking_delta"].as_str() {
+                        changed |= self.append_agy(&format!("{id}-thought"), delta, true, now);
+                    }
+                    if let Some(delta) = step["text_delta"].as_str() {
+                        changed |= self.append_agy(&id, delta, false, now);
+                    }
+                    if ended {
+                        self.speed.pause(false);
+                    }
+                    changed
                 }
-                if let Some(delta) = step["text_delta"].as_str() {
-                    changed |= self.append_agy(&id, delta, false, now);
-                }
-                if ended {
-                    self.speed.pause(false);
-                    changed |= self.count_agy_usage(index, &step["usage"]);
-                }
-                changed
-            }
-            Some("tool") => {
-                let info = &step["tool_info"];
-                let known = self
-                    .turn
-                    .items
-                    .iter()
-                    .any(|item| matches!(item, Item::Tool { id: found, .. } if *found == id));
-                if !known {
-                    let name = step["tool_name"].as_str().or_else(|| info["name"].as_str());
-                    self.turn.items.push(Item::Tool {
-                        id: id.clone(),
-                        name: name.unwrap_or("tool").to_string(),
-                        kind: "other",
-                        status: ToolStatus::InProgress,
-                        input: info["parameters"]
-                            .as_object()
-                            .cloned()
-                            .unwrap_or_else(Map::new),
-                        output: None,
-                        started_at: now_ms,
-                        ended_at: None,
-                    });
-                    // A tool call's arguments are not shown, so they leave no speed.
-                    self.speed.pause(true);
-                }
-                if ended {
-                    let failed = state != "DONE";
-                    let said = match failed {
-                        true => text_of(&info["error"]["message"]),
-                        false => text_of(&info["output"]),
-                    };
-                    for item in &mut self.turn.items {
-                        if let Item::Tool {
-                            id: found,
-                            status,
-                            output,
-                            ended_at,
-                            ..
-                        } = item
-                            && *found == id
+                Some("tool") => {
+                    let info = &step["tool_info"];
+                    let known =
+                        self.turn.items.iter().any(
+                            |item| matches!(item, Item::Tool { id: found, .. } if *found == id),
+                        );
+                    if !known {
+                        let name = step["tool_name"].as_str().or_else(|| info["name"].as_str());
+                        self.turn.items.push(Item::Tool {
+                            id: id.clone(),
+                            name: name.unwrap_or("tool").to_string(),
+                            kind: "other",
+                            status: ToolStatus::InProgress,
+                            input: info["parameters"]
+                                .as_object()
+                                .cloned()
+                                .unwrap_or_else(Map::new),
+                            output: None,
+                            started_at: now_ms,
+                            ended_at: None,
+                        });
+                        // A tool call's arguments are not shown, so they leave no speed.
+                        self.speed.pause(true);
+                    }
+                    if ended {
+                        let failed = state != "DONE";
+                        let name = step["tool_name"].as_str().or_else(|| info["name"].as_str());
+                        if !failed
+                            && self.agy_read_only
+                            && self.agy_breach.is_none()
+                            && !name.is_some_and(|name| crate::agy::READ_TOOLS.contains(&name))
                         {
-                            *status = if failed {
-                                ToolStatus::Failed
-                            } else {
-                                ToolStatus::Completed
-                            };
-                            *output = said.as_deref().map(|said| clip(said, OUTPUT_KEEP));
-                            *ended_at = Some(now_ms);
+                            self.agy_breach = Some(name.unwrap_or("?").to_string());
+                            effects.stop = true;
+                        }
+                        let said = match failed {
+                            true => text_of(&info["error"]["message"]),
+                            false => text_of(&info["output"]),
+                        };
+                        for item in &mut self.turn.items {
+                            if let Item::Tool {
+                                id: found,
+                                status,
+                                output,
+                                ended_at,
+                                ..
+                            } = item
+                                && *found == id
+                            {
+                                *status = if failed {
+                                    ToolStatus::Failed
+                                } else {
+                                    ToolStatus::Completed
+                                };
+                                *output = said.as_deref().map(|said| clip(said, OUTPUT_KEEP));
+                                *ended_at = Some(now_ms);
+                            }
                         }
                     }
+                    true
                 }
-                true
+                _ => false,
             }
-            _ => false,
-        }
     }
 
     /// Adds a delta to the step's text or thought; one that is only blank space starts none.
@@ -262,10 +288,13 @@ mod tests {
     fn a_turn_shows_the_reply_and_the_tool_and_counts_its_own_steps() {
         let mut run = run();
         let effects = feed(&mut run, READ_A_FILE);
-        assert!(effects[0].started);
-        assert_eq!(effects[0].conversation.as_deref(), Some("c-1"));
+        // Started once AGY took the prompt, not at its start.
+        assert!(!effects[0].started);
+        assert!(effects[1].started);
+        assert!(!effects[2].started);
+        assert_eq!(effects[1].conversation.as_deref(), Some("c-1"));
         assert_eq!(
-            effects[0].model_in_use.as_deref(),
+            effects[1].model_in_use.as_deref(),
             Some("gemini-4-neon-low")
         );
         assert!(effects.last().unwrap().close_input);
@@ -324,6 +353,70 @@ mod tests {
         let items = serde_json::to_value(&turn.items).unwrap();
         assert_eq!(items[0]["status"], "failed");
         assert_eq!(items[0]["output"], "permission check failed");
+    }
+
+    /// AGY's documentation's checkpoint, which has usage of its own.
+    const CHECKPOINT: &str = r#"{"event":"step_update","step_update":{"conversation_id":"c3b66b04-872b-4fbe-a3a4-058a026ef20a","step_index":4,"state":"DONE","step_type":"checkpoint","duration_seconds":0.53,"usage":{"input_tokens":116,"output_tokens":7,"thinking_tokens":0,"cache_read_tokens":0,"total_tokens":123}}}"#;
+
+    #[test]
+    fn a_checkpoint_counts_and_a_success_needs_a_clean_exit() {
+        let mut run = run();
+        let lines = format!(
+            "{}\n{CHECKPOINT}\n{}",
+            r#"{"event":"init","conversation_id":"c-2","init":{"model":"m"}}"#,
+            r#"{"event":"result","result":{"status":"SUCCESS","response":"done"}}"#
+        );
+        feed(&mut run, &lines);
+        let (turn, report) = run.finish(
+            Ended::Exited {
+                code: Some(3),
+                stderr: "crashed".into(),
+            },
+            Score::default(),
+            99,
+        );
+        let usage = turn.usage.unwrap();
+        assert_eq!((usage.requests, usage.input, usage.output), (1, 116, 7));
+        assert_eq!(report.status, TurnStatus::Error, "{report:?}");
+        let error = report.error.unwrap();
+        assert!(error.contains("終了コード 3"), "{error}");
+    }
+
+    #[test]
+    fn a_conversation_without_an_id_is_not_resumed() {
+        let mut run = run();
+        let effects = feed(
+            &mut run,
+            r#"{"event":"init","conversation_id":"","init":{}}
+{"event":"step_update","step_update":{"step_index":0,"state":"DONE","step_type":"user_input"}}"#,
+        );
+        assert!(effects.iter().all(|effects| !effects.started));
+    }
+
+    #[test]
+    fn a_read_only_run_stops_at_a_tool_that_is_not_a_read() {
+        let mut run = run();
+        run.agy_read_only = true;
+        let effects = feed(
+            &mut run,
+            r#"{"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"tool","tool_name":"view_file","tool_info":{"output":"ok"}}}
+{"event":"step_update","step_update":{"step_index":2,"state":"ERROR","step_type":"tool","tool_name":"write_to_file","tool_info":{"error":{"message":"denied"}}}}
+{"event":"step_update","step_update":{"step_index":3,"state":"DONE","step_type":"tool","tool_name":"write_to_file","tool_info":{"output":"written"}}}"#,
+        );
+        assert_eq!(
+            effects.iter().map(|e| e.stop).collect::<Vec<_>>(),
+            [false, false, true]
+        );
+        let (_, report) = run.finish(
+            Ended::Exited {
+                code: None,
+                stderr: String::new(),
+            },
+            Score::default(),
+            99,
+        );
+        assert_eq!(report.status, TurnStatus::Error);
+        assert!(report.error.unwrap().contains("write_to_file"));
     }
 
     #[test]

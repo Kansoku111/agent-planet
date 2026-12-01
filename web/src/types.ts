@@ -34,6 +34,7 @@ export interface CodexQuestion {
 export interface CodexPermission { requestId: string; kind: 'command' | 'file' | 'tool' | 'user-input'; title: string; details?: string; questions?: CodexQuestion[] }
 export interface CodexModel { id: string; name: string; efforts: string[]; defaultEffort?: string; fast?: string }
 /** A model of the user's Antigravity plan (`agy models`); its ID carries the reasoning level. */
+export type AgyStatus = 'loading' | 'missing' | 'failed' | 'ready'
 export interface AgyModel { id: string; name: string }
 
 export interface ThreadSummary {
@@ -131,7 +132,8 @@ export interface TeamChild {
   /** Messages from the leader waiting for the child to be free. */
   pending: number
   /** What the user wrote to a Claude child while it worked: sent when its turn ends, or at once with "割り込む". */
-  followups: { id: string; text: string }[]
+  /** `error`: why the last try to hand it over failed; it stays queued. */
+  followups: { id: string; text: string; error?: string | null }[]
   createdAt: number
   updatedAt: number
   reports: number
@@ -435,7 +437,8 @@ export type CustomInstructionItem = {
   title: string
   body: string
   enabled: boolean
-  targets: { dsh: boolean; claude: boolean }
+  /** `agy`: Antigravity (older saves lack it: off). */
+  targets: { dsh: boolean; claude: boolean; agy?: boolean }
 }
 
 export interface Settings extends UsageDisplay {
@@ -643,6 +646,8 @@ export interface AppState {
   codexModels: CodexModel[]
   /** Empty when Antigravity's `agy` is not installed or has not answered yet. */
   agyModels: AgyModel[]
+  /** Where the server is with the user's agy: still asking, not found, failed to list, or listed. */
+  agyStatus: AgyStatus
   terminals: TerminalSummary[]
   teams: TeamSummary[]
   runtime: Record<PermissionMode, 'stopped' | 'starting' | 'ready' | 'failed'>

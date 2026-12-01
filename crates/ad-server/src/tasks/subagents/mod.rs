@@ -157,6 +157,11 @@ pub fn plan(settings: &SubagentSettings) -> Plan {
     }
     let route = &settings.route;
     let Some(model) = &route.model else {
+        // Antigravity's tool says it has no model; running the task's own subagents instead would
+        // put the work somewhere the user did not choose.
+        if route.target == "agy" {
+            return Plan::Bridge(route.clone());
+        }
         // Another kind without a model is not set up yet, so the task keeps its own.
         return Plan::Native(None);
     };

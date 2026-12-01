@@ -640,8 +640,9 @@ impl Teams {
                     bail!("この子には画像を送れません");
                 }
                 if self.claude.running(&task) {
+                    let id = uuid::Uuid::new_v4().to_string();
                     let followup = Followup {
-                        id: uuid::Uuid::new_v4().to_string(),
+                        id: id.clone(),
                         text: text.to_string(),
                         at: now_ms(),
                         extra: Map::new(),
@@ -651,6 +652,18 @@ impl Teams {
                     }
                     self.save().await;
                     self.emit(team_id);
+                    // The turn may have ended, and looked for waiting messages, while this one
+                    // was put in: then nothing else would send it.
+                    if !self.claude.running(&task) {
+                        self.flush_child(team_id, child_id).await;
+                        let failed = self.lock().child_mut(team_id, child_id).and_then(|child| {
+                            let waiting = child.followups.iter().find(|f| f.id == id)?;
+                            waiting.extra.get("error")?.as_str().map(str::to_string)
+                        });
+                        if let Some(error) = failed {
+                            bail!(error);
+                        }
+                    }
                 } else {
                     self.run_agent(&team, child_id, text)?;
                 }

@@ -61,7 +61,7 @@ impl Presets {
 
     /// What an Antigravity worker reads before the brief: AGY has no system prompt of the app's.
     fn agy_instructions(&self, run: &Run) -> anyhow::Result<String> {
-        let custom = self.app()?.backend.settings.get().custom_instructions(true);
+        let custom = self.app()?.backend.settings.get().agy_instructions();
         let parts = [
             agy::HEADLESS_NOTE.to_string(),
             protocol::worker_instructions(run),

@@ -97,7 +97,16 @@ GP・CL・チームの子は外部のエージェントなので、Agent Desk �
 
 CL の要点: hook は SessionStart、UserPromptSubmit、PostToolUse(Failure)、Notification、Stop(Failure)、PostModelSwitch、SubagentStart/Stop と、AskUserQuestion の PermissionRequest（待ち 7 日）。**Stop が届かないことがある**ので、会話ファイルと `~/.claude/sessions/<pid>.json` でも待機中を判定する。親から継いだ Claude のセッション用環境変数は除いて起動する。起動引数で `Agent`・`Task` を止める場合がある（サブエージェントの委託先の設定による）。Claude Code は版が上がると画面や記録が変わるので、旧版のテストの録画データを使い回せる。
 
-Antigravity（新版で追加）: 利用者が入れた `agy` を、`claude -p` と同じ実行部品で端末なしに起動する（`--input-format stream-json --output-format stream-json`、2 回目からは `--conversation`）。使うのは委託・独立レビューの担当、サブエージェントの送り先、チームの子だけ。規約（https://antigravity.google/terms/ §6）が、ハーネスを外部のエージェントループの生のモデルとして使うことを禁じるため、通常タスク自身・リーダー・フォールバック先にはしない。認証情報は読まず、アカウントの切り替えもしない。`agy` には指示を渡すフラグがないので、指示は最初のメッセージの前に置く。後から送った行は新しいターンになるため、プロンプトを書いたら標準入力を閉じる（作業中の割り込みはできず、終わってから渡す）。読み取り専用のときは `--settings` で書き込み・コマンド・MCP を拒否する。モデルは起動時の `agy models` で読む（`agyModels`）。探す場所は `AGENT_PLANET_AGY`、PATH、`%LOCALAPPDATA%\agy\bin`、`~/.local/bin`。
+Antigravity（新版で追加）: 利用者が入れた `agy` を、`claude -p` と同じ実行部品で端末なしに起動する（`--input-format stream-json --output-format stream-json`、2 回目からは `--conversation`）。使うのは委託・独立レビューの担当、サブエージェントの送り先、チームの子だけ。規約（https://antigravity.google/terms/ §6）は、ハーネスを外部のエージェントループの生のモデルとして使うことを禁じる。通常タスク自身とフォールバック先は、このアプリのループに AGY を差し込むことになるので使わない。リーダーは、AGY 自身がループを持つ形なら規約上は可能だが、現行設計では提供しない。認証情報は読まず、アカウントの切り替えもしない。
+
+- 指示: `agy` には指示を渡すフラグがないので、最初のメッセージの前に置く。会話は、AGY が最初のステップを返してから「開始済み」として記録する。その前に止まったら、次は指示ごと新しい会話で送り直す。カスタム指示は、適用先に Antigravity を選んだものだけを渡す。
+- 割り込み: 後から送った行は新しいターンになるため、プロンプトを書いたら標準入力を閉じる。作業中の割り込みはできず、送った内容は終わってから渡す。チームの子の画面には「割り込む」を出さない。
+- 読み取り専用: `--settings` で `write_file`・`command`・`mcp`・`execute_url`（ブラウザ）・`unsandboxed` などを拒否する。この拒否が `--dangerously-skip-permissions` と一緒に効くことは公式には書かれていないため、二重に守る。(1) 確かめた版（1.5.20 以降の 1.x、起動時の `agy --version`）でなければ読み取り専用では起動しない。(2) 読むだけのツール以外が成功したら、その場で止めてエラーにする。
+- 書き込み: フルアクセスだけ。作業フォルダー内だけ書ける設定では起動しない（AGY 全体を閉じ込めるサンドボックスがないため）。委託・修正レビューは `danger-full-access` を明示しないと断る。
+- 課金: プラン枠を使い切ったあと AI クレジットへ移る `useG1Credits` は、AGY の `~/.gemini/antigravity-cli/settings.json` にしかない。これがオンなら起動しない（その設定だけを読み、認証情報は読まない）。料金は「不明」として数える。
+- 使用量: 終わったステップ（返答とチェックポイント）の `usage` を足す。`result` の `usage` は会話全体の累計なので使わない。`SUCCESS` でも終了コードが 0 でなければ失敗にする。
+- モデル: 起動時の `agy models`（タブ区切りと空白揃えの両方を読む）。未検出・取得中・取得失敗は `agyStatus` で区別する。サブエージェントの送り先を Antigravity にしてモデルが選ばれていないとき、または使えないモデルのときは、ほかの子を起動せず理由を返す。ツールの説明を作ったあとで送り先が変わったら、その呼び出しは実行しない。
+- 探す場所: `AGENT_PLANET_AGY`、PATH、`%LOCALAPPDATA%\agy\bin`、`~/.local/bin`。
 
 Rust の代わりの候補は、PTY が `portable-pty`、端末の画面の再現が `vt100` か `alacritty_terminal`。ライセンスと、日本語の幅・直列化の再現を採用時に確かめる。
 

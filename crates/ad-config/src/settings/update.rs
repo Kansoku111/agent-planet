@@ -462,8 +462,13 @@ fn instructions(value: &Value) -> Result<Vec<CustomInstructionItem>> {
             let targets = InstructionTargets {
                 dsh: target("dsh", "dsh・Codexの適用先")?,
                 claude: target("claude", "Claude Codeの適用先")?,
+                // Windows from before Antigravity send no such target.
+                agy: match targets.get("agy") {
+                    None => false,
+                    Some(_) => target("agy", "Antigravityの適用先")?,
+                },
             };
-            if !targets.dsh && !targets.claude {
+            if !targets.dsh && !targets.claude && !targets.agy {
                 return Err("適用先を1つ以上選んでください".into());
             }
             Ok(CustomInstructionItem {

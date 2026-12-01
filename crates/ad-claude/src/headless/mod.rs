@@ -411,6 +411,10 @@ impl Runner {
             Cli::Agy => &inner.options.find_agy,
         };
         let claude = find(&env).ok_or_else(|| anyhow!(cli.not_found()))?;
+        // Past the plan's quota, AGY's own setting would move the run onto paid credits.
+        if cli == Cli::Agy && crate::agy::credits_on(&env) {
+            bail!(crate::agy::CREDITS_ON);
+        }
         env.remove_session_markers();
         let command =
             launch::command_for(&claude, session.arguments(), &env, &|file| file.is_file())
@@ -461,7 +465,11 @@ impl Runner {
         state.live.insert(
             id.to_string(),
             Live {
-                run: Run::new(turn, inner.options.waits, cli),
+                run: {
+                    let mut run = Run::new(turn, inner.options.waits, cli);
+                    run.agy_read_only = cli == Cli::Agy && crate::agy::read_only(&session.args);
+                    run
+                },
                 commands,
                 before,
             },
@@ -610,6 +618,9 @@ impl Inner {
         );
         if let Some(limits) = effects.rate_limits {
             self.send(RunnerEvent::RateLimits(limits));
+        }
+        if effects.stop {
+            let _ = live.commands.send(Command::Stop);
         }
         let speed = live.run.speed_changed();
         let turn = effects.turn_changed.then(|| turn_json(&live.run.turn));

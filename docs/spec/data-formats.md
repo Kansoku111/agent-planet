@@ -105,7 +105,7 @@
 | `contextLimits` | `{"openai-codex":null,"anthropic":null}` | |
 | `taskPresets` | `{delegate:{model,effort},review:{…}}` | `reviewDsh`、`reviewClaude`、`reviewAgy`（新版）、`reviewSelected` が増えることがある |
 | `subagentsEnabled` / `subagentRoutes` | `true` / `{dsh,cl,gp:{target,model,effort}}` | `subagent-routes.js`。新版では `target` に `agy`（モデルは `agy:<id>`）も選べる |
-| `customInstructionItems` | `[]` | `[{id,title,body,enabled,targets:{dsh,claude}}]` |
+| `customInstructionItems` | `[]` | `[{id,title,body,enabled,targets:{dsh,claude,agy}}]`。`agy`（Antigravity）は新版で追加。古い保存にはなく、オフとして読む（Claude Code 向けの指示を別のハーネスへ広げない） |
 | `localLlm` | `{baseURL:null,models:[]}` | `models:[{id,contextWindow?,maxTokens?}]`。キーは credentials 側 |
 | `commandCodeZdr` | `false` | |
 | `agentTeams` | `TEAM_DEFAULTS`（`team-config.js:52-100`） | プロバイダーごとの `{enabled, low, mid}`、`leaderProvider`、`toolMode`（既定 `ptc`）、`modelMode`、`freeModels`、`leader`、`gptLeader`、`dshLeader`、`leaderBypass`、`maxChildren`（6）、`batchReports`、`leanChildren`、`personalizeMode` など。**どのプロバイダーも既定はオフ**。新版はプロバイダー `agy`（Antigravity）を足した。子だけで、`leaderProvider` にはできない |

@@ -521,7 +521,7 @@ function handleFrame(frame: any) {
       updateServer({ codexModels: frame.models })
       break
     case 'agyModels':
-      updateServer({ agyModels: frame.models })
+      updateServer({ agyModels: frame.models, agyStatus: frame.status })
       break
     case 'catalog':
       updateServer({ catalog: frame.catalog })
