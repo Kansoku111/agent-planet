@@ -46,6 +46,7 @@ try {
   if (!fs.existsSync(fake)) throw new Error(`build the fake claude first (see the top of this file): ${fake} is missing`)
   env.AGENT_PLANET_CLAUDE = fake
   env.AGENT_PLANET_AGY = fake
+  env.FAKE_AGY_PUBLIC_MODELS = '1'
   const skillDir = path.join(env.USERPROFILE, '.codex', 'skills', 'smoke-skill')
   fs.mkdirSync(skillDir, { recursive: true })
   fs.writeFileSync(path.join(skillDir, 'SKILL.md'), '---\nname: smoke-skill\ndescription: Smoke test skill\n---\nThis is the smoke test skill body.\n')
@@ -274,6 +275,12 @@ try {
   await until('the AG favorite', () => evaluate(`Boolean(document.querySelector('.agent-view button[aria-label="smoke-skill を入力"]'))`))
   await need('.agent-view button[aria-label="smoke-skill を入力"]')
   await until('the favorite inserted in the new AG task', () => evaluate(`document.querySelector('.agent-view textarea')?.value === '/smoke-skill '`))
+  await need(picker)
+  if (!await pick(0, 'Gemini 4 Neon')) problems.push('no priced model in the AG picker')
+  await escape()
+  await until('the priced AG model', async () => /Gemini 4 Neon/.test(await pickerText()))
+  await send('check the API equivalent')
+  await until('the AG API equivalent below the reply', () => evaluate(`document.querySelector('.agent-view .usage-cost')?.textContent.includes('$')`))
 
   await need('.gp-button')
   await until('the GP task', () => evaluate(`document.querySelector('.agent-view .main-header .cl-mark')?.textContent === 'GP' && !document.querySelector('.agent-view .turn')`))

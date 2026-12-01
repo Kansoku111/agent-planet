@@ -1,8 +1,8 @@
 //! What `agy --output-format stream-json` prints, folded into the turn: `init`, then
 //! `step_update`s (the reply as text deltas, each tool call as it starts and ends), then one
 //! `result`. The result's usage counts the whole conversation, so a turn's usage is the sum of
-//! its own finished steps (replies and checkpoints alike). AGY's plan has no per-token price here:
-//! its usage is counted, never priced.
+//! its own finished steps (replies and checkpoints alike). The model's public API price is
+//! an equivalent only, never a bill for the Antigravity plan.
 //!
 //! The conversation counts as started only once AGY took the prompt (its first step): a run that
 //! ends before sends its instructions again in a new conversation rather than resume one that
@@ -15,13 +15,19 @@ use serde_json::{Map, Value, json};
 use super::{Effects, Run};
 use crate::headless::events::clip;
 use crate::transcript::{Item, ToolStatus};
-use crate::usage::{Score, TurnUsage};
+use crate::usage::{Pricer, Score, Tokens, TurnUsage, agy_score};
 
 /// The longest tool output kept for the view.
 const OUTPUT_KEEP: usize = 8000;
 
 impl Run {
-    pub(super) fn on_agy_event(&mut self, event: &Value, now_ms: i64, now: Instant) -> Effects {
+    pub(super) fn on_agy_event(
+        &mut self,
+        event: &Value,
+        pricer: &dyn Pricer,
+        now_ms: i64,
+        now: Instant,
+    ) -> Effects {
         let mut effects = Effects::default();
         match event["event"].as_str() {
             Some("init") => {
@@ -42,7 +48,7 @@ impl Run {
                     effects.model_in_use.clone_from(&self.agy_model);
                 }
                 effects.turn_changed =
-                    self.on_agy_step(&event["step_update"], now_ms, now, &mut effects);
+                    self.on_agy_step(&event["step_update"], pricer, now_ms, now, &mut effects);
             }
             Some("result") => {
                 self.speed.pause(false);
@@ -66,6 +72,7 @@ impl Run {
     fn on_agy_step(
         &mut self,
         step: &Value,
+        pricer: &dyn Pricer,
         now_ms: i64,
         now: Instant,
         effects: &mut Effects,
@@ -74,7 +81,8 @@ impl Run {
         let id = format!("step-{index}");
         let state = step["state"].as_str().unwrap_or("");
         let ended = state != "ACTIVE";
-        let counted = state == "DONE" && self.count_agy_usage(index, &step["usage"]);
+        let counted =
+            state == "DONE" && self.count_agy_usage(index, &step["usage"], pricer, now_ms);
         counted
             | match step["step_type"].as_str() {
                 Some("agent_response") => {
@@ -193,25 +201,49 @@ impl Run {
         true
     }
 
-    fn count_agy_usage(&mut self, index: i64, usage: &Value) -> bool {
+    fn count_agy_usage(
+        &mut self,
+        index: i64,
+        usage: &Value,
+        pricer: &dyn Pricer,
+        at_ms: i64,
+    ) -> bool {
         if !usage.is_object() || !self.agy_counted.insert(index) {
             return false;
         }
-        let count = |name: &str| usage[name].as_i64().unwrap_or(0);
-        let step = TurnUsage {
-            requests: 1,
+        let number = |name: &str| {
+            usage[name]
+                .as_u64()
+                .filter(|count| *count <= i64::MAX as u64)
+        };
+        let count = |name| number(name).unwrap_or(0);
+        // AGY stream-json reports uncached input and output that already includes thinking.
+        let tokens = Tokens {
             input: count("input_tokens"),
             output: count("output_tokens"),
             cache_read: count("cache_read_tokens"),
-            cache_write: 0,
-            reasoning: count("thinking_tokens"),
+            cache_write: count("cache_creation_input_tokens"),
+            ..Tokens::default()
+        };
+        let score = if number("input_tokens").is_some() && number("output_tokens").is_some() {
+            agy_score(pricer, self.agy_model.as_deref(), at_ms, tokens, false)
+        } else {
+            Score::UNKNOWN
+        };
+        let step = TurnUsage {
+            requests: 1,
+            input: tokens.input as i64,
+            output: tokens.output as i64,
+            cache_read: tokens.cache_read as i64,
+            cache_write: tokens.cache_write as i64,
+            reasoning: count("thinking_tokens") as i64,
             cost: None,
             models: self
                 .agy_model
                 .iter()
                 .map(|model| format!("agy/{model}"))
                 .collect(),
-            score: Score::UNKNOWN,
+            score,
         };
         self.turn
             .usage
@@ -261,6 +293,10 @@ mod tests {
     }
 
     fn feed(run: &mut Run, lines: &str) -> Vec<Effects> {
+        feed_with_prices(run, lines, &NoPrices)
+    }
+
+    fn feed_with_prices(run: &mut Run, lines: &str, pricer: &dyn Pricer) -> Vec<Effects> {
         let start = Instant::now();
         lines
             .lines()
@@ -268,7 +304,7 @@ mod tests {
             .map(|(at, line)| {
                 let event: Value = serde_json::from_str(line).unwrap();
                 let now = start + Duration::from_millis(at as u64 * 100);
-                run.on_event(&event, &NoPrices, 10 + at as i64, now)
+                run.on_event(&event, pricer, 10 + at as i64, now)
             })
             .collect()
     }
@@ -329,6 +365,33 @@ mod tests {
                 unpriced: 2
             }
         );
+    }
+
+    #[test]
+    fn a_recorded_turn_uses_the_api_price_of_its_own_steps_only() {
+        use crate::usage::{Rates, USD_PER_POINT};
+        struct Price;
+        impl Pricer for Price {
+            fn rates(&self, _: &str) -> Option<Rates> {
+                None
+            }
+            fn agy_rates(&self, model: &str, _: i64) -> Option<Rates> {
+                (model == "gemini-4-neon-low").then(|| Rates {
+                    input: Some(3.0),
+                    cache_read: Some(0.15),
+                    output: Some(15.0),
+                    ..Rates::default()
+                })
+            }
+        }
+        let mut runner = run();
+        feed_with_prices(&mut runner, READ_A_FILE, &Price);
+        let usage = runner.turn.usage.unwrap();
+        let usd = (11_811.0 * 3.0 + 298.0 * 15.0 + 7330.0 * 0.15) / 1_000_000.0;
+        assert!((usage.score.points * USD_PER_POINT - usd).abs() < 1e-9);
+        assert_eq!(usage.score.priced, 2);
+        assert_eq!(usage.score.unpriced, 0);
+        assert_eq!(usage.cost, None);
     }
 
     #[test]

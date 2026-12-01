@@ -137,6 +137,39 @@ impl Score {
 pub trait Pricer: Send + Sync {
     /// The rates of a model as Claude Code names it, if known.
     fn rates(&self, model: &str) -> Option<Rates>;
+
+    /// A public API equivalent of the actual Antigravity model, not a bill.
+    fn agy_rates(&self, _model: &str, _at_ms: i64) -> Option<Rates> {
+        None
+    }
+}
+
+pub(crate) fn agy_score(
+    pricer: &dyn Pricer,
+    model: Option<&str>,
+    at_ms: i64,
+    tokens: Tokens,
+    aggregate: bool,
+) -> Score {
+    let priced = || {
+        let rates = pricer.agy_rates(model?, at_ms)?;
+        let prompt = tokens
+            .input
+            .saturating_add(tokens.cache_read)
+            .saturating_add(tokens.cache_write);
+        // ACP reports a turn total. Beyond a tier boundary we cannot tell which of its
+        // individual requests exceeded that boundary, so do not apply a guessed tier.
+        if aggregate
+            && rates
+                .tiers
+                .iter()
+                .any(|tier| prompt > tier.input_tokens_above)
+        {
+            return None;
+        }
+        cost_usd(&rates, tokens)
+    };
+    Score::from_usd(priced())
 }
 
 /// No prices: every response counts as unpriced.

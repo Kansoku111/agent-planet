@@ -55,6 +55,9 @@ pub fn main() -> i32 {
         println!(
             "Fetching available models...\ngemini-test-high\tGemini Test (High)\ngemini-test-low\tGemini Test (Low)"
         );
+        if std::env::var_os("FAKE_AGY_PUBLIC_MODELS").is_some() {
+            println!("gemini-4-neon-high\tGemini 4 Neon (High)");
+        }
         return 0;
     }
     log_start(&args);

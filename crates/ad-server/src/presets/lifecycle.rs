@@ -38,8 +38,6 @@ const AGY_NO_DEEPSEEK: &str = "Antigravity のタスクの会話は DeepSeek 系
 const AGY_DEFAULT_UNKNOWN: &str = "Antigravity のタスクの既定モデルは確かめられないため、Antigravity のモデルでは独立レビューできません。このタスクのモデルを選んでから始めてください。";
 const CHANGED_GP: &str = "元のGPタスクが変更されました。確認してから開始してください。";
 const CHANGED_AGY: &str = "元のAGタスクが変更されました。確認してから開始してください。";
-/// The reasoning levels an AGY model ID may end with (`AGY_LEVELS` in web/src/model-selection.ts).
-const AGY_LEVELS: [&str; 6] = ["minimal", "low", "medium", "high", "xhigh", "max"];
 const SETTINGS_CHANGED: &str = "担当の設定が更新されました。表示を確認し、新しく開始してください。";
 const NO_ANSWER: &str = "対応する親の正常な最終回答を確認できません。自動起動しません。";
 const SESSION_CHANGED: &str = "元セッションが変更されました。起動しません。";
@@ -160,14 +158,6 @@ fn deepseek_family(model: &str) -> bool {
     model.to_ascii_lowercase().contains("deepseek")
 }
 
-/// An AGY model ID without its reasoning level: `gemini-4-neon-high` is `gemini-4-neon`.
-fn agy_family(id: &str) -> &str {
-    match id.rsplit_once('-') {
-        Some((family, level)) if AGY_LEVELS.contains(&level) && !family.is_empty() => family,
-        _ => id,
-    }
-}
-
 /// Whether two model values are one model. AGY's levels of a model are one model: an
 /// independent review may not take the level of the model it checks. Any other value is
 /// compared as it is.
@@ -176,7 +166,9 @@ fn same_model(a: &str, b: &str) -> bool {
         a.strip_prefix(crate::agy::PREFIX),
         b.strip_prefix(crate::agy::PREFIX),
     ) {
-        (Some(a), Some(b)) => !a.is_empty() && agy_family(a) == agy_family(b),
+        (Some(a), Some(b)) => {
+            !a.is_empty() && ad_claude::agy::model_family(a) == ad_claude::agy::model_family(b)
+        }
         _ => a == b,
     }
 }
@@ -765,7 +757,10 @@ mod tests {
         assert!(!same_model("agy:", "agy:gemini-test-high"));
         assert!(!same_model("gemini-test-high", "agy:gemini-test-high"));
         assert!(!same_model("claude:opus", "claude:sonnet"));
-        assert_eq!(agy_family("gemini-4-neon-xhigh"), "gemini-4-neon");
+        assert_eq!(
+            ad_claude::agy::model_family("gemini-4-neon-xhigh"),
+            "gemini-4-neon"
+        );
         assert!(deepseek_family(
             r#"["command-code","deepseek/deepseek-v4-pro"]"#
         ));

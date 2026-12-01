@@ -102,6 +102,18 @@ pub fn worker_args(writable: bool) -> Vec<String> {
     args
 }
 
+/// The API model ID, without the reasoning level AGY appends to a CLI model choice.
+pub fn model_family(id: &str) -> &str {
+    match id.rsplit_once('-') {
+        Some((family, "minimal" | "low" | "medium" | "high" | "xhigh" | "max"))
+            if !family.is_empty() =>
+        {
+            family
+        }
+        _ => id,
+    }
+}
+
 /// One of the models the user's plan offers. The ID carries the reasoning level
 /// (`gemini-4-neon-high`), so there is no level to pick apart from it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

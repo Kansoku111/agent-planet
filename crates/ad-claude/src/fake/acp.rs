@@ -66,7 +66,11 @@ pub fn run() -> i32 {
                 let session = params["sessionId"]
                     .as_str()
                     .map_or_else(new_id, str::to_string);
-                reply(json!({ "sessionId": session }));
+                let mut result = json!({ "sessionId": session });
+                if let Ok(model) = std::env::var("FAKE_AGY_DEFAULT_MODEL") {
+                    result["configOptions"] = json!([{ "id": "model", "category": "model", "type": "select", "currentValue": model }]);
+                }
+                reply(result);
             }
             "session/set_model" | "session/set_mode" => reply(json!({})),
             "session/prompt" => {
@@ -152,10 +156,12 @@ pub fn run() -> i32 {
                     &session,
                     json!({ "sessionUpdate": "usage_update", "used": 120, "size": 1000 }),
                 );
-                reply(
-                    json!({ "stopReason": reason, "usage": { "inputTokens": 100, "outputTokens": 20,
-                    "cachedReadTokens": 0, "thoughtTokens": 5, "totalTokens": 125 } }),
-                );
+                let mut result = json!({ "stopReason": reason });
+                if !text.contains("fake-no-usage") {
+                    result["usage"] = json!({ "inputTokens": 100, "outputTokens": 20,
+                        "cachedReadTokens": 50, "thoughtTokens": 5, "totalTokens": 120 });
+                }
+                reply(result);
             }
             _ if !id.is_null() => send(
                 json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": "unknown" } }),

@@ -448,7 +448,7 @@ impl Run {
         now: Instant,
     ) -> Effects {
         if self.cli == Cli::Agy {
-            return self.on_agy_event(event, now_ms, now);
+            return self.on_agy_event(event, pricer, now_ms, now);
         }
         let mut effects = Effects::default();
         // A subagent's own stream and replies are not this turn's model.

@@ -26,6 +26,7 @@ use tokio::sync::{mpsc, watch};
 use uuid::Uuid;
 
 use crate::launch::{self, Env};
+use crate::usage::{Pricer, Score, Tokens, agy_score};
 use conn::{Conn, Incoming};
 pub use store::{FULL_ACCESS, MODES, Meta};
 
@@ -67,6 +68,7 @@ pub struct Options {
     pub attachments: PathBuf,
     pub launch: Launch,
     pub instructions: Instructions,
+    pub pricer: Arc<dyn Pricer>,
     /// MCP servers whose tool calls are allowed without asking: Agent Planet's own, whose use
     /// the user chose by starting the team.
     pub trusted_mcp: Vec<String>,
@@ -147,9 +149,11 @@ impl Status {
     }
 }
 
+#[derive(Clone)]
 struct Session {
     conn: Arc<Conn>,
     id: String,
+    model: Option<String>,
 }
 
 struct Run {
@@ -165,6 +169,7 @@ struct Run {
 struct Entry {
     meta: Meta,
     turns: Vec<Value>,
+    score: Score,
     session: Option<Session>,
     /// An agy still being started: a stop, removal or shutdown ends it before it is ready.
     starting: Option<Arc<Conn>>,
@@ -238,18 +243,77 @@ fn new_turn(text: &str, images: &[Image]) -> Value {
     })
 }
 
-/// A turn's tokens as the views count them (`TurnUsage`, whose fields the views all read).
-/// The plan covers AGY: no price. One prompt is one request to agy, whatever it asks Google.
-fn turn_usage(usage: &Value, model: Option<&str>) -> Option<Value> {
-    let count = |key: &str| usage[key].as_u64().unwrap_or(0);
-    usage.is_object().then(|| {
-        json!({
-            "requests": 1, "requestsExact": true, "input": count("inputTokens"),
-            "output": count("outputTokens"), "cacheRead": count("cachedReadTokens"),
-            "cacheWrite": count("cachedWriteTokens"), "reasoning": count("thoughtTokens"),
-            "cost": null, "models": [format!("agy/{}", model.unwrap_or("default"))],
+/// Model selection from ACP's config options or its older `models` extension.
+fn reported_model(result: &Value) -> Option<&str> {
+    result["configOptions"].as_array().and_then(|options| {
+        options.iter().find(|option| option["category"] == "model" || option["id"] == "model")?["currentValue"].as_str()
+    }).or_else(|| result.pointer("/models/currentModelId")?.as_str())
+        .or_else(|| result["currentModelId"].as_str()).filter(|id| !id.is_empty())
+}
+
+/// ACP counts the whole prompt turn, not its separate model requests. AGY's headless output
+/// includes reasoning in output; ACP may report it separately, so reconcile its stated total.
+fn turn_usage(
+    usage: &Value,
+    model: Option<&str>,
+    pricer: &dyn Pricer,
+    at_ms: i64,
+) -> Option<Value> {
+    if !usage.is_object() {
+        return None;
+    }
+    let field = |key: &str| usage[key].as_u64();
+    let count = |key: &str| field(key).unwrap_or(0);
+    let reasoning = count("thoughtTokens");
+    let totals = || {
+        let (input, output) = (field("inputTokens")?, field("outputTokens")?);
+        let cache_read = count("cachedReadTokens");
+        let cache_write = count("cachedWriteTokens");
+        let sum = input.checked_add(output)?;
+        let output = match field("totalTokens") {
+            // Some ACP versions count the separately reported cache in totalTokens too.
+            Some(total) => {
+                let matches_total = |base: u64| {
+                    base == total
+                        || base
+                            .checked_add(cache_read)
+                            .and_then(|n| n.checked_add(cache_write))
+                            == Some(total)
+                };
+                let included = reasoning <= output && matches_total(sum);
+                let separate = sum.checked_add(reasoning).is_some_and(matches_total);
+                match (included, separate) {
+                    (true, false) => output,
+                    (false, true) => output.checked_add(reasoning)?,
+                    (true, true) if reasoning == 0 => output,
+                    _ => return None,
+                }
+            }
+            None if reasoning == 0 => output,
+            _ => return None,
+        };
+        Some(Tokens {
+            input,
+            output,
+            cache_read,
+            cache_write,
+            ..Tokens::default()
         })
-    })
+    };
+    let tokens = totals();
+    let score = tokens.map_or(Score::UNKNOWN, |tokens| {
+        agy_score(pricer, model, at_ms, tokens, true)
+    });
+    Some(json!({
+        "requests": 1, "requestsExact": false, "input": count("inputTokens"),
+        "output": tokens.map_or_else(|| count("outputTokens"), |tokens| tokens.output),
+        "cacheRead": count("cachedReadTokens"), "cacheWrite": count("cachedWriteTokens"), "reasoning": reasoning,
+        "cost": null, "models": [format!("agy/{}", model.unwrap_or("default"))], "score": score,
+    }))
+}
+
+fn score_of(usage: &Value) -> Score {
+    serde_json::from_value(usage["score"].clone()).unwrap_or(Score::UNKNOWN)
 }
 
 /// Whether a tool belongs to one of the app's own servers. AGY names an MCP tool
@@ -304,9 +368,15 @@ impl Runner {
                 meta.status = "error".into();
                 let _ = files.save(&meta, &turns);
             }
+            // Older turns have no equivalent score; keep them as unpriced rather than applying
+            // today's model choice or rates to an old conversation.
+            let score = turns.iter().fold(Score::default(), |sum, turn| {
+                sum.plus(score_of(&turn["usage"]))
+            });
             let entry = Entry {
                 meta,
                 turns,
+                score,
                 session: None,
                 generation: 0,
                 replaying: false,
@@ -459,6 +529,7 @@ impl Runner {
             let entry = Entry {
                 meta,
                 turns: Vec::new(),
+                score: Score::default(),
                 session: None,
                 generation: 0,
                 replaying: false,
@@ -658,7 +729,7 @@ impl Runner {
         mut prompt: Vec<Value>,
         images: Vec<Image>,
     ) {
-        let outcome: anyhow::Result<Value> = async {
+        let outcome: anyhow::Result<(Value, Option<String>)> = async {
             for image in &images {
                 let bytes = tokio::fs::read(self.options.attachments.join(&image.file))
                     .await
@@ -666,19 +737,31 @@ impl Runner {
                 let data = base64::engine::general_purpose::STANDARD.encode(bytes);
                 prompt.push(json!({ "type": "image", "mimeType": image.mime_type, "data": data }));
             }
-            let (conn, session) = self.session(&id, run).await?;
+            let session = self.session(&id, run).await?;
             if self.stopping(&id, run) {
                 bail!("停止しました");
             }
-            let params = json!({ "sessionId": session, "prompt": prompt });
-            conn.request("session/prompt", params, None).await
+            let params = json!({ "sessionId": session.id, "prompt": prompt });
+            let result = session.conn.request("session/prompt", params, None).await?;
+            let model = self
+                .state()
+                .entries
+                .get(&id)
+                .and_then(|entry| entry.session.as_ref())
+                .filter(|current| current.model == session.model)
+                .and_then(|current| current.model.clone());
+            Ok((result, model))
         }
         .await;
         let stopping = self.stopping(&id, run);
         let (status, error, usage) = match outcome {
-            Ok(result) => {
-                let model = self.meta(&id).and_then(|meta| meta.model);
-                let usage = turn_usage(&result["usage"], model.as_deref());
+            Ok((result, model)) => {
+                let usage = turn_usage(
+                    &result["usage"],
+                    model.as_deref(),
+                    self.options.pricer.as_ref(),
+                    now(),
+                );
                 match result["stopReason"].as_str().unwrap_or("end_turn") {
                     "cancelled" => (Status::Stopped, None, usage),
                     "refusal" => (
@@ -703,7 +786,7 @@ impl Runner {
     }
 
     /// The task's agy and session, started when there is none.
-    async fn session(&self, id: &str, run: u64) -> anyhow::Result<(Arc<Conn>, String)> {
+    async fn session(&self, id: &str, run: u64) -> anyhow::Result<Session> {
         // Asked before every turn, also on an agy that is open: AI credits may have been turned
         // on since it started, and the turn would spend them.
         let (program, env) = match (self.options.launch)() {
@@ -726,7 +809,7 @@ impl Runner {
             let generation = state.next_generation;
             let entry = state.entries.get_mut(id).context(NOT_FOUND)?;
             if let Some(session) = &entry.session {
-                return Ok((session.conn.clone(), session.id.clone()));
+                return Ok(session.clone());
             }
             entry.generation = generation;
             (entry.meta.clone(), generation)
@@ -790,11 +873,8 @@ impl Runner {
                 return false;
             }
             entry.starting = None;
-            entry.session = Some(Session {
-                conn: conn.clone(),
-                id: session.clone(),
-            });
-            entry.meta.session_id = Some(session.clone());
+            entry.session = Some(session.clone());
+            entry.meta.session_id = Some(session.id.clone());
             if let Some(notice) = notice
                 && entry.run.as_ref().is_some_and(|live| live.run == run)
                 && let Some(items) = entry.turn_items()
@@ -809,17 +889,17 @@ impl Runner {
             conn.kill().await;
             bail!("AGY の設定が変わりました。もう一度送ってください。");
         }
-        Ok((conn, session))
+        Ok(session)
     }
 
     /// Initializes agy and opens the task's session: the saved one when agy still has it.
     async fn open_session(
         &self,
         id: &str,
-        conn: &Conn,
+        conn: &Arc<Conn>,
         meta: &Meta,
         instructions: &str,
-    ) -> anyhow::Result<(String, Option<String>)> {
+    ) -> anyhow::Result<(Session, Option<String>)> {
         let limit = Some(self.options.request_timeout);
         let init = conn
             .request(
@@ -858,7 +938,9 @@ impl Runner {
                 self.set_replaying(id, false);
             }
             match attempt {
-                Ok(_) => resumed = Some(saved.clone()),
+                Ok(result) => {
+                    resumed = Some((saved.clone(), reported_model(&result).map(str::to_string)))
+                }
                 Err(error) => {
                     tracing::warn!("an AGY session did not resume: {error:#}");
                     notice = Some(
@@ -867,24 +949,27 @@ impl Runner {
                 }
             }
         }
-        let session = match resumed {
+        let (session, mut model) = match resumed {
             Some(session) => session,
             None => {
                 let created = conn.request("session/new", base, limit).await?;
-                created["sessionId"]
+                let id = created["sessionId"]
                     .as_str()
                     .context("agy が会話の ID を返しませんでした")?
-                    .to_string()
+                    .to_string();
+                (id, reported_model(&created).map(str::to_string))
             }
         };
-        if let Some(model) = &meta.model {
-            conn.request(
-                "session/set_model",
-                json!({ "sessionId": session, "modelId": model }),
-                limit,
-            )
-            .await
-            .with_context(|| format!("AGY のモデル「{model}」を選べませんでした"))?;
+        if let Some(selected) = &meta.model {
+            let result = conn
+                .request(
+                    "session/set_model",
+                    json!({ "sessionId": session, "modelId": selected }),
+                    limit,
+                )
+                .await
+                .with_context(|| format!("AGY のモデル「{selected}」を選べませんでした"))?;
+            model = Some(reported_model(&result).unwrap_or(selected).to_string());
         }
         if meta.mode != "default" {
             // Full access is `default` with the flag agy was started with. Said all the same, so
@@ -901,7 +986,14 @@ impl Runner {
             .await
             .context("AGY のモードを選べませんでした")?;
         }
-        Ok((session, notice))
+        Ok((
+            Session {
+                conn: conn.clone(),
+                id: session,
+                model,
+            },
+            notice,
+        ))
     }
 
     fn set_replaying(&self, id: &str, replaying: bool) {
@@ -956,6 +1048,14 @@ impl Runner {
             };
             if entry.generation != generation || entry.replaying {
                 return;
+            }
+            if matches!(
+                update["sessionUpdate"].as_str(),
+                Some("config_option_update" | "current_model_update")
+            ) && let Some(model) = reported_model(update)
+                && let Some(session) = &mut entry.session
+            {
+                session.model = Some(model.to_string());
             }
             if update["sessionUpdate"] == "usage_update" {
                 entry.meta.usage = Some(json!({ "used": update["used"], "size": update["size"] }));
@@ -1196,6 +1296,8 @@ impl Runner {
                 if let Some(usage) = usage {
                     turn["usage"] = usage;
                 }
+                entry.score = entry.score.plus(score_of(&turn["usage"]));
+                turn["totalScore"] = json!(entry.score);
             }
             entry.meta.status = status.name().into();
             entry.meta.updated_at = now();
@@ -1289,10 +1391,50 @@ mod tests {
     }
 
     #[test]
+    fn acp_prices_reasoning_once_and_skips_ambiguous_or_tiered_totals() {
+        use crate::usage::{Rates, Tier, USD_PER_POINT};
+        struct Price;
+        impl Pricer for Price {
+            fn rates(&self, _: &str) -> Option<Rates> {
+                None
+            }
+            fn agy_rates(&self, _: &str, _: i64) -> Option<Rates> {
+                let base = Rates {
+                    input: Some(3.0),
+                    output: Some(15.0),
+                    cache_read: Some(0.15),
+                    ..Rates::default()
+                };
+                Some(Rates {
+                    tiers: vec![Tier {
+                        input_tokens_above: 200_000,
+                        rates: base.clone(),
+                    }],
+                    ..base
+                })
+            }
+        }
+        let usage = |input, read, total| {
+            turn_usage(&json!({ "inputTokens": input, "outputTokens": 20, "cachedReadTokens": read, "thoughtTokens": 5, "totalTokens": total }), Some("test"), &Price, 0).unwrap()
+        };
+        for (total, output) in [(120, 20), (125, 25), (170, 20), (175, 25)] {
+            let result = usage(100, 50, total);
+            let dollars = (100.0 * 3.0 + 50.0 * 0.15 + output as f64 * 15.0) / 1_000_000.0;
+            assert_eq!(result["output"], output);
+            assert!(
+                (result["score"]["points"].as_f64().unwrap() * USD_PER_POINT - dollars).abs()
+                    < 1e-9
+            );
+        }
+        assert_eq!(usage(100, 5, 125)["score"]["unpriced"], 1);
+        assert_eq!(usage(200_000, 50, 200_020)["score"]["unpriced"], 1);
+    }
+
+    #[test]
     fn agys_usage_is_counted_without_a_price() {
         let usage = turn_usage(
-            &json!({ "inputTokens": 10, "outputTokens": 2, "cachedReadTokens": 5, "thoughtTokens": 1 }),
-            Some("gemini-x"),
+            &json!({ "inputTokens": 10, "outputTokens": 2, "cachedReadTokens": 5, "thoughtTokens": 1, "totalTokens": 12 }),
+            Some("gemini-x"), &crate::usage::NoPrices, 0,
         )
         .unwrap();
         assert_eq!(usage["models"], json!(["agy/gemini-x"]));
@@ -1300,6 +1442,8 @@ mod tests {
         assert_eq!(usage["cacheRead"], 5);
         assert_eq!(usage["reasoning"], 1);
         assert!(usage["cost"].is_null());
-        assert!(turn_usage(&Value::Null, None).is_none());
+        assert_eq!(usage["score"]["unpriced"], 1);
+        assert_eq!(usage["requestsExact"], false);
+        assert!(turn_usage(&Value::Null, None, &crate::usage::NoPrices, 0).is_none());
     }
 }

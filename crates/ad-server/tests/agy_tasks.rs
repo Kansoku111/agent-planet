@@ -549,3 +549,62 @@ async fn browser_history_finds_saved_ag_messages_across_projects_without_enablin
     assert_eq!(gone["results"], json!([]));
     running.stop().await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn agy_shows_the_public_api_equivalent_for_a_reported_model_and_marks_missing_usage() {
+    let folder = Folder::new();
+    let work = folder.0.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let launch = || {
+        let mut config = config(
+            &folder,
+            "s",
+            TOKEN,
+            offline(),
+            None,
+            Arc::new(common::FakeDesktop::default()),
+        );
+        config.claude = claude_options(
+            &folder,
+            Some(fake_agy()),
+            &[("FAKE_AGY_DEFAULT_MODEL", "gemini-4-neon-high")],
+        );
+        start_config(config)
+    };
+    let running = launch().await;
+    let mut window = Window::open(&running).await;
+    let task = create(&mut window, &work, json!({})).await;
+    let id = task["id"].as_str().unwrap();
+    window
+        .ok("agy.task.send", json!({"taskId": id, "text": "count this"}))
+        .await;
+    let first = turn(&mut window, id, |turn| turn["status"] == "done").await;
+    let score = &first["usage"]["score"];
+    assert_eq!(first["usage"]["models"], json!(["agy/gemini-4-neon-high"]));
+    assert_eq!(first["usage"]["output"], 20);
+    assert_eq!(first["usage"]["reasoning"], 5);
+    assert!(first["usage"]["cost"].is_null());
+    assert_eq!(score["priced"], 1);
+    let expected = (100.0 * 3.0 + 20.0 * 15.0 + 50.0 * 0.15) / 1_000_000.0 / 0.002;
+    assert!((score["points"].as_f64().unwrap() - expected).abs() < 1e-9);
+    assert_eq!(first["totalScore"], *score);
+    running.stop().await.unwrap();
+
+    let running = launch().await;
+    let mut window = Window::open(&running).await;
+    window
+        .ok(
+            "agy.task.send",
+            json!({"taskId": id, "text": "fake-no-usage"}),
+        )
+        .await;
+    let second = turn(&mut window, id, |turn| {
+        turn["status"] == "done" && turn["user"]["text"] == "fake-no-usage"
+    })
+    .await;
+    assert!(second["usage"].is_null());
+    assert_eq!(second["totalScore"]["unpriced"], 1);
+    assert_eq!(second["totalScore"]["priced"], 1);
+    assert_eq!(second["totalScore"]["points"], score["points"]);
+    running.stop().await.unwrap();
+}

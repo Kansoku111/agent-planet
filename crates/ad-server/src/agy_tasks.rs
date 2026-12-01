@@ -30,6 +30,7 @@ pub fn open(
     Runner::open(Options {
         data_home: paths.home.clone(),
         attachments: paths.attachments.clone(),
+        pricer: crate::claude::prices(backend.clone()),
         launch: Arc::new(move || {
             let env = environment();
             let program = find_agy(&env).context("Antigravity の agy が見つかりません。")?;

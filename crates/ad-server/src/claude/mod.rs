@@ -317,9 +317,18 @@ impl Pricer for CatalogPrices {
             Pricing::DeepSeek { .. } => None,
         }
     }
+
+    fn agy_rates(&self, model: &str, at_ms: i64) -> Option<Rates> {
+        let model = ad_claude::agy::model_family(model);
+        if model.starts_with("claude-") {
+            return self.rates(model);
+        }
+        let table = ad_config::pricing::agy_gemini_rates(model, at_ms)?;
+        serde_json::from_value(serde_json::to_value(table).ok()?).ok()
+    }
 }
 
-/// The catalog's prices, for whatever else runs Claude Code (a team's children).
+/// Public API rates for Claude Code and Antigravity's subscription usage.
 pub(crate) fn prices(backend: Arc<Backend>) -> Arc<dyn Pricer> {
     Arc::new(CatalogPrices {
         backend,

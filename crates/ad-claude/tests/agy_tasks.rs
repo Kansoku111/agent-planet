@@ -82,6 +82,7 @@ impl Setup {
                 Ok((fake_agy(), env))
             }),
             instructions: Arc::new(|_| String::new()),
+            pricer: Arc::new(ad_claude::usage::NoPrices),
             trusted_mcp: Vec::new(),
             sink: Arc::new(move |event| {
                 let _ = events.send(event);

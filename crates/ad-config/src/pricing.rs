@@ -84,6 +84,49 @@ impl Pricing {
     }
 }
 
+/// Gemini Developer API standard paid-tier rates, not Antigravity credit or quota rates.
+/// https://ai.google.dev/gemini-api/docs/pricing
+pub fn agy_gemini_rates(model: &str, at_ms: i64) -> Option<CostTable> {
+    // End dates of the introductory prices, in UTC; once recorded, a score stays as it was.
+    const DEC_1_2026: i64 = 1_796_083_200_000;
+    const JAN_1_2027: i64 = 1_798_761_600_000;
+    let rates = |input, output, cache_read| Rates {
+        input: Some(input),
+        output: Some(output),
+        cache_read: Some(cache_read),
+        ..Rates::default()
+    };
+    let (base, tiers) = match model {
+        "gemini-4-neon" => (rates(3.0, 15.0, 0.15), vec![]),
+        "gemini-4-hydrogen" => (rates(1.5, 7.5, 0.075), vec![]),
+        "gemini-4-carbon" | "gemini-4-argon" => (
+            if at_ms < DEC_1_2026 {
+                rates(2.0, 10.0, 0.10)
+            } else {
+                rates(4.0, 20.0, 0.20)
+            },
+            vec![],
+        ),
+        "gemini-3.8-flash" | "gemini-3.6-flash" => (
+            if at_ms < JAN_1_2027 {
+                rates(0.75, 3.75, 0.075)
+            } else {
+                rates(1.5, 7.5, 0.15)
+            },
+            vec![],
+        ),
+        "gemini-3.1-pro-preview" => (
+            rates(2.0, 12.0, 0.20),
+            vec![Tier {
+                input_tokens_above: 200_000,
+                rates: rates(4.0, 18.0, 0.40),
+            }],
+        ),
+        _ => return None,
+    };
+    Some(CostTable { base, tiers })
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct DeepSeekTable {
@@ -146,6 +189,21 @@ mod tests {
             cache_read: Some(input / 10.0),
             ..Rates::default()
         }
+    }
+
+    #[test]
+    fn agy_prices_follow_published_dates_and_do_not_guess_unknown_models() {
+        let utc = |at: &str| DateTime::parse_from_rfc3339(at).unwrap().timestamp_millis();
+        let november = utc("2026-11-30T23:59:59Z");
+        let december = utc("2026-12-01T00:00:00Z");
+        let january = utc("2027-01-01T00:00:00Z");
+        let input = |model, at| agy_gemini_rates(model, at).and_then(|price| price.base.input);
+        assert_eq!(input("gemini-4-carbon", november), Some(2.0));
+        assert_eq!(input("gemini-4-carbon", december), Some(4.0));
+        assert_eq!(input("gemini-3.8-flash", december), Some(0.75));
+        assert_eq!(input("gemini-3.8-flash", january), Some(1.5));
+        assert_eq!(input("gemini-pro-orchestrator-neon", december), None);
+        assert_eq!(input("gemini-4-neon-unknown", december), None);
     }
 
     #[test]
