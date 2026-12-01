@@ -56,9 +56,9 @@
 | 会話の記録と配信 | turn と項目への畳み込み、60ms にまとめた配信、`.live.json`、使わない会話をメモリから外す（10 分・4 件） | `transcript.js`、`transcript-writer.js` | `TurnView`、`Markdown` |
 | 割り込み（steer）と予約送信 | 実行中の追加指示、結果不明の扱い | `threads.js:1241-1332` | `Composer` |
 | 承認 | ツールの承認カード | `threads.js:1475` | `TurnView` |
-| タスクの操作 | 名前、ピン、アーカイブ、削除、複数選択の削除 | `threads.js` | `Sidebar` |
+| タスクの操作 | 名前、ピン、アーカイブ、削除、複数選択の削除（チームのリーダーを含むと子タスクと報告も消えることを確認で示す） | `threads.js` | `Sidebar` |
 | 添付と画像 | 10MB まで、画像はモデルへ、ほかはパスを渡す | `attachments.js`、`image-attachments.js` | `Composer` |
-| 権限モードの切り替え | 旧版は新しいセッションにして要約（24000 字まで）を引き継ぐ。新版は同じ会話で切り替えられるなら引き継ぎは不要 | `runtime.js`(339)、`threads.js` | 権限の選択欄 |
+| 権限モードの切り替え | 旧版は新しいセッションにして要約（24000 字まで）を引き継ぐ。新版は同じ会話で切り替えられるなら引き継ぎは不要 | `runtime.js`(339)、`threads.js` | 権限の選択欄（マウスホイールでは変えない） |
 | 出力速度（約 330 行、フックを含む） | `≈ t/s` の表示。受信中は推定、完了時は課金トークンから（`basis:"usage"`） | `output-speed*.js`、`codex-output-speed.js` | `TurnView` |
 | 通知 | 完了・承認待ちのデスクトップ通知 | `index.js`、`web/src/notification.ts` | 設定 → 一般 |
 

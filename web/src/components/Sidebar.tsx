@@ -5,7 +5,7 @@ import {
   CheckSquare, ChevronDown, ChevronUp, Copy, History, Pin, PinOff, Search, Settings, SquarePen, Trash2, X,
 } from 'lucide-react'
 import { act, getState, isNarrow, navigate, request, setState, startAgyTask, startCodexTask, startTerminal, toast, useStore } from '../store'
-import { selectThreadRange } from '../thread-selection'
+import { includesTeamLeader, selectThreadRange } from '../thread-selection'
 import { groupRows, visibleRows, MAX_ROWS, VISIBLE_ROWS } from '../task-rows'
 import { threadMarkdown } from '../thread-transcript'
 import { ConfirmDialog, Modal } from './Modal'
@@ -723,6 +723,7 @@ export function Sidebar() {
   const archivedCount = threads.filter((thread) => thread.archived && !thread.team?.childId).length
     + terminals.filter((terminal) => terminal.archived).length + codex.filter((task) => task.archived && !task.ab && (!task.team || task.team.role === 'leader')).length
     + agy.filter((task) => task.archived).length
+  const deletesTeam = useStore((state) => confirming !== null && includesTeamLeader(confirming, state.server?.teams ?? []))
 
   return (
     <aside className="sidebar" aria-label="タスク">
@@ -796,7 +797,7 @@ export function Sidebar() {
       )}
       {confirming && (
         <ConfirmDialog title={`${confirming.length}件のセッションを削除しますか？`}
-          body={<><p>選択したセッションの履歴を削除します。この操作は元に戻せません。実行中のセッションは停止します。</p><p><strong>Project本体と作業フォルダは削除しません。</strong></p></>}
+          body={<><p>選択したセッションの履歴を削除します。この操作は元に戻せません。実行中のセッションは停止します。</p>{deletesTeam && <p>選択したリーダーの子タスクと報告も削除されます。</p>}<p><strong>Project本体と作業フォルダは削除しません。</strong></p></>}
           confirmLabel={`${confirming.length}件を削除`} danger
           onClose={() => setConfirming(null)} onConfirm={() => void removeSelected(confirming)} />
       )}

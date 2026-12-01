@@ -9,11 +9,13 @@ let lastTarget: EventTarget | null = null
  * Lets every dropdown (model, reasoning level, ...) change with the mouse
  * wheel while the pointer is over it: down picks the next enabled entry, up
  * the previous, stopping at either end. Open dropdowns scroll their own list.
+ * A select marked `data-no-wheel` (the permission choices) keeps the wheel for
+ * the page: scrolling past it must not quietly switch a task to full access.
  */
 export function installSelectWheel() {
   document.addEventListener('wheel', (event) => {
     const select = (event.target as Element | null)?.closest?.('select')
-    if (!select || select.disabled || select.multiple || select === document.activeElement) return
+    if (!select || select.disabled || select.multiple || select.hasAttribute('data-no-wheel') || select === document.activeElement) return
     if (Math.abs(event.deltaX) > Math.abs(event.deltaY)) return
     const options = [...select.options]
     const enabled = options.filter((option) => !option.disabled)

@@ -108,6 +108,7 @@ export function GeneralSettings() {
           <p className="muted">{PERMISSION_INFO[settings.defaultPermissionMode].description}</p>
         </div>
         <select
+          data-no-wheel
           value={settings.defaultPermissionMode}
           onChange={(event) => {
             const value = event.target.value as PermissionMode

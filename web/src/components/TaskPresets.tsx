@@ -156,7 +156,7 @@ function ReviewStartDialog({ source }: { source: TaskPresetSource }) {
         {([['opinion', '意見を聞く'], ['fix', 'レビューして修正']] as const).map(([value, label]) => <label key={value}><input type="radio" name="review-mode" value={value} checked={mode === value} disabled={busy} onChange={() => setMode(value)} />{label}</label>)}
       </fieldset>
       <div className="preset-model-line muted">{group && <span>{group.heading}{group.note ? ' · ' + group.note : ''}</span>}<span>{harness === 'claude' || (harness === 'agy' && mode === 'fix') ? 'フルアクセス' : mode === 'opinion' ? '読み取り専用' : permission === 'danger-full-access' ? 'フルアクセス' : '作業フォルダーに書き込み'}</span></div>
-      {harness === 'dsh' && mode === 'fix' && <label>権限<select value={permission} disabled={busy} onChange={(event) => setPermission(event.target.value)}><option value="workspace-write">作業フォルダーへの書き込み</option><option value="danger-full-access">フルアクセス</option></select></label>}
+      {harness === 'dsh' && mode === 'fix' && <label>権限<select data-no-wheel value={permission} disabled={busy} onChange={(event) => setPermission(event.target.value)}><option value="workspace-write">作業フォルダーへの書き込み</option><option value="danger-full-access">フルアクセス</option></select></label>}
       <textarea aria-label="追加指示" rows={3} maxLength={8000} placeholder="追加指示（任意）" value={instruction} disabled={busy} onChange={(event) => setInstruction(event.target.value)} />
       {harness === 'claude' && inspection && selected && <ClaudeAuthConsent workspace={inspection.workspace} taskPreset onChange={setAuth} />}
       {(preset.saveError || error || refusal) && <p className="team-warning" role="alert">{preset.saveError || error || refusal}</p>}
@@ -199,7 +199,7 @@ function StartDialog({ source, kind }: { source: TaskPresetSource; kind: TaskPre
       <div className="preset-model-line muted">{group && <span>{group.heading}{group.note ? ' · ' + group.note : ''}</span>}<span>{cli || permission === 'danger-full-access' ? 'フルアクセス' : '作業フォルダーに書き込み'}</span></div>
       <textarea aria-label="追加指示" rows={3} maxLength={8000} placeholder="追加指示（任意）" value={instruction} disabled={busy} onChange={(event) => setInstruction(event.target.value)} />
       <details><summary>実行設定</summary><div className="preset-options">
-        {cli ? <p className="muted">{claude ? 'Claude Code' : 'Antigravity'}はフルアクセスで実行します。</p> : <label>権限<select value={permission} disabled={busy} onChange={(event) => setPermission(event.target.value)}><option value="workspace-write">作業フォルダーへの書き込み</option><option value="danger-full-access">フルアクセス</option></select></label>}
+        {cli ? <p className="muted">{claude ? 'Claude Code' : 'Antigravity'}はフルアクセスで実行します。</p> : <label>権限<select data-no-wheel value={permission} disabled={busy} onChange={(event) => setPermission(event.target.value)}><option value="workspace-write">作業フォルダーへの書き込み</option><option value="danger-full-access">フルアクセス</option></select></label>}
         {!agy && <label className="preset-check"><input type="checkbox" checked={browserAvailable && browser} disabled={busy || !browserAvailable} onChange={(event) => setBrowser(event.target.checked)} />ブラウザを使う{!browserAvailable && '（設定 → 一般で確認）'}</label>}
         <p className="muted">検証コマンドはPC上で実行します（担当のサンドボックス外）。</p>
         <label>検証コマンド<input value={command} maxLength={4000} placeholder="例: npm test" disabled={busy} onChange={(event) => setCommand(event.target.value)} /></label>
