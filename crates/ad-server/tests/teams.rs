@@ -1016,8 +1016,20 @@ async fn an_antigravity_leader_runs_its_team_over_acp() {
         (!running.app.agy.models().is_empty()).then_some(())
     })
     .await;
+    // The fallback the user saved for other teams; an AGY leader has none.
+    running
+        .app
+        .backend
+        .settings
+        .mutate(|settings| {
+            settings.agent_teams.leader_fallback = "claude:haiku".into();
+            settings.agent_teams.fallback_effort = "low".into();
+            Ok(())
+        })
+        .unwrap();
     let leader = |model: &str| {
         choices(json!({ "leaderProvider": "agy", "leaderBypass": true,
+            "leaderFallback": "claude:haiku", "fallbackEffort": "low",
             "dshLeader": { "provider": "agy", "model": model } }))
     };
     let refused = window
@@ -1044,6 +1056,10 @@ async fn an_antigravity_leader_runs_its_team_over_acp() {
         json!({ "id": team.id, "role": "leader" })
     );
     assert_eq!(created["agy"]["mode"], "auto");
+    let saved = running.app.backend.settings.get().agent_teams.clone();
+    assert_eq!(saved.leader_provider, "agy");
+    assert_eq!(saved.leader_fallback, "claude:haiku");
+    assert_eq!(saved.fallback_effort, "low");
     let hello = Window::open(&running).await.hello;
     assert!(
         hello["agyTasks"]

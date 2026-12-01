@@ -13,7 +13,8 @@ export const CLAUDE_CODE = CLAUDE_CODE_ALIASES
 interface ModelGroup { id: string; heading: string; note: string; models: { value: string; name: string }[]; empty?: string; status?: string }
 
 /** The models a field offers, grouped and named as in the composer's model menu. Antigravity is
- * offered only where it can run (as a worker, a subagent or a team's child). */
+ * offered only where it runs as its own harness (a worker, a subagent, a team's child or leader),
+ * never as a model of this app's own tasks. */
 export function modelGroups(server: AppState, allowCodex = false, allowAgy = false): ModelGroup[] {
   const byProvider = new Map<string, { value: string; name: string; id: string }[]>()
   for (const model of visibleModels(server)) {

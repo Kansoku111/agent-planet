@@ -110,13 +110,13 @@ Antigravity（新版で追加）: 利用者が入れた `agy` を、`claude -p` 
 
 AG タスク（新版で追加）: プロジェクトの「AG」ボタンで始める、AGY 自身のエージェントの会話。`agy acp`（Agent Client Protocol、標準入出力の JSON-RPC）を 1 タスク 1 プロセスで起動し、このアプリは画面だけを受け持つ。AGY のループとツールはそのまま使い、モデルの呼び出しを横取りしない。
 
-- 会話: `session/new`（2 回目からは `session/resume`、だめなら `session/load`、それも失敗したら新しい会話にして画面に知らせる）。プロンプトは `session/prompt`。AGY は 1 度に 1 つしか受けないので、作業中は送れない。止めるときは `session/cancel`、10 秒で終わらなければプロセスごと終わらせる。10 分使わないとプロセスを閉じる。
+- 会話: `session/new`（2 回目からは `session/resume`、だめなら `session/load`、それも失敗したら新しい会話にして画面に知らせる）。プロンプトは `session/prompt`。AGY は 1 度に 1 つしか受けないので、作業中は送れない。止めるときは `session/cancel`、10 秒で終わらなければプロセスごと終わらせる。起動中（会話を開く前）に止めたときは、取り消す相手がいないのですぐ終わらせる。最後のターンから 10 分使わないとプロセスを閉じる。アプリの終了時は動いているタスクをまとめて止める。
 - 応答の順序: AGY が返す応答と途中経過は届いた順に処理する。応答だけ先に処理すると、最後の文章が届く前にターンが終わってしまうため。
 - モデルとモード: モデルは `agy models` の ID（推論レベルを含む）か「AGY の既定」。モードは `default`（確認する）・`accept-edits`（編集は自動）・`auto`（自動）・`plan`（計画のみ）。変えると次のターンから新しい接続で使う。
-- 承認: AGY の `session/request_permission` は、通常タスクと同じ承認カード（`permission.respond`）で答える。どこまで確認が出るかは利用者の AGY 側の設定にもよる。チームのツール（`agent-team` の MCP）だけは、利用者がチームを始めたことを承諾とみなして自動で許可する。
+- 承認: AGY の `session/request_permission` は、通常タスクと同じ承認カード（`permission.respond`）で答える。どこまで確認が出るかは利用者の AGY 側の設定にもよる。チームのツール（`agent-team` の MCP）だけは、利用者がチームを始めたことを承諾とみなして自動で許可する。対象は、このアプリがそのタスクに渡したサーバーのツール（`name` が `mcp_<サーバー>_` で始まるもの）だけ。利用者の AGY 側に同じ名前のサーバーがあっても、渡していないタスクでは確認を出す。
 - ツールの表示: ACP の `kind` で通常タスクの名前に合わせる（`execute`→shell、`edit`→edit/write、`read`→read、`search`→grep、`fetch`→web_fetch）。元の情報は項目の `agy` に残す。
 - 指示: カスタム指示のうち適用先に Antigravity を選んだものを `_meta.antigravity.systemPrompt.append` で渡す。
-- 課金: `useG1Credits` がオンなら起動しない（上と同じ）。料金は出さない（プラン内）。
+- 課金: `useG1Credits` がオンなら起動しない（上と同じ）。開いたままの接続を使うターンの前にも毎回確かめ、オンになっていたら接続を閉じてエラーにする。料金は出さない（プラン内）。
 - アプリの終了: 実行中だったターンは、次の起動時に「アプリが終了したため中断しました」として終える。
 
 AG リーダー: チームのリーダーに Antigravity を選ぶと、リーダーは AG タスクになる。チームのツールは、このアプリが出す MCP サーバー（`agent-team`）を ACP の `mcpServers` で渡す。子の報告は AGY への新しいターンとして届ける（作業中なら終わってから）。モードはリーダーの全権限の設定がオンなら `auto`、オフなら `default`。フォールバックと、動いているチームのリーダーの切り替えには対応しない（ほかの実行方式へ会話を移す仕組みがまだないため）。
@@ -128,7 +128,7 @@ Rust の代わりの候補は、PTY が `portable-pty`、端末の画面の再�
 | 機能 | 内容 | 旧版（行） | 画面 | 外部 | 規模 |
 |---|---|---|---|---|---|
 | サイドチャット（約 440） | タスクの横の読み取り専用の相談。会話の複製（Codex は fork、Claude は `--fork-session`、dsh は抜粋）と、前回からの動きを添える（4 万字まで） | `side-chat.js`、`side-chat-log.js`、`rpc-handlers-side-chat.js` | `SideChat` | 各実行方式 | M |
-| チーム（TM）（約 3,600） | リーダー（Claude 端末・dsh タスク・Codex）が子（dsh タスク・`claude -p`・Codex）を MCP の `spawn/send/wait/status/read_report/approve/ask_user/close` で動かす。報告の配達、承認の中継、一時エラーの 1 回だけの再開、均等なモデル選択、親・子の指示、リーダーのフォールバックと変更 | `teams.js`(2491)、`teams-*.js`、`team-config.js`(332)、`team-mcp.js`、`team-harness.js`、`team-child-*.js` | `TeamPanel`、`TeamSettings`、`TeamHarness`、`AgentView`、サイドバーの「TM」 | 2.2、2.5 のすべて | XL |
+| チーム（TM）（約 3,600） | リーダー（Claude 端末・dsh タスク・Codex。新版は AGY も）が子（dsh タスク・`claude -p`・Codex。新版は `agy` も）を MCP の `spawn/send/wait/status/read_report/approve/ask_user/close` で動かす。報告の配達、承認の中継、一時エラーの 1 回だけの再開、均等なモデル選択、親・子の指示、リーダーのフォールバックと変更 | `teams.js`(2491)、`teams-*.js`、`team-config.js`(332)、`team-mcp.js`、`team-harness.js`、`team-child-*.js` | `TeamPanel`、`TeamSettings`、`TeamHarness`、`AgentView`、サイドバーの「TM」 | 2.2、2.5 のすべて | XL |
 | プリセット（委託・独立レビュー）（約 1,300） | 親の会話から短い依頼を作って別担当へ。前後の git スナップショットで差分、指定コマンドで検証、結果を親へ返す | `task-presets.js`(584)、`task-preset-*.js`、`execution.js`、`checkpoints.js`、`source-watcher.js`、`shared/task-preset-*` | `TaskPresets`、タスクの「開く」 | git | L |
 
 チームの定数（`teams.js:51-90`）: 報告の先頭 1,000 字を渡す、まとめて渡すのは 6,000 字まで、ほかの子の報告を 30 秒待つ、本文の保持は 4 万字・子ごとに 6 件、質問は 20 件、入力中は 4 秒待つ、配達の確認 20 秒・断念 120 秒、承認の待ち 840 秒、再開まで 60 秒。

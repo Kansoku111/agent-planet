@@ -27,7 +27,7 @@ type DshProvider = 'gpt' | 'codex' | 'claudeApi' | 'deepseek' | 'opencodeGo' | '
 const CATALOG_PROVIDER = { gpt: 'openai-codex', codex: 'codex', claudeApi: 'anthropic', deepseek: 'deepseek', opencodeGo: 'opencode-go', commandCode: 'command-code', commandCodeClaude: 'command-code-claude', local: 'local-llm' } as const
 const CATALOG_TO_TEAM: Record<string, DshProvider> = { 'openai-codex': 'gpt', codex: 'codex', anthropic: 'claudeApi', deepseek: 'deepseek', 'opencode-go': 'opencodeGo', 'command-code': 'commandCode', 'command-code-claude': 'commandCodeClaude', 'local-llm': 'local' }
 const teamModelGroups = (server: AppState) => modelGroups(server, true, true).filter((group) => group.id === 'claude-code' || group.id === 'agy' || CATALOG_TO_TEAM[group.id])
-/** Antigravity only takes work: its terms do not let it serve another agent loop, so it never leads. */
+/** Antigravity leads as an AGY task: its own loop, with the team's tools as an MCP server. */
 const leaderGroups = (server: AppState) => teamModelGroups(server)
 // A removed provider's saved choice keeps its own provider name, so it is still shown and never sent to another route.
 const modelValue = (entry: { provider: TeamProvider; model: string }) => entry.provider === 'claude' ? `claude:${entry.model}` : entry.provider === 'codex' ? `codex:${entry.model}`
@@ -669,7 +669,7 @@ export function TeamConfigDialog({ team, onClose }: { team: TeamSummary; onClose
       if (showAuth) { setAuth({ ready: false }); setAuthRevision((value) => value + 1) }
       return
     }
-    const result = await act('team.update', { teamId: team.id, authConfirmation: leaderToClaude ? undefined : confirmation, patch: { modelMode: draft.modelMode, freeModels: draft.freeModels, gpt: draft.gpt, codex: draft.codex, claude: draft.claude, claudeApi: draft.claudeApi, deepseek: draft.deepseek, opencodeGo: draft.opencodeGo, commandCode: draft.commandCode, commandCodeClaude: draft.commandCodeClaude, local: draft.local, maxChildren: draft.maxChildren, toolMode: draft.toolMode, retiredProviders: draft.retiredProviders } })
+    const result = await act('team.update', { teamId: team.id, authConfirmation: leaderToClaude ? undefined : confirmation, patch: { modelMode: draft.modelMode, freeModels: draft.freeModels, gpt: draft.gpt, codex: draft.codex, claude: draft.claude, claudeApi: draft.claudeApi, deepseek: draft.deepseek, opencodeGo: draft.opencodeGo, commandCode: draft.commandCode, commandCodeClaude: draft.commandCodeClaude, local: draft.local, agy: draft.agy, maxChildren: draft.maxChildren, toolMode: draft.toolMode, retiredProviders: draft.retiredProviders } })
     setSaving(false)
     if (result) onClose()
     else if (showAuth) { setAuth({ ready: false }); setAuthRevision((value) => value + 1) }

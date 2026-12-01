@@ -1,7 +1,9 @@
 //! The fake's `agy acp`: an ACP server over stdio that answers each prompt by its first word.
 //! `ask` asks for a command's permission, `team` calls a tool of the server `agent-team`,
 //! `slow` waits to be cancelled, `hang` never ends, `exit` ends the process, `said` repeats the
-//! system prompt it was given; anything else is echoed. Each request is logged with
+//! system prompt it was given; anything else is echoed. A session ID starting with `gone` is
+//! unknown, one starting with `stale` can be loaded but not resumed. With [`SLOW_START_ENV`] set,
+//! `initialize` is never answered. Each request is logged with
 //! [`super::LOG_ENV`] as `{"acp": method, "params": ...}`.
 
 use std::io::{BufRead, Write};
@@ -9,6 +11,9 @@ use std::io::{BufRead, Write};
 use serde_json::{Value, json};
 
 use super::new_id;
+
+/// Leaves `initialize` unanswered: an agy that takes long to start.
+pub const SLOW_START_ENV: &str = "FAKE_AGY_SLOW_START";
 
 fn send(message: Value) {
     let mut out = std::io::stdout().lock();
@@ -40,12 +45,13 @@ pub fn run() -> i32 {
         log(method, &params);
         let reply = |result: Value| send(json!({ "jsonrpc": "2.0", "id": id, "result": result }));
         match method {
+            "initialize" if std::env::var_os(SLOW_START_ENV).is_some() => {}
             "initialize" => reply(json!({ "protocolVersion": 1, "agentCapabilities": {
                 "loadSession": true, "sessionCapabilities": { "resume": {} } } })),
             "session/new" | "session/resume" | "session/load" => {
-                if params["sessionId"]
-                    .as_str()
-                    .is_some_and(|id| id.starts_with("gone"))
+                let saved = params["sessionId"].as_str().unwrap_or("");
+                if saved.starts_with("gone")
+                    || (method == "session/resume" && saved.starts_with("stale"))
                 {
                     send(
                         json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32002, "message": "no such session" } }),

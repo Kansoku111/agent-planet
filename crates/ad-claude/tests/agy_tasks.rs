@@ -3,7 +3,8 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use ad_claude::agy_tasks::{Event, Image, NewTask, Options, Patch, Runner};
 use ad_claude::launch::Env;
@@ -271,11 +272,181 @@ async fn the_apps_own_tools_run_without_asking() {
     let setup = Setup::new();
     let (runner, mut events) =
         setup.runner(|options| options.trusted_mcp = vec!["agent-team".into()]);
-    let id = create(&runner, &setup, None);
-    runner.send(&id, "team work", Vec::new(), "").unwrap();
-    assert_eq!(finished(&mut events, &id).await, "done");
-    assert_eq!(answer(&runner, &id), "allowed");
+    let given = runner
+        .create(NewTask {
+            workspace: setup.work(),
+            mcp_servers: vec![json!({ "type": "http", "name": "agent-team",
+                "url": "http://127.0.0.1:9/mcp", "headers": [] })],
+            ..NewTask::default()
+        })
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    runner.send(&given, "team work", Vec::new(), "").unwrap();
+    assert_eq!(finished(&mut events, &given).await, "done");
+    assert_eq!(answer(&runner, &given), "allowed");
+
+    // A task the app gave no tools to asks: the server may be one of the user's own.
+    let other = create(&runner, &setup, None);
+    runner.send(&other, "team work", Vec::new(), "").unwrap();
+    approval(&mut events).await;
+    let turns = runner.turns(&other).unwrap();
+    let request = turns[0]["items"][0]["permission"]["requestId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    runner.respond(&request, Some("deny")).unwrap();
+    assert_eq!(finished(&mut events, &other).await, "done");
+    assert_eq!(answer(&runner, &other), "rejected");
     runner.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_session_agy_cannot_resume_is_loaded() {
+    let setup = Setup::new();
+    let (runner, mut events) = setup.runner(|_| {});
+    let id = create(&runner, &setup, None);
+    runner.send(&id, "one", Vec::new(), "").unwrap();
+    finished(&mut events, &id).await;
+    runner.shutdown().await;
+    let file = setup
+        .folder
+        .path()
+        .join("data")
+        .join("agy-tasks")
+        .join(format!("{id}.json"));
+    let mut saved: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    saved["sessionId"] = "stale-1".into();
+    std::fs::write(&file, saved.to_string()).unwrap();
+    let (runner, mut events) = setup.runner(|_| {});
+    runner.send(&id, "two", Vec::new(), "").unwrap();
+    assert_eq!(finished(&mut events, &id).await, "done");
+    assert_eq!(setup.requests("session/load")[0]["sessionId"], "stale-1");
+    assert_eq!(
+        runner.meta(&id).unwrap().session_id.as_deref(),
+        Some("stale-1")
+    );
+    let turns = runner.turns(&id).unwrap();
+    assert!(
+        !turns[1]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["type"] == "notice")
+    );
+    runner.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_open_agy_is_not_used_once_it_may_not_run() {
+    let setup = Setup::new();
+    let allowed = Arc::new(AtomicBool::new(true));
+    let log = setup.folder.path().join("log.jsonl");
+    let gate = allowed.clone();
+    let (runner, mut events) = setup.runner(move |options| {
+        options.launch = Arc::new(move || {
+            if !gate.load(Ordering::SeqCst) {
+                anyhow::bail!("AI クレジットがオンです");
+            }
+            let mut env = Env::current();
+            env.set("FAKE_CLAUDE_LOG", log.to_str().unwrap());
+            Ok((fake_agy(), env))
+        });
+    });
+    let id = create(&runner, &setup, None);
+    runner.send(&id, "one", Vec::new(), "").unwrap();
+    assert_eq!(finished(&mut events, &id).await, "done");
+    // Credits turned on while agy stays open for the next message.
+    allowed.store(false, Ordering::SeqCst);
+    runner.send(&id, "two", Vec::new(), "").unwrap();
+    assert_eq!(finished(&mut events, &id).await, "error");
+    let turns = runner.turns(&id).unwrap();
+    assert_eq!(turns[1]["error"]["message"], "AI クレジットがオンです");
+    assert_eq!(setup.requests("session/prompt").len(), 1);
+    // The open agy was closed with it: the next turn starts another.
+    allowed.store(true, Ordering::SeqCst);
+    runner.send(&id, "three", Vec::new(), "").unwrap();
+    assert_eq!(finished(&mut events, &id).await, "done");
+    assert_eq!(setup.starts(), 2);
+    runner.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_stop_ends_an_agy_that_is_still_starting() {
+    let setup = Setup::new();
+    let log = setup.folder.path().join("log.jsonl");
+    let (runner, mut events) = setup.runner(move |options| {
+        options.launch = Arc::new(move || {
+            let mut env = Env::current();
+            env.set("FAKE_CLAUDE_LOG", log.to_str().unwrap());
+            env.set("FAKE_AGY_SLOW_START", "1");
+            Ok((fake_agy(), env))
+        });
+    });
+    let id = create(&runner, &setup, None);
+    runner.send(&id, "one", Vec::new(), "").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while setup.requests("initialize").is_empty() {
+        assert!(Instant::now() < deadline, "agy started");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // At once, not after the stop's wait (5 s here) or initialize's (20 s).
+    let asked = Instant::now();
+    runner.stop(&id).await.unwrap();
+    assert_eq!(finished(&mut events, &id).await, "stopped");
+    assert!(
+        asked.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        asked.elapsed()
+    );
+    runner.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_agy_closes_only_after_its_last_turn_went_quiet() {
+    let setup = Setup::new();
+    let (runner, mut events) = setup.runner(|options| options.idle = Duration::from_secs(2));
+    let id = create(&runner, &setup, None);
+    runner.send(&id, "one", Vec::new(), "").unwrap();
+    finished(&mut events, &id).await;
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    runner.send(&id, "two", Vec::new(), "").unwrap();
+    finished(&mut events, &id).await;
+    // Past the first turn's idle time, within the second's.
+    tokio::time::sleep(Duration::from_millis(1300)).await;
+    runner.send(&id, "three", Vec::new(), "").unwrap();
+    finished(&mut events, &id).await;
+    assert_eq!(setup.starts(), 1);
+    tokio::time::sleep(Duration::from_millis(2600)).await;
+    runner.send(&id, "four", Vec::new(), "").unwrap();
+    finished(&mut events, &id).await;
+    assert_eq!(setup.starts(), 2);
+    runner.shutdown().await;
+}
+
+#[tokio::test]
+async fn shutting_down_stops_stuck_tasks_together() {
+    let setup = Setup::new();
+    let (runner, events) = setup.runner(|options| options.stop_timeout = Duration::from_secs(2));
+    let (one, two) = (create(&runner, &setup, None), create(&runner, &setup, None));
+    for id in [&one, &two] {
+        runner.send(id, "hang", Vec::new(), "").unwrap();
+    }
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while setup.requests("session/prompt").len() < 2 {
+        assert!(Instant::now() < deadline, "both prompts sent");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let asked = Instant::now();
+    runner.shutdown().await;
+    assert!(
+        asked.elapsed() < Duration::from_millis(3500),
+        "{:?}",
+        asked.elapsed()
+    );
+    assert!(!runner.running(&one) && !runner.running(&two));
+    drop(events);
 }
 
 #[tokio::test]

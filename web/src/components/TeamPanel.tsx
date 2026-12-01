@@ -158,8 +158,8 @@ function Notices({ team }: { team: TeamSummary }) {
           <div className="team-notice-body">
             <strong>報告をリーダーに渡せませんでした</strong>
             <p className="muted">
-              {team.leaderKind === 'thread' ? 'リーダーのタスクが受け付けませんでした。'
-                : '2 分待っても Claude Code が受け付けませんでした。入力欄に残っていれば、Enter で送ると続きの報告も届きます。'}
+              {team.leaderKind === 'terminal' ? '2 分待っても Claude Code が受け付けませんでした。入力欄に残っていれば、Enter で送ると続きの報告も届きます。'
+                : 'リーダーのタスクが受け付けませんでした。'}
               {waiting ? `報告 ${waiting} 件が待っています。` : ''}
             </p>
             <div className="team-notice-actions">

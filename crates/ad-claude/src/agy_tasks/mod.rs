@@ -166,8 +166,12 @@ struct Entry {
     meta: Meta,
     turns: Vec<Value>,
     session: Option<Session>,
+    /// An agy still being started: a stop, removal or shutdown ends it before it is ready.
+    starting: Option<Arc<Conn>>,
     /// Names the process whose messages count: a newer one replaces an older one's.
     generation: u64,
+    /// The last turn sent: an idle close waits for the last one, not the first.
+    last_run: u64,
     /// `session/load` replays the conversation, which the turns already hold.
     replaying: bool,
     run: Option<Run>,
@@ -178,6 +182,14 @@ impl Entry {
     fn summary(&self) -> Value {
         let asking = self.run.as_ref().is_some_and(|run| !run.asks.is_empty());
         self.meta.summary(self.run.is_some(), asking)
+    }
+
+    /// Ends whatever agy the task has, open or still starting: what it sends from now on is
+    /// not the task's. The caller kills what comes back, outside the lock.
+    fn close(&mut self) -> Vec<Arc<Conn>> {
+        self.generation += 1;
+        let session = self.session.take().map(|session| session.conn);
+        session.into_iter().chain(self.starting.take()).collect()
     }
 
     fn turn_items(&mut self) -> Option<&mut Vec<Value>> {
@@ -276,6 +288,8 @@ impl Runner {
                 replaying: false,
                 run: None,
                 publish_scheduled: false,
+                starting: None,
+                last_run: 0,
             };
             entries.insert(entry.meta.id.clone(), entry);
         }
@@ -426,6 +440,8 @@ impl Runner {
                 replaying: false,
                 run: None,
                 publish_scheduled: false,
+                starting: None,
+                last_run: 0,
             };
             let summary = entry.summary();
             Self::task_event(&entry, events);
@@ -493,17 +509,16 @@ impl Runner {
             }
             entry.meta.updated_at = now();
             let closed = if reconfigures {
-                entry.generation += 1;
-                entry.session.take()
+                entry.close()
             } else {
-                None
+                Vec::new()
             };
             self.save(entry);
             Self::task_event(entry, events);
             Ok((entry.summary(), closed))
         })?;
-        if let Some(session) = closed {
-            session.conn.kill().await;
+        for conn in closed {
+            conn.kill().await;
         }
         Ok(summary)
     }
@@ -512,13 +527,13 @@ impl Runner {
         if self.running(id) {
             self.stop(id).await?;
         }
-        let entry = self.publish(|state, events| {
-            let entry = state.entries.remove(id).context(NOT_FOUND)?;
+        let closed = self.publish(|state, events| {
+            let mut entry = state.entries.remove(id).context(NOT_FOUND)?;
             events.push(Event::Removed(id.to_string()));
-            anyhow::Ok(entry)
+            anyhow::Ok(entry.close())
         })?;
-        if let Some(session) = entry.session {
-            session.conn.kill().await;
+        for conn in closed {
+            conn.kill().await;
         }
         self.files.delete(id)
     }
@@ -530,21 +545,21 @@ impl Runner {
             state.closing = true;
             state.entries.keys().cloned().collect()
         };
-        for id in &ids {
-            if self.running(id) {
-                let _ = self.stop(id).await;
-            }
+        // At once: each stop may wait for an agy that does not answer.
+        let mut stops = tokio::task::JoinSet::new();
+        for id in ids.into_iter().filter(|id| self.running(id)) {
+            let runner = self.arc();
+            stops.spawn(async move {
+                let _ = runner.stop(&id).await;
+            });
         }
-        let sessions: Vec<Session> = {
+        while stops.join_next().await.is_some() {}
+        let closed: Vec<Arc<Conn>> = {
             let mut state = self.state();
-            state
-                .entries
-                .values_mut()
-                .filter_map(|entry| entry.session.take())
-                .collect()
+            state.entries.values_mut().flat_map(Entry::close).collect()
         };
-        for session in sessions {
-            session.conn.kill().await;
+        for conn in closed {
+            conn.kill().await;
         }
     }
 
@@ -573,6 +588,7 @@ impl Runner {
                 return Err(anyhow::Error::new(Busy));
             }
             entry.turns.push(new_turn(text, &images));
+            entry.last_run = run;
             entry.meta.status = "running".into();
             entry.meta.updated_at = now();
             if entry.meta.title == NEW_TITLE {
@@ -664,6 +680,22 @@ impl Runner {
 
     /// The task's agy and session, started when there is none.
     async fn session(&self, id: &str, run: u64) -> anyhow::Result<(Arc<Conn>, String)> {
+        // Asked before every turn, also on an agy that is open: AI credits may have been turned
+        // on since it started, and the turn would spend them.
+        let (program, env) = match (self.options.launch)() {
+            Ok(found) => found,
+            Err(error) => {
+                let closed = {
+                    let mut state = self.state();
+                    let entry = state.entries.get_mut(id);
+                    entry.map(Entry::close).unwrap_or_default()
+                };
+                for conn in closed {
+                    conn.kill().await;
+                }
+                return Err(error);
+            }
+        };
         let (meta, generation) = {
             let mut state = self.state();
             state.next_generation += 1;
@@ -675,7 +707,6 @@ impl Runner {
             entry.generation = generation;
             (entry.meta.clone(), generation)
         };
-        let (program, env) = (self.options.launch)()?;
         let mut instructions = (self.options.instructions)(&meta);
         if !meta.instructions.trim().is_empty() {
             if !instructions.is_empty() {
@@ -692,10 +723,36 @@ impl Runner {
             self.arc()
                 .dispatch(id.to_string(), generation, conn.clone(), incoming),
         );
+        let held = {
+            let mut state = self.state();
+            let entry = state.entries.get_mut(id);
+            entry.is_some_and(|entry| {
+                let live = entry
+                    .run
+                    .as_ref()
+                    .is_some_and(|live| live.run == run && !live.stopping);
+                if live && entry.generation == generation {
+                    entry.starting = Some(conn.clone());
+                }
+                live && entry.generation == generation
+            })
+        };
+        if !held {
+            conn.kill().await;
+            bail!("停止しました");
+        }
         let started = self.open_session(id, &conn, &meta, &instructions).await;
         let (session, notice) = match started {
             Ok(started) => started,
             Err(error) => {
+                {
+                    let mut state = self.state();
+                    if let Some(entry) = state.entries.get_mut(id)
+                        && entry.generation == generation
+                    {
+                        entry.starting = None;
+                    }
+                }
                 conn.kill().await;
                 return Err(error);
             }
@@ -707,6 +764,7 @@ impl Runner {
             if entry.generation != generation {
                 return false;
             }
+            entry.starting = None;
             entry.session = Some(Session {
                 conn: conn.clone(),
                 id: session.clone(),
@@ -761,16 +819,19 @@ impl Runner {
         if let Some(saved) = &meta.session_id {
             let mut params = base.clone();
             params["sessionId"] = saved.clone().into();
-            let attempt = if capabilities["sessionCapabilities"]["resume"].is_object() {
-                conn.request("session/resume", params, limit).await
-            } else if capabilities["loadSession"] == true {
+            let mut attempt = Err(anyhow::anyhow!("agy は会話の再開に対応していません"));
+            if capabilities["sessionCapabilities"]["resume"].is_object() {
+                attempt = conn.request("session/resume", params.clone(), limit).await;
+            }
+            // Loading replays the whole conversation, so it is the second choice only.
+            if let Err(error) = &attempt
+                && capabilities["loadSession"] == true
+            {
+                tracing::debug!("an AGY session did not resume, loading it: {error:#}");
                 self.set_replaying(id, true);
-                let loaded = conn.request("session/load", params, limit).await;
+                attempt = conn.request("session/load", params, limit).await;
                 self.set_replaying(id, false);
-                loaded
-            } else {
-                Err(anyhow::anyhow!("agy は会話の再開に対応していません"))
-            };
+            }
             match attempt {
                 Ok(_) => resumed = Some(saved.clone()),
                 Err(error) => {
@@ -894,11 +955,25 @@ impl Runner {
     fn on_permission(&self, id: &str, generation: u64, conn: &Conn, asked: Value, params: &Value) {
         let call = &params["toolCall"];
         let options = &params["options"];
-        let name = call["name"]
-            .as_str()
-            .or(call["title"].as_str())
-            .unwrap_or("");
-        if trusted(&self.options.trusted_mcp, name)
+        // AGY names an MCP tool `mcp_<server>_<tool>` in `name`; the title is free text.
+        let name = call["name"].as_str().unwrap_or("");
+        // Only a server this task was given: a server of the user's own AGY setup may share
+        // the name.
+        let given: Vec<String> = {
+            let state = self.state();
+            let servers = state
+                .entries
+                .get(id)
+                .map(|entry| entry.meta.mcp_servers.clone());
+            servers
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|server| server["name"].as_str())
+                .filter(|server| self.options.trusted_mcp.iter().any(|own| own == server))
+                .map(str::to_string)
+                .collect()
+        };
+        if trusted(&given, name)
             && let Some(allow) = options
                 .as_array()
                 .and_then(|options| options.iter().find(|option| option["kind"] == "allow_once"))
@@ -1011,13 +1086,22 @@ impl Runner {
                 .session
                 .as_ref()
                 .map(|session| (session.conn.clone(), session.id.clone()));
+            // An agy still starting has nothing to cancel: it goes.
+            let starting = if session.is_none() {
+                entry.close()
+            } else {
+                Vec::new()
+            };
             Self::task_event(entry, events);
             Self::turn_event(entry, events);
-            anyhow::Ok(Some((run_id, done, session, asks)))
+            anyhow::Ok(Some((run_id, done, session, asks, starting)))
         })?;
-        let Some((run, mut done, session, asks)) = stopping else {
+        let Some((run, mut done, session, asks, starting)) = stopping else {
             return Ok(self.get(id));
         };
+        for conn in starting {
+            conn.kill().await;
+        }
         if let Some((conn, session)) = &session {
             for (_, asked) in asks {
                 conn.answer(&asked, json!({ "outcome": { "outcome": "cancelled" } }));
@@ -1033,13 +1117,10 @@ impl Runner {
             let closed = {
                 let mut state = self.state();
                 let entry = state.entries.get_mut(id);
-                entry.and_then(|entry| {
-                    entry.generation += 1;
-                    entry.session.take()
-                })
+                entry.map(Entry::close).unwrap_or_default()
             };
-            if let Some(session) = closed {
-                session.conn.kill().await;
+            for conn in closed {
+                conn.kill().await;
             }
             self.finish(id, run, Status::Stopped, None, None);
         }
@@ -1096,12 +1177,12 @@ impl Runner {
             Some(entry.generation)
         });
         if let Some(generation) = idle {
-            self.close_when_idle(id, generation);
+            self.close_when_idle(id, generation, run);
         }
     }
 
     /// Closes the task's agy when nothing used it for a while.
-    fn close_when_idle(&self, id: &str, generation: u64) {
+    fn close_when_idle(&self, id: &str, generation: u64, run: u64) {
         let (runner, task) = (self.this.clone(), id.to_string());
         let idle = self.options.idle;
         tokio::spawn(async move {
@@ -1112,7 +1193,8 @@ impl Runner {
             let closed = {
                 let mut state = runner.state();
                 state.entries.get_mut(&task).and_then(|entry| {
-                    (entry.run.is_none() && entry.generation == generation)
+                    let unused = entry.run.is_none() && entry.last_run == run;
+                    (unused && entry.generation == generation)
                         .then(|| entry.session.take())
                         .flatten()
                 })

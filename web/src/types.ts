@@ -435,7 +435,7 @@ export interface Accounts {
 }
 
 export type RouteParent = 'dsh' | 'cl' | 'gp'
-/** Where a kind's subagents go: a kind of task, or Antigravity, which runs only as a subagent. */
+/** Where a kind's subagents go: a kind of task, or Antigravity (whose own tasks have no subagents). */
 export type RouteTarget = RouteParent | 'agy'
 export interface SubagentRoute { target: RouteTarget; model: string | null; effort: string | null }
 

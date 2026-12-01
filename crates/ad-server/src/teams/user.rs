@@ -243,7 +243,9 @@ impl Teams {
             LeaderKind::Thread => self.lead_with_task(team, &config, current, effort).await?,
             LeaderKind::Agy => self.lead_with_agy(team, &config, &model).await?,
         };
-        self.remember(&config, &workspace, !app.setup.fallback_routes().is_empty())?;
+        // An AGY leader's cleared fallback is not the user's choice for the next team.
+        let keep_fallback = kind == LeaderKind::Agy || !app.setup.fallback_routes().is_empty();
+        self.remember(&config, &workspace, keep_fallback)?;
         self.changed(&id).await;
         let mut result = reply;
         result["team"] = self.summary(&id).context(super::NOT_FOUND)?;
@@ -464,7 +466,14 @@ impl Teams {
                 Ok(json!({ "agy": summary }))
             }
             Err(error) => {
-                self.lock().teams.retain(|team| team.id != team_id);
+                let grant = {
+                    let mut state = self.lock();
+                    state.teams.retain(|team| team.id != team_id);
+                    state.codex_mounts.remove(&task_id)
+                };
+                if let Some(grant) = grant {
+                    app.builtin_mcp.http.revoke(&grant);
+                }
                 let _ = app.agy_tasks.remove(&task_id).await;
                 Err(error)
             }
@@ -476,7 +485,7 @@ impl Teams {
         &self,
         config: &TeamSettings,
         workspace: &str,
-        shared_fallback: bool,
+        keep_fallback: bool,
     ) -> anyhow::Result<()> {
         let app = self.app()?;
         let before = app.config_view();
@@ -489,8 +498,9 @@ impl Teams {
             }
             let mut next = config.clone();
             next.default_model_mode = settings.agent_teams.default_model_mode.clone();
-            // A choice resolved from the shared list is no preference of the team's own.
-            if shared_fallback {
+            // A choice resolved from the shared list, or none for a leader without fallback, is
+            // no preference of the team's own.
+            if keep_fallback {
                 next.leader_fallback = settings.agent_teams.leader_fallback.clone();
                 next.fallback_effort = settings.agent_teams.fallback_effort.clone();
             }

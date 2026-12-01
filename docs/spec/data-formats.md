@@ -42,6 +42,7 @@
 | `dsh-home/AGENTS.md` | 利用者全体向けの指示（利用者が置いた場合だけある）。dsh の `agent-instructions` が読む | dsh | 必要（あれば。3.11） |
 | `codex-tasks.json`、`codex-tasks/<id>.json` | GP タスク | `codex-runner.js`、`history.js` | GP を移すとき必要 |
 | `codex-home/` | 同梱 Codex の `CODEX_HOME`（認証、スレッドの記録） | `codex-app-server.js`、`codex-work-server.js`、`imagegen.js` | 確認（4.2） |
+| `agy-tasks/<id>.json` | AG タスク（新版のみ。3.4.1） | `ad-claude` の `agy_tasks` | 不要（旧版にない） |
 | `terminals.json` | CL タスクの一覧 | `terminals.js`、`history.js` | CL を移すとき必要 |
 | `team-agents/`、`task-preset-agents/`、`side-chat-agents/`、`subagent-agents/` | 画面を持たない Claude の記録 | `claude-runner.js` | 任意（各機能と一緒に） |
 | `teams.json`、`teams/<teamId>/`、`claude-auth-consent.json` | チーム | `teams.js`、`teams-store.js`、`teams-launch.js` | 任意 |

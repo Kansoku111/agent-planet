@@ -398,6 +398,7 @@ impl Teams {
     /// Gives an AGY leader the team's tools, as an MCP server of its ACP session, and the
     /// leader's instructions. As for a Codex leader, the grant ends with the app.
     pub(super) async fn mount_agy_leader(self: &Arc<Self>, team: &Team) -> anyhow::Result<()> {
+        let _mounting = self.mounting.lock().await;
         if self.lock().codex_mounts.contains_key(&team.leader_id) {
             return Ok(());
         }
@@ -445,6 +446,7 @@ impl Teams {
     /// Gives a Codex leader the team's tools. Their grant ends with the app, and a task's
     /// record keeps no request header, so they are set again after a restart.
     pub(super) async fn mount_codex_leader(self: &Arc<Self>, team: &Team) -> anyhow::Result<()> {
+        let _mounting = self.mounting.lock().await;
         if self.lock().codex_mounts.contains_key(&team.leader_id) {
             return Ok(());
         }
@@ -525,6 +527,9 @@ mod tests {
         assert!(is_busy(&anyhow::Error::new(crate::tasks::Busy)));
         assert!(is_busy(
             &anyhow::Error::new(ad_codex::runner::Busy::Settings).context("送れません")
+        ));
+        assert!(is_busy(
+            &anyhow::Error::new(ad_claude::agy_tasks::Busy).context("送れません")
         ));
         assert!(!is_busy(&anyhow::anyhow!("このタスクはまだ作業中です")));
     }

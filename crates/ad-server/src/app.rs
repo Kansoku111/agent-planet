@@ -44,7 +44,7 @@ pub struct App {
     pub ops: Arc<Ops>,
     /// Claude Code tasks.
     pub claude: Manager,
-    /// Antigravity's `agy`, which runs as a worker, a subagent or a team's child.
+    /// Antigravity's `agy` without a window: a worker, a subagent or a team's child.
     pub agy: Arc<crate::agy::Agy>,
     /// AGY tasks: Antigravity's own agent over ACP, with this app as its window.
     pub agy_tasks: Arc<ad_claude::agy_tasks::Runner>,

@@ -390,6 +390,11 @@ function AgyRow({ task, active, selection }: { task: AgyTaskSummary; active: boo
   const [removing, setRemoving] = useState(false)
   const [title, setTitle] = useState(task.title)
   const save = () => { setRenaming(false); if (title.trim() && title.trim() !== task.title) void act('agy.task.update', { taskId: task.id, title: title.trim() }) }
+  const copy = async () => {
+    const turns = getState().agyTurns[task.id] ?? (await act<{ turns: Turn[] }>('agy.task.get', { taskId: task.id }))?.turns
+    if (!turns) return
+    try { await copyText(threadMarkdown(task, turns)); toast('履歴をコピーしました', 'success') } catch { toast('コピーできませんでした', 'error') }
+  }
   return <li className={`thread-row ${active ? 'active' : ''} ${selection.enabled && selection.selected.has(task.id) ? 'selected' : ''}`}>
     {selection.enabled && <input type="checkbox" className="thread-checkbox" aria-label={`${task.title} を選択`} checked={selection.selected.has(task.id)} disabled={selection.busy} onChange={() => {}} onClick={(event) => selection.toggle(task.id, event.shiftKey)} />}
     {renaming ? <RenameInput className="rename-input" label="タスク名" value={title} saved={task.title} onChange={setTitle} onSave={save} onCancel={() => setRenaming(false)} /> : <button type="button" className="thread-button" title={task.title} disabled={selection.busy} onClick={(event) => selection.enabled || event.ctrlKey || event.metaKey || event.shiftKey ? selection.toggle(task.id, event.shiftKey) : navigate({ view: 'agy', id: task.id })}>
@@ -397,6 +402,7 @@ function AgyRow({ task, active, selection }: { task: AgyTaskSummary; active: boo
     </button>}
     {!renaming && !selection.enabled && <Dropdown placement="bottom" align="right" width={180} className="thread-actions" trigger={({ toggle }) => <button type="button" className="icon-button small" aria-label="AGの操作" onClick={toggle}><MoreHorizontal size={14} /></button>}>{(close) => <>
       <MenuItem icon={<Pencil size={14} />} label="名前を変更" onSelect={() => { close(); setTitle(task.title); setRenaming(true) }} />
+      <MenuItem icon={<Copy size={14} />} label="履歴をコピー" onSelect={() => { close(); void copy() }} />
       <MenuItem icon={task.pinned ? <PinOff size={14} /> : <Pin size={14} />} label={task.pinned ? 'ピン留めを解除' : 'ピン留め'} onSelect={() => { close(); void act('agy.task.update', { taskId: task.id, pinned: !task.pinned }) }} />
       <MenuItem icon={task.archived ? <ArchiveRestore size={14} /> : <Archive size={14} />} label={task.archived ? 'アーカイブから戻す' : 'アーカイブ'} onSelect={() => { close(); void act('agy.task.update', { taskId: task.id, archived: !task.archived }) }} />
       <MenuItem icon={<Trash2 size={14} />} label={leads ? 'チームを削除' : '削除'} danger onSelect={() => { close(); setRemoving(true) }} />

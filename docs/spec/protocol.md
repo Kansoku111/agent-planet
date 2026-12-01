@@ -73,15 +73,15 @@
 ### 2.3 hello を受けたとき
 
 1. `app.uiBuild` が前の接続と違えばページを再読み込みする。
-2. 持っている会話（`turns`、`agentTurns`、`codexTurns`、`codexPermissions`、`subagents`、`sideChats`）をすべて捨てる。
+2. 持っている会話（`turns`、`agentTurns`、`codexTurns`、`agyTurns`、`codexPermissions`、`subagents`、`sideChats`）をすべて捨てる。
 3. いまの画面の行き先を確かめ、なくなったタスクの送信待ちを捨てて、残りを送り直す（`flushQueues`）。
 4. 開いている画面を取り直し、端末は attach し直す。
 
 その後の更新の当て方:
 
-- `turn` / `agentTurn` / `codexTurn` は、**読み込み済みの一覧がある場合だけ** turn の `id` で upsert する。turn は毎回まるごと届く（`web/src/turn-updates.ts` の `shareTurn` が変わらない項目の参照を保つ）。item の `type`+`id` が安定していること。
+- `turn` / `agentTurn` / `codexTurn` / `agyTurn` は、**読み込み済みの一覧がある場合だけ** turn の `id` で upsert する。turn は毎回まるごと届く（`web/src/turn-updates.ts` の `shareTurn` が変わらない項目の参照を保つ）。item の `type`+`id` が安定していること。
 - `thread` 通知が来るたびに、そのタスクの送信待ちを処理する。
-- サーバーは中身を読んでから応答を返すので、先に届いた通知のほうが応答より新しいことがある。`thread.get` / `team.childTurns` / `codex.task.get` / `subagents.list` / `sideChat.get`（委託の画面の `preset.get` も）では、取得中に届いた対象の通知を、取得結果の上にもう一度当てる（新版。`loadUnderFrames`）。
+- サーバーは中身を読んでから応答を返すので、先に届いた通知のほうが応答より新しいことがある。`thread.get` / `team.childTurns` / `codex.task.get` / `agy.task.get` / `subagents.list` / `sideChat.get`（委託の画面の `preset.get` も）では、取得中に届いた対象の通知を、取得結果の上にもう一度当てる（新版。`loadUnderFrames`）。
 
 ### 2.4 新規タスクの冪等性（`web/src/create-intent.ts` と `thread.create`）
 
@@ -335,7 +335,7 @@
 | `fallback.confirmClaude` | `{workspace, confirmation: ClaudeAuthConfirmation}` | `{confirmed:true}` | :71（:768） |
 | `team.create` | `{workspace, size, choices, authConfirmation?}` | `{team, terminal? \| thread? \| codex? \| agy?}`（リーダーの種類による。`agy` は新版のみ）。選んだ構成を `settings.agentTeams` に保存する | :72（:792） |
 | `team.update` | `{teamId, patch, authConfirmation?}`。`patch` のうち使うのは provider 各キー、`maxChildren`、`toolMode`、`modelMode`、`freeModels`、`retiredProviders`、`leaderFallback`、`fallbackEffort` | `{team}` | :84（:1661） |
-| `team.changeLeader` | `{teamId, model, effort, authConfirmation?}`。Codex リーダーは不可 | `{team}` | :85（:1707） |
+| `team.changeLeader` | `{teamId, model, effort, authConfirmation?}`。Codex と AGY のリーダーは不可 | `{team}` | :85（:1707） |
 | `team.approve` | `{teamId, approvalId, allow}` | `{team}` | :88（:1488） |
 | `team.dismissAsk` | `{teamId, askId}` | `{team}` | :89（:1496） |
 | `team.deliver` | `{teamId}`（届かなかった報告の再送） | `{team}` | :90（:1748） |
@@ -459,6 +459,7 @@ eco（削除済み）のチームは、操作系がすべて `RETIRED_ECO` の�
 | 通常タスク | `ThreadSummary`、`ThreadStatus`、`PermissionMode`、`ToolMode`、`Turn`、`TurnItem`（`ToolItem`、`TextItem`、`NoticeItem`、`PlanItem`、`SteerItem`）、`PermissionOption`、`TurnUsage`、`OutputSpeed`、`ImageRef`、`Attachment` | `thread.*`、`turn` |
 | 端末 | `TerminalSummary` | `terminal.*` |
 | GP | `CodexTaskSummary`、`CodexModel`、`CodexPermission`、`CodexQuestion` | `codex.*` |
+| AG（新版のみ） | `AgyTaskSummary`、`AgyMode`、`AgyModel`、`AgyStatus` | `agy.task.*`、hello |
 | チーム | `TeamSummary`、`TeamChild`、`TeamChildState`、`ClaudeAuthInspection`、`ClaudeAuthConfirmation` | `team.*` |
 | プリセット | `TaskPresetRun`、`TaskPresetKind`、`TaskPresetSource` | `preset.*` |
 | サイドチャット・サブエージェント | `SideChatKind`、`SideChatSummary`、`SubagentInfo`、`SubagentStatus` | |

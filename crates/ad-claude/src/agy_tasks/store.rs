@@ -64,7 +64,12 @@ fn without_headers<S: serde::Serializer>(
 ) -> Result<S::Ok, S::Error> {
     let mut saved = servers.to_vec();
     for server in saved.iter_mut().filter_map(Value::as_object_mut) {
-        server.insert("headers".into(), Value::Array(Vec::new()));
+        // An HTTP server's headers and a stdio server's environment both carry secrets.
+        for secret in ["headers", "env"] {
+            if server.contains_key(secret) {
+                server.insert(secret.into(), Value::Array(Vec::new()));
+            }
+        }
     }
     saved.serialize(serializer)
 }
@@ -177,7 +182,9 @@ mod tests {
         let meta: Meta = serde_json::from_value(json!({
             "id": "a", "workspace": "w", "createdAt": 2, "future": 1,
             "mcpServers": [{ "type": "http", "name": "agent-team", "url": "http://127.0.0.1:1/mcp",
-                "headers": [{ "name": "Authorization", "value": "Bearer secret" }] }],
+                "headers": [{ "name": "Authorization", "value": "Bearer secret" }] },
+                { "name": "local", "command": "x", "args": [],
+                  "env": [{ "name": "TOKEN", "value": "env-secret" }] }],
         }))
         .unwrap();
         assert_eq!(meta.mode, "default");
@@ -187,6 +194,10 @@ mod tests {
         files.save(&older, &[]).unwrap();
         let text = std::fs::read_to_string(dir.path().join("agy-tasks").join("a.json")).unwrap();
         assert!(!text.contains("secret"));
+        let saved: Value = serde_json::from_str(&text).unwrap();
+        // Only what a server has is blanked: a stdio server gets no headers.
+        assert!(saved["mcpServers"][1].get("headers").is_none());
+        assert_eq!(saved["mcpServers"][1]["env"], json!([]));
         let loaded = files.load_all();
         assert_eq!(loaded[0].0.id, "b");
         assert_eq!(loaded[1].0.extra["future"], 1);

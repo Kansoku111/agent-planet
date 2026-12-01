@@ -1,7 +1,8 @@
 //! Agent teams (TM; the old teams.js): a leader that splits work between child agents.
 //!
-//! The leader is an ordinary task, a Codex task or Claude Code in its terminal; its
-//! children are ordinary tasks, Claude Code runs without a terminal, or Codex tasks. The
+//! The leader is an ordinary task, a Codex task, an AGY task or Claude Code in its terminal;
+//! its children are ordinary tasks, Claude Code or Antigravity runs without a terminal, or
+//! Codex tasks. The
 //! leader steers them through the `agent-team` tools ([`tools`]); their reports come back
 //! to its conversation by themselves ([`deliver`], and [`terminal`] for a terminal).
 //!
@@ -212,6 +213,10 @@ pub struct Teams {
     saving: tokio::sync::Mutex<()>,
     /// Orders the team frames, so that an older state never arrives after a newer one.
     publishing: Mutex<()>,
+    /// One mount of a leader's tools at a time: a user's message and a report may both find
+    /// a leader without them after a restart, and two grants would leave the task one that
+    /// was revoked.
+    pub(super) mounting: tokio::sync::Mutex<()>,
     events: mpsc::UnboundedSender<Event>,
     inbox: Mutex<Option<mpsc::UnboundedReceiver<Event>>>,
     claude_events: Mutex<Option<mpsc::UnboundedReceiver<RunnerEvent>>>,
@@ -269,6 +274,7 @@ impl Teams {
             }),
             saving: tokio::sync::Mutex::new(()),
             publishing: Mutex::new(()),
+            mounting: tokio::sync::Mutex::new(()),
             events,
             inbox: Mutex::new(Some(inbox)),
             claude_events: Mutex::new(Some(claude_events)),
