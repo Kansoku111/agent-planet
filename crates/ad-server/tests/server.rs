@@ -292,6 +292,10 @@ async fn requests_get_replies_after_hello() {
         call(&mut socket, 1, "state.get").await,
         json!({ "id": 1, "ok": true, "result": state })
     );
+    assert_eq!(
+        call(&mut socket, 7, "state.ping").await,
+        json!({ "id": 7, "ok": true, "result": null })
+    );
     // A read of nothing, and a request that cannot be met says why.
     assert_eq!(
         call(&mut socket, 2, "team.childTurns").await,

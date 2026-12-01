@@ -4,7 +4,7 @@ import type {
   TaskPresetSource, TaskPresetKind, AgyTaskSummary, AppState, Attachment, ClaudeAuthConfirmation, CodexPermission, CodexTaskSummary, LoginState, ModelUpdate, PermissionMode, SideChatChoice, SideChatKind, SideChatSummary, SubagentInfo, TeamSettings, TeamSummary, TerminalSummary, ThreadSummary, Turn,
 } from './types'
 import { Outbox, readQueues, type QueuedMessage } from './outbox'
-import { RpcClient, requestErrorMessage } from './rpc-client'
+import { RpcClient, TransportError, requestErrorMessage } from './rpc-client'
 import { shareTurn, withSpeed } from './turn-updates'
 import { notificationRoute, notificationText, type TaskNotification } from './notification'
 import { beginCreateIntent, completeCreateIntent, createIntentFingerprint } from './create-intent'
@@ -235,6 +235,7 @@ export function toast(text: string, tone: Toast['tone'] = 'info') {
 let socket: WebSocket | null = null
 let retry = 0
 let retryTimer: ReturnType<typeof setTimeout> | undefined
+let probing: WebSocket | null = null
 const rpc = new RpcClient()
 
 export function request<T = any>(type: string, params: Record<string, unknown> = {}): Promise<T> {
@@ -323,24 +324,35 @@ export function connect() {
   }
 }
 
-/** Mobile suspension can leave a dead socket OPEN without ever delivering close. */
-function reconnectNow() {
+/** Suspension can leave a dead socket OPEN. Probe it before dropping pending requests. */
+async function checkConnection() {
   if (!token || document.hidden) return
-  clearTimeout(retryTimer)
-  retry = 0
   const previous = socket
-  if (previous) {
-    // Reject pending reads/sends now, not when the old network eventually closes.
-    // Mutations remain delivery-unknown; reconnecting must not replay them.
+  if (!previous || previous.readyState >= WebSocket.CLOSING) {
+    retry = 0
+    connect()
+    return
+  }
+  if (previous.readyState !== WebSocket.OPEN || probing === previous) return
+  probing = previous
+  try {
+    await rpc.request('state.ping', {}, 5_000)
+  } catch (error) {
+    // An error reply (e.g. an older server) still proves the socket is alive.
+    // If a close or a replacement happened already, let that connection handle retries.
+    if (!(error instanceof TransportError) || socket !== previous || previous.readyState !== WebSocket.OPEN || document.hidden) return
     socket = null
     rpc.detach(previous)
     previous.close()
+    retry = 0
+    connect()
+  } finally {
+    if (probing === previous) probing = null
   }
-  connect()
 }
-document.addEventListener('visibilitychange', reconnectNow)
-window.addEventListener('online', reconnectNow)
-window.addEventListener('pageshow', (event) => { if (event.persisted) reconnectNow() })
+document.addEventListener('visibilitychange', checkConnection)
+window.addEventListener('online', checkConnection)
+window.addEventListener('pageshow', (event) => { if (event.persisted) void checkConnection() })
 
 function upsertThread(thread: ThreadSummary) {
   const server = state.server

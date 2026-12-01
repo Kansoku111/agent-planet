@@ -68,7 +68,7 @@
 
 - `?t=` の token は、ローカルでは sessionStorage `agent-desk-token` に入れて URL から消す。リモート（hostname が `127.0.0.1` / `localhost` / `[::1]` 以外）では localStorage `agent-desk-remote-token` に入れ、URL にも残す。
 - open する前に閉じたら `GET /api/auth?t=` を呼ぶ。403 なら状態を `revoked` にして token を捨てる。
-- それ以外は 400ms × 2^n（n は 6 まで）で再接続する。`visibilitychange` / `online` / `pageshow`（persisted）ではすぐつなぎ直す。
+- それ以外は 400ms × 2^n（n は 6 まで）で再接続する。`visibilitychange` / `online` / `pageshow`（persisted）で画面が表示されているときは、接続がなければすぐにつなぐ。開いている接続は `state.ping` で確認し、応答（エラー応答も含む）があればそのまま使う。5 秒以内に応答がない接続はつなぎ直す。
 
 ### 2.3 hello を受けたとき
 
@@ -396,6 +396,7 @@ eco（削除済み）のチームは、操作系がすべて `RETIRED_ECO` の�
 | メソッド | 引数 | 戻り値 | 行 |
 |---|---|---|---|
 | `state.get`（画面は未使用。テストが状態を読み直すのに使う） | `{}` | `AppState` | :1029 |
+| `state.ping`（新版。既存 WebSocket の疎通確認） | `{}` | `null` | — |
 | `settings.update` | `{patch}`。検証は `settings.js:141-332`。`usageFallbackRoutes` と `customInstructionItems` は、`…Base`（画面が元にした値）が現在値と違えば拒否（別の画面の変更を消さないため）。`modelVisibility` はキー単位で併合。新版の `teamPresets` は名前単位で併合し（`{"名前": {maxChildren, models}}`、`null` で削除）、同じ名前は順番を変えずに上書きする | `{settings}` | :1031 |
 | `app.restart` | `{}` | `null` | :1039 |
 | `remote.set` † | `{enabled}` | `{remoteAccess}` | :1045 |
