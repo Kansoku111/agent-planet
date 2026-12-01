@@ -838,3 +838,44 @@ async fn a_team_child_is_asked_no_questions() {
     );
     assert_conforms(&folder);
 }
+
+#[tokio::test]
+async fn a_removed_task_takes_its_pictures_along_and_keeps_the_others() {
+    let folder = Folder::new();
+    let mut setup = open(&folder);
+    let task = setup.create(&folder).await;
+    let sent = add_attachment(&folder);
+    let steered = add_attachment(&folder);
+    let other = add_attachment(&folder);
+    let unused = add_attachment(&folder);
+    setup
+        .gp
+        .runner
+        .send(&task, "steer me", vec![sent.clone()])
+        .await
+        .unwrap();
+    setup.said(&task, "waiting").await;
+    setup
+        .gp
+        .runner
+        .send(&task, "and this", vec![steered.clone()])
+        .await
+        .unwrap();
+    assert_eq!(setup.finished(&task).await, "done");
+    let kept = setup.create(&folder).await;
+    setup
+        .gp
+        .runner
+        .send(&kept, "hello", vec![other.clone()])
+        .await
+        .unwrap();
+    assert_eq!(setup.finished(&kept).await, "done");
+
+    setup.gp.runner.remove(&task).await.unwrap();
+    let pictures = folder.home().join("attachments");
+    assert!(!pictures.join(&sent.file).exists());
+    assert!(!pictures.join(&steered.file).exists());
+    assert!(pictures.join(&other.file).exists());
+    assert!(pictures.join(&unused.file).exists());
+    assert!(setup.gp.runner.meta(&task).is_none());
+}

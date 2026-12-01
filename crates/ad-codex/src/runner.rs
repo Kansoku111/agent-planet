@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
+use ad_core::attachments::is_image_file;
 use ad_core::clip;
 use anyhow::{Context as _, anyhow, bail};
 use serde_json::{Map, Value, json};
@@ -402,6 +403,27 @@ fn new_turn(key: &str, text: &str, images: &[Image]) -> Value {
         "stopReason": null, "error": null,
         "user": { "text": text, "images": images }, "items": [],
     })
+}
+
+/// The app's uploaded pictures that a task holds: its messages' and those added to a running
+/// turn (`steer` items).
+fn uploaded_files(turns: &[Value]) -> Vec<String> {
+    turns
+        .iter()
+        .flat_map(|turn| {
+            let sent = turn["user"]["images"].as_array().into_iter().flatten();
+            let added = turn["items"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|item| item["type"] == "steer")
+                .flat_map(|item| item["images"].as_array().into_iter().flatten());
+            sent.chain(added)
+        })
+        .filter_map(|image| image["file"].as_str())
+        .filter(|file| is_image_file(file))
+        .map(str::to_string)
+        .collect()
 }
 
 /// Marks what the old app left behind: turns it estimated before it counted responses, and a
@@ -1120,6 +1142,14 @@ impl Runner {
                 id: id.to_string(),
             }
         };
+        // Stopped, and `configuring` keeps a new turn out: these are all of its pictures.
+        let pictures = match self.turns(id) {
+            Ok(turns) => uploaded_files(&turns),
+            Err(error) => {
+                tracing::warn!("cannot read a Codex task's pictures: {error:#}");
+                Vec::new()
+            }
+        };
         let at = {
             let mut state = self.state();
             let at = state.order.iter().position(|other| other == id);
@@ -1145,6 +1175,14 @@ impl Runner {
             // The windows say that the history is deleted (the old app left the file behind).
             if let Err(error) = self.files.delete_record(id) {
                 tracing::warn!("cannot delete a Codex task's file: {error}");
+            }
+        }
+        // The index no longer names the task, so its record is not loaded again either way.
+        for file in pictures {
+            if let Err(error) = std::fs::remove_file(self.attachments.join(&file))
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                tracing::warn!("cannot delete the uploaded picture {file}: {error}");
             }
         }
         self.publish(|_, events| events.push(Event::Removed(id.to_string())));
@@ -1177,5 +1215,35 @@ async fn wait_ready(mut ready: Ready) -> Result<String, String> {
             .clone()
             .unwrap_or_else(|| Err("Codex への送信を確認できませんでした".into())),
         Err(_) => Err("Codex への送信状態を確認できません".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_task_holds_its_sent_and_steered_uploads_only() {
+        let id = "0a1b2c3d-0000-4000-8000-000000000001";
+        let turns = vec![
+            json!({
+                "user": { "images": [{ "file": format!("{id}.png") }, { "file": "../x.png" }] },
+                "items": [],
+            }),
+            json!({
+                "user": { "images": [] },
+                "items": [
+                    { "type": "agent", "text": "ok" },
+                    { "type": "steer", "images": [{ "file": format!("{id}.jpg") }] },
+                ],
+            }),
+        ];
+        assert_eq!(
+            uploaded_files(&turns),
+            [format!("{id}.png"), format!("{id}.jpg")]
+        );
+        for bad in ["../outside.png", "a/b.png", "shot.png", "x.exe", ".png"] {
+            assert!(!is_image_file(bad), "{bad}");
+        }
     }
 }

@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
+use ad_core::attachments::is_image_file;
 use anyhow::{Context as _, bail};
 use base64::Engine as _;
 use serde::Serialize;
@@ -241,6 +242,18 @@ fn new_turn(text: &str, images: &[Image]) -> Value {
         "status": "running", "stopReason": null, "error": null,
         "user": { "text": text, "images": images }, "items": [],
     })
+}
+
+/// The app's uploaded pictures that a task's messages hold.
+fn uploaded_files(turns: &[Value]) -> Vec<String> {
+    turns
+        .iter()
+        .filter_map(|turn| turn["user"]["images"].as_array())
+        .flatten()
+        .filter_map(|image| image["file"].as_str())
+        .filter(|file| is_image_file(file))
+        .map(str::to_string)
+        .collect()
 }
 
 /// Model selection from ACP's config options or its older `models` extension.
@@ -622,15 +635,25 @@ impl Runner {
         if self.running(id) {
             self.stop(id).await?;
         }
-        let closed = self.publish(|state, events| {
+        let (closed, pictures) = self.publish(|state, events| {
             let mut entry = state.entries.remove(id).context(NOT_FOUND)?;
             events.push(Event::Removed(id.to_string()));
-            anyhow::Ok(entry.close())
+            anyhow::Ok((entry.close(), uploaded_files(&entry.turns)))
         })?;
         for conn in closed {
             conn.kill().await;
         }
-        self.files.delete(id)
+        self.files.delete(id)?;
+        // Only once the record is gone: while it stays, a restart would load the task with its
+        // pictures.
+        for file in pictures {
+            if let Err(error) = std::fs::remove_file(self.options.attachments.join(&file))
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                tracing::warn!("cannot delete the uploaded picture {file}: {error}");
+            }
+        }
+        Ok(())
     }
 
     /// Stops every turn and closes every agy.
@@ -1388,6 +1411,33 @@ mod tests {
         assert!(trusted(&servers, "mcp_agent_team_spawn_child"));
         assert!(!trusted(&servers, "mcp_other_tool"));
         assert!(!trusted(&servers, "run_command"));
+    }
+
+    #[test]
+    fn only_the_uploads_a_task_holds_are_its_to_delete() {
+        let id = "0a1b2c3d-0000-4000-8000-000000000001";
+        for good in [format!("{id}.png"), format!("{id}.webp")] {
+            assert!(is_image_file(&good), "{good}");
+        }
+        for bad in [
+            "../outside.png",
+            "..\\outside.png",
+            "a/b.png",
+            "C:x.png",
+            "shot.png",
+            "x.exe",
+            ".png",
+        ] {
+            assert!(!is_image_file(bad), "{bad}");
+        }
+        let turns = vec![
+            json!({ "user": { "images": [{ "file": format!("{id}.png") }, { "file": "../x.png" }] } }),
+            json!({ "user": { "images": [{ "file": format!("{id}.jpg") }] }, "items": [] }),
+        ];
+        assert_eq!(
+            uploaded_files(&turns),
+            [format!("{id}.png"), format!("{id}.jpg")]
+        );
     }
 
     #[test]

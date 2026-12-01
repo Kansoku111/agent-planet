@@ -633,3 +633,36 @@ async fn instructions_and_settings_reach_agy() {
     ));
     runner.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_removed_task_takes_its_pictures_along_and_keeps_the_others() {
+    let setup = Setup::new();
+    let (runner, mut events) = setup.runner(|_| {});
+    let attachments = setup.folder.path().join("attachments");
+    let mine = "0a1b2c3d-0000-4000-8000-000000000001.png";
+    let other_image = "0a1b2c3d-0000-4000-8000-000000000002.png";
+    let unused = "0a1b2c3d-0000-4000-8000-000000000003.png";
+    for file in [mine, other_image, unused] {
+        std::fs::write(attachments.join(file), b"png").unwrap();
+    }
+    let picture = |file: &str| Image {
+        file: file.into(),
+        mime_type: "image/png".into(),
+        name: "shot.png".into(),
+    };
+    let id = create(&runner, &setup, None);
+    runner.send(&id, "look", vec![picture(mine)], "").unwrap();
+    assert_eq!(finished(&mut events, &id).await, "done");
+    let other = create(&runner, &setup, None);
+    runner
+        .send(&other, "look too", vec![picture(other_image)], "")
+        .unwrap();
+    assert_eq!(finished(&mut events, &other).await, "done");
+
+    runner.remove(&id).await.unwrap();
+    assert!(!attachments.join(mine).exists());
+    assert!(attachments.join(other_image).exists());
+    assert!(attachments.join(unused).exists());
+    assert!(runner.meta(&id).is_none());
+    runner.shutdown().await;
+}

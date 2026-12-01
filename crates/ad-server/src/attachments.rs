@@ -6,6 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
+pub use ad_core::attachments::is_image_file;
 use ad_core::{CancellationToken, ContentBlock, Tool as _, ToolContext};
 use ad_tools::ReadTool;
 use anyhow::{Context as _, anyhow, bail};
@@ -35,16 +36,6 @@ pub struct Upload {
     /// Base64.
     #[serde(default)]
     pub data: String,
-}
-
-pub fn is_image_file(file: &str) -> bool {
-    file.rsplit_once('.').is_some_and(|(stem, extension)| {
-        !stem.is_empty()
-            && stem
-                .chars()
-                .all(|c| matches!(c, 'a'..='f' | '0'..='9' | '-'))
-            && matches!(extension, "png" | "jpg" | "gif" | "webp")
-    })
 }
 
 fn other_file_name(file: &str) -> Option<(&str, &str)> {
