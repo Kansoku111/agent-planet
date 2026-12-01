@@ -299,7 +299,7 @@ export const TeamPanel = memo(function TeamPanel({ team }: { team: TeamSummary }
             <button type="button" className="button team-diagram-button" onClick={() => setDiagram(true)}>
               <Network size={14} /> 図を開く
             </button>
-            {!team.retiredEco && <button type="button" className="button team-diagram-button" onClick={() => setEditing(true)} title="子の枠のモデルと、同時に動かせる子の数を変える">
+            {!team.retiredEco && <button type="button" className="button team-diagram-button" onClick={() => setEditing(true)} title="子のモデルと、同時に動かせる子の数を変える">
               <SlidersHorizontal size={14} /> このチームの設定
             </button>}
           </div>
