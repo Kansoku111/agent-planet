@@ -843,6 +843,100 @@ async fn a_claude_code_worker_runs_only_on_a_confirmed_sign_in() {
     running.stop().await.unwrap();
 }
 
+/// The arguments of the fake's runs that played Antigravity's `agy`.
+#[cfg(windows)]
+fn agy_starts(folder: &Folder) -> Vec<Vec<String>> {
+    std::fs::read_to_string(folder.0.join("starts.jsonl"))
+        .unwrap()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter_map(|start| serde_json::from_value::<Vec<String>>(start["args"].clone()).ok())
+        .filter(|args| {
+            args.iter().any(|arg| arg == "--input-format") && !args.iter().any(|arg| arg == "-p")
+        })
+        .collect()
+}
+
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_antigravity_reviewer_reads_only_and_gets_its_instructions_first() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let script = Script::new();
+    let extras = Extras {
+        claude: true,
+        ..Extras::default()
+    };
+    let (running, mut window) = start(&folder, &script, &extras).await;
+    let source = parent(&mut window, &script, &work).await;
+    // The fake answers `agy models` with two models.
+    eventually("Antigravity's models", || {
+        running.app.agy.offers("agy:gemini-test-high").then_some(())
+    })
+    .await;
+    // Only the models of the user's plan run.
+    choose(&mut window, "reviewAgy", "agy:gemini-not-offered", "").await;
+    let request = |id: String| {
+        json!({ "requestId": id, "source": thread_source(&source), "kind": "review",
+            "reviewMode": "opinion", "harness": "agy" })
+    };
+    let refused = window
+        .request("preset.create", request(new_id()))
+        .await
+        .unwrap_err();
+    assert_eq!(refused, "モデルを選び直してください");
+
+    choose(&mut window, "reviewAgy", "agy:gemini-test-high", "").await;
+    script.push(PARENT, [Step::Brief("echo me")]);
+    let created = window.ok("preset.create", request(new_id())).await;
+    let id = created["run"]["id"].as_str().unwrap().to_string();
+    // The fake echoes the message, which has no result: the run asks the user to look.
+    let run = run_where(&mut window, &id, "an answer without the block", |run| {
+        run["phase"] == "needs-attention"
+    })
+    .await;
+    assert_eq!(run["worker"]["kind"], "claude", "{run:#}");
+    assert_eq!(run["effort"], "", "{run:#}");
+    assert!(
+        run["report"].as_str().unwrap().starts_with("echo: "),
+        "{run:#}"
+    );
+
+    let starts = agy_starts(&folder);
+    let first = &starts[0];
+    let after = |flag: &str| {
+        let at = first.iter().position(|arg| arg == flag);
+        first[at.unwrap_or_else(|| panic!("no {flag}: {first:?}")) + 1].clone()
+    };
+    assert_eq!(after("--model"), "gemini-test-high");
+    assert!(
+        first
+            .iter()
+            .any(|arg| arg == "--dangerously-skip-permissions")
+    );
+    assert!(after("--settings").contains("command(*)"), "{first:?}");
+    assert!(!first.iter().any(|arg| arg == "--conversation"));
+    // The retry goes on in the same conversation, without the instructions again.
+    let second = starts.last().unwrap();
+    assert!(
+        second.iter().any(|arg| arg == "--conversation"),
+        "{starts:?}"
+    );
+    let got = window.ok("preset.get", json!({ "runId": id })).await;
+    let turns = got["turns"].as_array().unwrap();
+    assert!(turns.len() >= 2, "{turns:?}");
+    let said = |turn: &Value| turn["items"][0]["text"].as_str().unwrap().to_string();
+    assert!(
+        said(&turns[0]).starts_with("echo: You run headless inside Agent Planet"),
+        "{turns:?}"
+    );
+    assert!(
+        !said(turns.last().unwrap()).contains("You run headless"),
+        "{turns:?}"
+    );
+    running.stop().await.unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_codex_parents_answer_is_found_in_its_conversation() {
     let folder = Folder::new();

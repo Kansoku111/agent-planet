@@ -36,6 +36,8 @@ pub fn full_state(app: &App) -> Value {
         "threads": app.tasks.summaries(),
         "codexTasks": codex_tasks(app),
         "codexModels": app.gp.runner.cached_models(),
+        // Antigravity's models, as `agy:<id>` in the pickers; empty without agy.
+        "agyModels": app.agy.view(),
         "terminals": app.claude.list(),
         "teams": app.teams.list(),
         // The old app ran one dsh process per mode; here the agent runs in this process.

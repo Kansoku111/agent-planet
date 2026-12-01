@@ -10,7 +10,7 @@ import { effortLabel, parseModel, workspaceLabel } from '../util'
 import { workflowEffort, workflowEffortSupported, workflowLevels, workflowOptions } from '../../shared/workflow-effort.js'
 import { reviewModelChoice } from '../../shared/task-preset-models.js'
 import { ModelField, modelGroups } from './WorkflowModelField'
-import { modelDisplayName } from '../model-selection'
+import { AGY_PREFIX, modelDisplayName } from '../model-selection'
 import { Modal } from './Modal'
 import { Markdown } from './Markdown'
 import { TurnView } from './TurnView'
@@ -29,7 +29,7 @@ export function TaskPresetModels() {
   const server = useStore((state) => state.server)
   const [saving, setSaving] = useState(false)
   if (!server) return null
-  const groups = modelGroups(server)
+  const groups = modelGroups(server, false, true)
   const change = async (role: 'delegate' | 'reviewSelected', model: string, effort: string) => {
     setSaving(true)
     await act('settings.update', { patch: { taskPresets: { [role]: { model: model || null, effort: effort || null } } } })
@@ -76,7 +76,7 @@ function usePresetChoice(role: 'delegate' | 'reviewSelected', initial: PresetCho
 function PresetModelPicker({ server, choice, disabled, onChange }: {
   server: AppState; choice: PresetChoice; disabled: boolean; onChange: (choice: PresetChoice) => void
 }) {
-  const groups = modelGroups(server)
+  const groups = modelGroups(server, false, true)
   const model = choice.model ?? ''
   const levels = workflowLevels(server.catalog, model)
   const effort = workflowEffort(choice.effort ?? '', levels)
@@ -133,8 +133,8 @@ function ReviewStartDialog({ source }: { source: TaskPresetSource }) {
   const [auth, setAuth] = useState<AuthConsentState>({ ready: false })
   if (!server) return null
   const model = preset.choice.model ?? ''
-  const harness = model.startsWith('claude:') ? 'claude' : 'dsh'
-  const groups = modelGroups(server)
+  const harness = model.startsWith('claude:') ? 'claude' : model.startsWith(AGY_PREFIX) ? 'agy' : 'dsh'
+  const groups = modelGroups(server, false, true)
   const group = groups.find((entry) => entry.models.some((item) => item.value === model))
   const selected = group?.models.find((item) => item.value === model)
   const effort = workflowEffort(preset.choice.effort ?? '', workflowLevels(server.catalog, model))
@@ -149,7 +149,7 @@ function ReviewStartDialog({ source }: { source: TaskPresetSource }) {
       <fieldset className="preset-switch"><legend>方法</legend>
         {([['opinion', '意見を聞く'], ['fix', 'レビューして修正']] as const).map(([value, label]) => <label key={value}><input type="radio" name="review-mode" value={value} checked={mode === value} disabled={busy} onChange={() => setMode(value)} />{label}</label>)}
       </fieldset>
-      <div className="preset-model-line muted">{group && <span>{group.heading}{group.note ? ' · ' + group.note : ''}</span>}<span>{harness === 'claude' ? 'フルアクセス' : mode === 'opinion' ? '読み取り専用' : permission === 'danger-full-access' ? 'フルアクセス' : '作業フォルダーに書き込み'}</span></div>
+      <div className="preset-model-line muted">{group && <span>{group.heading}{group.note ? ' · ' + group.note : ''}</span>}<span>{harness === 'claude' || (harness === 'agy' && mode === 'fix') ? 'フルアクセス' : mode === 'opinion' ? '読み取り専用' : permission === 'danger-full-access' ? 'フルアクセス' : '作業フォルダーに書き込み'}</span></div>
       {harness === 'dsh' && mode === 'fix' && <label>権限<select value={permission} disabled={busy} onChange={(event) => setPermission(event.target.value)}><option value="workspace-write">作業フォルダーへの書き込み</option><option value="danger-full-access">フルアクセス</option></select></label>}
       <textarea aria-label="追加指示" rows={3} maxLength={8000} placeholder="追加指示（任意）" value={instruction} disabled={busy} onChange={(event) => setInstruction(event.target.value)} />
       {harness === 'claude' && inspection && selected && <ClaudeAuthConsent workspace={inspection.workspace} taskPreset onChange={setAuth} />}
@@ -172,12 +172,15 @@ function StartDialog({ source, kind }: { source: TaskPresetSource; kind: TaskPre
   const [auth, setAuth] = useState<AuthConsentState>({ ready: false })
   if (!server) return null
   const model = preset.choice.model ?? ''
-  const groups = modelGroups(server)
+  const groups = modelGroups(server, false, true)
   const group = groups.find((entry) => entry.models.some((item) => item.value === model))
   const selected = Boolean(group)
   const effort = workflowEffort(preset.choice.effort ?? '', workflowLevels(server.catalog, model))
-  const cli = model.startsWith('claude:')
-  const browserAvailable = server.settings.browserTool &&
+  const claude = model.startsWith('claude:')
+  const agy = model.startsWith(AGY_PREFIX)
+  const cli = claude || agy
+  // Antigravity has a browser of its own.
+  const browserAvailable = !agy && server.settings.browserTool &&
     (server.settings.browserBackend !== 'browser-use' || server.app.browserUse?.status === 'ready')
   const ready = selected && workflowEffortSupported(effort, workflowLevels(server.catalog, model))
   const start = async () => {
@@ -186,20 +189,20 @@ function StartDialog({ source, kind }: { source: TaskPresetSource; kind: TaskPre
   }
   return <Modal title={LABEL[kind]} onClose={close} width={560}>
     <div className="modal-body preset-form">
-      <PresetModelPicker server={server} choice={preset.choice} disabled={busy || preset.saving} onChange={(value) => { void preset.save(value).then((saved) => { if (saved && Boolean(value.model?.startsWith('claude:')) !== cli) setAuth({ ready: false }) }) }} />
+      <PresetModelPicker server={server} choice={preset.choice} disabled={busy || preset.saving} onChange={(value) => { void preset.save(value).then((saved) => { if (saved && Boolean(value.model?.startsWith('claude:')) !== claude) setAuth({ ready: false }) }) }} />
       <div className="preset-model-line muted">{group && <span>{group.heading}{group.note ? ' · ' + group.note : ''}</span>}<span>{cli || permission === 'danger-full-access' ? 'フルアクセス' : '作業フォルダーに書き込み'}</span></div>
       <textarea aria-label="追加指示" rows={3} maxLength={8000} placeholder="追加指示（任意）" value={instruction} disabled={busy} onChange={(event) => setInstruction(event.target.value)} />
       <details><summary>実行設定</summary><div className="preset-options">
-        {cli ? <p className="muted">Claude Codeはフルアクセスで実行します。</p> : <label>権限<select value={permission} disabled={busy} onChange={(event) => setPermission(event.target.value)}><option value="workspace-write">作業フォルダーへの書き込み</option><option value="danger-full-access">フルアクセス</option></select></label>}
-        <label className="preset-check"><input type="checkbox" checked={browserAvailable && browser} disabled={busy || !browserAvailable} onChange={(event) => setBrowser(event.target.checked)} />ブラウザを使う{!browserAvailable && '（設定 → 一般で確認）'}</label>
+        {cli ? <p className="muted">{claude ? 'Claude Code' : 'Antigravity'}はフルアクセスで実行します。</p> : <label>権限<select value={permission} disabled={busy} onChange={(event) => setPermission(event.target.value)}><option value="workspace-write">作業フォルダーへの書き込み</option><option value="danger-full-access">フルアクセス</option></select></label>}
+        {!agy && <label className="preset-check"><input type="checkbox" checked={browserAvailable && browser} disabled={busy || !browserAvailable} onChange={(event) => setBrowser(event.target.checked)} />ブラウザを使う{!browserAvailable && '（設定 → 一般で確認）'}</label>}
         <p className="muted">検証コマンドはPC上で実行します（担当のサンドボックス外）。</p>
         <label>検証コマンド<input value={command} maxLength={4000} placeholder="例: npm test" disabled={busy} onChange={(event) => setCommand(event.target.value)} /></label>
       </div></details>
-      {cli && inspection && <ClaudeAuthConsent workspace={inspection.workspace} taskPreset onChange={setAuth} />}
+      {claude && inspection && <ClaudeAuthConsent workspace={inspection.workspace} taskPreset onChange={setAuth} />}
       {(preset.saveError || error) && <p className="team-warning" role="alert">{preset.saveError || error}</p>}
       <div className="preset-start-note muted">{busy ? '閉じても開始処理は続きます。' : '現在のモデルが指示を作り、子が実際に作業して確認します。完了後、親には自動送信しません。'}</div>
       <div className="modal-actions"><button type="button" className="button" onClick={close}>{busy ? '閉じる' : 'キャンセル'}</button>
-        <button type="button" className="button primary" disabled={busy || preset.saving || !inspection || !ready || (cli && !auth.ready)} onClick={() => void start()}>{busy && <Loader2 size={14} className="spin" />}始める</button></div>
+        <button type="button" className="button primary" disabled={busy || preset.saving || !inspection || !ready || (claude && !auth.ready)} onClick={() => void start()}>{busy && <Loader2 size={14} className="spin" />}始める</button></div>
     </div>
   </Modal>
 }

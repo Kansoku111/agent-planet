@@ -33,6 +33,8 @@ export interface CodexQuestion {
 }
 export interface CodexPermission { requestId: string; kind: 'command' | 'file' | 'tool' | 'user-input'; title: string; details?: string; questions?: CodexQuestion[] }
 export interface CodexModel { id: string; name: string; efforts: string[]; defaultEffort?: string; fast?: string }
+/** A model of the user's Antigravity plan (`agy models`); its ID carries the reasoning level. */
+export interface AgyModel { id: string; name: string }
 
 export interface ThreadSummary {
   preset?: { runId: string; browser?: boolean }
@@ -463,7 +465,7 @@ export interface Settings extends UsageDisplay {
   /** Sidebar tint of each project: an index into PROJECT_HUES, or -1 for none. */
   projectColors: Record<string, number>
   contextLimits: Record<'openai-codex' | 'anthropic', number | null>
-  taskPresets?: Record<TaskPresetKind, { model: string | null; effort: string | null }> & Partial<Record<'reviewDsh' | 'reviewClaude' | 'reviewSelected', { model: string | null; effort: string | null }>>
+  taskPresets?: Record<TaskPresetKind, { model: string | null; effort: string | null }> & Partial<Record<'reviewDsh' | 'reviewClaude' | 'reviewAgy' | 'reviewSelected', { model: string | null; effort: string | null }>>
   /** Global subagent switch; older saves default to enabled. */
   subagentsEnabled?: boolean
   /** Where each kind of task (DSH, Claude Code, GP) sends its subagents; older saves have none and send them to themselves. */
@@ -634,6 +636,8 @@ export interface AppState {
   threads: ThreadSummary[]
   codexTasks: CodexTaskSummary[]
   codexModels: CodexModel[]
+  /** Empty when Antigravity's `agy` is not installed or has not answered yet. */
+  agyModels: AgyModel[]
   terminals: TerminalSummary[]
   teams: TeamSummary[]
   runtime: Record<PermissionMode, 'stopped' | 'starting' | 'ready' | 'failed'>

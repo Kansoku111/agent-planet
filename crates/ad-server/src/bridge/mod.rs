@@ -139,6 +139,7 @@ impl Bridge {
             dir: options.home.join("subagent-agents"),
             environment: options.claude.environment,
             find_claude: options.claude.find_claude,
+            find_agy: options.claude.find_agy,
             pricer: crate::claude::prices(options.backend.clone()),
             preflight: Some(options.claude_auth.preflight()),
             waits: Waits::default(),

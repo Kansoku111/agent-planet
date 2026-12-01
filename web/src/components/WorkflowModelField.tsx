@@ -1,7 +1,7 @@
 import { ChevronDown } from 'lucide-react'
 import type { ReactNode } from 'react'
 import type { AppState } from '../types'
-import { CLAUDE_CODE_ALIASES, claudeCodeModels, providerReady, visibleModels } from '../model-selection'
+import { AGY_PREFIX, CLAUDE_CODE_ALIASES, agyModels, claudeCodeModels, providerReady, visibleModels } from '../model-selection'
 import { commandCodeEmptyHint, commandCodeStatus } from '../command-code-status'
 import { effortLabel, parseModel } from '../util'
 import { byNewest, providerHeading, PROVIDER_NOTE, PROVIDER_ORDER } from './Pickers'
@@ -12,8 +12,9 @@ export const CLAUDE_CODE = CLAUDE_CODE_ALIASES
 
 interface ModelGroup { id: string; heading: string; note: string; models: { value: string; name: string }[]; empty?: string; status?: string }
 
-/** The models a field offers, grouped and named as in the composer's model menu. */
-export function modelGroups(server: AppState, allowCodex = false): ModelGroup[] {
+/** The models a field offers, grouped and named as in the composer's model menu. Antigravity is
+ * offered only where it can run (as a worker, a subagent or a team's child). */
+export function modelGroups(server: AppState, allowCodex = false, allowAgy = false): ModelGroup[] {
   const byProvider = new Map<string, { value: string; name: string; id: string }[]>()
   for (const model of visibleModels(server)) {
     if ((!allowCodex && model.provider === 'codex') || model.retired || !providerReady(server, model.provider)) continue
@@ -35,6 +36,7 @@ export function modelGroups(server: AppState, allowCodex = false): ModelGroup[] 
       ...(['command-code', 'command-code-claude'].includes(provider) && commandNotice ? { status: commandNotice } : {}),
     })),
     ...placeholder,
+    ...(allowAgy ? [{ id: 'agy', heading: 'Antigravity', note: '', models: agyModels(server) }] : []),
   ].filter((group) => group.models.length || ('empty' in group && group.empty))
 }
 
@@ -48,6 +50,7 @@ function routeName(groups: ModelGroup[], value: string | null) {
   const model = groups.flatMap((group) => group.models).find((entry) => entry.value === value)
   if (!model) return 'モデルを選択'
   if (value?.startsWith('claude:')) return model.name === 'Claude Code の既定' ? model.name : `Claude Code / ${model.name}`
+  if (value?.startsWith(AGY_PREFIX)) return `Antigravity / ${model.name}`
   if (parseModel(value)?.provider === 'anthropic') return `Claude（API） / ${model.name}`
   if (['command-code', 'command-code-claude'].includes(parseModel(value)?.provider ?? '')) return `Command Code / ${model.name}`
   return model.name

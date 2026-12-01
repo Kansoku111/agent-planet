@@ -53,6 +53,14 @@ export function visibleModels(server: AppState) {
   return server.catalog.models.filter((model) => isModelVisible(server, model))
 }
 
+/** How a worker, subagent or team child on Antigravity's `agy` is saved. */
+export const AGY_PREFIX = 'agy:'
+
+/** The models of the user's Antigravity plan, as the pickers offer them. */
+export function agyModels(server: AppState) {
+  return (server.agyModels ?? []).map((model) => ({ value: AGY_PREFIX + model.id, name: model.name }))
+}
+
 /** Claude Code's own aliases; they follow whatever model Claude Code maps them to. */
 export const CLAUDE_CODE_ALIASES = [{ value: 'claude:opus', name: 'Opus' }, { value: 'claude:sonnet', name: 'Sonnet' }, { value: 'claude:haiku', name: 'Haiku' }]
 
@@ -69,6 +77,10 @@ export function modelDisplayName(server: AppState | null | undefined, value: str
     const id = value.slice(7)
     return CLAUDE_CODE_ALIASES.find((alias) => alias.value === value)?.name
       ?? server?.catalog.models.find((model) => model.provider === 'anthropic' && model.id === id)?.name ?? id
+  }
+  if (value.startsWith(AGY_PREFIX)) {
+    const id = value.slice(AGY_PREFIX.length)
+    return server?.agyModels?.find((model) => model.id === id)?.name ?? id
   }
   const model = server?.catalog.models.find((entry) => entry.value === value)
   if (model) return model.name

@@ -1,9 +1,11 @@
-//! The worker of a run: a new ordinary task, or Claude Code without a terminal for a
-//! `claude:` model. It has none of the parent's conversation, only the brief.
+//! The worker of a run: a new ordinary task, Claude Code without a terminal for a `claude:`
+//! model, or Antigravity's `agy` for an `agy:` one (a session of the same runner). It has none
+//! of the parent's conversation, only the brief.
 
 use std::time::Duration;
 
-use ad_claude::headless::{Extras, NewSession, worker_args};
+use ad_claude::agy;
+use ad_claude::headless::{Cli, Extras, NewSession, worker_args};
 use ad_core::PermissionMode;
 use anyhow::{Context as _, bail};
 use serde_json::{Value, json};
@@ -57,14 +59,41 @@ impl Presets {
         Ok(args)
     }
 
+    /// What an Antigravity worker reads before the brief: AGY has no system prompt of the app's.
+    fn agy_instructions(&self, run: &Run) -> anyhow::Result<String> {
+        let custom = self.app()?.backend.settings.get().custom_instructions(true);
+        let parts = [
+            agy::HEADLESS_NOTE.to_string(),
+            protocol::worker_instructions(run),
+            custom,
+        ];
+        let parts: Vec<String> = parts.into_iter().filter(|part| !part.is_empty()).collect();
+        Ok(parts.join("\n\n"))
+    }
+
     pub(super) async fn create_worker(&self, run: &Run) -> anyhow::Result<Worker> {
+        if let Some(model) = run.model.strip_prefix(crate::agy::PREFIX) {
+            // AGY has a browser of its own: the start screen's browser adds nothing to it.
+            let session = self.claude.create(NewSession {
+                cli: Cli::Agy,
+                workspace: run.workspace.clone(),
+                model: Some(model.to_string()),
+                args: agy::worker_args(!run.reads_only()),
+                instructions: self.agy_instructions(run)?,
+                ..NewSession::default()
+            });
+            return Ok(Worker {
+                kind: WorkerKind::Claude,
+                id: session.id,
+            });
+        }
         if let Some(model) = run.model.strip_prefix("claude:") {
             let session = self.claude.create(NewSession {
                 workspace: run.workspace.clone(),
                 model: Some(model.to_string()),
                 effort: Some(run.effort.clone()).filter(|effort| !effort.is_empty()),
                 args: self.claude_args(run)?,
-                fork_from: None,
+                ..NewSession::default()
             });
             return Ok(Worker {
                 kind: WorkerKind::Claude,
@@ -139,7 +168,7 @@ impl Presets {
         let worker = run.worker.as_ref().context("担当がありません")?;
         match worker.kind {
             WorkerKind::Claude => {
-                if run.browser {
+                if run.browser && !run.model.starts_with(crate::agy::PREFIX) {
                     // The browser's settings are of this start of the app.
                     self.claude.set_args(&worker.id, self.claude_args(&run)?)?;
                 }

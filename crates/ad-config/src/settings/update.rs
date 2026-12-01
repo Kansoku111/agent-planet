@@ -348,6 +348,7 @@ fn task_presets(next: &mut Settings, patch: &Map<String, Value>) -> Result<()> {
         "review",
         "reviewDsh",
         "reviewClaude",
+        "reviewAgy",
         "reviewSelected",
     ] {
         let Some(value) = patch.get(role) else {
@@ -374,7 +375,11 @@ fn task_presets(next: &mut Settings, patch: &Map<String, Value>) -> Result<()> {
         }
         if let Some(model) = choice.model.as_deref().filter(|m| !m.is_empty()) {
             let claude = model.starts_with("claude:");
-            if (role == "reviewDsh" && claude) || (role == "reviewClaude" && !claude) {
+            let agy = model.starts_with("agy:");
+            if (role == "reviewDsh" && (claude || agy))
+                || (role == "reviewClaude" && !claude)
+                || (role == "reviewAgy" && !agy)
+            {
                 return Err("選択したハーネスのモデルを指定してください".into());
             }
         }

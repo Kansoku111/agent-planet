@@ -218,6 +218,7 @@ impl Presets {
             dir: paths.home.join("task-preset-agents"),
             environment: claude.environment.clone(),
             find_claude: claude.find_claude.clone(),
+            find_agy: claude.find_agy.clone(),
             pricer: crate::claude::prices(backend),
             // A turn runs only on a sign-in the user agreed to.
             preflight: Some(auth.preflight()),

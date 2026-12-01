@@ -68,6 +68,7 @@ impl SideCopies {
             dir: options.home.join(DIR),
             environment: options.claude.environment,
             find_claude: options.claude.find_claude,
+            find_agy: options.claude.find_agy,
             pricer: crate::claude::prices(options.backend),
             preflight: Some(options.claude_auth.preflight()),
             waits: Waits::default(),
@@ -177,6 +178,7 @@ impl SideCopies {
             effort,
             args: side_chat_args(),
             fork_from: copy.then_some(source.session_id),
+            ..NewSession::default()
         });
         let seen = match copy {
             true => SideSeen::Everything,

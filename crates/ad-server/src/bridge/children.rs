@@ -133,7 +133,7 @@ impl Bridge {
                 parent.mode == PermissionMode::FullAccess,
                 &format!("{CHILD_NOTE}\n\n{instructions}"),
             ),
-            fork_from: None,
+            ..NewSession::default()
         });
         let events = self.watch(&session.id);
         let answer = match self.claude.run(&session.id, prompt, Extras::default()) {

@@ -131,7 +131,8 @@ pub async fn start_server(
 }
 
 /// Claude Code as the tests see it: `program` instead of claude (`None`: not installed), with
-/// its data in the test's folder. No test runs or reads the user's own.
+/// its data in the test's folder. The same program stands in for Antigravity's `agy` (the fake
+/// claude plays both). No test runs or reads the user's own.
 pub fn claude_options(
     folder: &Folder,
     program: Option<PathBuf>,
@@ -152,7 +153,11 @@ pub fn claude_options(
     let env = Env::from_pairs(vars);
     ClaudeOptions {
         environment: Arc::new(move || env.clone()),
-        find_claude: Arc::new(move |_| program.clone()),
+        find_claude: Arc::new({
+            let program = program.clone();
+            move |_| program.clone()
+        }),
+        find_agy: Arc::new(move |_| program.clone()),
         hook_program: PathBuf::from(env!("CARGO_BIN_EXE_ad-server")),
     }
 }

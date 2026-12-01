@@ -44,6 +44,8 @@ pub struct App {
     pub ops: Arc<Ops>,
     /// Claude Code tasks.
     pub claude: Manager,
+    /// Antigravity's `agy`, which runs as a worker, a subagent or a team's child.
+    pub agy: Arc<crate::agy::Agy>,
     /// The user's consent to how Claude Code runs without a terminal are paid.
     pub claude_auth: Arc<Auth>,
     /// GP (Codex) tasks, the Codex sign-in and image generation.

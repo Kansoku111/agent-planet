@@ -47,6 +47,8 @@ pub struct ClaudeOptions {
     /// What tasks start from. Claude Code's data folder is found in it.
     pub environment: Environment,
     pub find_claude: FindClaude,
+    /// Where Antigravity's `agy` is (see [`crate::agy`]).
+    pub find_agy: FindClaude,
     /// The program Claude Code's hooks run: this server (see main.rs).
     pub hook_program: PathBuf,
 }
@@ -59,6 +61,10 @@ impl ClaudeOptions {
             find_claude: Arc::new(|env: &Env| match env.get(CLAUDE_ENV) {
                 Some(chosen) => Some(PathBuf::from(chosen)).filter(|file| file.is_file()),
                 None => launch::find_claude(env, &|file| file.is_file()),
+            }),
+            find_agy: Arc::new(|env: &Env| match env.get(ad_claude::agy::AGY_ENV) {
+                Some(chosen) => Some(PathBuf::from(chosen)).filter(|file| file.is_file()),
+                None => ad_claude::agy::find_agy(env, &|file| file.is_file()),
             }),
             hook_program,
         }

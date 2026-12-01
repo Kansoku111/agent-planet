@@ -580,7 +580,7 @@ impl Teams {
                     model: Some(child.model.clone()),
                     effort: child.effort.clone(),
                     args,
-                    fork_from: None,
+                    ..NewSession::default()
                 });
                 *made = Some(session.id.clone());
                 self.adopt(team_id, child_id, &session.id)?;

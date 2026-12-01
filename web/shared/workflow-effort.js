@@ -2,6 +2,8 @@
 const ORDER = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
 export const CLAUDE_WORKFLOW_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']
 export function workflowLevels(catalog, model) {
+  // An Antigravity model's ID carries its level.
+  if (model.startsWith('agy:')) return []
   if (model.startsWith('claude:')) {
     const known = catalog.effortsByModel?.[JSON.stringify(['anthropic', model.slice(7)])]
     return known === undefined ? CLAUDE_WORKFLOW_EFFORTS : known.map(({ value }) => value).filter((value) => CLAUDE_WORKFLOW_EFFORTS.includes(value))

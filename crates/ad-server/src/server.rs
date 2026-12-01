@@ -235,6 +235,7 @@ pub fn start(config: ServerConfig, listener: TcpListener) -> anyhow::Result<Runn
         &claude_auth,
     )?;
     tasks.owned_by(Arc::new(Owners(vec![teams.clone(), presets.clone()])));
+    let agy = crate::agy::Agy::new(&config.claude);
     let claude = claude::start(
         config.claude,
         &config.paths,
@@ -260,6 +261,7 @@ pub fn start(config: ServerConfig, listener: TcpListener) -> anyhow::Result<Runn
         presets,
         ops,
         claude,
+        agy,
         claude_auth,
         gp,
         bridge,
@@ -279,6 +281,7 @@ pub fn start(config: ServerConfig, listener: TcpListener) -> anyhow::Result<Runn
     // After Codex: a team may report to a Codex leader as it picks up.
     app.teams.start();
     app.presets.start();
+    app.agy.start(app.hub.clone());
     let site = Arc::new(Site {
         app: app.clone(),
         rpc: Arc::new(rpc::router()),

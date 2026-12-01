@@ -210,7 +210,7 @@ pub struct Settings {
     pub project_colors: BTreeMap<String, i64>,
     pub skill_buttons: Vec<String>,
     pub context_limits: ContextLimits,
-    /// `delegate` and `review`; `reviewDsh`, `reviewClaude` and
+    /// `delegate` and `review`; `reviewDsh`, `reviewClaude`, `reviewAgy` and
     /// `reviewSelected` once chosen.
     pub task_presets: BTreeMap<String, TaskPreset>,
     pub subagents_enabled: bool,

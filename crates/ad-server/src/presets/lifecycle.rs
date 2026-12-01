@@ -56,7 +56,7 @@ pub struct StartRequest {
     pub check_ids: Value,
     pub expected_model: Option<String>,
     pub expected_effort: Option<String>,
-    /// `dsh` or `claude`, on a review.
+    /// `dsh`, `claude` or `agy`, on a review.
     pub harness: Option<String>,
     /// `opinion` or `fix`, on a review.
     pub review_mode: Option<String>,
@@ -112,15 +112,18 @@ fn chosen_worker(
         (Kind::Delegate, _) => get("delegate"),
         (Kind::Review, None) => get("reviewSelected").or_else(|| get("review")),
         (Kind::Review, Some(harness)) => {
-            let claude = harness == "claude";
-            let role = if claude { "reviewClaude" } else { "reviewDsh" };
+            let role = match harness {
+                "claude" => "reviewClaude",
+                "agy" => "reviewAgy",
+                _ => "reviewDsh",
+            };
             // From before there was one per harness: the one review model, if it fits.
             get(role).or_else(|| {
                 get("review").filter(|legacy| {
                     legacy
                         .model
-                        .as_ref()
-                        .is_some_and(|model| model.starts_with("claude:") == claude)
+                        .as_deref()
+                        .is_some_and(|model| harness_of(model) == harness)
                 })
             })
         }
@@ -128,8 +131,25 @@ fn chosen_worker(
     found.cloned().unwrap_or_default()
 }
 
+/// Which harness runs a worker's model.
+pub(crate) fn harness_of(model: &str) -> &'static str {
+    if model.starts_with("claude:") {
+        "claude"
+    } else if model.starts_with(crate::agy::PREFIX) {
+        "agy"
+    } else {
+        "dsh"
+    }
+}
+
 /// Refuses a model the pickers do not offer now.
 pub(crate) fn validate_model(app: &App, model: &str) -> anyhow::Result<()> {
+    if model.starts_with(crate::agy::PREFIX) {
+        if app.agy.offers(model) {
+            return Ok(());
+        }
+        bail!(CHOOSE_MODEL);
+    }
     let Some(id) = model.strip_prefix("claude:") else {
         if app.setup.offers(model) {
             return Ok(());
@@ -161,6 +181,10 @@ pub(crate) fn validate_model(app: &App, model: &str) -> anyhow::Result<()> {
 
 /// The reasoning levels of a worker's model; None when the catalog does not say.
 pub(crate) fn worker_levels(catalog: &Value, model: &str) -> Option<Vec<String>> {
+    // An Antigravity model's ID carries its level.
+    if model.starts_with(crate::agy::PREFIX) {
+        return Some(Vec::new());
+    }
     let Some(id) = model.strip_prefix("claude:") else {
         return levels_in(catalog, model);
     };
@@ -258,7 +282,7 @@ impl Presets {
             bail!(BAD_SETTINGS);
         }
         let harness = request.harness.as_deref();
-        if harness.is_some_and(|h| kind != Kind::Review || !["dsh", "claude"].contains(&h)) {
+        if harness.is_some_and(|h| kind != Kind::Review || !["dsh", "claude", "agy"].contains(&h)) {
             bail!("ハーネスの選択が不正です");
         }
         let review_mode = request.review_mode.as_deref();
@@ -296,8 +320,9 @@ impl Presets {
         let Some(model) = config.model.filter(|model| !model.is_empty()) else {
             bail!(CHOOSE_WORKER);
         };
-        let claude = model.starts_with("claude:");
-        if harness.is_some_and(|harness| claude != (harness == "claude")) {
+        // Claude Code and Antigravity run unsandboxed: their workers have full access.
+        let cli = harness_of(&model) != "dsh";
+        if harness.is_some_and(|harness| harness != harness_of(&model)) {
             bail!("選択したハーネスのモデルを設定してください");
         }
         validate_model(&app, &model)?;
@@ -363,7 +388,7 @@ impl Presets {
 
         let now = crate::teams::now_ms();
         let id = uuid::Uuid::new_v4().to_string();
-        let permission = match (claude, opinion) {
+        let permission = match (cli, opinion) {
             (true, _) => "danger-full-access",
             (false, true) => "read-only",
             (false, false) => permission,
@@ -675,5 +700,13 @@ mod tests {
         saved.insert("reviewSelected".into(), preset("s"));
         assert_eq!(chosen(&saved, Kind::Review, Some("claude")), None);
         assert_eq!(chosen(&saved, Kind::Review, None).as_deref(), Some("s"));
+        assert_eq!(chosen(&saved, Kind::Review, Some("agy")), None);
+        saved.insert("reviewAgy".into(), preset("agy:gemini-4-neon-high"));
+        assert_eq!(
+            chosen(&saved, Kind::Review, Some("agy")).as_deref(),
+            Some("agy:gemini-4-neon-high")
+        );
+        assert_eq!(harness_of("agy:gemini-4-neon-high"), "agy");
+        assert_eq!(harness_of(r#"["openai-codex","gpt-6-luna"]"#), "dsh");
     }
 }
