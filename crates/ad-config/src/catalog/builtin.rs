@@ -35,10 +35,24 @@ struct ModelsFile {
     providers: BTreeMap<String, Vec<Definition>>,
 }
 
-static MODELS: LazyLock<ModelsFile> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("../../data/models.json"))
-        .expect("the bundled model data is valid")
+// Keep official additions separate so regenerating the pi-ai catalog does not drop them.
+static OPENAI_PUBLISHED: LazyLock<Vec<Definition>> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../data/openai-models.json"))
+        .expect("the published OpenAI model data is valid")
 });
+
+static MODELS: LazyLock<ModelsFile> = LazyLock::new(|| {
+    let mut models: ModelsFile = serde_json::from_str(include_str!("../../data/models.json"))
+        .expect("the bundled model data is valid");
+    let openai = models.providers.entry("openai".into()).or_default();
+    openai.retain(|model| published_openai_model(&model.id).is_none());
+    openai.extend(OPENAI_PUBLISHED.iter().cloned());
+    models
+});
+
+pub(crate) fn published_openai_model(id: &str) -> Option<&'static Definition> {
+    OPENAI_PUBLISHED.iter().find(|model| model.id == id)
+}
 
 pub(crate) fn definitions(provider: &str) -> &'static [Definition] {
     MODELS.providers.get(provider).map_or(&[], Vec::as_slice)
@@ -48,10 +62,11 @@ pub(crate) fn definition(provider: &str, id: &str) -> Option<&'static Definition
     definitions(provider).iter().find(|model| model.id == id)
 }
 
-/// ChatGPT models shown when the account's own list has not been read yet, and
-/// the OpenAI API models offered in the picker.
+/// Whether to offer an OpenAI API model in the picker, not just keep it for saved tasks.
 pub(crate) fn is_current_gpt(id: &str) -> bool {
-    definition("openai-codex", id).is_some() || matches!(id, "gpt-5.5" | "gpt-5.4" | "gpt-5.4-mini")
+    published_openai_model(id).is_some()
+        || definition("openai-codex", id).is_some()
+        || matches!(id, "gpt-5.5" | "gpt-5.4" | "gpt-5.4-mini")
 }
 
 /// Every level, lightest first.

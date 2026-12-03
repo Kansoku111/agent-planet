@@ -206,7 +206,7 @@ fn a_chosen_context_size_and_effort_shape_the_model_ref() {
 }
 
 #[test]
-fn chatgpt_account_models_use_published_api_rates() {
+fn gpt_6_2_uses_published_api_rates_on_each_official_route() {
     let home = tempfile::tempdir().unwrap();
     let ids = ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-new"];
     let models: Vec<_> = ids
@@ -248,6 +248,40 @@ fn chatgpt_account_models_use_published_api_rates() {
         assert!((cost(id, &usage).unwrap() - long).abs() < 1e-9);
     }
     assert_eq!(cost(ids[2], &usage), None);
+    assert!(
+        snapshot.find("openai", ids[0]).is_none(),
+        "an API key is required"
+    );
+
+    let models: Vec<_> = ids[..2]
+        .iter()
+        .map(|id| {
+            json!({
+                "id": id, "name": id, "contextWindow": 1050000, "endpoint": "chat",
+            })
+        })
+        .collect();
+    std::fs::write(
+        home.path().join("command-code-models.json"),
+        json!({"checkedAt": 5, "models": models}).to_string(),
+    )
+    .unwrap();
+    let snapshot = Catalog::new(home.path()).snapshot(
+        &Settings::default(),
+        &accounts(&[ApiKeyKind::OpenAi, ApiKeyKind::CommandCode]),
+    );
+    for (id, expected) in [(ids[0], 0.974004), (ids[1], 3.896016)] {
+        for (provider, billing, api) in [
+            ("openai", Billing::PerToken, Api::Responses),
+            ("command-code", Billing::Subscription, Api::Chat),
+        ] {
+            let model = snapshot.find(provider, id).expect("the model is offered");
+            assert!(model.listed);
+            assert_eq!(model.billing(), billing);
+            assert_eq!(model.api, api);
+            assert!((model.cost_usd(&usage, None).unwrap() - expected).abs() < 1e-9);
+        }
+    }
 }
 
 #[test]

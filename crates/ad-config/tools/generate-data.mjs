@@ -1,4 +1,4 @@
-// Rewrites ../data/ from the old app's folder, which it only reads.
+// Regenerates the old-app tables in ../data/ without touching manually sourced tables.
 //
 //   node generate-data.mjs <old app folder>
 //

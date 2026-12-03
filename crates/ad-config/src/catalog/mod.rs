@@ -5,9 +5,9 @@
 mod builtin;
 mod lists;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use ad_core::{ModelRef, Usage};
 use ad_provider_chat::local::normalize_base_url;
@@ -452,16 +452,10 @@ fn bundled(provider: &'static str) -> Vec<ModelInfo> {
 
 /// The Standard API reference price by model ID, independent of the account's picker.
 pub fn chatgpt_pricing(id: &str) -> Option<Pricing> {
-    // Newly served models can have a published price before appearing in the bundled catalog.
-    static PUBLISHED: LazyLock<BTreeMap<String, CostTable>> = LazyLock::new(|| {
-        serde_json::from_str(include_str!("../../data/chatgpt-api-pricing.json"))
-            .expect("the bundled ChatGPT API reference rates are valid")
-    });
-    PUBLISHED
-        .get(id)
-        .or_else(|| builtin::definition("openai-codex", id).map(|model| &model.cost))
-        .or_else(|| builtin::definition("openai", id).map(|model| &model.cost))
-        .and_then(per_token)
+    builtin::published_openai_model(id)
+        .or_else(|| builtin::definition("openai-codex", id))
+        .or_else(|| builtin::definition("openai", id))
+        .and_then(|model| per_token(&model.cost))
 }
 
 /// The account's own list when it was read for the signed-in account, else the
@@ -591,11 +585,12 @@ fn command_code_model(model: &CommandCodeModel) -> ModelInfo {
         .unwrap_or(COMMAND_CODE_UNKNOWN_OUTPUT);
     // The native API price of the same id, else Command Code's own table.
     let native = if messages {
-        "anthropic"
+        builtin::definition("anthropic", &model.id)
     } else {
-        "openai-codex"
+        builtin::published_openai_model(&model.id)
+            .or_else(|| builtin::definition("openai-codex", &model.id))
     };
-    let pricing = builtin::definition(native, &model.id)
+    let pricing = native
         .map(|m| &m.cost)
         .or_else(|| builtin::command_code_pricing(provider, &model.id))
         .and_then(per_token);

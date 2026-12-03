@@ -5,17 +5,21 @@ mod common;
 use std::sync::{Arc, Mutex};
 
 use ad_config::model_value::model_value;
+use ad_config::{ApiKeyKind, CredentialFile};
 use ad_core::{
     AssistantMessage, CancellationToken, ContentBlock, Context, ModelRef, Provider, StopReason,
     StreamEvent, StreamOptions, Usage,
 };
+use ad_provider_openai::auth::{ChatGptCredential, CredentialStore, SIWC_PLAN_SCOPE};
 use ad_server::server::Running;
 use ad_server::setup::{Selection, Setup};
 use async_trait::async_trait;
 use axum::extract::{RawQuery, State};
-use axum::http::{HeaderMap, StatusCode};
-use axum::routing::get;
-use common::{FakeDesktop, Folder, TOKEN, Window, config, offline, start_config};
+use axum::http::{HeaderMap, StatusCode, Uri};
+use axum::routing::{get, post};
+use common::{
+    FakeDesktop, Folder, TOKEN, Window, config, offline, services_at, start_config, start_server,
+};
 use futures::StreamExt;
 use futures::stream::BoxStream;
 use serde_json::{Value, json};
@@ -235,6 +239,118 @@ async fn a_turn_is_added_to_the_totals_which_outlast_a_restart() {
     let window = Window::open(&running).await;
     assert_eq!(window.hello["usage"]["local"]["all"]["requests"], 1);
     assert_eq!(window.hello["claudeLimits"]["windows"][0]["label"], "5時間");
+    running.stop().await.unwrap();
+}
+
+async fn gpt_reply(
+    uri: Uri,
+    headers: HeaderMap,
+    axum::Json(request): axum::Json<Value>,
+) -> impl axum::response::IntoResponse {
+    let expected = match uri.path() {
+        "/chatgpt/responses" => "Bearer fake-chatgpt-access",
+        "/openai/v1/responses" => "Bearer sk-test-openai-pricing",
+        other => panic!("unexpected response endpoint: {other}"),
+    };
+    assert_eq!(headers["authorization"], expected);
+    assert_eq!(request["model"], "gpt-6.2-sol");
+    let item = json!({ "type": "message", "id": "msg_usage", "role": "assistant",
+        "content": [{ "type": "output_text", "text": "Done." }] });
+    let events = [
+        json!({ "type": "response.output_item.added", "output_index": 0, "item": item }),
+        json!({ "type": "response.output_item.done", "output_index": 0, "item": item }),
+        json!({ "type": "response.completed", "response": {
+            "id": "test-response", "status": "completed", "usage": {
+                "input_tokens": 272001, "output_tokens": 10000,
+                "input_tokens_details": { "cached_tokens": 70000, "cache_write_tokens": 2000 },
+                "output_tokens_details": { "reasoning_tokens": 5000 },
+            },
+        }}),
+    ];
+    let body: String = events
+        .iter()
+        .map(|event| format!("data: {event}\n\n"))
+        .collect();
+    ([("content-type", "text/event-stream")], body)
+}
+
+#[tokio::test]
+async fn gpt_equivalent_is_saved_separately_from_the_api_bill() {
+    let router = axum::Router::new()
+        .route("/chatgpt/responses", post(gpt_reply))
+        .route("/openai/v1/responses", post(gpt_reply));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, router).await });
+    let folder = Folder::new();
+    let home = folder.paths().home;
+    let credentials = CredentialFile::new(&home);
+    credentials
+        .set_api_key(ApiKeyKind::OpenAi, "sk-test-openai-pricing")
+        .unwrap();
+    credentials
+        .save(&ChatGptCredential {
+            issuer: format!("{base}/issuer"),
+            subject: "subject".into(),
+            client_id: "client".into(),
+            access_token: Some("fake-chatgpt-access".into()),
+            refresh_token: Some("fake-chatgpt-refresh".into()),
+            expires_at: Some("2099-01-01T00:00:00Z".into()),
+            scopes: vec![SIWC_PLAN_SCOPE.into()],
+            ..ChatGptCredential::default()
+        })
+        .await
+        .unwrap();
+    std::fs::write(
+        home.join("siwc-models.json"),
+        json!({
+            "identity": "client:subject", "fetchedAt": ad_core::now_ms(), "models": [{
+                "id": "gpt-6.2-sol", "name": "GPT-6.2 Sol", "context_window": 500000,
+                "max_context_window": 1050000, "max_output": 32768, "supports_images": true,
+                "reasoning_efforts": ["medium"], "listed": true,
+            }],
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let backend = || services_at(&base, Default::default());
+    let running = start_server(&folder, "s", TOKEN, backend(), None).await;
+    let mut window = Window::open(&running).await;
+    let workspace = folder.0.join("work");
+    std::fs::create_dir(&workspace).unwrap();
+    let mut saved = Vec::new();
+    let expected = 0.974004;
+    for (provider, metered) in [("openai-codex", false), ("openai", true)] {
+        let created = window.ok("thread.create", json!({
+            "workspace": workspace, "model": model_value(provider, "gpt-6.2-sol"), "effort": "medium",
+            "permissionMode": "read-only", "toolMode": "native", "text": "hi",
+            "images": [], "createId": uuid::Uuid::new_v4().to_string(),
+        })).await;
+        let thread = created["thread"]["id"].as_str().unwrap().to_owned();
+        let turn = window.turn_ended(&thread).await;
+        assert_eq!(turn["status"], "done", "{turn}");
+        let usage = &turn["usage"];
+        assert_eq!(usage["models"], json!([format!("{provider}/gpt-6.2-sol")]));
+        assert_eq!(usage["requests"], 1);
+        let score = &usage["score"];
+        assert_eq!(score["priced"], 1);
+        assert_eq!(score["unpriced"], 0);
+        assert!((score["points"].as_f64().unwrap() * 0.002 - expected).abs() < 1e-9);
+        if metered {
+            assert!((usage["cost"].as_f64().unwrap() - expected).abs() < 1e-9);
+        } else {
+            assert!(usage["cost"].is_null());
+        }
+        saved.push((thread, usage.clone()));
+    }
+    drop(window);
+    running.stop().await.unwrap();
+    let running = start_server(&folder, "s", TOKEN, backend(), None).await;
+    let mut window = Window::open(&running).await;
+    for (thread, usage) in saved {
+        let opened = window.ok("thread.get", json!({ "threadId": thread })).await;
+        assert_eq!(opened["turns"][0]["usage"], usage);
+    }
     running.stop().await.unwrap();
 }
 
