@@ -220,7 +220,6 @@ mod tests {
             browser_headless: true,
             desktop: true,
             history: true,
-            ..ToolSwitches::default()
         };
         let result = servers(&request(&home, switches, ChromeStart::ByHost), found);
         let names: Vec<&str> = result.servers.iter().map(|s| s.name.as_str()).collect();

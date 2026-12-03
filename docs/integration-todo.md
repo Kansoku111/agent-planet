@@ -2,7 +2,6 @@
 
 ## 統合のときに直すこと
 - ad-core: consider AssistantMessage.error_kind instead of string classification
-- root Cargo.toml: move reqwest 0.12, regex to workspace deps
 - rustfmt.toml at root (max_width=120)
 - serde_json preserve_order at workspace
 - shell: Git Bash を選ぶ設定はない（ad-sandbox は対応済み。旧版にも設定はなく、Windows は PowerShell）

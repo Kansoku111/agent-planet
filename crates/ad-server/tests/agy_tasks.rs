@@ -153,7 +153,10 @@ async fn an_agy_task_runs_asks_and_comes_back() {
 /// `agy.task.create` in `work` with `extra`'s choices; the task it made.
 async fn create(window: &mut Window, work: &Path, extra: Value) -> Value {
     let mut params = json!({ "workspace": work });
-    params.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+    params
+        .as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
     window.ok("agy.task.create", params).await["task"].clone()
 }
 
@@ -175,30 +178,76 @@ async fn a_new_agy_task_starts_as_the_last_one_was_set() {
 
     // Nothing chosen yet: AGY's own model and the asking mode, and nothing is saved.
     let first = create(&mut window, &work, json!({})).await;
-    assert_eq!((first["model"].clone(), first["mode"].clone()), (Value::Null, json!("default")));
+    assert_eq!(
+        (first["model"].clone(), first["mode"].clone()),
+        (Value::Null, json!("default"))
+    );
     assert_eq!(saved(), json!({ "model": null, "mode": null }));
 
-    let chosen = create(&mut window, &work, json!({ "model": "gemini-test-high", "mode": "auto" })).await;
-    assert_eq!(saved(), json!({ "model": "gemini-test-high", "mode": "auto" }));
+    let chosen = create(
+        &mut window,
+        &work,
+        json!({ "model": "gemini-test-high", "mode": "auto" }),
+    )
+    .await;
+    assert_eq!(
+        saved(),
+        json!({ "model": "gemini-test-high", "mode": "auto" })
+    );
     let next = create(&mut window, &work, json!({})).await;
-    assert_eq!((next["model"].clone(), next["mode"].clone()), (json!("gemini-test-high"), json!("auto")));
+    assert_eq!(
+        (next["model"].clone(), next["mode"].clone()),
+        (json!("gemini-test-high"), json!("auto"))
+    );
     // Choosing nothing changed nothing.
-    assert_eq!(saved(), json!({ "model": "gemini-test-high", "mode": "auto" }));
+    assert_eq!(
+        saved(),
+        json!({ "model": "gemini-test-high", "mode": "auto" })
+    );
 
     // A change in an open task is the next one's start too, each part on its own.
     let id = chosen["id"].as_str().unwrap();
-    window.ok("agy.task.update", json!({ "taskId": id, "model": "gemini-test-low" })).await;
-    assert_eq!(saved(), json!({ "model": "gemini-test-low", "mode": "auto" }));
-    window.ok("agy.task.update", json!({ "taskId": id, "mode": "plan" })).await;
-    assert_eq!(saved(), json!({ "model": "gemini-test-low", "mode": "plan" }));
-    window.ok("agy.task.update", json!({ "taskId": id, "title": "renamed" })).await;
-    assert_eq!(saved(), json!({ "model": "gemini-test-low", "mode": "plan" }));
+    window
+        .ok(
+            "agy.task.update",
+            json!({ "taskId": id, "model": "gemini-test-low" }),
+        )
+        .await;
+    assert_eq!(
+        saved(),
+        json!({ "model": "gemini-test-low", "mode": "auto" })
+    );
+    window
+        .ok("agy.task.update", json!({ "taskId": id, "mode": "plan" }))
+        .await;
+    assert_eq!(
+        saved(),
+        json!({ "model": "gemini-test-low", "mode": "plan" })
+    );
+    window
+        .ok(
+            "agy.task.update",
+            json!({ "taskId": id, "title": "renamed" }),
+        )
+        .await;
+    assert_eq!(
+        saved(),
+        json!({ "model": "gemini-test-low", "mode": "plan" })
+    );
     let next = create(&mut window, &work, json!({})).await;
-    assert_eq!((next["model"].clone(), next["mode"].clone()), (json!("gemini-test-low"), json!("plan")));
+    assert_eq!(
+        (next["model"].clone(), next["mode"].clone()),
+        (json!("gemini-test-low"), json!("plan"))
+    );
     // Back to AGY's own choice.
-    window.ok("agy.task.update", json!({ "taskId": id, "model": "" })).await;
+    window
+        .ok("agy.task.update", json!({ "taskId": id, "model": "" }))
+        .await;
     assert_eq!(saved(), json!({ "model": null, "mode": "plan" }));
-    assert_eq!(create(&mut window, &work, json!({})).await["model"], Value::Null);
+    assert_eq!(
+        create(&mut window, &work, json!({})).await["model"],
+        Value::Null
+    );
 
     // A model AGY no longer lists is kept, not replaced; its turn says why it cannot run.
     running
@@ -213,7 +262,10 @@ async fn a_new_agy_task_starts_as_the_last_one_was_set() {
     let gone = create(&mut window, &work, json!({})).await;
     assert_eq!(gone["model"], "gemini-gone");
     let refused = window
-        .request("agy.task.send", json!({ "taskId": gone["id"], "text": "hi" }))
+        .request(
+            "agy.task.send",
+            json!({ "taskId": gone["id"], "text": "hi" }),
+        )
         .await
         .unwrap_err();
     assert!(refused.contains("gemini-gone"), "{refused}");

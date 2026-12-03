@@ -84,7 +84,10 @@ fn check_model(app: &App, model: Option<&str>) -> anyhow::Result<()> {
 fn remember(settings: &mut Settings, task: &Value, model: bool, mode: bool) {
     let mut next = settings.agy_defaults.clone().unwrap_or_default();
     if model {
-        next.model = task["model"].as_str().filter(|model| !model.is_empty()).map(str::to_string);
+        next.model = task["model"]
+            .as_str()
+            .filter(|model| !model.is_empty())
+            .map(str::to_string);
     }
     if mode {
         next.mode = task["mode"].as_str().map(str::to_string);
@@ -107,10 +110,19 @@ async fn create(app: &App, request: Create) -> Reply {
     let chose_mode = request.mode.is_some();
     // A saved model AGY no longer lists stays as chosen: the task shows it, its first turn says
     // why it cannot run, and the user picks another (never switched to another model unasked).
-    let saved = app.backend.settings.get().agy_defaults.clone().unwrap_or_default();
+    let saved = app
+        .backend
+        .settings
+        .get()
+        .agy_defaults
+        .clone()
+        .unwrap_or_default();
     let task = app.agy_tasks.create(NewTask {
         workspace: workspace.clone(),
-        model: request.model.or(saved.model).filter(|model| !model.is_empty()),
+        model: request
+            .model
+            .or(saved.model)
+            .filter(|model| !model.is_empty()),
         mode: request
             .mode
             .or(saved.mode.filter(|mode| MODES.contains(&mode.as_str()))),
@@ -119,8 +131,7 @@ async fn create(app: &App, request: Create) -> Reply {
     let before = app.config_view();
     app.backend.settings.mutate(|settings| {
         remember(settings, &task, chose_model, chose_mode);
-        if Path::new(&workspace) != app.backend.my_pc()
-            && !settings.workspaces.iter().any(|entry| *entry == workspace)
+        if Path::new(&workspace) != app.backend.my_pc() && !settings.workspaces.contains(&workspace)
         {
             settings.workspaces.insert(0, workspace.clone());
         }
