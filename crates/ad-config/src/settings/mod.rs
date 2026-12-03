@@ -26,7 +26,8 @@ pub const PROJECT_COLOR_COUNT: i64 = 24;
 
 pub use team::{
     MAX_CHILDREN_LIMIT, MAX_TEAM_MODELS, MAX_TEAM_PRESETS, RETIRED_PROVIDERS, TEAM_PRESET_NAME_MAX,
-    TEAM_PROVIDERS, TeamModel, TeamPreset, TeamSettings, provider_name,
+    TEAM_PROVIDERS, TEAM_ROLE_HARNESS_MAX, TEAM_TAG_MAX, TeamModel, TeamPreset, TeamSettings,
+    provider_name, same_tag,
 };
 pub use update::{
     CONTEXT_CHOICES, INSTRUCTION_TITLE_MAX, INSTRUCTIONS_MAX, SKILL_BUTTONS_MAX,

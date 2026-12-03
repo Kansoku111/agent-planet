@@ -49,7 +49,7 @@ pub fn tool_defs() -> Vec<ToolDef> {
     vec![
         ToolDef::new(
             "spawn",
-            "Start a child agent on one part of the work. It runs as its own session in the same folder and reports back to this conversation by itself when it is done (you do not need to check on it). Omit model, provider and effort to use the selected choices evenly. Specify them only when the user or the parent harness asks. Start all the parallel parts at once, then end your turn.",
+            "Start a child agent on one part of the work. It runs as its own session in the same folder and reports back to this conversation by itself when it is done (you do not need to check on it). Omit model, provider and effort to use the selected choices evenly. Specify them only when the user or the parent harness asks. When status lists tags (roles the user set up), pass tag to give the job to the role that fits it. Start all the parallel parts at once, then end your turn.",
             json!({
                 "type": "object",
                 "properties": {
@@ -58,6 +58,7 @@ pub fn tool_defs() -> Vec<ToolDef> {
                     "model": { "type": "string", "description": "Optional model ID from status. Omit for even distribution unless the user or the parent harness specifies one. Specify provider too if the ID is ambiguous." },
                     "effort": { "type": ["string", "null"], "description": "Optional reasoning level from status. Specify it when requested; null selects a choice using its default level. Omit for even distribution among matching choices." },
                     "provider": { "type": "string", "enum": providers, "description": "gpt: GPT on the ChatGPT subscription. codex: Codex CLI using the Codex account. claude: Claude Code using its own user-confirmed subscription/API/cloud authentication. claudeApi: Claude through Agent Planet's own agent on the user's Anthropic API key (metered billing; credits depend on their plan). deepseek: DeepSeek on the user's DeepSeek API key (billed per token). opencodeGo: open models on the user's OpenCode Go subscription (usage limits per 5 hours, week and month). commandCode and commandCodeClaude: models through the user's Command Code Provider API and plan. local: a model on the user's own model server. agy: Google Antigravity's agy CLI on the user's own Google plan; a message sent to it while it works waits until its turn ends. Use only the ones `status` lists as available; omit for even distribution unless explicitly requested." },
+                    "tag": { "type": "string", "description": "Optional role tag from status (e.g. \"レビュー\"). The child runs on that role's model and is told its instructions. Omit to use the untagged choices evenly." },
                     "name": { "type": "string", "description": "Optional short unique name for the child (e.g. \"A\" or \"効果音\"). Default: 子1, 子2, ..." },
                     "tools": { "type": "boolean", "description": "Only when your instructions say children start without the browser, desktop-control and image-generation tools: true gives this child those tools (a Claude child its MCP servers)." },
                 },

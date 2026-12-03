@@ -9,7 +9,7 @@ import { Dropdown, MenuDivider, MenuItem } from './Popover'
 
 /** What a preset holds, in one comparable form. */
 const contents = ({ maxChildren, models = [] }: { maxChildren: number; models?: TeamModelChoice[] }) =>
-  JSON.stringify([maxChildren, models.map((entry) => [entry.provider, entry.model, entry.effort ?? null])])
+  JSON.stringify([maxChildren, models.map((entry) => [entry.provider, entry.model, entry.effort ?? null, entry.tag?.trim() || null, entry.harness?.trim() || null])])
 
 /**
  * Saved sets of child models and how many may be open. Loading one changes only the

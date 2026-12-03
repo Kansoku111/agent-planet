@@ -201,6 +201,7 @@ function ChildCard({ child, selected }: { child: TeamChild; selected: boolean })
       <div className="subagent-card-head">
         <span className="team-card-status" title={stateLabel(child)}><StateIcon state={child.state} /></span>
         <span className="team-card-name">{child.name}</span>
+        {child.tag && <span className="team-tag">{child.tag}</span>}
         <span className={`team-provider ${child.provider}`}>{PROVIDER_LABEL[child.provider]}</span>
         <span className="subagent-time">{stateLabel(child)}</span>
       </div>
@@ -456,7 +457,7 @@ function TeamDiagram({ team, onClose }: { team: TeamSummary; onClose: () => void
                 </div>
                 <div className="team-node-title">{child.title}</div>
                 <div className="team-node-foot">
-                  <span>{child.name}</span>
+                  <span>{child.tag ? `${child.name}・${child.tag}` : child.name}</span>
                   <span>{stateLabel(child)}</span>
                 </div>
               </button>

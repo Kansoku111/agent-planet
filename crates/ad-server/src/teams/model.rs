@@ -62,6 +62,9 @@ pub struct Child {
     pub model: String,
     #[serde(default)]
     pub effort: Option<String>,
+    /// The role (`TeamModel::tag`) the leader started the child as.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
     pub kind: ChildKind,
     #[serde(default)]
     pub task_id: Option<String>,

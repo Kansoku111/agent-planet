@@ -636,3 +636,73 @@ fn team_presets_are_saved_by_name() {
             .all(|p| p.name != "しっかり")
     );
 }
+
+#[test]
+fn team_roles_are_checked_and_kept_in_settings_and_presets() {
+    let home = tempfile::tempdir().unwrap();
+    let (store, _) = open(home.path());
+    let roles = json!([
+        {"provider": "claude", "model": "sonnet", "effort": null, "tag": " 実装 "},
+        {"provider": "claude", "model": "sonnet", "effort": null, "tag": "レビュー",
+            "harness": "直さず\n指摘だけ"},
+        {"provider": "claude", "model": "haiku", "effort": null, "tag": "", "harness": "  "},
+    ]);
+    store
+        .update(&json!({"agentTeams": {"models": roles}}))
+        .unwrap();
+    store
+        .update(&json!({"teamPresets": {"役割": {"maxChildren": 3, "models": roles}}}))
+        .unwrap();
+    let (reopened, _) = open(home.path());
+    let settings = reopened.get();
+    for models in [
+        &settings.agent_teams.models,
+        &settings.team_presets[0].models,
+    ] {
+        let read: Vec<(Option<&str>, Option<&str>)> = models
+            .iter()
+            .map(|m| (m.tag.as_deref(), m.harness.as_deref()))
+            .collect();
+        assert_eq!(
+            read,
+            [
+                (Some("実装"), None),
+                (Some("レビュー"), Some("直さず\n指摘だけ")),
+                (None, None),
+            ]
+        );
+    }
+    // A choice without a role is saved as before.
+    let written = serde_json::to_value(&settings.agent_teams.models[2]).unwrap();
+    assert_eq!(
+        written,
+        json!({"provider": "claude", "model": "haiku", "effort": null})
+    );
+    let model = |extra: serde_json::Value| {
+        let mut entry = json!({"provider": "claude", "model": "haiku", "effort": null});
+        entry
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        entry
+    };
+    for wrong in [
+        json!([model(json!({"tag": "あ".repeat(13)}))]),
+        json!([model(json!({"tag": "a\nb"}))]),
+        json!([model(json!({"tag": 1}))]),
+        json!([model(json!({"harness": "あ".repeat(501)}))]),
+        json!([model(json!({"tag": "調査"})), model(json!({"tag": "調査"}))]),
+        json!([
+            model(json!({"tag": "Review"})),
+            model(json!({"tag": "review"}))
+        ]),
+        json!([model(json!({})), model(json!({"harness": "別"}))]),
+    ] {
+        assert!(
+            store
+                .update(&json!({"agentTeams": {"models": wrong}}))
+                .is_err(),
+            "{wrong}"
+        );
+    }
+}

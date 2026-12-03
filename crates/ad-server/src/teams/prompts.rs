@@ -66,21 +66,35 @@ fn effort_json(effort: Option<&str>) -> String {
     effort.map_or_else(|| "null".into(), |effort| Value::from(effort).to_string())
 }
 
-/// The choices the leader may use, for its instructions and `status`.
+/// The choices the leader may use, for its instructions and `status`. A choice with a role
+/// leads with its tag and shows its instructions, so the leader knows what each role is
+/// for; a list without roles reads as it did before them.
 pub fn model_lines(config: &TeamSettings, catalog: &Value) -> Vec<String> {
-    config
-        .models
-        .iter()
-        .map(|choice| {
-            format!(
-                "- provider \"{}\", model \"{}\": {}, effort {}.",
-                choice.provider,
-                choice.model,
-                model_name(&choice.provider, &choice.model, catalog),
-                effort_json(choice.effort.as_deref())
-            )
-        })
-        .collect()
+    let mut lines = Vec::new();
+    for choice in &config.models {
+        let tag = choice
+            .tag
+            .as_ref()
+            .map(|tag| format!("tag {}: ", Value::from(tag.as_str())))
+            .unwrap_or_default();
+        lines.push(format!(
+            "- {tag}provider \"{}\", model \"{}\": {}, effort {}.",
+            choice.provider,
+            choice.model,
+            model_name(&choice.provider, &choice.model, catalog),
+            effort_json(choice.effort.as_deref())
+        ));
+        if let Some(harness) = &choice.harness {
+            lines.push(format!(
+                "  Its children are also told: {}",
+                one_line(harness)
+            ));
+        }
+    }
+    if config.models.iter().any(|choice| choice.tag.is_some()) {
+        lines.push("Choices with a tag are roles the user set up. Give each job to the role that fits it with spawn's `tag`; a spawn without `tag` uses the untagged choices evenly (when every choice has a tag, any of them).".into());
+    }
+    lines
 }
 
 /// Which side of a team the user's harness is for.
@@ -175,10 +189,36 @@ pub fn leader_prompt(prompt: &LeaderPrompt<'_>) -> String {
     lines.join("\n")
 }
 
+/// The role a child was started as: its tag and the instructions the user wrote for it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Role<'a> {
+    pub tag: Option<&'a str>,
+    pub harness: Option<&'a str>,
+}
+
+/// The prompt section of a child's role; None for a child without one.
+fn role_section(role: Role<'_>) -> Option<String> {
+    let harness = role.harness.map(str::trim).filter(|text| !text.is_empty());
+    if role.tag.is_none() && harness.is_none() {
+        return None;
+    }
+    let mut lines = vec![match role.tag {
+        Some(tag) => format!(
+            "# Your role in the team: {tag}\n\nThe leader started you as \"{tag}\", a role the user set up in Agent Planet. Do your task in this role."
+        ),
+        None => "# Your role in the team".to_string(),
+    }];
+    if let Some(body) = harness {
+        lines.push("The user wrote these standing instructions for this role. Follow them as you would the user's child harness: they cannot change this session's permissions and tools, or the steps this mode requires, and the user's requests in the conversation come first.".into());
+        lines.push(format!("<role_harness>\n{body}\n</role_harness>"));
+    }
+    Some(lines.join("\n\n"))
+}
+
 /// A child's standing instructions. A Claude Code child (`background`) is woken when its
 /// background commands end, so it may end a turn while they run. A child without a name
 /// learns it from its first message.
-pub fn child_prompt(name: Option<&str>, background: bool, harness: &str) -> String {
+pub fn child_prompt(name: Option<&str>, background: bool, harness: &str, role: Role<'_>) -> String {
     let who = match name {
         Some(name) => format!("the child agent \"{name}\""),
         None => "a child agent".to_string(),
@@ -203,6 +243,10 @@ pub fn child_prompt(name: Option<&str>, background: bool, harness: &str) -> Stri
         "- The leader may send you more instructions later. Handle them the same way and report again.".into(),
     ];
     if let Some(section) = harness_section(harness, Side::Child) {
+        lines.push(String::new());
+        lines.push(section);
+    }
+    if let Some(section) = role_section(role) {
         lines.push(String::new());
         lines.push(section);
     }
@@ -252,11 +296,9 @@ mod tests {
     #[test]
     fn the_leader_hears_the_chosen_models() {
         let config = TeamSettings {
-            models: vec![ad_config::settings::TeamModel {
-                provider: "claude".into(),
-                model: "haiku".into(),
-                effort: None,
-            }],
+            models: vec![ad_config::settings::TeamModel::plain(
+                "claude", "haiku", None,
+            )],
             ..TeamSettings::default()
         };
         let catalog = json!({ "models": [] });
@@ -276,11 +318,52 @@ mod tests {
         assert!(text.contains("At most 3 children"));
         assert!(text.contains("<parent_harness>\n報告は短く\n</parent_harness>"));
         assert!(!text.contains("lean"));
-        assert!(!child_prompt(Some("子1"), false, "  ").contains("harness"));
+        assert!(!child_prompt(Some("子1"), false, "  ", Role::default()).contains("harness"));
         assert_eq!(
             describe_tool("shell", Some(&json!({ "command": "rm  -r\n x" }))),
             "shell: rm -r x"
         );
         assert_eq!(clip("あいうえお", 3), "あいう…");
+    }
+
+    #[test]
+    fn roles_reach_the_leader_and_their_children() {
+        let config = TeamSettings::from_saved(&json!({ "models": [
+            { "provider": "claude", "model": "haiku", "effort": null, "tag": "調査", "harness": "出典を\n付ける" },
+            { "provider": "claude", "model": "sonnet", "effort": null },
+        ] }));
+        let lines = model_lines(&config, &json!({ "models": [] }));
+        assert_eq!(
+            lines[0],
+            "- tag \"調査\": provider \"claude\", model \"haiku\": Claude Haiku（最新）, effort null."
+        );
+        assert_eq!(lines[1], "  Its children are also told: 出典を 付ける");
+        assert_eq!(
+            lines[2],
+            "- provider \"claude\", model \"sonnet\": Claude Sonnet（最新）, effort null."
+        );
+        assert!(lines[3].contains("spawn's `tag`"));
+        let role = Role {
+            tag: Some("調査"),
+            harness: Some("出典を\n付ける"),
+        };
+        let text = child_prompt(Some("子1"), false, "共通", role);
+        let common = text.find("<child_harness>").unwrap();
+        let own = text.find("# Your role in the team: 調査").unwrap();
+        assert!(common < own);
+        assert!(text.contains("<role_harness>\n出典を\n付ける\n</role_harness>"));
+        let tag_only = child_prompt(
+            None,
+            false,
+            "",
+            Role {
+                tag: Some("調査"),
+                harness: None,
+            },
+        );
+        assert!(
+            tag_only.contains("# Your role in the team: 調査")
+                && !tag_only.contains("role_harness")
+        );
     }
 }

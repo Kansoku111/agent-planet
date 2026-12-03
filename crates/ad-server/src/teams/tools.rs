@@ -4,7 +4,7 @@
 use std::sync::{Arc, Weak};
 
 use ad_builtin_mcp::{CallContext, ToolServer};
-use ad_config::settings::{TEAM_PROVIDERS, TeamModel, TeamSettings};
+use ad_config::settings::{TEAM_PROVIDERS, TeamModel, TeamSettings, same_tag};
 use ad_core::{CancellationToken, Tool, ToolContext, ToolOutput, ToolSpec};
 use anyhow::{Context as _, anyhow, bail};
 use async_trait::async_trait;
@@ -193,6 +193,12 @@ fn choose(config: &TeamSettings, children: &[Child], args: &Value) -> anyhow::Re
         Value::String(model) if !model.is_empty() => Some(model.as_str()),
         _ => bail!("model の値が不正です"),
     };
+    let tag_asked = match &args["tag"] {
+        Value::Null => None,
+        Value::String(tag) if tag.trim().is_empty() => None,
+        Value::String(tag) => Some(tag.trim()),
+        _ => bail!("tag の値が不正です"),
+    };
     let provider = args["provider"]
         .as_str()
         .filter(|name| !name.is_empty() && *name != "auto");
@@ -204,19 +210,48 @@ fn choose(config: &TeamSettings, children: &[Child], args: &Value) -> anyhow::Re
             provider_list(&TEAM_PROVIDERS)
         );
     }
-    let candidates: Vec<&TeamModel> = config
+    if let Some(tag) = tag_asked
+        && !config
+            .models
+            .iter()
+            .any(|entry| same_tag(entry.tag.as_deref(), Some(tag)))
+    {
+        let mut tags: Vec<String> = Vec::new();
+        for entry in &config.models {
+            if let Some(known) = &entry.tag
+                && !tags.iter().any(|seen| same_tag(Some(seen), Some(known)))
+            {
+                tags.push(known.clone());
+            }
+        }
+        let known = if tags.is_empty() {
+            "このチームにタグはありません。tag を省いてください。".to_string()
+        } else {
+            let tags: Vec<String> = tags.iter().map(|tag| format!("「{tag}」")).collect();
+            format!("使えるタグ: {}", tags.join("、"))
+        };
+        bail!("タグ「{tag}」はチームにありません。{known}");
+    }
+    let mut candidates: Vec<&TeamModel> = config
         .models
         .iter()
         .filter(|entry| {
             provider.is_none_or(|name| entry.provider == name)
                 && model_asked.is_none_or(|model| entry.model == model)
                 && effort_asked.is_none_or(|effort| entry.effort.as_deref() == effort)
+                && tag_asked.is_none_or(|tag| same_tag(entry.tag.as_deref(), Some(tag)))
         })
         .collect();
     if candidates.is_empty() {
         bail!(
             "指定されたモデルや推論レベルはチームで使えません。status で利用可能なモデルを確認してください。"
         );
+    }
+    // A job without a role goes to the choices without one, so that a role's instructions
+    // reach only the work the leader gave that role. With every choice tagged, it goes to
+    // any of them, as before tags.
+    if tag_asked.is_none() && candidates.iter().any(|entry| entry.tag.is_none()) {
+        candidates.retain(|entry| entry.tag.is_none());
     }
     if model_asked.is_some()
         && provider.is_none()
@@ -231,9 +266,12 @@ fn choose(config: &TeamSettings, children: &[Child], args: &Value) -> anyhow::Re
         children
             .iter()
             .filter(|child| {
-                child.provider == entry.provider
-                    && child.model == entry.model
-                    && child.effort == entry.effort
+                entry.same_slot(
+                    &child.provider,
+                    &child.model,
+                    child.effort.as_deref(),
+                    child.tag.as_deref(),
+                )
             })
             .count()
     };
@@ -453,6 +491,7 @@ impl Teams {
                 provider: choice.provider,
                 model: choice.model,
                 effort: choice.effort,
+                tag: choice.tag,
                 kind,
                 task_id: None,
                 created_at: now,
@@ -885,7 +924,7 @@ mod tests {
     fn child(choice: &TeamModel) -> Child {
         serde_json::from_value(json!({
             "id": uuid::Uuid::new_v4().to_string(), "name": "x", "provider": choice.provider,
-            "model": choice.model, "effort": choice.effort, "kind": "thread",
+            "model": choice.model, "effort": choice.effort, "tag": choice.tag, "kind": "thread",
         }))
         .unwrap()
     }
@@ -935,5 +974,56 @@ mod tests {
         ] {
             assert!(choose(&config, &children, &wrong).is_err(), "{wrong}");
         }
+    }
+
+    #[test]
+    fn spawn_picks_a_role_by_its_tag_and_leaves_roles_out_otherwise() {
+        let config = TeamSettings::from_saved(&json!({ "models": [
+            { "provider": "claude", "model": "sonnet", "effort": null, "tag": "実装" },
+            { "provider": "claude", "model": "sonnet", "effort": null, "tag": "Review", "harness": "直さず指摘だけ" },
+            { "provider": "claude", "model": "haiku", "effort": null },
+        ] }));
+        let mut children = Vec::new();
+        for _ in 0..2 {
+            let choice = choose(&config, &children, &json!({})).unwrap();
+            assert_eq!(
+                (choice.model.as_str(), choice.tag.as_deref()),
+                ("haiku", None)
+            );
+            children.push(child(&choice));
+        }
+        let review = choose(&config, &children, &json!({ "tag": "review" })).unwrap();
+        assert_eq!(review.tag.as_deref(), Some("Review"));
+        assert_eq!(review.harness.as_deref(), Some("直さず指摘だけ"));
+        children.push(child(&review));
+        // The same model under another role is counted apart.
+        let build = choose(
+            &config,
+            &children,
+            &json!({ "tag": "実装", "model": "sonnet" }),
+        )
+        .unwrap();
+        assert_eq!(build.tag.as_deref(), Some("実装"));
+        let missing = choose(&config, &children, &json!({ "tag": "企画" })).unwrap_err();
+        assert!(
+            missing.to_string().contains("「実装」、「Review」"),
+            "{missing}"
+        );
+        assert!(
+            choose(
+                &config,
+                &children,
+                &json!({ "tag": "実装", "model": "haiku" })
+            )
+            .is_err()
+        );
+        assert!(choose(&config, &children, &json!({ "tag": 1 })).is_err());
+
+        // A team whose choices all have a role still starts children without one named.
+        let all_tagged = TeamSettings::from_saved(&json!({ "models": [
+            { "provider": "claude", "model": "sonnet", "effort": null, "tag": "実装" },
+        ] }));
+        let choice = choose(&all_tagged, &[], &json!({})).unwrap();
+        assert_eq!(choice.tag.as_deref(), Some("実装"));
     }
 }

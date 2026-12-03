@@ -50,6 +50,42 @@ impl Guard {
     }
 }
 
+/// The role a child was started as, with the instructions the team's settings give it now:
+/// the user may edit a running team's roles, and a role removed since leaves the tag only.
+struct ChildRole {
+    tag: Option<String>,
+    harness: Option<String>,
+}
+
+impl ChildRole {
+    fn as_role(&self) -> prompts::Role<'_> {
+        prompts::Role {
+            tag: self.tag.as_deref(),
+            harness: self.harness.as_deref(),
+        }
+    }
+}
+
+fn child_role(team: &Team, child: &Child) -> ChildRole {
+    let harness = team
+        .settings()
+        .models
+        .into_iter()
+        .find(|entry| {
+            entry.same_slot(
+                &child.provider,
+                &child.model,
+                child.effort.as_deref(),
+                child.tag.as_deref(),
+            )
+        })
+        .and_then(|entry| entry.harness);
+    ChildRole {
+        tag: child.tag.clone(),
+        harness,
+    }
+}
+
 impl Teams {
     pub(super) fn guard_of(&self, team: &Team) -> Guard {
         Guard {
@@ -188,6 +224,7 @@ impl Teams {
             "model": child.model,
             "modelName": prompts::model_name(&child.provider, &child.model, catalog),
             "effort": child.effort,
+            "tag": child.tag,
             "kind": child.kind,
             "taskId": child.task_id,
             "state": self.child_state(child),
@@ -212,8 +249,13 @@ impl Teams {
             Ok(app) if child.provider == "agy" => app.agy.name_of(&child.model),
             _ => prompts::model_name(&child.provider, &child.model, catalog),
         };
+        let tag = child
+            .tag
+            .as_ref()
+            .map(|tag| format!("タグ「{tag}」・"))
+            .unwrap_or_default();
         format!(
-            "{name}・{}・effort {}",
+            "{tag}{name}・{}・effort {}",
             child.provider,
             child.effort.as_deref().unwrap_or("default")
         )
@@ -271,6 +313,7 @@ impl Teams {
                     None,
                     false,
                     &self.harness(Side::Child),
+                    child_role(&team, child).as_role(),
                 )),
                 personalize: self.personalizes(&team, false),
                 goals: false,
@@ -312,7 +355,13 @@ impl Teams {
     /// The file a Claude child reads its instructions from, rewritten before each turn so
     /// that a resumed conversation reads the current ones.
     fn write_child_prompt(&self, team: &Team, child: &Child) -> anyhow::Result<PathBuf> {
-        let mut text = prompts::child_prompt(Some(&child.name), true, &self.harness(Side::Child));
+        let role = child_role(team, child);
+        let mut text = prompts::child_prompt(
+            Some(&child.name),
+            true,
+            &self.harness(Side::Child),
+            role.as_role(),
+        );
         if self.personalizes(team, false) {
             let own = self.app()?.backend.settings.get().custom_instructions(true);
             let section = ad_claude::launch::instructions_section(&own);
@@ -361,7 +410,13 @@ impl Teams {
     /// An Antigravity child's instructions, which go before its first message: `agy` has no
     /// flag for them.
     fn agy_instructions(&self, team: &Team, child: &Child) -> anyhow::Result<String> {
-        let mut text = prompts::child_prompt(Some(&child.name), false, &self.harness(Side::Child));
+        let role = child_role(team, child);
+        let mut text = prompts::child_prompt(
+            Some(&child.name),
+            false,
+            &self.harness(Side::Child),
+            role.as_role(),
+        );
         if self.personalizes(team, false) {
             let own = self.app()?.backend.settings.get().agy_instructions();
             if !own.is_empty() {
@@ -566,6 +621,7 @@ impl Teams {
                             Some(&child.name),
                             false,
                             &self.harness(Side::Child),
+                            child_role(&team, &child).as_role(),
                         ),
                         mcp_servers: servers,
                         team: Some(json!({ "id": team_id, "childId": child_id })),

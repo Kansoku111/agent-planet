@@ -138,7 +138,7 @@ Rust の代わりの候補は、PTY が `portable-pty`、端末の画面の再�
 | 機能 | 内容 | 旧版（行） | 画面 | 外部 | 規模 |
 |---|---|---|---|---|---|
 | サイドチャット（約 440） | タスクの横の読み取り専用の相談。会話の複製（Codex は fork、Claude は `--fork-session`、dsh は抜粋）と、前回からの動きを添える（4 万字まで） | `side-chat.js`、`side-chat-log.js`、`rpc-handlers-side-chat.js` | `SideChat` | 各実行方式 | M |
-| チーム（TM）（約 3,600） | リーダー（Claude 端末・dsh タスク・Codex。新版は AGY も）が子（dsh タスク・`claude -p`・Codex。新版は `agy` も）を MCP の `spawn/send/wait/status/read_report/approve/ask_user/close` で動かす。報告の配達、承認の中継、一時エラーの 1 回だけの再開、均等なモデル選択、親・子の指示、リーダーのフォールバックと変更 | `teams.js`(2491)、`teams-*.js`、`team-config.js`(332)、`team-mcp.js`、`team-harness.js`、`team-child-*.js` | `TeamPanel`、`TeamSettings`、`TeamHarness`、`AgentView`、サイドバーの「TM」 | 2.2、2.5 のすべて | XL |
+| チーム（TM）（約 3,600） | リーダー（Claude 端末・dsh タスク・Codex。新版は AGY も）が子（dsh タスク・`claude -p`・Codex。新版は `agy` も）を MCP の `spawn/send/wait/status/read_report/approve/ask_user/close` で動かす。報告の配達、承認の中継、一時エラーの 1 回だけの再開、均等なモデル選択（新版はタグ＝役割での選択と役割ごとの指示も）、親・子の指示、リーダーのフォールバックと変更 | `teams.js`(2491)、`teams-*.js`、`team-config.js`(332)、`team-mcp.js`、`team-harness.js`、`team-child-*.js` | `TeamPanel`、`TeamSettings`、`TeamHarness`、`AgentView`、サイドバーの「TM」 | 2.2、2.5 のすべて | XL |
 | プリセット（委託・独立レビュー）（約 1,300） | 親の会話から短い依頼を作って別担当へ。前後の git スナップショットで差分、指定コマンドで検証、結果を親へ返す | `task-presets.js`(584)、`task-preset-*.js`、`execution.js`、`checkpoints.js`、`source-watcher.js`、`shared/task-preset-*` | `TaskPresets`、タスクの「開く」 | git | L |
 
 チームの定数（`teams.js:51-90`）: 報告の先頭 1,000 字を渡す、まとめて渡すのは 6,000 字まで、ほかの子の報告を 30 秒待つ、本文の保持は 4 万字・子ごとに 6 件、質問は 20 件、入力中は 4 秒待つ、配達の確認 20 秒・断念 120 秒、承認の待ち 840 秒、再開まで 60 秒。

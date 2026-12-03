@@ -9,6 +9,10 @@ pub const MAX_CHILDREN_LIMIT: u32 = 24;
 pub const MAX_TEAM_MODELS: usize = 24;
 pub const MAX_TEAM_PRESETS: usize = 20;
 pub const TEAM_PRESET_NAME_MAX: usize = 40;
+/// A role tag stays short: the leader's list and the panel's chips show it whole.
+pub const TEAM_TAG_MAX: usize = 12;
+/// The leader reads every role's instructions in its own prompt, so each stays short.
+pub const TEAM_ROLE_HARNESS_MAX: usize = 500;
 
 /// Team providers by their settings key. `gpt`, `claudeApi`, `deepseek` and the
 /// others run this app's own agent; `claude` runs Claude Code, `codex` the
@@ -119,12 +123,55 @@ pub struct LeaderChoice {
     pub effort: Option<String>,
 }
 
-/// A model and reasoning level (`None`: the default) the leader may start a child on.
+/// A model and reasoning level (`None`: the default) the leader may start a child on,
+/// optionally as a role the user named: the leader picks a role by its tag, and a child
+/// of it is told the role's instructions after the children's harness.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TeamModel {
     pub provider: String,
     pub model: String,
     pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
+}
+
+impl TeamModel {
+    /// A choice without a role.
+    pub fn plain(provider: &str, model: &str, effort: Option<&str>) -> TeamModel {
+        TeamModel {
+            provider: provider.to_owned(),
+            model: model.to_owned(),
+            effort: effort.map(str::to_owned),
+            tag: None,
+            harness: None,
+        }
+    }
+
+    /// Whether a child of this provider, model, level and tag was started as this choice
+    /// (tags compare without case, as the leader may type them either way).
+    pub fn same_slot(
+        &self,
+        provider: &str,
+        model: &str,
+        effort: Option<&str>,
+        tag: Option<&str>,
+    ) -> bool {
+        self.provider == provider
+            && self.model == model
+            && self.effort.as_deref() == effort
+            && same_tag(self.tag.as_deref(), tag)
+    }
+}
+
+/// Tags compare without case; no tag matches only no tag.
+pub fn same_tag(a: Option<&str>, b: Option<&str>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => a.to_lowercase() == b.to_lowercase(),
+        _ => false,
+    }
 }
 
 /// A named set of child models and how many children may be open, which the user
@@ -229,11 +276,22 @@ fn saved_text(map: &Map<String, Value>, key: &str, fallback: &Option<String>) ->
     }
 }
 
+/// A saved role field: blank is none.
+fn saved_role_text(value: &Value) -> Option<String> {
+    value
+        .as_str()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+}
+
 fn saved_model(value: &Value) -> Option<TeamModel> {
     Some(TeamModel {
         provider: value["provider"].as_str()?.to_owned(),
         model: value["model"].as_str()?.to_owned(),
         effort: value["effort"].as_str().map(str::to_owned),
+        tag: saved_role_text(&value["tag"]),
+        harness: saved_role_text(&value["harness"]),
     })
 }
 
@@ -290,6 +348,8 @@ fn earlier_models(saved: &Map<String, Value>) -> Vec<TeamModel> {
                 provider: provider.to_owned(),
                 model,
                 effort,
+                tag: None,
+                harness: None,
             };
             if !models.contains(&entry) {
                 models.push(entry);
@@ -407,8 +467,15 @@ impl TeamSettings {
                 } else {
                     child_model(provider, map)?
                 };
-                if picked.contains(&choice) {
-                    return Err("同じモデルと推論レベルは複数選べません".into());
+                if picked.iter().any(|other| {
+                    other.same_slot(
+                        &choice.provider,
+                        &choice.model,
+                        choice.effort.as_deref(),
+                        choice.tag.as_deref(),
+                    )
+                }) {
+                    return Err("同じモデル・推論レベル・タグは複数選べません".into());
                 }
                 picked.push(choice);
             }
@@ -558,6 +625,8 @@ impl TeamSettings {
             provider: provider.to_owned(),
             model,
             effort,
+            tag: None,
+            harness: None,
         })
     }
 
@@ -611,9 +680,34 @@ fn child_model(provider: &str, entry: &Map<String, Value>) -> Result<TeamModel, 
         is_effort,
         "子の推論レベル",
     )?;
+    let tag = role_text(entry.get("tag"), TEAM_TAG_MAX, true)
+        .map_err(|()| format!("タグは {TEAM_TAG_MAX} 文字まで、1 行で指定してください"))?;
+    let harness = role_text(entry.get("harness"), TEAM_ROLE_HARNESS_MAX, false).map_err(|()| {
+        format!("タグのハーネスは {TEAM_ROLE_HARNESS_MAX} 文字までで指定してください")
+    })?;
     Ok(TeamModel {
         provider: provider.to_owned(),
         model,
         effort,
+        tag,
+        harness,
     })
+}
+
+/// An optional role field: absent, `null` or blank is none; longer than `max` (or, for a
+/// tag, more than one line) is refused rather than cut.
+fn role_text(value: Option<&Value>, max: usize, one_line: bool) -> Result<Option<String>, ()> {
+    let text = match value {
+        None | Some(Value::Null) => return Ok(None),
+        Some(Value::String(text)) => text.trim(),
+        Some(_) => return Err(()),
+    };
+    if text.is_empty() {
+        return Ok(None);
+    }
+    let bad = |c: char| c.is_control() && (one_line || !matches!(c, '\n' | '\t' | '\r'));
+    if text.encode_utf16().count() > max || text.chars().any(bad) {
+        return Err(());
+    }
+    Ok(Some(text.to_owned()))
 }

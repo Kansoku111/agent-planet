@@ -115,7 +115,8 @@ export type TeamProvider = 'gpt' | 'codex' | 'claude' | 'claudeApi' | 'deepseek'
 /** Every provider can lead: Antigravity leads as an AGY task. */
 export type TeamLeaderProvider = TeamProvider
 export type TeamPersonalizeMode = 'off' | 'leader' | 'all'
-export type TeamModelChoice = { provider: TeamProvider; model: string; effort: string | null }
+/** `tag` names a role the leader spawns by; `harness` is what that role's children are told. */
+export type TeamModelChoice = { provider: TeamProvider; model: string; effort: string | null; tag?: string | null; harness?: string | null }
 /** A saved set of child models and how many children may be open, to load into a team's settings. */
 export type TeamPreset = { name: string; maxChildren: number; models: TeamModelChoice[] }
 /** `removed`: the child's task was deleted on its own. */
@@ -131,6 +132,8 @@ export interface TeamChild {
   model: string
   modelName: string
   effort: string | null
+  /** The role the leader started it as. */
+  tag?: string | null
   /** `agent`: Claude Code run headless; its turns come with team.childTurns and `agentTurn` frames. */
   kind: 'thread' | 'agent' | 'codex'
   taskId: string | null

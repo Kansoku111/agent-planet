@@ -4883,6 +4883,20 @@ button.terminal-status.active {
   white-space: nowrap;
 }
 
+.team-tag {
+  flex: none;
+  max-width: 8em;
+  overflow: hidden;
+  padding: 0 5px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--text-muted);
+  font-size: 10px;
+  line-height: 14px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .team-provider {
   flex: none;
   padding: 0 5px;
@@ -5156,9 +5170,15 @@ button.team-node:disabled {
 .team-model-row { display: flex; align-items: end; gap: 6px; margin-top: 10px; }
 .team-model-row .ab-field { flex: 1; }
 .team-model-row .icon-button { flex: 0 0 auto; height: 34px; }
-.team-model-row .team-model-duplicate { width: 24px; height: 24px; margin-left: 4px; vertical-align: middle; }
+.team-model-row .team-model-duplicate, .team-model-row .team-role-button { width: 24px; height: 24px; margin-left: 4px; vertical-align: middle; }
 .team-model-row .team-model-duplicate:disabled { opacity: 0.4; cursor: default; }
 .team-model-row .team-model-duplicate:disabled:hover { background: transparent; color: var(--text-muted); }
+.team-model-row .team-role-button.active { color: var(--accent); }
+.team-role-chip { display: inline-block; max-width: 9em; margin-left: 4px; padding: 0 6px; border: 0; border-radius: 4px; background: var(--bg-active); color: var(--text); font: inherit; font-size: 11px; line-height: 18px; vertical-align: middle; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+.team-role-chip:hover { background: var(--bg-hover); }
+.team-role-chip.has-harness::after { content: ''; display: inline-block; width: 5px; height: 5px; margin-left: 4px; border-radius: 50%; background: var(--accent); vertical-align: middle; }
+.team-role-edit { display: grid; gap: 6px; padding: 6px; }
+.team-role-edit textarea { resize: vertical; min-height: 64px; font: inherit; }
 .team-models .team-warning { margin-top: 10px; }
 .team-models .account-head { flex-wrap: wrap; align-items: center; }
 .team-models .account-head h3 { white-space: nowrap; }

@@ -1,5 +1,5 @@
 import { type CSSProperties, type KeyboardEvent, useEffect, useState } from 'react'
-import { ChevronRight, Plus, Trash2 } from 'lucide-react'
+import { ChevronRight, Plus, Tag, Trash2 } from 'lucide-react'
 import { act, request, setState, startTeam, useStore } from '../store'
 import type { AppState, TeamModelChoice, TeamPersonalizeMode, TeamProvider, TeamSettings as Config, TeamSummary } from '../types'
 import { agyJoin, agySplit, isRetiredModel, isRetiredProvider, knownAgyModel, retiredLabel, retiredModelName, visibleAgyFamilies } from '../model-selection'
@@ -10,6 +10,7 @@ import { claudeEfforts, claudeModelName } from './TerminalPickers'
 import { ClaudeAuthConsent } from './ClaudeAuthConsent'
 import { TeamHarness } from './TeamHarness'
 import { TeamPresetMenu } from './TeamPresetMenu'
+import { imeComposing } from '../drafts'
 import { ModeSection } from './ModeSections'
 import { FallbackSummary } from './FallbackSummary'
 import { ModelField, groupsHold, holds, modelGroups } from './WorkflowModelField'
@@ -17,7 +18,7 @@ import { Dropdown, MenuDivider, MenuHeading, MenuItem } from './Popover'
 import { needsClaudeAuth, type AuthConsentState } from '../team-auth-consent'
 import { workflowEffortSupported, workflowLevels } from '../../shared/workflow-effort.js'
 import { usageFallbackChoice } from '../../shared/usage-fallback.js'
-import { MAX_CHILDREN_LIMIT, MAX_TEAM_MODELS } from '../../shared/team-limits.js'
+import { MAX_CHILDREN_LIMIT, MAX_TEAM_MODELS, TEAM_ROLE_HARNESS_MAX, TEAM_TAG_MAX } from '../../shared/team-limits.js'
 import { usesClaudeApi } from '../subagent-routes'
 import { PtcToggle, ptcUnavailable } from './PtcToggle'
 
@@ -99,6 +100,31 @@ const PROVIDER_NOTE: Record<TeamProvider, string> = {
   agy: 'Google AI プラン（agy）· フルアクセス',
 }
 
+/** Roles compare as the server does: trimmed, without case; blank is none. */
+const sameTag = (a?: string | null, b?: string | null) => (a?.trim().toLowerCase() || '') === (b?.trim().toLowerCase() || '')
+
+/** A choice's role: a chip of its tag (a dot marks instructions), or a tag icon when it has none. */
+function RoleButton({ index, entry, onRole }: { index: number; entry: TeamModelChoice; onRole: (role: { tag?: string; harness?: string }) => void }) {
+  const tag = entry.tag?.trim() ?? ''
+  const harness = Boolean(entry.harness?.trim())
+  // The menu's own keys would take the arrows and Escape's first press from the text.
+  const keep = (event: KeyboardEvent) => { if (event.key !== 'Escape') event.stopPropagation() }
+  return <Dropdown placement="bottom" portal width={280} trigger={({ toggle, open }) => (
+    <button type="button" className={tag ? `team-role-chip${harness ? ' has-harness' : ''}` : `icon-button team-role-button${harness ? ' active' : ''}`}
+      title={tag ? undefined : 'タグ'} aria-label={`モデル ${index + 1}のタグ${tag ? `: ${tag}` : ''}`} aria-haspopup="dialog" aria-expanded={open} onClick={toggle}>
+      {tag || <Tag size={13} />}
+    </button>
+  )}>
+    {(close) => <div className="team-role-edit">
+      <input value={entry.tag ?? ''} maxLength={TEAM_TAG_MAX} placeholder="タグ（例: レビュー）" aria-label="タグ" autoFocus
+        onChange={(event) => onRole({ tag: event.target.value })}
+        onKeyDown={(event) => { keep(event); if (event.key === 'Enter' && !imeComposing(event)) { event.preventDefault(); close() } }} />
+      <textarea value={entry.harness ?? ''} maxLength={TEAM_ROLE_HARNESS_MAX} rows={4} placeholder="この役の子への指示（任意）" aria-label="タグのハーネス"
+        onChange={(event) => onRole({ harness: event.target.value })} onKeyDown={keep} />
+    </div>}
+  </Dropdown>
+}
+
 /** The children's models, several chosen in one menu; each keeps its own effort. */
 function ChildModels({ server, config, onChange }: { server: AppState; config: Config; onChange: Change }) {
   const codexSignedIn = Boolean(server.accounts.codex?.signedIn)
@@ -147,7 +173,8 @@ function ChildModels({ server, config, onChange }: { server: AppState; config: C
     </div>
     {models.map((entry, index) => {
       const value = modelValue(entry)
-      const used = new Set(models.filter((other, i) => i !== index && modelValue(other) !== value).map(modelValue))
+      // The same model and level may come again under another role.
+      const used = new Set(models.filter((other, i) => i !== index && modelValue(other) !== value && sameTag(other.tag, entry.tag)).map(modelValue))
       const choices = groups.map((group) => ({ ...group, models: group.models.filter((model) => holds(model, value) || ![...used].some((other) => holds(model, other))) })).filter((group) => group.models.length)
       const currentName = knownAgyModel(server, value)?.name
       if (!groupsHold(choices, value) && !currentName) {
@@ -157,8 +184,8 @@ function ChildModels({ server, config, onChange }: { server: AppState; config: C
       const family = entry.provider === 'agy' ? agySplit(families, entry.model)?.family : undefined
       const levels = family ? family.levels.map((level) => level.effort) : isRetiredProvider(entry.provider) || entry.provider === 'agy' ? [] : entry.provider === 'claude' ? claudeEfforts(server, entry.model) : dshEfforts(server, entry.model, entry.provider)
       const otherEfforts = new Set(family
-        ? models.filter((other, i) => i !== index && other.provider === 'agy' && agySplit(families, other.model)?.family === family).map((other) => agySplit(families, other.model)?.effort ?? null)
-        : models.filter((other, i) => i !== index && modelValue(other) === value).map((other) => other.effort ?? null))
+        ? models.filter((other, i) => i !== index && other.provider === 'agy' && agySplit(families, other.model)?.family === family && sameTag(other.tag, entry.tag)).map((other) => agySplit(families, other.model)?.effort ?? null)
+        : models.filter((other, i) => i !== index && modelValue(other) === value && sameTag(other.tag, entry.tag)).map((other) => other.effort ?? null))
       const currentEffort = family ? agySplit(families, entry.model)?.effort ?? null : entry.effort ?? null
       const currentLevel = levels.indexOf(currentEffort ?? '')
       const nextEffort = [...levels.slice(currentLevel + 1), ...levels.slice(0, currentLevel + 1)]
@@ -170,13 +197,15 @@ function ChildModels({ server, config, onChange }: { server: AppState; config: C
           if (nextEffort && models.length < MAX_TEAM_MODELS) onChange({ models: [...models.slice(0, index + 1), family ? { ...entry, model: agyJoin(family, nextEffort) } : { ...entry, effort: nextEffort }, ...models.slice(index + 1)] })
         }}><Plus size={14} /></button>
       return <div className="team-model-row" key={`${value}:${index}`}>
-        <ModelField label={`モデル ${index + 1}`} labelAction={duplicate} value={value} groups={choices} currentName={currentName} disabled={false} effort={entry.effort ?? ''}
+        <ModelField label={`モデル ${index + 1}`} labelAction={<>{duplicate}<RoleButton index={index} entry={entry}
+          onRole={(role) => onChange({ models: models.map((model, i) => i === index ? { ...model, ...role } : model) })} /></>} value={value} groups={choices} currentName={currentName} disabled={false} effort={entry.effort ?? ''}
           effortsKnown={entry.provider !== 'codex' || server.catalog.effortsByModel[value] !== undefined}
           efforts={levels} unavailableEfforts={Array.from(otherEfforts, (level) => level ?? '')} allowDefaultEffort
           onChange={(next) => {
             if (next === value) return
             const chosen = pickerChoice(next)
-            if (chosen && !used.has(next)) onChange({ models: models.map((model, i) => i === index ? chosen : model) })
+            // The role stays with the row when its model changes.
+            if (chosen && !used.has(next)) onChange({ models: models.map((model, i) => i === index ? { ...model, ...chosen } : model) })
           }}
           onEffort={(effort) => {
             if (!otherEfforts.has(effort || null)) onChange({ models: models.map((model, i) => i === index ? { ...model, effort: effort || null } : model) })
