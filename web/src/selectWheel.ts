@@ -9,8 +9,9 @@ let lastTarget: EventTarget | null = null
  * Lets every dropdown (model, reasoning level, ...) change with the mouse
  * wheel while the pointer is over it: down picks the next enabled entry, up
  * the previous, stopping at either end. Open dropdowns scroll their own list.
- * A select marked `data-no-wheel` (the permission choices) keeps the wheel for
- * the page: scrolling past it must not quietly switch a task to full access.
+ * A select marked `data-no-wheel` (the permission choices, the agent team's
+ * settings) keeps the wheel for the page: scrolling past it must not quietly
+ * switch a task to full access or change a team's setup.
  */
 export function installSelectWheel() {
   document.addEventListener('wheel', (event) => {

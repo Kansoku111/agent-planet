@@ -197,7 +197,7 @@ function ChildModels({ server, config, onChange }: { server: AppState; config: C
           if (nextEffort && models.length < MAX_TEAM_MODELS) onChange({ models: [...models.slice(0, index + 1), family ? { ...entry, model: agyJoin(family, nextEffort) } : { ...entry, effort: nextEffort }, ...models.slice(index + 1)] })
         }}><Plus size={14} /></button>
       return <div className="team-model-row" key={`${value}:${index}`}>
-        <ModelField label={`モデル ${index + 1}`} labelAction={<>{duplicate}<RoleButton index={index} entry={entry}
+        <ModelField wheel={false} label={`モデル ${index + 1}`} labelAction={<>{duplicate}<RoleButton index={index} entry={entry}
           onRole={(role) => onChange({ models: models.map((model, i) => i === index ? { ...model, ...role } : model) })} /></>} value={value} groups={choices} currentName={currentName} disabled={false} effort={entry.effort ?? ''}
           effortsKnown={entry.provider !== 'codex' || server.catalog.effortsByModel[value] !== undefined}
           efforts={levels} unavailableEfforts={Array.from(otherEfforts, (level) => level ?? '')} allowDefaultEffort
@@ -241,7 +241,7 @@ function LeaderSection({ server, config, onChange }: { server: AppState; config:
   return (
     <section className="account-card">
       <div className="team-leader-picker">
-        <ModelField label="リーダー" value={value} groups={groups} currentName={currentName} disabled={false} effort={effort ?? ''} efforts={levels} allowDefaultEffort allowClearUnavailableEffort
+        <ModelField wheel={false} label="リーダー" value={value} groups={groups} currentName={currentName} disabled={false} effort={effort ?? ''} efforts={levels} allowDefaultEffort allowClearUnavailableEffort
           onChange={(next) => {
             if (next === value) return
             const chosen = pickerChoice(next)
@@ -274,7 +274,7 @@ function TeamLeaderField({ server, value, effort, disabled, onChange }: { server
   return (
     <section className="account-card">
       <div className="team-leader-picker">
-        <ModelField label="リーダー" value={value} groups={groups} disabled={disabled} effort={effort} efforts={efforts(value)} allowDefaultEffort allowClearUnavailableEffort
+        <ModelField wheel={false} label="リーダー" value={value} groups={groups} disabled={disabled} effort={effort} efforts={efforts(value)} allowDefaultEffort allowClearUnavailableEffort
           onChange={(next) => { if (next !== value) onChange(next, '') }}
           onEffort={(next) => onChange(value, next || '')} />
         {isRetiredModel(value) && <p className="team-warning">OpenScale は廃止されました。リーダーを選び直してください。</p>}
@@ -290,7 +290,7 @@ function ChildCount({ config, onChange }: { config: Config; onChange: Change }) 
         <h3>同時に動かせる子の数</h3>
         <p className="muted">完了（close）した子は数えません。</p>
       </div>
-      <select value={config.maxChildren} onChange={(event) => onChange({ maxChildren: Number(event.target.value) })} aria-label="同時に動かせる子の数">
+      <select data-no-wheel value={config.maxChildren} onChange={(event) => onChange({ maxChildren: Number(event.target.value) })} aria-label="同時に動かせる子の数">
         {Array.from({ length: MAX_CHILDREN_LIMIT }, (_, index) => index + 1).map((count) => <option key={count} value={count}>{count} 人まで</option>)}
       </select>
     </div>
