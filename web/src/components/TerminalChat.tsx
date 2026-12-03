@@ -1,6 +1,7 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ArrowDown, Loader2, ShieldQuestion, SquareTerminal } from 'lucide-react'
-import { onTerminalConversation, request } from '../store'
+import { onHello, onTerminalConversation, request } from '../store'
+import { TransportError } from '../rpc-client'
 import type { TerminalSummary, Turn } from '../types'
 import { TurnView } from './TurnView'
 import { useLedTeam } from './TeamPanel'
@@ -29,12 +30,12 @@ export function useConversation(terminalId: string, terminal: TerminalSummary | 
   const [error, setError] = useState<string | null>(null)
   const busy = terminal?.activity !== 'idle' && terminal?.state === 'running'
   const delay = useRef(IDLE_MS)
-  delay.current = busy ? BUSY_MS : IDLE_MS
   const poke = useRef<(wait?: number) => void>(() => {})
   // The summary saying Claude Code stopped comes over the socket at once, but its last answer
   // needs a read; a hidden page does not read at all. Each stop is counted, and the chat keeps the
   // turn as it was until a read started after the stop lands, so the finished turn (its usage
-  // line) never shows before its answer. That one read is made even while hidden.
+  // line) never shows before its answer. That one read is made even while hidden (without
+  // watching, which would bring every change for a while), and a cut connection is no answer.
   const [stops, setStops] = useState(0)
   const [wasBusy, setWasBusy] = useState(busy)
   if (busy !== wasBusy) {
@@ -43,8 +44,12 @@ export function useConversation(terminalId: string, terminal: TerminalSummary | 
   }
   const [readTo, setReadTo] = useState(0)
   const stopsNow = useRef(0)
-  stopsNow.current = stops
   const readToNow = useRef(0)
+  // What the reads go by, set outside rendering and before the effects below run.
+  useLayoutEffect(() => {
+    delay.current = busy ? BUSY_MS : IDLE_MS
+    stopsNow.current = stops
+  })
 
   useEffect(() => {
     if (!active) return
@@ -57,10 +62,11 @@ export function useConversation(terminalId: string, terminal: TerminalSummary | 
     let again = false
     /** One read; resolves the wait before the next one, or null when this view is gone. */
     const read = async (): Promise<number | null> => {
-      if (document.hidden && readToNow.current >= stopsNow.current) return delay.current
+      const hidden = document.hidden
+      if (hidden && readToNow.current >= stopsNow.current) return delay.current
       const upTo = stopsNow.current
       try {
-        const snap = await request<Snapshot>('terminal.conversation', { terminalId, epoch, since, watch: true })
+        const snap = await request<Snapshot>('terminal.conversation', { terminalId, epoch, since, watch: !hidden })
         if (stopped) return null
         const changed = new Map(snap.turns.map((turn) => [turn.id, turn]))
         const before = new Map(known.map((turn) => [turn.id, turn]))
@@ -83,6 +89,8 @@ export function useConversation(terminalId: string, terminal: TerminalSummary | 
       } catch (cause) {
         if (stopped) return null
         setError(cause instanceof Error ? cause.message : String(cause))
+        // The read after reconnecting (onHello below) settles the stop.
+        if (cause instanceof TransportError) return delay.current
       }
       if (upTo > readToNow.current) {
         readToNow.current = upTo
@@ -105,13 +113,17 @@ export function useConversation(terminalId: string, terminal: TerminalSummary | 
         reading = false
       }
       if (stopped || wait === null) return
+      // Not through a timer, which a hidden page holds back.
       if (again) {
         again = false
-        wait = 0
+        void poll()
+        return
       }
       timer = window.setTimeout(() => void poll(), wait)
     }
     const stopWatch = onTerminalConversation(terminalId, () => void poll())
+    // Back after a cut connection: what changed meanwhile, a stop's answer too.
+    const stopHello = onHello(() => void poll())
     poke.current = (wait = 250) => {
       window.clearTimeout(timer)
       // Not through a timer when at once: a hidden page's timers are held back.
@@ -131,6 +143,7 @@ export function useConversation(terminalId: string, terminal: TerminalSummary | 
       window.clearTimeout(timer)
       document.removeEventListener('visibilitychange', visible)
       stopWatch()
+      stopHello()
       poke.current = () => {}
     }
   }, [terminalId, active])

@@ -713,7 +713,7 @@ export function TerminalView({ terminalId }: { terminalId: string }) {
   const modelPicker = !terminal.fallbackTo && <TerminalModelPicker terminal={terminal} />
   // A task with nothing said yet keeps the field mid-screen, as dsh's new-task screen does.
   const fresh = !screen && composerShown && !terminal.fallbackTo && terminal.activity === 'idle'
-    && conversation.loaded && conversation.turns.length === 0 && conversation.omitted === 0
+    && conversation.loaded && conversation.turns.length === 0 && conversation.omitted === 0 && !conversation.settling
   return (
     <div className={`thread-view terminal-view${fresh ? ' fresh' : ''}`}>
       <Header terminal={terminal} mode={mode} onMode={chooseMode} onRestart={() => void restart()} presetOpen={presetOpen} onPresetToggle={() => setPresetOpen((open) => !open)} />

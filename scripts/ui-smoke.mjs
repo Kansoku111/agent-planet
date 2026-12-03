@@ -6,7 +6,8 @@
 // Options: --bin <ad-server executable>  --web-dist <built UI>  --out <folder for screenshots>
 // The server gets a temporary data folder and a free port; it and the browser are stopped at the end.
 // The CL and AG tasks it opens run the fake claude (which also plays `agy`), and the GP task the
-// scripted Codex app-server of crates/ad-codex/tests; the real ones are never run.
+// scripted Codex app-server of crates/ad-codex/tests; the real ones are never run. A CL turn must
+// show as finished only with its answer, also when it ends while the page is hidden.
 import { execFile } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -46,6 +47,8 @@ try {
   if (!fs.existsSync(fake)) throw new Error(`build the fake claude first (see the top of this file): ${fake} is missing`)
   env.AGENT_PLANET_CLAUDE = fake
   env.AGENT_PLANET_AGY = fake
+  // The fake writes the conversation file the CL chat reads only under CLAUDE_CONFIG_DIR.
+  env.CLAUDE_CONFIG_DIR = path.join(env.USERPROFILE, '.claude')
   env.FAKE_AGY_PUBLIC_MODELS = '1'
   const skillDir = path.join(env.USERPROFILE, '.codex', 'skills', 'smoke-skill')
   fs.mkdirSync(skillDir, { recursive: true })
@@ -291,6 +294,44 @@ try {
   await expectLayout('a GP task after a turn', { fresh: false, docked: true, state: '待機中', mark: 'GP' })
   await shot('gp-turn')
   await need('.new-task-button')
+
+  // CL: the summary saying Claude Code stopped arrives at once, the answer with a read, and a
+  // hidden page reads nothing on its own. A finished turn must never show (with its usage line)
+  // before its answer. Hidden is played by overriding document.hidden; the fake ends an
+  // `approve` turn with "approved" once Yes is chosen.
+  await need('.cl-button')
+  const clField = '.terminal-view textarea[aria-label="Claude に送るメッセージ"]'
+  await until('the CL chat', () => evaluate(`Boolean(document.querySelector(${JSON.stringify(clField)}))`))
+  await evaluate(`(() => {
+    window.smokeHidden = false
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => window.smokeHidden })
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => window.smokeHidden ? 'hidden' : 'visible' })
+    window.smokeEarly = []
+    new MutationObserver(() => {
+      const turn = [...document.querySelectorAll('.terminal-chat .turn')].at(-1)
+      if (turn && window.smokeAsked && turn.innerText.includes(window.smokeAsked) && !turn.querySelector('.working') && !turn.innerText.includes('approved')) window.smokeEarly.push(window.smokeAsked)
+    }).observe(document.body, { subtree: true, childList: true, characterData: true })
+  })()`)
+  const yes = `[...document.querySelectorAll('.terminal-dialog-option')].find((button) => button.textContent.includes('Yes'))`
+  const finishTurn = async (asked, hidden) => {
+    await evaluate(`window.smokeAsked = ${JSON.stringify(asked)}`)
+    await setInput(clField, asked)
+    await need('.terminal-view button[aria-label="送信"]')
+    await until(`the approval for "${asked}"`, () => evaluate(`Boolean(${yes})`))
+    if (hidden) await evaluate(`window.smokeHidden = true; document.dispatchEvent(new Event('visibilitychange'))`)
+    await evaluate(`${yes}.click()`)
+    await until(`the answer to "${asked}"`, () => evaluate(`(() => {
+      const turn = [...document.querySelectorAll('.terminal-chat .turn')].at(-1)
+      return Boolean(turn && !turn.querySelector('.working') && turn.innerText.includes('approved'))
+    })()`), 10_000).catch((error) => problems.push(error.message))
+    if (hidden) await evaluate(`window.smokeHidden = false; document.dispatchEvent(new Event('visibilitychange'))`)
+  }
+  await finishTurn('approve while shown', false)
+  await finishTurn('approve while hidden', true)
+  const early = await evaluate('window.smokeEarly')
+  if (early.length) problems.push(`a CL turn showed as finished before its answer: ${JSON.stringify([...new Set(early)])}`)
+  await settle()
+  await shot('cl-turn')
 
   if (!rpc.hello) problems.push('no hello frame')
   else {
