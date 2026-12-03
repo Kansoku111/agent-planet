@@ -1,9 +1,10 @@
 import { useState, type ReactNode } from 'react'
 import { Loader2 } from 'lucide-react'
 import { request, toast, useStore } from '../../store'
-import type { Settings } from '../../types'
+import type { SettingsPatch } from '../../rpc-methods'
 
-type TextKey = { [K in keyof Settings]-?: NonNullable<Settings[K]> extends string ? K : never }[keyof Settings]
+/** The settings that take any text. */
+type TextKey = { [K in keyof SettingsPatch]-?: string extends NonNullable<SettingsPatch[K]> ? K : never }[keyof SettingsPatch]
 
 /** One free-text setting, edited here and saved as written (the team harnesses). */
 export function TextSettingCard({ setting, title, label = title, description, max, placeholder, rows, head, children }: {

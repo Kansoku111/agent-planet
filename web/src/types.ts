@@ -1,4 +1,5 @@
-// Shapes shared with the Agent Planet server (see server/*.js).
+// Shapes shared with the Agent Planet server (crates/ad-server). Requests whose parameters and
+// replies are checked by name are in rpc-methods.ts.
 import type { UsageDisplay, UsageScore } from '../shared/usage-score.js'
 export type { UsageScore } from '../shared/usage-score.js'
 

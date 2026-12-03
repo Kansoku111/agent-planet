@@ -3,7 +3,7 @@ import { ChevronDown, ChevronRight, Loader2, Plus, Trash2 } from 'lucide-react'
 import { getState, request, toast, useStore } from '../../store'
 import { messageId } from '../../outbox'
 import { INSTRUCTIONS_MAX, INSTRUCTION_TITLE_MAX } from '../../../shared/text-limits.js'
-import type { CustomInstructionItem, Settings } from '../../types'
+import type { CustomInstructionItem } from '../../types'
 import './PersonalizeSettings.css'
 
 /** Checkbox order. `dsh` covers dsh and Codex (GP); `short` is the compact tag on a collapsed row. */
@@ -66,7 +66,7 @@ function InstructionList({ saved }: { saved: CustomInstructionItem[] }) {
     setBulkError(null)
     setBusy(true)
     try {
-      const result = await request<{ settings: Settings }>('settings.update', {
+      const result = await request('settings.update', {
         patch: { customInstructionItems: next, customInstructionItemsBase: base },
       })
       setBase(result.settings.customInstructionItems)

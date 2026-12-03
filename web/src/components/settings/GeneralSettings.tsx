@@ -1,5 +1,6 @@
 import { Monitor, Moon, Sun } from 'lucide-react'
 import { act, setState, useStore } from '../../store'
+import type { SettingsPatch } from '../../rpc-methods'
 import type { PermissionMode, Theme } from '../../types'
 import { PERMISSION_INFO } from '../../util'
 import { UsageDisplaySettings } from './UsageDisplaySettings'
@@ -9,7 +10,7 @@ export function GeneralSettings() {
   const platform = useStore((state) => state.server?.app.platform)
   const codeModeConsented = useStore((state) => state.server?.app.codeModeConsented)
   if (!settings) return null
-  const update = (patch: Record<string, unknown>) => void act('settings.update', { patch })
+  const update = (patch: SettingsPatch) => void act('settings.update', { patch })
   const themes: { value: Theme; label: string; icon: typeof Sun }[] = [
     { value: 'dark', label: 'ダーク', icon: Moon },
     { value: 'light', label: 'ライト', icon: Sun },

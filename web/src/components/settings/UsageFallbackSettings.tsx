@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { act } from '../../store'
-import type { AppState, Settings } from '../../types'
+import type { AppState } from '../../types'
 import { ModelField, modelGroups } from '../WorkflowModelField'
 import { ClaudeAuthConsent } from '../ClaudeAuthConsent'
 import type { AuthConsentState } from '../../team-auth-consent'
@@ -40,7 +40,7 @@ export function UsageFallbackSettings({ server }: { server: AppState }) {
     setSaving(true)
     try {
       if (usesClaude && !await act('fallback.confirmClaude', { workspace, confirmation: auth.confirmation })) return
-      const result = await act<{ settings: Settings }>('settings.update', { patch: { usageFallbackRoutes: routes, usageFallbackRoutesBase: base } })
+      const result = await act('settings.update', { patch: { usageFallbackRoutes: routes, usageFallbackRoutesBase: base } })
       if (result) {
         setBase(copy(result.settings.usageFallbackRoutes ?? null))
         setRoutes(copy(result.settings.usageFallbackRoutes ?? null) ?? [])

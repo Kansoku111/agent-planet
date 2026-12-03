@@ -4,6 +4,7 @@ import { act, request, setState, startTeam, useStore } from '../store'
 import type { AppState, TeamModelChoice, TeamPersonalizeMode, TeamProvider, TeamSettings as Config, TeamSummary } from '../types'
 import { agyJoin, agySplit, isRetiredModel, isRetiredProvider, knownAgyModel, retiredLabel, retiredModelName, visibleAgyFamilies } from '../model-selection'
 import { parseModel, pickableEfforts, workspaceLabel } from '../util'
+import type { TeamSettingsPatch } from '../rpc-methods'
 import { Modal } from './Modal'
 import { claudeEfforts, claudeModelName } from './TerminalPickers'
 import { ClaudeAuthConsent } from './ClaudeAuthConsent'
@@ -571,7 +572,7 @@ export function TeamSettings() {
   const saved = server.settings.agentTeams
   if (!saved) return <div className="settings-section"><p className="muted">Agent Planet を起動し直すと使えます。</p></div>
   const config = fullConfig(saved)
-  const save: Change = (patch) => void act('settings.update', { patch: { agentTeams: patch } })
+  const save = (patch: TeamSettingsPatch) => void act('settings.update', { patch: { agentTeams: patch } })
   const apiSubagent = usesClaudeApi(server.settings)
   return (
     <div className="settings-section">

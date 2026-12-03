@@ -5,6 +5,7 @@ import type {
 } from './types'
 import { Outbox, readQueues, type QueuedMessage } from './outbox'
 import { RpcClient, TransportError, requestErrorMessage } from './rpc-client'
+import type { RpcMethods, TypedMethod } from './rpc-methods'
 import { shareTurn, withSpeed } from './turn-updates'
 import { notificationRoute, notificationText, type TaskNotification } from './notification'
 import { beginCreateIntent, completeCreateIntent, createIntentFingerprint } from './create-intent'
@@ -238,14 +239,21 @@ let retryTimer: ReturnType<typeof setTimeout> | undefined
 let probing: WebSocket | null = null
 const rpc = new RpcClient()
 
-export function request<T = any>(type: string, params: Record<string, unknown> = {}): Promise<T> {
-  return rpc.request<T>(type, params)
+/** Any name but those of RpcMethods, whose parameters and reply are checked instead of taken on trust. */
+type Unchecked<M extends string> = M extends TypedMethod ? never : M
+
+export function request<M extends TypedMethod>(type: M, params: RpcMethods[M]['params']): Promise<RpcMethods[M]['result']>
+export function request<T = any, M extends string = string>(type: Unchecked<M>, params?: Record<string, unknown>): Promise<T>
+export function request(type: string, params: object = {}): Promise<unknown> {
+  return rpc.request(type, params as Record<string, unknown>)
 }
 
 /** Like `request`, but reports failures as a toast and resolves to null. */
-export async function act<T = any>(type: string, params: Record<string, unknown> = {}): Promise<T | null> {
+export function act<M extends TypedMethod>(type: M, params: RpcMethods[M]['params']): Promise<RpcMethods[M]['result'] | null>
+export function act<T = any, M extends string = string>(type: Unchecked<M>, params?: Record<string, unknown>): Promise<T | null>
+export async function act(type: string, params: object = {}): Promise<unknown> {
   try {
-    return await request<T>(type, params)
+    return await rpc.request(type, params as Record<string, unknown>)
   } catch (error) {
     toast(requestErrorMessage(error), 'error')
     return null
