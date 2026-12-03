@@ -10,7 +10,7 @@ use std::time::Duration;
 use ad_builtin_mcp::{HttpGrant, ServerSpec, ToolDef, ToolSet, Transport};
 use ad_codex::runner::Event as TaskEvent;
 use ad_codex::{Event, Gp, Model, Options, Price, ProgramSource, Timing, images};
-use ad_config::Accounts;
+use ad_config::catalog::chatgpt_pricing;
 use ad_core::{CancellationToken, Tool, ToolContext, ToolOutput, ToolSpec};
 use async_trait::async_trait;
 use serde_json::{Value, json};
@@ -50,15 +50,9 @@ fn bundled_program(backend: Arc<Backend>) -> ProgramSource {
     })
 }
 
-/// The API price of a Codex model's response, for the score. A model the list does not know is
-/// unpriced, never free.
-fn price(backend: Arc<Backend>) -> Price {
-    Arc::new(move |model, usage, at| {
-        let accounts = Accounts::read(&backend.credentials).unwrap_or_default();
-        let snapshot = backend.catalog.snapshot(&backend.settings.get(), &accounts);
-        let info = snapshot.find("openai-codex", model)?;
-        info.cost_usd(usage, Some(at))
-    })
+/// GP signs in separately from ChatGPT, but both use the same API reference rates.
+fn price() -> Price {
+    Arc::new(|model, usage, at| chatgpt_pricing(model)?.cost_usd(usage, Some(at)))
 }
 
 /// Loads GP. Starts no process; [`Gp::start`] does what the app does at startup.
@@ -89,7 +83,7 @@ pub fn open(
             }
             instructions.settings.get().custom_instructions(false)
         }),
-        price: price(backend.clone()),
+        price: price(),
         // The app's own servers run without asking: the subagent bridge, and the team
         // tools of a Codex leader, which the user chose by starting a team.
         trusted_mcp: vec![

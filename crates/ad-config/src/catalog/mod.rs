@@ -5,9 +5,9 @@
 mod builtin;
 mod lists;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
 use ad_core::{ModelRef, Usage};
 use ad_provider_chat::local::normalize_base_url;
@@ -450,11 +450,18 @@ fn bundled(provider: &'static str) -> Vec<ModelInfo> {
         .collect()
 }
 
-/// The equivalent API price of a ChatGPT model.
-fn chatgpt_pricing(id: &str) -> Option<Pricing> {
-    builtin::definition("openai-codex", id)
-        .or_else(|| builtin::definition("openai", id))
-        .and_then(|model| per_token(&model.cost))
+/// The Standard API reference price by model ID, independent of the account's picker.
+pub fn chatgpt_pricing(id: &str) -> Option<Pricing> {
+    // Newly served models can have a published price before appearing in the bundled catalog.
+    static PUBLISHED: LazyLock<BTreeMap<String, CostTable>> = LazyLock::new(|| {
+        serde_json::from_str(include_str!("../../data/chatgpt-api-pricing.json"))
+            .expect("the bundled ChatGPT API reference rates are valid")
+    });
+    PUBLISHED
+        .get(id)
+        .or_else(|| builtin::definition("openai-codex", id).map(|model| &model.cost))
+        .or_else(|| builtin::definition("openai", id).map(|model| &model.cost))
+        .and_then(per_token)
 }
 
 /// The account's own list when it was read for the signed-in account, else the
@@ -479,7 +486,7 @@ fn chatgpt_models(lists: &Lists, accounts: &Accounts) -> Vec<ModelInfo> {
             max_output: CHATGPT_MAX_OUTPUT,
             supports_images: model.images,
             reasoning_efforts: builtin::low_to_max_efforts(model),
-            pricing: per_token(&model.cost),
+            pricing: chatgpt_pricing(&model.id),
             listed: true,
         })
         .collect()

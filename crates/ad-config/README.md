@@ -57,7 +57,8 @@ let provider = factory.build(&model, &settings.get())?; // 1 回の作業中は�
 - ChatGPT の `max_output` は 32768 です。
 - `contextLimits` は ChatGPT と Claude に適用します。小さくした場合は `max_output` も合わせて下げます。
 - 料金は `ModelInfo::cost_usd` で計算します。サブスクの経路では API 換算の参考値です（`billing()` で区別します）。DeepSeek は時間帯で単価が変わり、時刻が不明なら高い方を使います。
-- 同梱データは `node tools/generate-data.mjs <旧版のフォルダ>` で作り直します（旧版は読むだけ）。出典は `NOTICE.md`。
+- ChatGPT と GP は同じ API 換算単価を使います。GPT-6.2 Astra・Sol の単価はアカウントのモデル一覧とは別に同梱しています。新しい回答に適用し、保存済みの換算額は再計算しません。
+- 旧版由来の同梱データは `node tools/generate-data.mjs <旧版のフォルダ>` で作り直します（旧版は読むだけ）。出典は `NOTICE.md`。
 
 ## プロバイダーの組み立て
 

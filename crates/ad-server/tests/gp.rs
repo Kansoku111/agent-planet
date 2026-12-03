@@ -150,6 +150,33 @@ fn said(turn: &Value) -> String {
 }
 
 #[tokio::test]
+async fn gp_prices_gpt_6_2_without_a_chatgpt_connection() {
+    let folder = Folder::new();
+    let fake = Fake::new(&folder);
+    fake.control(json!({"models": [{
+        "id": "gpt-6.2-sol", "model": "gpt-6.2-sol", "displayName": "GPT-6.2 Sol", "isDefault": true,
+        "defaultReasoningEffort": "medium", "supportedReasoningEfforts": [{"reasoningEffort": "medium"}],
+    }]}));
+    let (running, mut window) = start(&folder, &fake, None).await;
+    window.ok("codex.models", json!({})).await;
+    let created = window
+        .ok("codex.task.create", json!({
+            "workspace": workspace(&folder), "model": "gpt-6.2-sol", "permissionMode": "read-only",
+        }))
+        .await;
+    let task = created["task"]["id"].as_str().unwrap();
+    send(&mut window, task, "hello").await;
+    let turn = ended(&mut window, task).await;
+    let score = &turn["usage"]["score"];
+    assert_eq!(score["priced"], 1, "{turn}");
+    assert_eq!(score["unpriced"], 0);
+    // 800 uncached + 200 cached input, and 100 output tokens (including reasoning).
+    assert!((score["points"].as_f64().unwrap() - 1.31).abs() < 1e-9);
+    assert!(turn["usage"]["cost"].is_null());
+    running.stop().await.unwrap();
+}
+
+#[tokio::test]
 async fn gp_tasks_run_over_the_socket() {
     let folder = Folder::new();
     let fake = Fake::new(&folder);

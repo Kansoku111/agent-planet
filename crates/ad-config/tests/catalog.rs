@@ -206,6 +206,51 @@ fn a_chosen_context_size_and_effort_shape_the_model_ref() {
 }
 
 #[test]
+fn chatgpt_account_models_use_published_api_rates() {
+    let home = tempfile::tempdir().unwrap();
+    let ids = ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-new"];
+    let models: Vec<_> = ids
+        .iter()
+        .map(|id| json!({
+            "id": id, "name": id, "context_window": 500000, "max_context_window": 1050000,
+            "max_output": 32768, "supports_images": true, "reasoning_efforts": ["low"], "listed": true,
+        }))
+        .collect();
+    std::fs::write(
+        home.path().join("siwc-models.json"),
+        json!({"identity": "client:me", "fetchedAt": 5, "models": models}).to_string(),
+    )
+    .unwrap();
+    let catalog = Catalog::new(home.path());
+    let snapshot = catalog.snapshot(
+        &Settings::default(),
+        &Accounts {
+            chatgpt_identity: Some("client:me".into()),
+            ..Accounts::default()
+        },
+    );
+    let mut usage = Usage {
+        input: 200_000,
+        cache_read: 70_000,
+        cache_write: 2_000,
+        output: 10_000,
+        reasoning: 5_000,
+    };
+    let cost = |id: &str, usage: &Usage| {
+        let model = snapshot.find("openai-codex", id).unwrap();
+        assert_eq!(model.billing(), Billing::Subscription);
+        model.cost_usd(usage, None)
+    };
+    for (id, short, long) in [(ids[0], 0.512, 0.974004), (ids[1], 2.048, 3.896016)] {
+        usage.input = 200_000;
+        assert!((cost(id, &usage).unwrap() - short).abs() < 1e-9);
+        usage.input += 1;
+        assert!((cost(id, &usage).unwrap() - long).abs() < 1e-9);
+    }
+    assert_eq!(cost(ids[2], &usage), None);
+}
+
+#[test]
 fn the_account_list_is_used_only_for_the_signed_in_account() {
     let home = tempfile::tempdir().unwrap();
     std::fs::write(
