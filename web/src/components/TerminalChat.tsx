@@ -20,6 +20,7 @@ const IDLE_MS = 3500
  * A Claude Code task's conversation as chat turns, read from the file Claude Code
  * keeps (server/claude-transcript.js). Only what changed comes over on each read.
  * `poke` reads again soon (after sending a message). A change the server reports is read at once.
+ * `settling`: Claude Code has stopped, but the read that brings its last answer has not landed yet.
  */
 export function useConversation(terminalId: string, terminal: TerminalSummary | undefined, active: boolean) {
   const [turns, setTurns] = useState<Turn[]>([])
@@ -29,7 +30,21 @@ export function useConversation(terminalId: string, terminal: TerminalSummary | 
   const busy = terminal?.activity !== 'idle' && terminal?.state === 'running'
   const delay = useRef(IDLE_MS)
   delay.current = busy ? BUSY_MS : IDLE_MS
-  const poke = useRef<() => void>(() => {})
+  const poke = useRef<(wait?: number) => void>(() => {})
+  // The summary saying Claude Code stopped comes over the socket at once, but its last answer
+  // needs a read; a hidden page does not read at all. Each stop is counted, and the chat keeps the
+  // turn as it was until a read started after the stop lands, so the finished turn (its usage
+  // line) never shows before its answer. That one read is made even while hidden.
+  const [stops, setStops] = useState(0)
+  const [wasBusy, setWasBusy] = useState(busy)
+  if (busy !== wasBusy) {
+    setWasBusy(busy)
+    if (!busy) setStops(stops + 1)
+  }
+  const [readTo, setReadTo] = useState(0)
+  const stopsNow = useRef(0)
+  stopsNow.current = stops
+  const readToNow = useRef(0)
 
   useEffect(() => {
     if (!active) return
@@ -42,7 +57,8 @@ export function useConversation(terminalId: string, terminal: TerminalSummary | 
     let again = false
     /** One read; resolves the wait before the next one, or null when this view is gone. */
     const read = async (): Promise<number | null> => {
-      if (document.hidden) return delay.current
+      if (document.hidden && readToNow.current >= stopsNow.current) return delay.current
+      const upTo = stopsNow.current
       try {
         const snap = await request<Snapshot>('terminal.conversation', { terminalId, epoch, since, watch: true })
         if (stopped) return null
@@ -68,6 +84,10 @@ export function useConversation(terminalId: string, terminal: TerminalSummary | 
         if (stopped) return null
         setError(cause instanceof Error ? cause.message : String(cause))
       }
+      if (upTo > readToNow.current) {
+        readToNow.current = upTo
+        setReadTo(upTo)
+      }
       return delay.current
     }
     const poll = async () => {
@@ -92,9 +112,11 @@ export function useConversation(terminalId: string, terminal: TerminalSummary | 
       timer = window.setTimeout(() => void poll(), wait)
     }
     const stopWatch = onTerminalConversation(terminalId, () => void poll())
-    poke.current = () => {
+    poke.current = (wait = 250) => {
       window.clearTimeout(timer)
-      timer = window.setTimeout(() => void poll(), 250)
+      // Not through a timer when at once: a hidden page's timers are held back.
+      if (wait) timer = window.setTimeout(() => void poll(), wait)
+      else void poll()
     }
     const visible = () => {
       if (!document.hidden) {
@@ -118,7 +140,12 @@ export function useConversation(terminalId: string, terminal: TerminalSummary | 
     poke.current()
   }, [terminal?.activity, terminal?.updatedAt])
 
-  return { turns, omitted, loaded, error, poke: () => poke.current() }
+  // Claude Code wrote its last answer before the Stop hook that ended the work, so it is read at once.
+  useEffect(() => {
+    if (stops) poke.current(0)
+  }, [stops])
+
+  return { turns, omitted, loaded, error, settling: readTo < stops, poke: () => poke.current() }
 }
 
 type Question = { question: string; header: string; multiSelect: boolean; options: { label: string; description: string }[] }
@@ -341,16 +368,17 @@ export function DialogCard({ terminalId, onShowScreen }: { terminalId: string; o
   )
 }
 
-export function TerminalChat({ terminal, turns, omitted, loaded, error, onShowScreen, onRestart }: {
+export function TerminalChat({ terminal, turns, omitted, loaded, error, settling, onShowScreen, onRestart }: {
   terminal: TerminalSummary
   turns: Turn[]
   omitted: number
   loaded: boolean
   error: string | null
+  settling: boolean
   onShowScreen: () => void
   onRestart: () => void
 }) {
-  const working = terminal.state === 'running' && terminal.activity !== 'idle'
+  const working = (terminal.state === 'running' && terminal.activity !== 'idle') || settling
   const team = useLedTeam(terminal.id)
   // A turn the file still calls running is over once Claude Code is idle (or ended).
   const shown = useMemo(() => turns.map((turn, index) => (

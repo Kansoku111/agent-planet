@@ -762,6 +762,7 @@ export function TerminalView({ terminalId }: { terminalId: string }) {
                 omitted={conversation.omitted}
                 loaded={conversation.loaded}
                 error={conversation.error}
+                settling={conversation.settling}
                 onShowScreen={() => chooseMode('screen')}
                 onRestart={() => void restart()}
               />
