@@ -85,6 +85,8 @@
 | 画像生成（約 250） | Codex の app-server で `generate_image`。直列、5 分未使用で終了 | `imagegen.js`、`imagegen-mcp.js` | 設定 → 一般 | 同梱 Codex、Codex のサインイン | S（GP の後） |
 | 会話履歴の検索（約 320、既定オフ） | 保存済み会話を読み取り専用で検索 | `history.js`、`history-mcp.js` | 設定 → 一般 | `~/.claude` | S |
 
+Agent Planet 自前のタスク（Native／PTC）では、組み込みブラウザーのページ移動・画面確認・入力などは直接使える。コンソール・通信・パフォーマンスなどの高度な操作は、`mcp__chrome__advanced` で操作名を選び、`arguments` を省くと詳細が分かる。実行するには `arguments` を渡す（引数がなければ `{}`）。参照だけでは Chrome は起動せず、モデルに渡すツール一覧も変わらない。ブラウザー設定がオフならこの入口も渡さない。利用者が設定した MCP サーバーと外部エージェントへ渡す定義は変えない。
+
 GP・CL・チームの子は外部のエージェントなので、Agent Desk のツールは**新版でも MCP（stdio か HTTP）として出す必要がある**。Rust にまとめる場合も、サーバーの実行ファイルのサブコマンドか HTTP の MCP が要る。
 
 ### 2.5 ほかの実行方式

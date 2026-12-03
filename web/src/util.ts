@@ -319,6 +319,14 @@ function computeSummary(item: ToolItem, workspace?: string | null): ToolSummary 
   // The browser tool (chrome-devtools-mcp, mounted as the "chrome" MCP server).
   if (name.startsWith('mcp__chrome__')) {
     const action = name.slice('mcp__chrome__'.length)
+    if (action === 'advanced' && typeof input.name === 'string') {
+      return {
+        icon: 'web',
+        verb: input.arguments == null ? 'ブラウザ機能を確認' : 'ブラウザで実行',
+        target: firstLine(input.name),
+        detail: output ? { kind: 'code', text: output } : null,
+      }
+    }
     const verb = BROWSER_VERBS[action] ?? `ブラウザ: ${action}`
     const target = str(input.url ?? input.value ?? input.key ?? input.text ?? input.uid ?? '')
     const script = str(input.function ?? '')

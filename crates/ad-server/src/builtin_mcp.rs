@@ -2,6 +2,7 @@
 //! switches in Settings → General, the shared browser, and the local address where the app
 //! serves MCP servers of its own.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
@@ -14,7 +15,8 @@ use ad_config::Settings;
 use ad_core::{CancellationToken, Tool, ToolContext, ToolOutput, ToolSpec};
 use ad_mcp::{McpServerConfig, McpTransport, normalize_server_name};
 use async_trait::async_trait;
-use serde_json::{Map, Value};
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
 
 use crate::backend::Backend;
 
@@ -38,26 +40,130 @@ pub struct TurnBuiltins {
     browser: Option<Arc<SharedChrome>>,
 }
 
+const ADVANCED_BROWSER: &str = "mcp__chrome__advanced";
+// Keep navigation, inspection and interaction visible so the model can check a UI without
+// being told to use a browser. The remaining DevTools actions are still callable.
+const BASIC_BROWSER_TOOLS: &[&str] = &[
+    "click",
+    "close_page",
+    "drag",
+    "evaluate_script",
+    "fill",
+    "fill_form",
+    "handle_dialog",
+    "hover",
+    "list_pages",
+    "navigate_page",
+    "new_page",
+    "press_key",
+    "resize_page",
+    "select_page",
+    "take_screenshot",
+    "take_snapshot",
+    "type_text",
+    "upload_file",
+    "wait_for",
+];
+
 impl TurnBuiltins {
-    /// Makes the browser's tools start the shared browser before they run.
+    /// Keeps Chrome lazy and sends only the advanced tools' names up front. Looking up a
+    /// schema returns it in a tool result rather than changing the cacheable tool list.
     pub fn wrap(&self, tools: Vec<Arc<dyn Tool>>) -> Vec<Arc<dyn Tool>> {
         let Some(browser) = &self.browser else {
             return tools;
         };
         let prefix = format!("mcp__{CHROME}__");
-        tools
-            .into_iter()
-            .map(|tool| {
-                if tool.spec().name.starts_with(&prefix) {
-                    Arc::new(NeedsBrowser {
-                        tool,
-                        browser: browser.clone(),
-                    }) as Arc<dyn Tool>
-                } else {
-                    tool
-                }
-            })
-            .collect()
+        let mut offered = Vec::new();
+        let mut advanced = BTreeMap::new();
+        for tool in tools {
+            let spec = tool.spec();
+            let Some(name) = spec.name.strip_prefix(&prefix) else {
+                offered.push(tool);
+                continue;
+            };
+            let tool: Arc<dyn Tool> = Arc::new(NeedsBrowser {
+                tool,
+                browser: browser.clone(),
+            });
+            if BASIC_BROWSER_TOOLS.contains(&name) {
+                offered.push(tool);
+            } else {
+                advanced.insert(name.to_owned(), tool);
+            }
+        }
+        if !advanced.is_empty() {
+            offered.push(Arc::new(AdvancedBrowser(advanced)));
+        }
+        offered
+    }
+}
+
+struct AdvancedBrowser(BTreeMap<String, Arc<dyn Tool>>);
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AdvancedCall {
+    name: String,
+    arguments: Option<Map<String, Value>>,
+}
+
+#[async_trait]
+impl Tool for AdvancedBrowser {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: ADVANCED_BROWSER.into(),
+            description: "Look up or run advanced Chrome DevTools actions (console, network, CSS, emulation, Lighthouse, performance and memory). Omit arguments to see the selected action's description and argument schema. Pass arguments ({} if none) to run it. For ordinary browsing, use the dedicated navigation and interaction tools.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string", "enum": self.0.keys().collect::<Vec<_>>() },
+                    "arguments": { "type": "object" }
+                },
+                "required": ["name"],
+                "additionalProperties": false
+            }),
+        }
+    }
+
+    fn mutates(&self) -> bool {
+        // The agent schedules calls by tool, not by the selected action.
+        self.0.values().any(|tool| tool.mutates())
+    }
+
+    async fn execute(
+        &self,
+        call_id: &str,
+        arguments: Value,
+        context: &ToolContext,
+        cancel: CancellationToken,
+        on_update: Option<Box<dyn Fn(ToolOutput) + Send + Sync>>,
+    ) -> ToolOutput {
+        let call: AdvancedCall = match serde_json::from_value(arguments) {
+            Ok(call) => call,
+            Err(error) => {
+                return ToolOutput::error(format!("Invalid browser tool arguments: {error}"));
+            }
+        };
+        let Some(tool) = self.0.get(&call.name) else {
+            return ToolOutput::error(format!("Unknown advanced browser action: {:?}", call.name));
+        };
+        match call.arguments {
+            Some(arguments) => {
+                tool.execute(
+                    call_id,
+                    Value::Object(arguments),
+                    context,
+                    cancel,
+                    on_update,
+                )
+                .await
+            }
+            None => {
+                let mut spec = tool.spec();
+                spec.name = call.name;
+                ToolOutput::text(json!(spec).to_string())
+            }
+        }
     }
 }
 
@@ -289,7 +395,8 @@ impl BuiltinMcp {
 mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    use ad_core::PermissionMode;
+    use ad_core::{ContentBlock, PermissionMode};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     use super::*;
 
@@ -303,21 +410,21 @@ mod tests {
         fn spec(&self) -> ToolSpec {
             ToolSpec {
                 name: self.name.into(),
-                description: String::new(),
-                parameters: serde_json::json!({ "type": "object" }),
+                description: format!("Full description for {}", self.name),
+                parameters: json!({ "type": "object", "properties": { "pageId": { "type": "integer" } } }),
             }
         }
 
         async fn execute(
             &self,
             _call_id: &str,
-            _arguments: Value,
+            arguments: Value,
             _context: &ToolContext,
             _cancel: CancellationToken,
             _on_update: Option<Box<dyn Fn(ToolOutput) + Send + Sync>>,
         ) -> ToolOutput {
             self.ran.store(true, Ordering::SeqCst);
-            ToolOutput::text("ran")
+            ToolOutput::text(json!({ "name": self.name, "arguments": arguments }).to_string())
         }
     }
 
@@ -349,7 +456,7 @@ mod tests {
         let ran = [(); 2].map(|_| Arc::new(AtomicBool::new(false)));
         let tools: Vec<Arc<dyn Tool>> = vec![
             Arc::new(Fake {
-                name: "mcp__chrome__navigate",
+                name: "mcp__chrome__navigate_page",
                 ran: ran[0].clone(),
             }),
             Arc::new(Fake {
@@ -370,5 +477,113 @@ mod tests {
         assert!(!outputs[1].is_error);
         assert!(ran[1].load(Ordering::SeqCst));
         let _ = std::fs::remove_dir_all(profile);
+    }
+
+    #[tokio::test]
+    async fn advanced_browser_actions_are_disclosed_and_run_without_changing_the_tool_list() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let temp = std::env::temp_dir();
+        let browser = SharedChrome::new(listener.local_addr().unwrap().port(), temp.clone(), true)
+            .with_program(temp.join(format!("no-browser-{}", uuid::Uuid::new_v4())));
+        let turn = TurnBuiltins {
+            notices: Vec::new(),
+            browser: Some(Arc::new(browser)),
+        };
+        let ran = Arc::new(AtomicBool::new(false));
+        let fake = |name| {
+            Arc::new(Fake {
+                name,
+                ran: ran.clone(),
+            }) as Arc<dyn Tool>
+        };
+        let tools = vec![
+            fake("mcp__chrome__take_snapshot"),
+            fake("mcp__chrome__get_network_request"),
+            fake("mcp__chrome__emulate"),
+            fake("mcp__other__inspect"),
+        ];
+        // With no app-owned browser, the user's own MCP tools pass through, even if named chrome.
+        let untouched = TurnBuiltins::default().wrap(tools.clone());
+        assert_eq!(untouched.len(), tools.len());
+        for (before, after) in tools.iter().zip(&untouched) {
+            assert!(Arc::ptr_eq(before, after));
+        }
+        let network = tools[1].spec();
+        let tools = turn.wrap(tools);
+        let before: Vec<_> = tools.iter().map(|tool| tool.spec()).collect();
+        assert_eq!(
+            before
+                .iter()
+                .map(|spec| spec.name.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "mcp__chrome__take_snapshot",
+                "mcp__other__inspect",
+                ADVANCED_BROWSER
+            ]
+        );
+        assert_eq!(
+            before[2].parameters["properties"]["name"]["enum"],
+            json!(["emulate", "get_network_request"])
+        );
+        assert!(!json!(before).to_string().contains(&network.description));
+
+        let context = context();
+        let call =
+            |input| tools[2].execute("advanced", input, &context, CancellationToken::new(), None);
+        // Nothing answers on the debugging port yet. Lookup must not even try to open Chrome.
+        let lookup = call(json!({ "name": "get_network_request" })).await;
+        let schema = ToolSpec {
+            name: "get_network_request".into(),
+            ..network
+        };
+        assert!(!lookup.is_error);
+        assert_eq!(
+            lookup.content,
+            [ContentBlock::text(json!(schema).to_string())]
+        );
+        assert!(
+            call(json!({ "name": "take_snapshot", "arguments": {} }))
+                .await
+                .is_error
+        );
+        assert!(
+            call(json!({ "name": "get_network_request", "arguments": [] }))
+                .await
+                .is_error
+        );
+        assert!(!ran.load(Ordering::SeqCst));
+
+        let args = json!({ "pageId": 7 });
+        let answer = async {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = [0; 1024];
+            assert!(stream.read(&mut request).await.unwrap() > 0);
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
+                .await
+                .unwrap();
+        };
+        let (output, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(
+                call(json!({ "name": "get_network_request", "arguments": args })),
+                answer
+            )
+        })
+        .await
+        .unwrap();
+        assert!(!output.is_error);
+        assert_eq!(
+            output.content,
+            [ContentBlock::text(
+                json!({ "name": "mcp__chrome__get_network_request", "arguments": args })
+                    .to_string()
+            )]
+        );
+        assert!(ran.load(Ordering::SeqCst));
+        assert_eq!(
+            before,
+            tools.iter().map(|tool| tool.spec()).collect::<Vec<_>>()
+        );
     }
 }
