@@ -5,7 +5,8 @@ import { visibleAgyFamilies } from './model-selection'
 export type { RouteParent, RouteTarget, SubagentRoute }
 
 export const ROUTE_KINDS: { id: RouteParent; name: string }[] = [
-  { id: 'dsh', name: 'DSH' },
+  // The id stays `dsh` because saved routes use it; the app's own agent is shown as Planet.
+  { id: 'dsh', name: 'Planet' },
   { id: 'cl', name: 'Claude Code' },
   { id: 'gp', name: 'GP' },
 ]

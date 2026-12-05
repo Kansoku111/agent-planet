@@ -482,7 +482,7 @@ fn instructions(value: &Value) -> Result<Vec<CustomInstructionItem>> {
             let target =
                 |key: &str, name: &str| boolean(targets.get(key).unwrap_or(&Value::Null), name);
             let targets = InstructionTargets {
-                dsh: target("dsh", "dsh・Codexの適用先")?,
+                dsh: target("dsh", "Planet・Codexの適用先")?,
                 claude: target("claude", "Claude Codeの適用先")?,
                 // Windows from before Antigravity send no such target.
                 agy: match targets.get("agy") {

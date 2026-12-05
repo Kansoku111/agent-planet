@@ -8,7 +8,7 @@ import './PersonalizeSettings.css'
 
 /** Checkbox order. `dsh` covers dsh and Codex (GP); `short` is the compact tag on a collapsed row. */
 const TARGETS = [
-  { key: 'dsh', label: 'dsh・Codex（GP）', short: 'dsh・GP' },
+  { key: 'dsh', label: 'Planet・Codex（GP）', short: 'Planet・GP' },
   { key: 'claude', label: 'Claude Code（CL）', short: 'CL' },
   { key: 'agy', label: 'Antigravity', short: 'AG' },
 ] as const
@@ -178,7 +178,7 @@ function InstructionList({ saved }: { saved: CustomInstructionItem[] }) {
         )}
       </ul>
       {!saved.length && !newDraft && !undo && <p className="muted instruction-empty">指示はまだありません。</p>}
-      <p className="fine-print">dsh は作業終了後、CL は再起動後、GP は新しい会話から反映。</p>
+      <p className="fine-print">Planet は作業終了後、CL は再起動後、GP は新しい会話から反映。</p>
     </section>
   )
 }

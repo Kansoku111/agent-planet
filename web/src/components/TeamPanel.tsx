@@ -407,7 +407,7 @@ function TeamDiagram({ team, onClose }: { team: TeamSummary; onClose: () => void
   const lead = leaderState(leader)
   const model = leaderModel(server, leader, team.leaderKind)
   const provider = leader && !('activity' in leader) && team.leaderKind !== 'agy' ? parseModel(leader.model)?.provider : null
-  const providerName = provider ? server?.catalog.providers[provider] ?? provider : team.leaderKind === 'thread' ? 'dsh' : team.leaderKind === 'codex' ? 'Codex' : team.leaderKind === 'agy' ? 'Antigravity' : 'Claude Code'
+  const providerName = provider ? server?.catalog.providers[provider] ?? provider : team.leaderKind === 'thread' ? 'Planet' : team.leaderKind === 'codex' ? 'Codex' : team.leaderKind === 'agy' ? 'Antigravity' : 'Claude Code'
   const trunkEnd = children.length ? busY(rows - 1) : PAD + LEADER_H
   // Lines to working children are drawn last, over the quiet ones they share a bus with.
   const order = children.map((child, index) => ({ child, box: boxes[index] }))
