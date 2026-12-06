@@ -130,7 +130,7 @@ function usePresetStart(source: TaskPresetSource) {
 function ReviewStartDialog({ source }: { source: TaskPresetSource }) {
   const server = useStore((state) => state.server)
   const { inspection, error, busy, close, start: create } = usePresetStart(source)
-  const preset = usePresetChoice('reviewSelected', server?.settings.taskPresets?.reviewSelected ?? (server ? reviewModelChoice(server.settings, source.kind === 'terminal' ? 'dsh' : 'claude') : undefined))
+  const preset = usePresetChoice('reviewSelected', server?.settings.taskPresets?.reviewSelected ?? (server ? reviewModelChoice(server.settings, source.kind === 'terminal' ? 'rpi' : 'claude') : undefined))
   const legacyChoice = useRef(!server?.settings.taskPresets?.reviewSelected)
   const [mode, setMode] = useState<'opinion' | 'fix'>('opinion')
   const [permission, setPermission] = useState('workspace-write')
@@ -138,7 +138,7 @@ function ReviewStartDialog({ source }: { source: TaskPresetSource }) {
   const [auth, setAuth] = useState<AuthConsentState>({ ready: false })
   if (!server) return null
   const model = preset.choice.model ?? ''
-  const harness = model.startsWith('claude:') ? 'claude' : model.startsWith(AGY_PREFIX) ? 'agy' : 'dsh'
+  const harness = model.startsWith('claude:') ? 'claude' : model.startsWith(AGY_PREFIX) ? 'agy' : 'rpi'
   const groups = modelGroups(server, false, true)
   const group = groups.find((entry) => entry.models.some((item) => holds(item, model)))
   const selected = Boolean(group || knownAgyModel(server, model))
@@ -147,7 +147,7 @@ function ReviewStartDialog({ source }: { source: TaskPresetSource }) {
   const ready = selected && !refusal && workflowEffortSupported(effort, workflowLevels(server.catalog, model))
   const start = async () => {
     if (preset.saving) return
-    await create({ source, kind: 'review', ...(legacyChoice.current ? { harness } : {}), instruction, reviewMode: mode, permissionMode: mode === 'opinion' ? 'workspace-write' : harness === 'dsh' ? permission : 'danger-full-access', expectedModel: model, expectedEffort: effort }, auth.confirmation)
+    await create({ source, kind: 'review', ...(legacyChoice.current ? { harness } : {}), instruction, reviewMode: mode, permissionMode: mode === 'opinion' ? 'workspace-write' : harness === 'rpi' ? permission : 'danger-full-access', expectedModel: model, expectedEffort: effort }, auth.confirmation)
   }
   return <Modal title="独立レビュー" onClose={close} width={560}>
     <div className="modal-body preset-form">
@@ -156,7 +156,7 @@ function ReviewStartDialog({ source }: { source: TaskPresetSource }) {
         {([['opinion', '意見を聞く'], ['fix', 'レビューして修正']] as const).map(([value, label]) => <label key={value}><input type="radio" name="review-mode" value={value} checked={mode === value} disabled={busy} onChange={() => setMode(value)} />{label}</label>)}
       </fieldset>
       <div className="preset-model-line muted">{group && <span>{group.heading}{group.note ? ' · ' + group.note : ''}</span>}<span>{harness === 'claude' || (harness === 'agy' && mode === 'fix') ? 'フルアクセス' : mode === 'opinion' ? '読み取り専用' : permission === 'danger-full-access' ? 'フルアクセス' : '作業フォルダーに書き込み'}</span></div>
-      {harness === 'dsh' && mode === 'fix' && <label>権限<select data-no-wheel value={permission} disabled={busy} onChange={(event) => setPermission(event.target.value)}><option value="workspace-write">作業フォルダーへの書き込み</option><option value="danger-full-access">フルアクセス</option></select></label>}
+      {harness === 'rpi' && mode === 'fix' && <label>権限<select data-no-wheel value={permission} disabled={busy} onChange={(event) => setPermission(event.target.value)}><option value="workspace-write">作業フォルダーへの書き込み</option><option value="danger-full-access">フルアクセス</option></select></label>}
       <textarea aria-label="追加指示" rows={3} maxLength={8000} placeholder="追加指示（任意）" value={instruction} disabled={busy} onChange={(event) => setInstruction(event.target.value)} />
       {harness === 'claude' && inspection && selected && <ClaudeAuthConsent workspace={inspection.workspace} taskPreset onChange={setAuth} />}
       {(preset.saveError || error || refusal) && <p className="team-warning" role="alert">{preset.saveError || error || refusal}</p>}

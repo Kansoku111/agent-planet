@@ -960,7 +960,7 @@ fn leader_choice(config: &TeamSettings) -> anyhow::Result<(String, Option<String
         return Ok((model, config.gpt_leader.effort.clone()));
     }
     let chosen = config
-        .dsh_leader
+        .rpi_leader
         .as_ref()
         .context("リーダーのモデルが決まっていません。チームを始める画面で選んでください")?;
     Ok((chosen.model.clone(), chosen.effort.clone()))

@@ -158,7 +158,7 @@ async fn local_llm_settings_trim_context_and_apply_overrides() {
                         "title": "Cloud rule",
                         "body": "GLOBAL-PERSONALIZE-MARKER",
                         "enabled": true,
-                        "targets": { "dsh": true, "claude": false, "agy": false }
+                        "targets": { "rpi": true, "claude": false, "agy": false }
                     }],
                     "customInstructionItemsBase": []
                 }

@@ -3,7 +3,7 @@
     "patch": {
       "agentTeams": {
         "batchReports": false,
-        "dshLeader": {
+        "rpiLeader": {
           "effort": "high",
           "model": "deepseek-v4-pro",
           "provider": "deepseek"
@@ -48,7 +48,7 @@
           "targets": {
             "agy": true,
             "claude": false,
-            "dsh": true
+            "rpi": true
           },
           "title": "Answer briefly"
         }
@@ -59,7 +59,6 @@
       "defaultPermissionMode": "read-only",
       "defaultToolMode": "ptc",
       "desktopTool": true,
-      "dshUpdateChannel": "next",
       "favoriteSkills": {
         "kfix": true
       },
@@ -117,7 +116,7 @@
           "model": "agy:gemini-4-neon-high",
           "target": "agy"
         },
-        "dsh": {
+        "rpi": {
           "effort": "medium",
           "model": "codex:gpt-6-luna",
           "target": "gp"
@@ -170,7 +169,7 @@
     "settings": {
       "agentTeams": {
         "batchReports": false,
-        "dshLeader": {
+        "rpiLeader": {
           "effort": "high",
           "model": "deepseek-v4-pro",
           "provider": "deepseek"
@@ -224,7 +223,7 @@
           "targets": {
             "agy": true,
             "claude": false,
-            "dsh": true
+            "rpi": true
           },
           "title": "Answer briefly"
         }
@@ -235,7 +234,6 @@
       "defaultPermissionMode": "read-only",
       "defaultToolMode": "ptc",
       "desktopTool": true,
-      "dshUpdateChannel": "next",
       "hiddenProjects": [],
       "historyTool": true,
       "imageTool": true,
@@ -298,7 +296,7 @@
           "model": "agy:gemini-4-neon-high",
           "target": "agy"
         },
-        "dsh": {
+        "rpi": {
           "effort": "medium",
           "model": "codex:gpt-6-luna",
           "target": "gp"

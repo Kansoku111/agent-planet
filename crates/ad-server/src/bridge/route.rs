@@ -13,7 +13,7 @@ const CODEX_PREFIX: &str = "codex:";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
-    /// An ordinary task (`dsh`, its old name).
+    /// An ordinary task of this app's own agent, Rpi (`rpi`).
     Ordinary,
     /// A Claude Code task (`cl`).
     Claude,
@@ -24,7 +24,7 @@ pub enum Kind {
 impl Kind {
     pub fn key(self) -> &'static str {
         match self {
-            Kind::Ordinary => "dsh",
+            Kind::Ordinary => "rpi",
             Kind::Claude => "cl",
             Kind::Codex => "gp",
         }
@@ -68,7 +68,7 @@ pub fn plan(parent: Kind, settings: &Settings) -> Plan {
     }
     let routes = &settings.subagent_routes;
     let route = match parent {
-        Kind::Ordinary => &routes.dsh,
+        Kind::Ordinary => &routes.rpi,
         Kind::Claude => &routes.cl,
         Kind::Codex => &routes.gp,
     };
@@ -91,7 +91,7 @@ pub fn route_plan(parent: Kind, route: &SubagentRoute) -> Plan {
         });
     }
     let target = match route.target.as_str() {
-        "dsh" => Kind::Ordinary,
+        "rpi" => Kind::Ordinary,
         "cl" => Kind::Claude,
         "gp" => Kind::Codex,
         // A kind this version does not know: the task keeps its own.
@@ -249,7 +249,7 @@ mod tests {
     fn each_kind_keeps_its_own_unless_another_model_is_chosen() {
         use Kind::{Claude, Codex, Ordinary};
         let plans = |parent, target, model| route_plan(parent, &route(target, model, Some("low")));
-        assert_eq!(plans(Ordinary, "dsh", None), Plan::Native(None));
+        assert_eq!(plans(Ordinary, "rpi", None), Plan::Native(None));
         assert_eq!(plans(Ordinary, "cl", None), Plan::Native(None));
         assert_eq!(plans(Claude, "cl", None), Plan::Native(None));
         assert_eq!(plans(Claude, "gp", None), Plan::Native(None));
@@ -271,7 +271,7 @@ mod tests {
                 effort: Some("low".into())
             })
         );
-        assert_eq!(plans(Codex, "dsh", None), Plan::Native(None));
+        assert_eq!(plans(Codex, "rpi", None), Plan::Native(None));
         assert_eq!(
             plans(Ordinary, "agy", None),
             Plan::Bridge(Target::Agy {
@@ -302,7 +302,7 @@ mod tests {
             })
         );
         assert_eq!(
-            plans(Claude, "dsh", Some(r#"["openscale","m"]"#)),
+            plans(Claude, "rpi", Some(r#"["openscale","m"]"#)),
             Plan::Off
         );
         let mut off = Settings {

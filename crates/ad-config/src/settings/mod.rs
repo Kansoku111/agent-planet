@@ -124,7 +124,7 @@ impl ContextLimits {
 /// Where one kind of task sends its subagents.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SubagentRoute {
-    /// `dsh`, `cl` or `gp` (the old names of the three kinds of task).
+    /// `rpi`, `cl` or `gp` (the three kinds of task; `rpi` is this app's own agent), or `agy`.
     pub target: String,
     pub model: Option<String>,
     pub effort: Option<String>,
@@ -132,7 +132,7 @@ pub struct SubagentRoute {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SubagentRoutes {
-    pub dsh: SubagentRoute,
+    pub rpi: SubagentRoute,
     pub cl: SubagentRoute,
     pub gp: SubagentRoute,
 }
@@ -145,7 +145,7 @@ impl Default for SubagentRoutes {
             effort: None,
         };
         SubagentRoutes {
-            dsh: own("dsh"),
+            rpi: own("rpi"),
             cl: own("cl"),
             gp: own("gp"),
         }
@@ -155,7 +155,7 @@ impl Default for SubagentRoutes {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InstructionTargets {
     /// Also covers Codex (GP).
-    pub dsh: bool,
+    pub rpi: bool,
     pub claude: bool,
     /// Antigravity's workers, subagents and team children. Older saves lack it: an instruction
     /// written for Claude Code is not handed to another harness unasked.
@@ -343,13 +343,11 @@ pub struct Settings {
     pub project_colors: BTreeMap<String, i64>,
     pub skill_buttons: Vec<String>,
     pub context_limits: ContextLimits,
-    /// `delegate` and `review`; `reviewDsh`, `reviewClaude`, `reviewAgy` and
+    /// `delegate` and `review`; `reviewRpi`, `reviewClaude`, `reviewAgy` and
     /// `reviewSelected` once chosen.
     pub task_presets: BTreeMap<String, TaskPreset>,
     pub subagents_enabled: bool,
     pub subagent_routes: SubagentRoutes,
-    /// Only the old app's updater used it; kept because the UI reads it.
-    pub dsh_update_channel: String,
     pub model_auto_update: bool,
     pub remote_access: bool,
     pub custom_instruction_items: Vec<CustomInstructionItem>,
@@ -405,7 +403,6 @@ impl Default for Settings {
                 .collect(),
             subagents_enabled: true,
             subagent_routes: SubagentRoutes::default(),
-            dsh_update_channel: "latest".into(),
             model_auto_update: true,
             remote_access: false,
             custom_instruction_items: Vec::new(),
@@ -456,10 +453,10 @@ impl Settings {
             .count()
     }
 
-    /// The enabled instructions for one kind of agent, joined (`dsh` covers
+    /// The enabled instructions for one kind of agent, joined (`rpi` covers
     /// this app's own agent and Codex; `claude` Claude Code).
     pub fn custom_instructions(&self, claude: bool) -> String {
-        self.instructions_for(|targets| if claude { targets.claude } else { targets.dsh })
+        self.instructions_for(|targets| if claude { targets.claude } else { targets.rpi })
     }
 
     /// The custom model a value `custom:<id>` names.

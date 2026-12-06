@@ -407,7 +407,7 @@ impl Setup for Backend {
         let settings = self.settings.get();
         SubagentSettings {
             enabled: settings.subagents_enabled,
-            route: settings.subagent_routes.dsh.clone(),
+            route: settings.subagent_routes.rpi.clone(),
         }
     }
 

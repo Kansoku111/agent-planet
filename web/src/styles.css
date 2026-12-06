@@ -4572,7 +4572,7 @@ button.terminal-status.active {
   flex: none;
 }
 
-/* Claude Code's message field, laid out as dsh's composer. */
+/* Claude Code's message field, laid out as an Rpi task's composer. */
 .terminal-dock {
   padding-bottom: calc(16px + env(safe-area-inset-bottom));
 }

@@ -5,8 +5,7 @@ import { visibleAgyFamilies } from './model-selection'
 export type { RouteParent, RouteTarget, SubagentRoute }
 
 export const ROUTE_KINDS: { id: RouteParent; name: string }[] = [
-  // The id stays `dsh` because saved routes use it; the app's own agent is shown as Planet.
-  { id: 'dsh', name: 'Planet' },
+  { id: 'rpi', name: 'Rpi' },
   { id: 'cl', name: 'Claude Code' },
   { id: 'gp', name: 'GP' },
 ]
@@ -19,8 +18,8 @@ export function routeTargets(server: Pick<AppState, 'agyModels' | 'settings'>, c
   return [...ROUTE_KINDS, ...(agy ? [AGY_TARGET] : [])]
 }
 
-/** DSH providers a subagent can run on (server/dsh-config.js SUBAGENT_TOOLS); the server refuses any other. */
-const DSH_PROVIDERS = ['openai-codex', 'openai', 'anthropic', 'deepseek', 'opencode-go', 'command-code', 'command-code-claude', 'local-llm']
+/** Providers an Rpi subagent can run on (SUBAGENT_PROVIDERS in crates/ad-config/src/settings/update.rs); the server refuses any other. */
+const RPI_PROVIDERS = ['openai-codex', 'openai', 'anthropic', 'deepseek', 'opencode-go', 'command-code', 'command-code-claude', 'local-llm']
 
 export const DROP_TYPE = 'application/x-agent-desk-subagent'
 
@@ -28,7 +27,7 @@ interface Group { id: string; models: { value: string; name: string }[] }
 
 /** The groups of the model menu that a route to `target` can use; a model belongs to one kind of task. */
 export function targetGroups<T extends Group>(groups: T[], target: RouteTarget): T[] {
-  const ids = target === 'cl' ? ['claude-code'] : target === 'gp' ? ['codex'] : target === 'agy' ? ['agy'] : DSH_PROVIDERS
+  const ids = target === 'cl' ? ['claude-code'] : target === 'gp' ? ['codex'] : target === 'agy' ? ['agy'] : RPI_PROVIDERS
   return groups.filter((group) => ids.includes(group.id))
 }
 
@@ -41,7 +40,7 @@ export function savedModelName(model: string) {
     const parts: unknown = JSON.parse(model)
     if (Array.isArray(parts) && typeof parts[1] === 'string') return parts[1]
   } catch {
-    // Not a DSH model value; show it as saved.
+    // Not an Rpi model value; show it as saved.
   }
   return model
 }
@@ -49,7 +48,7 @@ export function savedModelName(model: string) {
 /** Routes as the settings hold them; an older save without routes sends every kind to itself. */
 export function routesOf(settings: Pick<Settings, 'subagentRoutes'>): Record<RouteParent, SubagentRoute> {
   return settings.subagentRoutes ?? {
-    dsh: { target: 'dsh', model: null, effort: null },
+    rpi: { target: 'rpi', model: null, effort: null },
     cl: { target: 'cl', model: null, effort: null },
     gp: { target: 'gp', model: null, effort: null },
   }
@@ -58,5 +57,5 @@ export function routesOf(settings: Pick<Settings, 'subagentRoutes'>): Record<Rou
 /** A subagent on the Claude API is billed per token, which a ChatGPT or Claude Code user may not expect. */
 export function usesClaudeApi(settings: Pick<Settings, 'subagentRoutes' | 'subagentsEnabled'>) {
   if (settings.subagentsEnabled === false) return false
-  return Object.values(routesOf(settings)).some((route) => route.target === 'dsh' && route.model?.startsWith('["anthropic",'))
+  return Object.values(routesOf(settings)).some((route) => route.target === 'rpi' && route.model?.startsWith('["anthropic",'))
 }

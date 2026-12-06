@@ -137,7 +137,7 @@ function readRoute(): Route {
   return { view: 'home' }
 }
 
-/** Follow-ups survive a reload (an app restart after a dsh update reloads the page). */
+/** Follow-ups survive a reload (an app restart after an update reloads the page). */
 function readQueued(): Record<string, QueuedMessage[]> {
   try {
     return readQueues(sessionStorage.getItem(QUEUED_KEY))
@@ -822,7 +822,7 @@ export function setTeamPanel(open: boolean) {
   } catch {}
 }
 
-/** The task of a team's child: its dsh task, or the view of its headless Claude Code. */
+/** The task of a team's child: its Rpi task, or the view of its headless Claude Code. */
 export function openTeamChild(child: { kind: 'thread' | 'agent' | 'codex'; taskId: string | null }) {
   if (child.taskId) navigate({ view: child.kind, id: child.taskId })
 }

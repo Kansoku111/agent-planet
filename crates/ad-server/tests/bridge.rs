@@ -277,7 +277,7 @@ async fn an_ordinary_task_delegates_to_claude_code_once_its_sign_in_is_agreed_to
     };
     let running = server::start(config, server::bind(0, 1).await.unwrap()).unwrap();
     let mut window = Window::open(&running).await;
-    let patch = json!({ "patch": { "subagentRoutes": { "dsh":
+    let patch = json!({ "patch": { "subagentRoutes": { "rpi":
         { "target": "cl", "model": "claude:haiku", "effort": "low" } } } });
     window.ok("settings.update", patch).await;
 
@@ -464,7 +464,7 @@ async fn an_ordinary_task_delegates_to_antigravity_on_the_model_chosen() {
         assert!(tokio::time::Instant::now() < deadline, "agy's models");
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
-    let patch = json!({ "patch": { "subagentRoutes": { "dsh":
+    let patch = json!({ "patch": { "subagentRoutes": { "rpi":
         { "target": "agy", "model": "agy:gemini-test-high" } } } });
     window.ok("settings.update", patch).await;
 
@@ -512,7 +512,7 @@ async fn an_ordinary_task_delegates_to_antigravity_on_the_model_chosen() {
     assert!(!args.iter().any(|arg| arg == "--effort"), "{args:?}");
 
     // The setting changed after the tool was described: nothing runs on the other model.
-    let patch = json!({ "patch": { "subagentRoutes": { "dsh":
+    let patch = json!({ "patch": { "subagentRoutes": { "rpi":
         { "target": "agy", "model": "agy:gemini-test-low" } } } });
     window.ok("settings.update", patch).await;
     let started = lines(&log).len();
@@ -536,7 +536,7 @@ async fn an_ordinary_task_delegates_to_antigravity_on_the_model_chosen() {
         effort: None,
     };
     let patch =
-        json!({ "patch": { "subagentRoutes": { "dsh": { "target": "agy", "model": null } } } });
+        json!({ "patch": { "subagentRoutes": { "rpi": { "target": "agy", "model": null } } } });
     window.ok("settings.update", patch).await;
     script
         .steps
@@ -778,7 +778,7 @@ async fn an_ordinary_child_of_a_codex_task_counts_in_the_usage_history() {
     running.app.gp.account.read().await.unwrap();
     let mut window = Window::open(&running).await;
     let patch = json!({ "patch": { "subagentRoutes": { "gp":
-        { "target": "dsh", "model": MODEL, "effort": "medium" } } } });
+        { "target": "rpi", "model": MODEL, "effort": "medium" } } } });
     window.ok("settings.update", patch).await;
     let created = window
         .ok(

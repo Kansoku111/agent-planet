@@ -180,7 +180,7 @@ try {
   await call('settings.update', {
     patch: {
       taskPresets: { delegate: { model: value, effort: '' } },
-      agentTeams: { leaderProvider: 'local', dshLeader: { provider: 'local', model: MODEL, effort: null }, models: [{ provider: 'local', model: MODEL, effort: null }] },
+      agentTeams: { leaderProvider: 'local', rpiLeader: { provider: 'local', model: MODEL, effort: null }, models: [{ provider: 'local', model: MODEL, effort: null }] },
     },
   })
   await settle()

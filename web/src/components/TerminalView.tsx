@@ -236,7 +236,7 @@ function TouchKeys({ terminalId, term, working, showKeys, showComposer, tools, e
   working: boolean
   showKeys: boolean
   showComposer: boolean
-  /** Shown after the Skills button, like dsh's model and level chips. */
+  /** Shown after the Skills button, like an Rpi task's model and level chips. */
   tools?: ReactNode
   /** Shown before the send button. */
   extra?: ReactNode
@@ -308,7 +308,7 @@ function TouchKeys({ terminalId, term, working, showKeys, showComposer, tools, e
     }
   }
   if (!showKeys && !showComposer) return null
-  // Laid out like dsh's composer (one box: field above, tools and a round send button below) so both kinds of task read the same.
+  // Laid out like an Rpi task's composer (one box: field above, tools and a round send button below) so both kinds of task read the same.
   return (
     <div className={`dock terminal-dock${term ? ' screen' : ''}`}>
       <div className="column">
@@ -708,10 +708,10 @@ export function TerminalView({ terminalId }: { terminalId: string }) {
 
   if (!terminal) return <div className="main-empty">タスクが見つかりません</div>
   const touchShown = (touch || !screen) && terminal.state === 'running'
-  // With the message field shown, the model chip sits in it as in a dsh task; otherwise it keeps its own bar.
+  // With the message field shown, the model chip sits in it as in an Rpi task; otherwise it keeps its own bar.
   const composerShown = touchShown && !trustRequired
   const modelPicker = !terminal.fallbackTo && <TerminalModelPicker terminal={terminal} />
-  // A task with nothing said yet keeps the field mid-screen, as dsh's new-task screen does.
+  // A task with nothing said yet keeps the field mid-screen, as an Rpi task's new-task screen does.
   const fresh = !screen && composerShown && !terminal.fallbackTo && terminal.activity === 'idle'
     && conversation.loaded && conversation.turns.length === 0 && conversation.omitted === 0 && !conversation.settling
   return (

@@ -75,7 +75,7 @@
 
 | 機能 | 内容 | 旧版（行） | 画面 | 外部 | 規模 |
 |---|---|---|---|---|---|
-| パーソナライズ | 題名付きの指示項目。適用先は dsh・GP、Claude Code、Antigravity（新版で追加）から選ぶ | `custom-instructions.js`、`instructions-plugin.js`、`settings.js` | 設定 → パーソナライズ | — | S |
+| パーソナライズ | 題名付きの指示項目。適用先は dsh・GP（新版は Rpi・GP）、Claude Code、Antigravity（新版で追加）から選ぶ | `custom-instructions.js`、`instructions-plugin.js`、`settings.js` | 設定 → パーソナライズ | — | S |
 | スキル（約 310） | 探索（data-formats.md 3.11 の順）、一覧・削除、お気に入りボタン、日本語訳（課金あり）、`/名前`（GP は `$名前`） | `skills.js`、`skill-filesystem-plugin.js`、`skill-translate.js`、`claude-skills.js` | `SkillPicker`、設定 → Skills | dsh の同梱スキルと探索（**新版で自作**） | M |
 | goal（約 290） | `/goal` で登録し、完了まで自動で次のラウンド。停止で解除。再起動後は自動継続しない。モデルは自分で goal を作れない（`create_goal` を出さない） | `goal-*.js` | 通常タスク、TM の dsh の親 | dsh の goal（**新版で自作**） | M |
 | サブエージェント（約 1,200） | 同じ種類の子（dsh 内）、別の種類への橋渡し（`subagent` MCP、時間切れ 6 時間）、委託先の設定、パネル表示 | `subagents.js`(537)、`subagent-bridge*.js`、`subagent-dsh.js`、`subagent-routes.js`、`subagent-effort-hook.js` | `SubagentPanel`、設定 → モデル | Claude Code、Codex | L |
@@ -99,7 +99,7 @@ GP・CL・チームの子は外部のエージェントなので、Agent Desk �
 
 CL の要点: hook は SessionStart、UserPromptSubmit、PostToolUse(Failure)、Notification、Stop(Failure)、PostModelSwitch、SubagentStart/Stop と、AskUserQuestion の PermissionRequest（待ち 7 日）。**Stop が届かないことがある**ので、会話ファイルと `~/.claude/sessions/<pid>.json` でも待機中を判定する。親から継いだ Claude のセッション用環境変数は除いて起動する。起動引数で `Agent`・`Task` を止める場合がある（サブエージェントの委託先の設定による）。Claude Code は版が上がると画面や記録が変わるので、旧版のテストの録画データを使い回せる。
 
-Antigravity（新版で追加）: 利用者が入れた `agy` を、`claude -p` と同じ実行部品で端末なしに起動する（`--input-format stream-json --output-format stream-json`、2 回目からは `--conversation`）。この形で使うのは委託・独立レビューの担当、サブエージェントの送り先、チームの子。規約（https://antigravity.google/terms/ §6）は、ハーネスを外部のエージェントループの生のモデルとして使うことを禁じる。そのため、このアプリのループ（dsh の通常タスク）のモデルやフォールバック先には AGY を差し込まない。AGY 自身のループをこのアプリの画面から動かす形は認められているので、AG タスクとチームのリーダーは `agy acp` で動かす（下の「AG タスク」）。認証情報は読まず、アカウントの切り替えもしない。
+Antigravity（新版で追加）: 利用者が入れた `agy` を、`claude -p` と同じ実行部品で端末なしに起動する（`--input-format stream-json --output-format stream-json`、2 回目からは `--conversation`）。この形で使うのは委託・独立レビューの担当、サブエージェントの送り先、チームの子。規約（https://antigravity.google/terms/ §6）は、ハーネスを外部のエージェントループの生のモデルとして使うことを禁じる。そのため、このアプリのループ（Rpi の通常タスク）のモデルやフォールバック先には AGY を差し込まない。AGY 自身のループをこのアプリの画面から動かす形は認められているので、AG タスクとチームのリーダーは `agy acp` で動かす（下の「AG タスク」）。認証情報は読まず、アカウントの切り替えもしない。
 
 - 指示: `agy` には指示を渡すフラグがないので、最初のメッセージの前に置く。会話は、AGY が最初のステップを返してから「開始済み」として記録する。その前に止まったら、次は指示ごと新しい会話で送り直す。カスタム指示は、適用先に Antigravity を選んだものだけを渡す。
 - 割り込み: 後から送った行は新しいターンになるため、プロンプトを書いたら標準入力を閉じる。作業中の割り込みはできず、送った内容は終わってから渡す。チームの子の画面には「割り込む」を出さない。
@@ -203,7 +203,7 @@ Rust の代わりの候補は、PTY が `portable-pty`、端末の画面の再�
 | 4a | GP タスク、画像生成 MCP、ChatGPT の利用上限 | 2。Codex の同梱方法を先に決める | L | 偽の app-server と、利用者の同意を得た実機確認 |
 | 4b | CL の端末と会話表示、続けて画面なしの Claude と認証・課金の同意 | 2 | XL | 録画した記録と画面で再現。実機確認は最後 |
 | 5 | goal、同じ種類のサブエージェントとパネル、橋渡し、サイドチャット、利用上限のフォールバック | 3、橋渡しは 4a・4b | L | — |
-| 6 | TM（まず dsh 相当の自前リーダー＋自前の子、次に Claude と Codex の子、最後に端末のリーダー）、続けてプリセット | 3、4a、4b、5 | XL | 偽のモデルで報告の配達・承認・再開 |
+| 6 | TM（まず Rpi のリーダー＋自前の子、次に Claude と Codex の子、最後に端末のリーダー）、続けてプリセット | 3、4a、4b、5 | XL | 偽のモデルで報告の配達・承認・再開 |
 | 7 | 使用量の累計と料金の画面、スマホ接続、更新と配布、デスクトップ操作、会話履歴の検索、Command Code などの一覧の自動更新 | 2（使用量は 3） | L（合計） | — |
 | 8 | 旧データの取り込み（作らない） | — | — | — |
 

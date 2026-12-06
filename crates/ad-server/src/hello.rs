@@ -44,7 +44,7 @@ pub fn full_state(app: &App) -> Value {
         "agyTasks": crate::agy_tasks::task_list(app),
         "terminals": app.claude.list(),
         "teams": app.teams.list(),
-        // The old app ran one dsh process per mode; here the agent runs in this process.
+        // The old app ran one dsh process per mode; here Rpi runs in this process.
         "runtime": PERMISSION_MODES.iter().map(|mode| (mode.to_string(), "ready".into())).collect::<serde_json::Map<_, _>>(),
         "login": app.backend.login_state(),
         "codexLogin": app.gp.account.login_state().to_json(),
@@ -81,8 +81,6 @@ fn platform() -> &'static str {
 fn app_info(app: &App) -> Value {
     json!({
         "version": env!("CARGO_PKG_VERSION"),
-        // There is no dsh in this app; the UI's type still has the field.
-        "dshVersion": "",
         "platform": platform(),
         "dataDir": app.paths.home.to_string_lossy(),
         "myPc": app.paths.my_pc.to_string_lossy(),

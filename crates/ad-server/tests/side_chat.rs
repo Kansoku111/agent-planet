@@ -302,7 +302,7 @@ async fn a_side_chat_reads_its_task_and_leaves_it_alone() {
     let chat = ask(&mut window, &task, "いま何をしていますか").await;
     assert_eq!(chat["kind"], "thread");
     assert_eq!(chat["id"], task.as_str());
-    assert_eq!(chat["engine"], "dsh");
+    assert_eq!(chat["engine"], "rpi");
     assert_eq!(chat["model"], MODEL);
     assert_eq!(chat["effort"], "medium");
     let turn = answered(&mut window, &task, "いま何をしていますか").await;

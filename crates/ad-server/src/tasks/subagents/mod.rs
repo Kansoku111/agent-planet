@@ -53,7 +53,7 @@ const ITEM_PATIENCE: Duration = Duration::from_secs(2);
 #[derive(Clone, Debug)]
 pub struct SubagentSettings {
     pub enabled: bool,
-    /// `subagentRoutes.dsh` (`dsh` is the old name of ordinary tasks).
+    /// `subagentRoutes.rpi` (`rpi`: ordinary tasks, run by this app's own agent).
     pub route: SubagentRoute,
 }
 
@@ -62,7 +62,7 @@ impl Default for SubagentSettings {
         SubagentSettings {
             enabled: true,
             route: SubagentRoute {
-                target: "dsh".into(),
+                target: "rpi".into(),
                 model: None,
                 effort: None,
             },
@@ -165,7 +165,7 @@ pub fn plan(settings: &SubagentSettings) -> Plan {
         // Another kind without a model is not set up yet, so the task keeps its own.
         return Plan::Native(None);
     };
-    if route.target != "dsh" {
+    if route.target != "rpi" {
         return Plan::Bridge(route.clone());
     }
     let provider = parse_model_value(model).map(|(provider, _)| provider);
@@ -884,9 +884,9 @@ mod tests {
 
     #[test]
     fn the_route_never_changes_who_pays_unnoticed() {
-        assert!(matches!(plan(&route("dsh", None)), Plan::Native(None)));
+        assert!(matches!(plan(&route("rpi", None)), Plan::Native(None)));
         assert!(matches!(plan(&route("cl", None)), Plan::Native(None)));
-        let chosen = route("dsh", Some(r#"["openai-codex","gpt-6-luna"]"#));
+        let chosen = route("rpi", Some(r#"["openai-codex","gpt-6-luna"]"#));
         let Plan::Native(Some(pinned)) = plan(&chosen) else {
             panic!("a fixed model gets its tool");
         };
@@ -896,11 +896,11 @@ mod tests {
             Plan::Bridge(_)
         ));
         assert!(matches!(
-            plan(&route("dsh", Some(r#"["openscale","m"]"#))),
+            plan(&route("rpi", Some(r#"["openscale","m"]"#))),
             Plan::Off
         ));
         assert!(matches!(
-            plan(&route("dsh", Some(r#"["someone","m"]"#))),
+            plan(&route("rpi", Some(r#"["someone","m"]"#))),
             Plan::Unusable(_)
         ));
         let off = SubagentSettings {

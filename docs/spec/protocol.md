@@ -118,7 +118,7 @@
 
 | キー | 型（types.ts） | 中身 |
 |---|---|---|
-| `app` | `AppState["app"]` | `version`、`dshVersion`、`platform`（Node の値。`win32` など）、`dataDir`、`myPc`、`uiBuild`、`remote`（この接続がスマホか）、`codeModeConsented` |
+| `app` | `AppState["app"]` | `version`、`dshVersion`（新版は送らない）、`platform`（Node の値。`win32` など）、`dataDir`、`myPc`、`uiBuild`、`remote`（この接続がスマホか）、`codeModeConsented` |
 | `settings` | `Settings` | `data-formats.md` の settings.json。画面の型にない `favoriteSkills`、`fastModePeriods` も入る |
 | `accounts` | `Accounts` | `index.js:189-219`。`chatgpt{signedIn,email,plan:null,official,planEnabled,expiresAt,needsOfficialLogin}`、`codex`（Codex の `account/read` の状態）、`claude{configured,masked,workspaceId}`、`claudeAdmin`、`deepseek`、`opencodeGo`、`commandCode{…,modelsCheckedAt,modelsFailed,modelsSkipped}`、`localLlm{configured,keyed,masked}`、`error`。**鍵の本体は送らない**（伏せ字だけ） |
 | `catalog` | `Catalog` | `index.js:344-349`。`providers`、`models:[{value,provider,id,name,description,retired?}]`、`effortsByModel`、`fallbackEfforts`（`low`/`medium`/`high`） |
@@ -382,7 +382,7 @@ eco（削除済み）のチームは、操作系がすべて `RETIRED_ECO` の�
 | メソッド | 引数 | 戻り値 | 行（index.js） |
 |---|---|---|---|
 | `preset.inspect` | `{source:{kind, id}}` | `{workspace, title, model}` | :1020 |
-| `preset.create` | `{requestId（36 字の UUID）, source, kind:"delegate"\|"review", instruction（8000 字まで）, permissionMode:"workspace-write"\|"danger-full-access", browser, command（4000 字まで）, expectedModel, expectedEffort, authConfirmation?, harness?:"dsh"\|"claude"\|"agy", reviewMode?:"opinion"\|"fix"}`。`checkIds` は拒否。`requestId` と内容の指紋で冪等（`task-presets.js:168-233`） | `{run: TaskPresetRun}` | :1021 |
+| `preset.create` | `{requestId（36 字の UUID）, source, kind:"delegate"\|"review", instruction（8000 字まで）, permissionMode:"workspace-write"\|"danger-full-access", browser, command（4000 字まで）, expectedModel, expectedEffort, authConfirmation?, harness?:"dsh"\|"claude"\|"agy"（新版は `"dsh"` の代わりに `"rpi"`）, reviewMode?:"opinion"\|"fix"}`。`checkIds` は拒否。`requestId` と内容の指紋で冪等（`task-presets.js:168-233`） | `{run: TaskPresetRun}` | :1021 |
 | `preset.get` | `{runId}` | `{run（report、brief、parentReport、result を含む）, turns}` | :1022 |
 | `preset.evidence` | `{runId, kind:"report"\|"patch"\|"original"\|"check", index?}` | `{text, truncated, file}`（128000 バイトまで） | :1023 |
 | `preset.stop`（画面は未使用） | `{runId}` | `{run}` | :1024 |

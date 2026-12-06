@@ -220,10 +220,10 @@ export const Composer = memo(function Composer({ thread, autoFocus }: { thread?:
             }}
           />
           {(thread?.workspace ?? draft.workspace) && !thread?.ab && (
-            <SkillPicker source={{ kind: 'dsh', workspace: (thread?.workspace ?? draft.workspace)!, threadId: thread?.id }} onSelect={(name) => {
+            <SkillPicker source={{ kind: 'rpi', workspace: (thread?.workspace ?? draft.workspace)!, threadId: thread?.id }} onSelect={(name) => {
               const element = input.current
               const start = element?.selectionStart ?? text.length
-              const next = insertSkill('dsh', text, start, element?.selectionEnd ?? start, name)
+              const next = insertSkill('rpi', text, start, element?.selectionEnd ?? start, name)
               updateText(next.text)
               requestAnimationFrame(() => {
                 element?.focus()

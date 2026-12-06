@@ -9,7 +9,7 @@ use crate::model_value::current_model_value;
 
 /// Settings of features that were removed, or old forms already moved into the
 /// current keys.
-const DROPPED: [&str; 19] = [
+const DROPPED: [&str; 20] = [
     "customInstructions",
     "customInstructionsEnabled",
     "fastMode",
@@ -29,6 +29,8 @@ const DROPPED: [&str; 19] = [
     "favoriteSkills",
     "teamParentHarness",
     "teamChildHarness",
+    // Only the old app's updater of dsh used it.
+    "dshUpdateChannel",
 ];
 
 const PERMISSION_MODES: [&str; 3] = ["read-only", "workspace-write", "danger-full-access"];
@@ -65,6 +67,7 @@ pub(super) fn from_saved(
 }
 
 fn migrate(saved: &mut Map<String, Value>) {
+    rename_dsh(saved);
     rename_deepseek(saved);
     if !saved
         .get("customInstructionItems")
@@ -75,7 +78,7 @@ fn migrate(saved: &mut Map<String, Value>) {
         let enabled = saved.get("customInstructionsEnabled") != Some(&Value::Bool(false));
         let item = json!([{
             "id": "legacy", "title": "既存のカスタム指示", "body": body,
-            "enabled": enabled, "targets": { "dsh": true, "claude": true },
+            "enabled": enabled, "targets": { "rpi": true, "claude": true },
         }]);
         saved.insert("customInstructionItems".into(), item);
     }
@@ -195,6 +198,41 @@ fn legacy_parent_harness(saved: &Map<String, Value>) -> String {
             format!("## {}{note}\n{}", text(entry, "name"), text(entry, "body"))
         }));
     sections.collect::<Vec<_>>().join("\n\n")
+}
+
+/// Keys and values that named this app's own agent `dsh` (the old app's harness) before it
+/// was called Rpi. Runs first: the readers below know only the new names, and an old
+/// instruction's targets would otherwise fail to read and be reset.
+fn rename_dsh(saved: &mut Map<String, Value>) {
+    fn rename_key(map: &mut Map<String, Value>, old: &str, new: &str) {
+        if let Some(value) = map.remove(old) {
+            map.entry(new).or_insert(value);
+        }
+    }
+    if let Some(Value::Object(routes)) = saved.get_mut("subagentRoutes") {
+        rename_key(routes, "dsh", "rpi");
+        for route in routes.values_mut() {
+            if route.get("target").and_then(Value::as_str) == Some("dsh") {
+                route["target"] = json!("rpi");
+            }
+        }
+    }
+    for item in saved
+        .get_mut("customInstructionItems")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        if let Some(Value::Object(targets)) = item.get_mut("targets") {
+            rename_key(targets, "dsh", "rpi");
+        }
+    }
+    if let Some(Value::Object(presets)) = saved.get_mut("taskPresets") {
+        rename_key(presets, "reviewDsh", "reviewRpi");
+    }
+    if let Some(Value::Object(teams)) = saved.get_mut("agentTeams") {
+        rename_key(teams, "dshLeader", "rpiLeader");
+    }
 }
 
 /// Saved model choices of the old `deepseek-official` id, wherever they are.

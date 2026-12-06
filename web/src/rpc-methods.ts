@@ -5,7 +5,7 @@
 // that the other does not follow fails one of them. Requests not listed are still unchecked.
 import type { UsageDisplay } from '../shared/usage-score.js'
 import type {
-  CustomInstructionItem, CustomModel, LocalLlmThinking, PermissionMode, RouteParent, Settings, SideChatKind, SubagentRoute, TeamPreset, TeamSettings, Theme, ToolMode, UpdateChannel,
+  CustomInstructionItem, CustomModel, LocalLlmThinking, PermissionMode, RouteParent, Settings, SideChatKind, SubagentRoute, TeamPreset, TeamSettings, Theme, ToolMode,
 } from './types'
 
 type Choice = { model?: string | null; effort?: string | null }
@@ -36,7 +36,6 @@ export type SettingsPatch = {
   defaultPermissionMode?: PermissionMode
   defaultToolMode?: ToolMode
   lastWorkspace?: string | null
-  dshUpdateChannel?: UpdateChannel
   usageCurrency?: NonNullable<UsageDisplay['usageCurrency']>
   usdJpyRate?: number | null
   /** Merged by model. */

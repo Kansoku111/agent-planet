@@ -36,8 +36,8 @@ pub const TEAM_PROVIDERS: [&str; 10] = [
 /// so that their work is never moved to another provider or billing route.
 pub const RETIRED_PROVIDERS: [(&str, &str); 1] = [("openscale", "OpenScale")];
 
-/// Leaders other than GPT and Claude keep their model in `dshLeader`.
-const DSH_LEADERS: [&str; 8] = [
+/// Leaders other than GPT and Claude keep their model in `rpiLeader`.
+const RPI_LEADERS: [&str; 8] = [
     "codex",
     "agy",
     "claudeApi",
@@ -223,7 +223,7 @@ pub struct TeamSettings {
     pub models: Vec<TeamModel>,
     pub leader: LeaderChoice,
     pub gpt_leader: LeaderChoice,
-    pub dsh_leader: Option<TeamModel>,
+    pub rpi_leader: Option<TeamModel>,
     pub leader_fallback: String,
     pub fallback_effort: String,
     pub leader_bypass: bool,
@@ -251,7 +251,7 @@ impl Default for TeamSettings {
                 model: None,
                 effort: Some("high".into()),
             },
-            dsh_leader: None,
+            rpi_leader: None,
             leader_fallback: String::new(),
             fallback_effort: String::new(),
             leader_bypass: true,
@@ -390,7 +390,11 @@ impl TeamSettings {
                 leader.effort = saved_text(saved, "effort", &leader.effort);
             }
         }
-        next.dsh_leader = value.get("dshLeader").and_then(saved_model);
+        // A team saved before the rename to Rpi keeps its leader under `dshLeader`.
+        next.rpi_leader = value
+            .get("rpiLeader")
+            .or_else(|| value.get("dshLeader"))
+            .and_then(saved_model);
         match value.get("models") {
             Some(list) => next.models = saved_models(list),
             None => {
@@ -540,14 +544,14 @@ impl TeamSettings {
                 next.gpt_leader.effort = checked(effort, is_effort, "GPT のリーダーの推論レベル")?;
             }
         }
-        if let Some(value) = patch.get("dshLeader") {
-            next.dsh_leader = match value {
+        if let Some(value) = patch.get("rpiLeader") {
+            next.rpi_leader = match value {
                 Value::Null => None,
-                _ => Some(self.dsh_leader_choice(value)?),
+                _ => Some(self.rpi_leader_choice(value)?),
             };
         }
-        if DSH_LEADERS.contains(&next.leader_provider.as_str())
-            && next.dsh_leader.as_ref().map(|leader| &leader.provider)
+        if RPI_LEADERS.contains(&next.leader_provider.as_str())
+            && next.rpi_leader.as_ref().map(|leader| &leader.provider)
                 != Some(&next.leader_provider)
         {
             return Err("リーダーのプロバイダーとモデルが一致しません".into());
@@ -594,7 +598,7 @@ impl TeamSettings {
         Ok(next)
     }
 
-    fn dsh_leader_choice(&self, value: &Value) -> Result<TeamModel, String> {
+    fn rpi_leader_choice(&self, value: &Value) -> Result<TeamModel, String> {
         let map = object(value).ok_or("リーダーのプロバイダーが不正です")?;
         let provider = map
             .get("provider")
@@ -602,12 +606,12 @@ impl TeamSettings {
             .unwrap_or_default();
         if is_retired(provider) {
             let entry = saved_model(value);
-            return match (&self.dsh_leader, entry) {
+            return match (&self.rpi_leader, entry) {
                 (Some(kept), Some(entry)) if *kept == entry => Ok(entry),
                 _ => Err(retired_error(&[provider])),
             };
         }
-        if !DSH_LEADERS.contains(&provider) {
+        if !RPI_LEADERS.contains(&provider) {
             return Err("リーダーのプロバイダーが不正です".into());
         }
         let model = checked(

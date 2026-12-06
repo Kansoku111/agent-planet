@@ -66,7 +66,7 @@ pub struct StartRequest {
     pub check_ids: Value,
     pub expected_model: Option<String>,
     pub expected_effort: Option<String>,
-    /// `dsh`, `claude` or `agy`, on a review.
+    /// `rpi`, `claude` or `agy`, on a review.
     pub harness: Option<String>,
     /// `opinion` or `fix`, on a review.
     pub review_mode: Option<String>,
@@ -125,7 +125,7 @@ fn chosen_worker(
             let role = match harness {
                 "claude" => "reviewClaude",
                 "agy" => "reviewAgy",
-                _ => "reviewDsh",
+                _ => "reviewRpi",
             };
             // From before there was one per harness: the one review model, if it fits.
             get(role).or_else(|| {
@@ -148,7 +148,7 @@ pub(crate) fn harness_of(model: &str) -> &'static str {
     } else if model.starts_with(crate::agy::PREFIX) {
         "agy"
     } else {
-        "dsh"
+        "rpi"
     }
 }
 
@@ -313,7 +313,7 @@ impl Presets {
             bail!(BAD_SETTINGS);
         }
         let harness = request.harness.as_deref();
-        if harness.is_some_and(|h| kind != Kind::Review || !["dsh", "claude", "agy"].contains(&h)) {
+        if harness.is_some_and(|h| kind != Kind::Review || !["rpi", "claude", "agy"].contains(&h)) {
             bail!("ハーネスの選択が不正です");
         }
         let review_mode = request.review_mode.as_deref();
@@ -355,7 +355,7 @@ impl Presets {
             bail!(AGY_NO_DEEPSEEK);
         }
         // Claude Code and Antigravity run unsandboxed: their workers have full access.
-        let cli = harness_of(&model) != "dsh";
+        let cli = harness_of(&model) != "rpi";
         if harness.is_some_and(|harness| harness != harness_of(&model)) {
             bail!("選択したハーネスのモデルを設定してください");
         }
@@ -786,7 +786,7 @@ mod tests {
             chosen(&saved, Kind::Review, Some("claude")).as_deref(),
             Some("claude:opus")
         );
-        assert_eq!(chosen(&saved, Kind::Review, Some("dsh")), None);
+        assert_eq!(chosen(&saved, Kind::Review, Some("rpi")), None);
         saved.insert("reviewClaude".into(), TaskPreset::default());
         saved.insert("reviewSelected".into(), preset("s"));
         assert_eq!(chosen(&saved, Kind::Review, Some("claude")), None);
@@ -798,6 +798,6 @@ mod tests {
             Some("agy:gemini-4-neon-high")
         );
         assert_eq!(harness_of("agy:gemini-4-neon-high"), "agy");
-        assert_eq!(harness_of(r#"["openai-codex","gpt-6-luna"]"#), "dsh");
+        assert_eq!(harness_of(r#"["openai-codex","gpt-6-luna"]"#), "rpi");
     }
 }

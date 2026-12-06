@@ -209,13 +209,6 @@ pub(super) fn apply(settings: &mut Settings, patch: &Value) -> Result<()> {
     if let Some(value) = patch.get("defaultToolMode") {
         next.default_tool_mode = choose::<ToolMode>(value, "defaultToolMode")?;
     }
-    if let Some(value) = patch.get("dshUpdateChannel") {
-        next.dsh_update_channel = value
-            .as_str()
-            .filter(|channel| ["latest", "next", "alpha"].contains(channel))
-            .ok_or("dshUpdateChannel の値が不正です")?
-            .to_owned();
-    }
     if let Some(value) = patch.get("usdJpyRate") {
         next.usd_jpy_rate = match value {
             Value::Null => None,
@@ -381,7 +374,7 @@ fn task_presets(next: &mut Settings, patch: &Map<String, Value>) -> Result<()> {
     for role in [
         "delegate",
         "review",
-        "reviewDsh",
+        "reviewRpi",
         "reviewClaude",
         "reviewAgy",
         "reviewSelected",
@@ -411,7 +404,7 @@ fn task_presets(next: &mut Settings, patch: &Map<String, Value>) -> Result<()> {
         if let Some(model) = choice.model.as_deref().filter(|m| !m.is_empty()) {
             let claude = model.starts_with("claude:");
             let agy = model.starts_with("agy:");
-            if (role == "reviewDsh" && (claude || agy))
+            if (role == "reviewRpi" && (claude || agy))
                 || (role == "reviewClaude" && !claude)
                 || (role == "reviewAgy" && !agy)
             {
@@ -495,7 +488,7 @@ fn instructions(value: &Value) -> Result<Vec<CustomInstructionItem>> {
             let target =
                 |key: &str, name: &str| boolean(targets.get(key).unwrap_or(&Value::Null), name);
             let targets = InstructionTargets {
-                dsh: target("dsh", "Planet・Codexの適用先")?,
+                rpi: target("rpi", "Rpi・Codexの適用先")?,
                 claude: target("claude", "Claude Codeの適用先")?,
                 // Windows from before Antigravity send no such target.
                 agy: match targets.get("agy") {
@@ -503,7 +496,7 @@ fn instructions(value: &Value) -> Result<Vec<CustomInstructionItem>> {
                     Some(_) => target("agy", "Antigravityの適用先")?,
                 },
             };
-            if !targets.dsh && !targets.claude && !targets.agy {
+            if !targets.rpi && !targets.claude && !targets.agy {
                 return Err("適用先を1つ以上選んでください".into());
             }
             Ok(CustomInstructionItem {
@@ -751,10 +744,10 @@ fn merge_local_llm(current: &LocalLlmSettings, value: &Value) -> Result<LocalLlm
 
 // ------------------------------------------------------------ subagent routes
 
-const ROUTE_KINDS: [&str; 3] = ["dsh", "cl", "gp"];
+const ROUTE_KINDS: [&str; 3] = ["rpi", "cl", "gp"];
 /// Where a kind's subagents may go: a kind of task, or Antigravity's `agy`, which runs only as a
 /// subagent.
-const ROUTE_TARGETS: [&str; 4] = ["dsh", "cl", "gp", "agy"];
+const ROUTE_TARGETS: [&str; 4] = ["rpi", "cl", "gp", "agy"];
 
 /// Providers whose models this app's own agent can run as a subagent.
 const SUBAGENT_PROVIDERS: [&str; 8] = [
@@ -770,7 +763,7 @@ const SUBAGENT_PROVIDERS: [&str; 8] = [
 
 fn route_model_ok(target: &str, model: &str) -> bool {
     match target {
-        "dsh" => parse_model_value(model).is_some_and(|(provider, id)| {
+        "rpi" => parse_model_value(model).is_some_and(|(provider, id)| {
             SUBAGENT_PROVIDERS.contains(&provider.as_str()) && is_model_id(&id)
         }),
         "cl" => model.strip_prefix("claude:").is_some_and(is_claude_model),
@@ -817,13 +810,13 @@ fn checked_route(target: &Value, model: &Value, effort: &Value) -> Result<Subage
 
 fn route_mut<'a>(routes: &'a mut SubagentRoutes, parent: &str) -> &'a mut SubagentRoute {
     match parent {
-        "dsh" => &mut routes.dsh,
+        "rpi" => &mut routes.rpi,
         "cl" => &mut routes.cl,
         _ => &mut routes.gp,
     }
 }
 
-/// The routes after a patch of `{dsh?, cl?, gp?}`, each a partial route. A new
+/// The routes after a patch of `{rpi?, cl?, gp?}`, each a partial route. A new
 /// target clears the model the patch does not replace: it belongs to one kind.
 fn merge_routes(current: &SubagentRoutes, patch: &Value) -> Result<SubagentRoutes> {
     let patch = patch
@@ -872,13 +865,13 @@ pub(super) fn saved_routes(saved: &Map<String, Value>) -> SubagentRoutes {
         let model = route["model"].as_str();
         // A retired provider's route stays visible: resetting it would change
         // the billing route without the user knowing.
-        if route["target"] == "dsh"
+        if route["target"] == "rpi"
             && model
                 .and_then(parse_model_value)
                 .is_some_and(|(p, _)| p == "openscale")
         {
             *route_mut(&mut routes, parent) = SubagentRoute {
-                target: "dsh".into(),
+                target: "rpi".into(),
                 model: model.map(str::to_owned),
                 effort: route["effort"].as_str().map(str::to_owned),
             };
@@ -908,7 +901,7 @@ fn routes_from_legacy(saved: &Map<String, Value>) -> SubagentRoutes {
         .cloned()
         .unwrap_or(Value::Null);
     let value = Value::String(crate::model_value::model_value(provider, model));
-    let Ok(route) = checked_route(&Value::String("dsh".into()), &value, &effort) else {
+    let Ok(route) = checked_route(&Value::String("rpi".into()), &value, &effort) else {
         return defaults;
     };
     let mut routes = defaults;
@@ -916,6 +909,6 @@ fn routes_from_legacy(saved: &Map<String, Value>) -> SubagentRoutes {
     if provider == "openai-codex" {
         routes.cl = route.clone();
     }
-    routes.dsh = route;
+    routes.rpi = route;
     routes
 }

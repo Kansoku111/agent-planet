@@ -9,22 +9,22 @@ interface Skill { name: string; description: string }
 
 /** Where the list comes from: each kind of task offers the skills its own agent can open. */
 export type SkillSource =
-  | { kind: 'dsh'; workspace: string; threadId?: string }
+  | { kind: 'rpi'; workspace: string; threadId?: string }
   | { kind: 'claude'; terminalId: string }
   | { kind: 'codex' | 'agy'; taskId: string }
 
-const sourceKey = (source: SkillSource) => source.kind === 'dsh' ? `dsh:${source.threadId ?? ''}:${source.workspace}`
+const sourceKey = (source: SkillSource) => source.kind === 'rpi' ? `rpi:${source.threadId ?? ''}:${source.workspace}`
   : source.kind === 'claude' ? `claude:${source.terminalId}` : `${source.kind}:${source.taskId}`
 
 function fetchSkills(source: SkillSource) {
-  const call = source.kind === 'dsh' ? request<{ skills: Skill[] }>('skills.list', { workspace: source.workspace, threadId: source.threadId })
+  const call = source.kind === 'rpi' ? request<{ skills: Skill[] }>('skills.list', { workspace: source.workspace, threadId: source.threadId })
     : source.kind === 'claude' ? request<{ skills: Skill[] }>('terminal.skills', { terminalId: source.terminalId })
       : request<{ skills: Skill[] }>(`${source.kind}.skills`, { taskId: source.taskId })
   return call.then((result) => result.skills)
 }
 
 /**
- * Puts a skill into a message: dsh and Codex read `/name` / `$name` anywhere, CL and AG only
+ * Puts a skill into a message: Rpi and Codex read `/name` / `$name` anywhere, CL and AG only
  * a command at the start of the message (a leading command that is a listed skill is replaced).
  */
 export function insertSkill(kind: SkillSource['kind'], text: string, start: number, end: number, name: string, known: string[] = []) {

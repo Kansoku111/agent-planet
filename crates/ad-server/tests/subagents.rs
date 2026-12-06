@@ -633,7 +633,7 @@ async fn a_fork_sees_the_finished_turns_and_a_chosen_model_gets_its_own_tool() {
     let folder = Folder::new();
     let work = workspace(&folder);
     let script = Script::new();
-    script.route("dsh", MODEL);
+    script.route("rpi", MODEL);
     let gate = Arc::new(Notify::new());
     script.push(LEAD, [Step::Text("前の返事")]);
     let (running, mut window) = start(&folder, &script).await;

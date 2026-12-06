@@ -191,7 +191,7 @@ fn engine_of(kind: &str) -> &'static str {
         CODEX => "codex",
         TERMINAL => "claude",
         AGY => "agy",
-        _ => "dsh",
+        _ => "rpi",
     }
 }
 

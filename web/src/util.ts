@@ -106,7 +106,7 @@ export function effortLabel(value: string, fallback?: string) {
   return EFFORT_LABELS[value] ?? fallback ?? value
 }
 
-/** Reasoning levels from lightest to deepest (dsh names). */
+/** Reasoning levels from lightest to deepest (Rpi names). */
 const EFFORT_ORDER = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
 /** The levels the picker offers, as Codex does: low up to max. */
 const PICKABLE_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']
@@ -303,7 +303,7 @@ export function summarizeTool(item: ToolItem, workspace?: string | null): ToolSu
 }
 
 /**
- * The fixed-model delegation tools Agent Planet adds to dsh (server/dsh-config.js SUBAGENT_TOOLS), by the model family they run.
+ * The fixed-model delegation tools Agent Planet gives Rpi tasks (FIXED_TOOLS in crates/ad-server/src/tasks/subagents), by the model family they run.
  * `subagent_openscale` is no longer offered (OpenScale was removed); its label stays so older transcripts still name the tool.
  */
 const PINNED_SUBAGENTS: Record<string, string> = {

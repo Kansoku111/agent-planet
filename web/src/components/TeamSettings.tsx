@@ -23,10 +23,10 @@ import { usesClaudeApi } from '../subagent-routes'
 import { PtcToggle, ptcUnavailable } from './PtcToggle'
 
 const PROVIDER_NAME: Record<TeamProvider, string> = { gpt: 'GPT', codex: 'Codex', claude: 'Claude', claudeApi: 'Claude（API）', deepseek: 'DeepSeek', opencodeGo: 'OpenCode Go', commandCode: 'Command Code', commandCodeClaude: 'Command Code（Claude）', local: 'ローカル LLM', agy: 'Antigravity' }
-type DshProvider = 'gpt' | 'codex' | 'claudeApi' | 'deepseek' | 'opencodeGo' | 'commandCode' | 'commandCodeClaude' | 'local'
-/** Each dsh provider's models in the model list. */
+type RpiProvider = 'gpt' | 'codex' | 'claudeApi' | 'deepseek' | 'opencodeGo' | 'commandCode' | 'commandCodeClaude' | 'local'
+/** Each Rpi provider's models in the model list. */
 const CATALOG_PROVIDER = { gpt: 'openai-codex', codex: 'codex', claudeApi: 'anthropic', deepseek: 'deepseek', opencodeGo: 'opencode-go', commandCode: 'command-code', commandCodeClaude: 'command-code-claude', local: 'local-llm' } as const
-const CATALOG_TO_TEAM: Record<string, DshProvider> = { 'openai-codex': 'gpt', codex: 'codex', anthropic: 'claudeApi', deepseek: 'deepseek', 'opencode-go': 'opencodeGo', 'command-code': 'commandCode', 'command-code-claude': 'commandCodeClaude', 'local-llm': 'local' }
+const CATALOG_TO_TEAM: Record<string, RpiProvider> = { 'openai-codex': 'gpt', codex: 'codex', anthropic: 'claudeApi', deepseek: 'deepseek', 'opencode-go': 'opencodeGo', 'command-code': 'commandCode', 'command-code-claude': 'commandCodeClaude', 'local-llm': 'local' }
 const teamModelGroups = (server: AppState) => modelGroups(server, true, true).filter((group) => group.id === 'claude-code' || group.id === 'agy' || CATALOG_TO_TEAM[group.id])
 /** Antigravity leads as an AGY task: its own loop, with the team's tools as an MCP server. */
 const leaderGroups = (server: AppState) => teamModelGroups(server)
@@ -81,8 +81,8 @@ function applyPatch(config: Config, patch: Patch): Config {
   return next as unknown as Config
 }
 
-/** The reasoning levels of a dsh model, as the model list knows them. */
-function dshEfforts(server: AppState, id: string | null, provider: DshProvider = 'gpt') {
+/** The reasoning levels of an Rpi model, as the model list knows them. */
+function rpiEfforts(server: AppState, id: string | null, provider: RpiProvider = 'gpt') {
   const known = id ? server.catalog.effortsByModel[provider === 'codex' ? `codex:${id}` : JSON.stringify([CATALOG_PROVIDER[provider], id])] : undefined
   return pickableEfforts(known ?? (provider === 'codex' ? [] : server.catalog.fallbackEfforts)).map((effort) => effort.value)
 }
@@ -182,7 +182,7 @@ function ChildModels({ server, config, onChange }: { server: AppState; config: C
       }
       // A removed provider's row keeps its saved level: no other level is offered for it, so its level cannot change.
       const family = entry.provider === 'agy' ? agySplit(families, entry.model)?.family : undefined
-      const levels = family ? family.levels.map((level) => level.effort) : isRetiredProvider(entry.provider) || entry.provider === 'agy' ? [] : entry.provider === 'claude' ? claudeEfforts(server, entry.model) : dshEfforts(server, entry.model, entry.provider)
+      const levels = family ? family.levels.map((level) => level.effort) : isRetiredProvider(entry.provider) || entry.provider === 'agy' ? [] : entry.provider === 'claude' ? claudeEfforts(server, entry.model) : rpiEfforts(server, entry.model, entry.provider)
       const otherEfforts = new Set(family
         ? models.filter((other, i) => i !== index && other.provider === 'agy' && agySplit(families, other.model)?.family === family && sameTag(other.tag, entry.tag)).map((other) => agySplit(families, other.model)?.effort ?? null)
         : models.filter((other, i) => i !== index && modelValue(other) === value && sameTag(other.tag, entry.tag)).map((other) => other.effort ?? null))
@@ -227,8 +227,8 @@ function LeaderSection({ server, config, onChange }: { server: AppState; config:
   const provider = config.leaderProvider
   const model = provider === 'claude' ? config.leader.model : provider === 'gpt'
     ? gptLeaderModel(config)
-    : config.dshLeader?.model ?? null
-  const effort = provider === 'claude' ? config.leader.effort : provider === 'gpt' ? config.gptLeader.effort : config.dshLeader?.effort ?? null
+    : config.rpiLeader?.model ?? null
+  const effort = provider === 'claude' ? config.leader.effort : provider === 'gpt' ? config.gptLeader.effort : config.rpiLeader?.effort ?? null
   const value = provider === 'claude' ? modelValue({ provider, model: model ?? '' }) : model ? modelValue({ provider, model }) : ''
   const groups = leaderGroups(server)
   const currentName = knownAgyModel(server, value)?.name
@@ -237,7 +237,7 @@ function LeaderSection({ server, config, onChange }: { server: AppState; config:
       : model ? savedName(server, { provider, model }) : ''
     groups.unshift({ id: 'current', heading: '選択済み', note: '', models: [{ value, name }] })
   }
-  const levels = provider === 'claude' ? claudeEfforts(server, model ?? null) : provider === 'agy' ? [] : dshEfforts(server, model ?? null, provider)
+  const levels = provider === 'claude' ? claudeEfforts(server, model ?? null) : provider === 'agy' ? [] : rpiEfforts(server, model ?? null, provider)
   return (
     <section className="account-card">
       <div className="team-leader-picker">
@@ -248,10 +248,10 @@ function LeaderSection({ server, config, onChange }: { server: AppState; config:
             if (!chosen) return
             if (chosen.provider === 'claude') onChange({ leaderProvider: 'claude', leader: { model: chosen.model, effort: null } })
             else if (chosen.provider === 'gpt') onChange({ leaderProvider: 'gpt', gptLeader: { model: chosen.model, effort: null } })
-            else onChange({ leaderProvider: chosen.provider, dshLeader: chosen })
+            else onChange({ leaderProvider: chosen.provider, rpiLeader: chosen })
           }}
           onEffort={(next) => onChange(provider === 'claude' ? { leader: { effort: next || null } }
-            : provider === 'gpt' ? { gptLeader: { effort: next || null } } : { dshLeader: { effort: next || null } })} />
+            : provider === 'gpt' ? { gptLeader: { effort: next || null } } : { rpiLeader: { effort: next || null } })} />
         {isRetiredProvider(provider) && <p className="team-warning">OpenScale は廃止されました。リーダーを選び直してください。</p>}
         <p className="muted">{isRetiredProvider(provider) ? retiredLabel(provider) : PROVIDER_NOTE[provider]}{provider === 'gpt' && !server.accounts.chatgpt.signedIn && ' · 要サインイン'}</p>
       </div>
@@ -259,7 +259,7 @@ function LeaderSection({ server, config, onChange }: { server: AppState; config:
   )
 }
 
-/** A running team's leader: Claude Code or a dsh model (Codex and AGY leaders are not switched). */
+/** A running team's leader: Claude Code or an Rpi model (Codex and AGY leaders are not switched). */
 function TeamLeaderField({ server, value, effort, disabled, onChange }: { server: AppState; value: string; effort: string; disabled: boolean; onChange: (model: string, effort: string) => void }) {
   const groups = leaderGroups(server).filter((group) => group.id !== 'codex' && group.id !== 'agy')
   if (!groupsHold(groups, value)) {
@@ -269,7 +269,7 @@ function TeamLeaderField({ server, value, effort, disabled, onChange }: { server
   const efforts = (model: string) => {
     if (model.startsWith('claude:')) return claudeEfforts(server, model.slice(7) || null)
     const choice = pickerChoice(model)
-    return choice && choice.provider !== 'claude' && choice.provider !== 'agy' ? dshEfforts(server, choice.model, choice.provider) : []
+    return choice && choice.provider !== 'claude' && choice.provider !== 'agy' ? rpiEfforts(server, choice.model, choice.provider) : []
   }
   return (
     <section className="account-card">
@@ -436,7 +436,7 @@ export function TeamStartDialog({ workspace }: { workspace: string }) {
   const close = () => setState({ teamStart: null })
   if (!server || !draft) return null
   const change: Change = (patch) => setDraft((current) => (current ? applyPatch(current, patch) : current))
-  const leaderModel = draft.leaderProvider === 'claude' ? draft.leader.model : draft.leaderProvider === 'gpt' ? gptLeaderModel(draft) : draft.dshLeader?.model
+  const leaderModel = draft.leaderProvider === 'claude' ? draft.leader.model : draft.leaderProvider === 'gpt' ? gptLeaderModel(draft) : draft.rpiLeader?.model
   const leaderValue = leaderModel ? modelValue({ provider: draft.leaderProvider, model: leaderModel }) : draft.leaderProvider === 'claude' ? 'claude:' : ''
   const shared = Array.isArray(server.settings.usageFallbackRoutes)
   const target = shared ? usageFallbackChoice(server.settings.usageFallbackRoutes, leaderValue) : null

@@ -129,7 +129,6 @@ struct View {
     checked_at: Option<i64>,
     /// Running from a source checkout.
     source: bool,
-    dsh: ReleaseItem,
     codex: ReleaseItem,
     claude: CliItem,
     agy: CliItem,
@@ -254,7 +253,6 @@ impl Updates {
             checking: false,
             checked_at: None,
             source: restart::checkout(web_dist).is_some(),
-            dsh: ReleaseItem::default(),
             codex: ReleaseItem {
                 installed: ad_codex::CODEX_VERSION.to_string(),
                 ..ReleaseItem::default()

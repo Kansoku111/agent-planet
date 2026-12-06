@@ -346,7 +346,7 @@ fn models(others: &[(&str, &str, Option<&str>)]) -> Value {
 fn choices(patch: Value) -> Value {
     let mut choices = json!({
         "leaderProvider": "local",
-        "dshLeader": { "provider": "local", "model": "scripted", "effort": "medium" },
+        "rpiLeader": { "provider": "local", "model": "scripted", "effort": "medium" },
         "models": models(&[]),
         // The team's own tasks follow it; PTC has a test of its own.
         "toolMode": "native",
@@ -1037,7 +1037,7 @@ async fn an_antigravity_leader_runs_its_team_over_acp() {
     let leader = |model: &str| {
         choices(json!({ "leaderProvider": "agy", "leaderBypass": true,
             "leaderFallback": "claude:haiku", "fallbackEffort": "low",
-            "dshLeader": { "provider": "agy", "model": model } }))
+            "rpiLeader": { "provider": "agy", "model": model } }))
     };
     let refused = window
         .request(
@@ -1307,7 +1307,7 @@ async fn codex_children_report_and_their_leader_answers_what_they_ask() {
     let (running, mut window) = start_with(&folder, &script, &extras).await;
     // The user's instructions for Codex, which this team keeps from its children.
     let items = json!([{ "id": "i1", "title": "口調", "body": "いつも丁寧に。", "enabled": true,
-        "targets": { "dsh": true, "claude": false } }]);
+        "targets": { "rpi": true, "claude": false } }]);
     window
         .ok(
             "settings.update",
@@ -1481,7 +1481,7 @@ async fn a_codex_leader_runs_its_team_over_mcp() {
     let (running, mut window) = start_with(&folder, &script, &extras).await;
     let choices = choices(json!({
         "leaderProvider": "codex",
-        "dshLeader": { "provider": "codex", "model": "gpt-6-luna", "effort": "low" },
+        "rpiLeader": { "provider": "codex", "model": "gpt-6-luna", "effort": "low" },
     }));
     let team = create_team(
         &mut window,

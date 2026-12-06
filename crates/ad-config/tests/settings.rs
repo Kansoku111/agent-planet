@@ -59,7 +59,6 @@ fn a_new_install_has_the_old_apps_shape() {
         "taskPresets",
         "subagentsEnabled",
         "subagentRoutes",
-        "dshUpdateChannel",
         "modelAutoUpdate",
         "remoteAccess",
         "customInstructionItems",
@@ -123,9 +122,9 @@ fn updates_are_saved_and_read_back() {
             "skillButtons": ["review", "docs"],
             "customInstructionItemsBase": base,
             "customInstructionItems": [{"id": "a", "title": " 題 ", "body": "本文", "enabled": true,
-                "targets": {"dsh": true, "claude": false}},
+                "targets": {"rpi": true, "claude": false}},
                 {"id": "b", "title": "AG", "body": "AGY だけ", "enabled": true,
-                "targets": {"dsh": false, "claude": false, "agy": true}}],
+                "targets": {"rpi": false, "claude": false, "agy": true}}],
             "localLlm": {"baseURL": "http://127.0.0.1:11434/v1/", "models": [{"id": "qwen3:8b", "contextWindow": 8000}]},
             "customModelsBase": [],
             "customModels": [{"id": "opus-local", "name": " 指揮と実装 ",
@@ -133,7 +132,7 @@ fn updates_are_saved_and_read_back() {
                 "worker": r#"["local-llm","qwen3:8b"]"#, "checkCommand": " npm test "}],
             "agentTeams": {"maxChildren": 3, "models": [{"provider": "deepseek", "model": "deepseek-flash", "effort": null}]},
             "subagentRoutes": {"cl": {"target": "gp", "model": "codex:gpt-6-luna", "effort": "low"},
-                "dsh": {"target": "agy", "model": "agy:gemini-4-neon-high"}},
+                "rpi": {"target": "agy", "model": "agy:gemini-4-neon-high"}},
             "taskPresets": {"reviewAgy": {"model": "agy:gemini-4-neon-high", "effort": null}},
             "tmChildHarness": "短く",
             "sideChatChoices": {"thread": {"model": r#"["deepseek-official","deepseek-v4-pro"]"#, "effort": "high"},
@@ -176,7 +175,7 @@ fn updates_are_saved_and_read_back() {
     );
     assert_eq!(settings.agent_teams.models[0].model, "deepseek-flash");
     assert_eq!(settings.subagent_routes.cl.target, "gp");
-    assert_eq!(settings.subagent_routes.dsh.target, "agy");
+    assert_eq!(settings.subagent_routes.rpi.target, "agy");
     assert_eq!(
         settings.task_presets["reviewAgy"].model.as_deref(),
         Some("agy:gemini-4-neon-high")
@@ -282,7 +281,7 @@ fn a_rejected_update_changes_nothing() {
             "この種類では使えないモデルです",
         ),
         (
-            json!({"subagentRoutes": {"dsh": {"target": "agy", "model": "claude:opus"}}}),
+            json!({"subagentRoutes": {"rpi": {"target": "agy", "model": "claude:opus"}}}),
             "この種類では使えないモデルです",
         ),
         (
@@ -368,10 +367,10 @@ fn an_old_save_is_moved_to_the_current_keys() {
     );
     assert_eq!(settings.skill_buttons.len(), 2);
     assert_eq!(
-        settings.subagent_routes.dsh.model.as_deref(),
+        settings.subagent_routes.rpi.model.as_deref(),
         Some(r#"["openai-codex","gpt-6-luna"]"#)
     );
-    assert_eq!(settings.subagent_routes.cl.target, "dsh");
+    assert_eq!(settings.subagent_routes.cl.target, "rpi");
     assert_eq!(
         settings.default_model.as_deref(),
         Some(r#"["deepseek","deepseek-flash"]"#)
@@ -506,11 +505,45 @@ fn a_change_that_cannot_be_saved_does_not_take_effect() {
 }
 
 #[test]
+fn keys_that_named_the_agent_dsh_are_read_as_rpi() {
+    let home = tempfile::tempdir().unwrap();
+    let old = json!({
+        "subagentRoutes": {
+            "dsh": {"target": "cl", "model": "claude:opus", "effort": null},
+            "cl": {"target": "dsh", "model": r#"["openai-codex","gpt-6-luna"]"#, "effort": "low"},
+            "gp": {"target": "gp", "model": null, "effort": null},
+        },
+        "customInstructionItems": [{"id": "a", "title": "題", "body": "本文", "enabled": true,
+            "targets": {"dsh": true, "claude": false}}],
+        "taskPresets": {"reviewDsh": {"model": r#"["openai-codex","gpt-6-luna"]"#, "effort": "high"}},
+        "agentTeams": {"leaderProvider": "local",
+            "dshLeader": {"provider": "local", "model": "qwen3:8b", "effort": null}},
+        "dshUpdateChannel": "next",
+    });
+    std::fs::write(home.path().join(SETTINGS_FILE), old.to_string()).unwrap();
+    let (store, recovery) = open(home.path());
+    assert_eq!(recovery, None);
+    let settings = store.get();
+    assert_eq!(settings.subagent_routes.rpi.target, "cl");
+    assert_eq!(settings.subagent_routes.cl.target, "rpi");
+    assert_eq!(settings.subagent_routes.cl.effort.as_deref(), Some("low"));
+    assert_eq!(settings.custom_instructions(false), "本文");
+    assert!(settings.task_presets.contains_key("reviewRpi"));
+    assert!(!settings.task_presets.contains_key("reviewDsh"));
+    let leader = settings.agent_teams.rpi_leader.as_ref().unwrap();
+    assert_eq!(leader.model, "qwen3:8b");
+    let saved = serde_json::to_value(&*settings).unwrap();
+    assert!(saved.get("dshUpdateChannel").is_none());
+    assert!(saved["agentTeams"].get("dshLeader").is_none());
+    assert_eq!(saved["subagentRoutes"]["rpi"]["target"], "cl");
+}
+
+#[test]
 fn team_choices_of_a_retired_provider_stay_as_saved() {
     use ad_config::settings::TeamSettings;
     let saved = json!({
         "leaderProvider": "openscale",
-        "dshLeader": {"provider": "openscale", "model": "m", "effort": null},
+        "rpiLeader": {"provider": "openscale", "model": "m", "effort": null},
         "models": [{"provider": "openscale", "model": "m", "effort": null}],
     });
     let team = TeamSettings::from_saved(&saved);

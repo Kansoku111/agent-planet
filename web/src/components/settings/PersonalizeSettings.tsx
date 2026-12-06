@@ -6,9 +6,9 @@ import { INSTRUCTIONS_MAX, INSTRUCTION_TITLE_MAX } from '../../../shared/text-li
 import type { CustomInstructionItem } from '../../types'
 import './PersonalizeSettings.css'
 
-/** Checkbox order. `dsh` covers dsh and Codex (GP); `short` is the compact tag on a collapsed row. */
+/** Checkbox order. `rpi` covers Rpi and Codex (GP); `short` is the compact tag on a collapsed row. */
 const TARGETS = [
-  { key: 'dsh', label: 'Planet・Codex（GP）', short: 'Planet・GP' },
+  { key: 'rpi', label: 'Rpi・Codex（GP）', short: 'Rpi・GP' },
   { key: 'claude', label: 'Claude Code（CL）', short: 'CL' },
   { key: 'agy', label: 'Antigravity', short: 'AG' },
 ] as const
@@ -19,7 +19,7 @@ type Undo = { item: CustomInstructionItem; index: number }
 
 const draftOf = (item: CustomInstructionItem): Draft => ({ title: item.title, body: item.body, targets: { agy: false, ...item.targets } })
 const sameDraft = (a: Draft, b: Draft) => a.title === b.title && a.body === b.body
-  && a.targets.dsh === b.targets.dsh && a.targets.claude === b.targets.claude && !!a.targets.agy === !!b.targets.agy
+  && a.targets.rpi === b.targets.rpi && a.targets.claude === b.targets.claude && !!a.targets.agy === !!b.targets.agy
 const messageOf = (cause: unknown) => cause instanceof Error ? cause.message : String(cause)
 const sameItems = (a: CustomInstructionItem[], b: CustomInstructionItem[]) => a === b || JSON.stringify(a) === JSON.stringify(b)
 
@@ -28,7 +28,7 @@ function problemOf(draft: Draft, bodyTotal: number): string | null {
   const title = draft.title.trim()
   if (!title) return '題名を入力してください'
   if (title.length > INSTRUCTION_TITLE_MAX) return `題名は${INSTRUCTION_TITLE_MAX}文字までです`
-  if (!draft.targets.dsh && !draft.targets.claude && !draft.targets.agy) return '適用先を1つ以上選んでください'
+  if (!draft.targets.rpi && !draft.targets.claude && !draft.targets.agy) return '適用先を1つ以上選んでください'
   if (bodyTotal > INSTRUCTIONS_MAX) return `本文は合計${INSTRUCTIONS_MAX.toLocaleString()}文字までです`
   return null
 }
@@ -141,7 +141,7 @@ function InstructionList({ saved }: { saved: CustomInstructionItem[] }) {
             </>
           )}
           <button type="button" className="button" disabled={newDraft !== null}
-            onClick={() => setNewDraft({ title: '', body: '', targets: { dsh: true, claude: true, agy: false } })}>
+            onClick={() => setNewDraft({ title: '', body: '', targets: { rpi: true, claude: true, agy: false } })}>
             <Plus size={14} />追加
           </button>
         </div>
@@ -178,7 +178,7 @@ function InstructionList({ saved }: { saved: CustomInstructionItem[] }) {
         )}
       </ul>
       {!saved.length && !newDraft && !undo && <p className="muted instruction-empty">指示はまだありません。</p>}
-      <p className="fine-print">Planet は作業終了後、CL は再起動後、GP は新しい会話から反映。</p>
+      <p className="fine-print">Rpi は作業終了後、CL は再起動後、GP は新しい会話から反映。</p>
     </section>
   )
 }

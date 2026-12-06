@@ -178,7 +178,7 @@ try {
     return Boolean(item)
   })()`)
 
-  // A dsh task leading a team starts with its TM mark too: it lines up like the others.
+  // An Rpi task leading a team starts with its TM mark too: it lines up like the others.
   const markedRow = await evaluate(`(() => {
     const button = document.createElement('button')
     button.className = 'thread-button'

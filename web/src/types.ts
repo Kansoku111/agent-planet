@@ -110,7 +110,7 @@ export interface TerminalSummary {
   team: { id: string; role: 'leader' | 'child'; childId?: string } | null
 }
 
-/** Who a team's children run on (Claude (API), DeepSeek, OpenCode Go and local: as a dsh task on the user's API key or own server). */
+/** Who a team's children run on (Claude (API), DeepSeek, OpenCode Go and local: as an Rpi task on the user's API key or own server). */
 export type TeamProvider = 'gpt' | 'codex' | 'claude' | 'claudeApi' | 'deepseek' | 'opencodeGo' | 'commandCode' | 'commandCodeClaude' | 'local' | 'agy'
 /** Every provider can lead: Antigravity leads as an AGY task. */
 export type TeamLeaderProvider = TeamProvider
@@ -122,7 +122,7 @@ export type TeamPreset = { name: string; maxChildren: number; models: TeamModelC
 /** `removed`: the child's task was deleted on its own. */
 export type TeamChildState = 'running' | 'approval' | 'idle' | 'closed' | 'error' | 'stopped' | 'removed' | 'resuming'
 
-/** One child agent of a team: a dsh task (GPT, Claude (API), DeepSeek) or headless Claude Code (Claude). */
+/** One child agent of a team: an Rpi task (GPT, Claude (API), DeepSeek) or headless Claude Code (Claude). */
 export interface TeamChild {
   id: string
   name: string
@@ -170,13 +170,13 @@ export interface ClaudeAuthConfirmation {
 }
 
 
-/** An agent team ("TM"): a Claude Code or dsh leader and its children. */
+/** An agent team ("TM"): a Claude Code or Rpi leader and its children. */
 export interface TeamSummary {
   id: string
   workspace: string
   leaderId: string
   score?: UsageScore
-  /** `terminal`: Claude Code leads; `thread`: a dsh task leads; `codex` / `agy`: a GP or AGY task leads. */
+  /** `terminal`: Claude Code leads; `thread`: an Rpi task leads; `codex` / `agy`: a GP or AGY task leads. */
   leaderKind: 'terminal' | 'thread' | 'codex' | 'agy'
   /** The team's own settings: chosen when it started, changed in its panel since. */
   config?: TeamSettings
@@ -206,8 +206,8 @@ export interface TeamSettings {
   leader: { model: string | null; effort: string | null }
   /** A GPT leader's model (null: the first GPT model of the children). */
   gptLeader: { model: string | null; effort: string | null }
-  /** Other dsh routes; older settings lack this field. */
-  dshLeader?: { provider: Exclude<TeamProvider, 'claude' | 'gpt'>; model: string; effort: string | null } | null
+  /** Leaders on other Rpi routes; older settings lack this field. */
+  rpiLeader?: { provider: Exclude<TeamProvider, 'claude' | 'gpt'>; model: string; effort: string | null } | null
   leaderFallback?: string; fallbackEffort?: string
   toolMode?: ToolMode
   personalizeMode?: TeamPersonalizeMode
@@ -317,7 +317,7 @@ export type SideChatKind = 'thread' | 'codex' | 'terminal' | 'agy'
 export interface SideChatSummary {
   kind: SideChatKind
   id: string
-  engine: 'dsh' | 'codex' | 'claude' | 'agy'
+  engine: 'rpi' | 'codex' | 'claude' | 'agy'
   running: boolean
   model: string | null
   effort: string | null
@@ -331,9 +331,9 @@ export interface SideChatChoice {
 
 export type SubagentStatus = 'starting' | 'running' | 'done' | 'error' | 'cancelled' | 'stopped'
 
-/** A subagent a task started, folded from its dsh log (server/subagents.js). */
+/** A subagent a task started (crates/ad-server/src/tasks/subagents). */
 export interface SubagentInfo {
-  /** The child's dsh session id. */
+  /** The child's session id. */
   id: string
   /** The session that started it: the task's own, or another subagent's. */
   parentId: string | null
@@ -415,19 +415,19 @@ export interface Accounts {
   error: string | null
 }
 
-export type RouteParent = 'dsh' | 'cl' | 'gp'
+export type RouteParent = 'rpi' | 'cl' | 'gp'
 /** Where a kind's subagents go: a kind of task, or Antigravity (whose own tasks have no subagents). */
 export type RouteTarget = RouteParent | 'agy'
 export interface SubagentRoute { target: RouteTarget; model: string | null; effort: string | null }
 
-/** One standing instruction (設定 → パーソナライズ). Off keeps it saved; `targets.dsh` also covers Codex (GP). */
+/** One standing instruction (設定 → パーソナライズ). Off keeps it saved; `targets.rpi` also covers Codex (GP). */
 export type CustomInstructionItem = {
   id: string
   title: string
   body: string
   enabled: boolean
   /** `agy`: Antigravity (older saves lack it: off). */
-  targets: { dsh: boolean; claude: boolean; agy?: boolean }
+  targets: { rpi: boolean; claude: boolean; agy?: boolean }
 }
 
 export interface Settings extends UsageDisplay {
@@ -463,12 +463,11 @@ export interface Settings extends UsageDisplay {
   /** Sidebar tint of each project: an index into PROJECT_HUES, or -1 for none. */
   projectColors: Record<string, number>
   contextLimits: Record<'openai-codex' | 'anthropic', number | null>
-  taskPresets?: Record<TaskPresetKind, { model: string | null; effort: string | null }> & Partial<Record<'reviewDsh' | 'reviewClaude' | 'reviewAgy' | 'reviewSelected', { model: string | null; effort: string | null }>>
+  taskPresets?: Record<TaskPresetKind, { model: string | null; effort: string | null }> & Partial<Record<'reviewRpi' | 'reviewClaude' | 'reviewAgy' | 'reviewSelected', { model: string | null; effort: string | null }>>
   /** Global subagent switch; older saves default to enabled. */
   subagentsEnabled?: boolean
-  /** Where each kind of task (DSH, Claude Code, GP) sends its subagents; older saves have none and send them to themselves. */
+  /** Where each kind of task (Rpi, Claude Code, GP) sends its subagents; older saves have none and send them to themselves. */
   subagentRoutes?: Record<RouteParent, SubagentRoute>
-  dshUpdateChannel: UpdateChannel
   /** New Claude and GPT models come from the newest pi-ai release by themselves. */
   modelAutoUpdate: boolean
   /** Phones on the same tailnet may use the app. */
@@ -559,9 +558,6 @@ export type RemoteAccessState =
     clients: number
   }
 
-/** npm dist-tags of dsh, from the most to the least stable. */
-export type UpdateChannel = 'latest' | 'next' | 'alpha'
-
 interface ReleaseItem {
   installed: string
   available: string | null
@@ -590,13 +586,12 @@ export interface CliRelease {
   updating: boolean
 }
 
-/** Newer releases of Agent Planet, dsh, the bundled Codex, Claude Code and agy. */
+/** Newer releases of Agent Planet, the bundled Codex, Claude Code and agy. */
 export interface Updates {
   checking: boolean
   checkedAt: number | null
   /** Agent Planet runs from a git checkout (an agent can change its code). */
   source: boolean
-  dsh: ReleaseItem
   codex: ReleaseItem
   claude: CliRelease
   agy: CliRelease
@@ -620,7 +615,7 @@ export interface CommandCodeSync {
   applyError: boolean
 }
 
-/** Models newer than the installed dsh, read from the newest pi-ai release. */
+/** Models newer than Rpi's bundled list, read from the newest pi-ai release. */
 export interface ModelUpdate {
   phase: 'idle' | 'checking'
   checkedAt: number | null
@@ -631,7 +626,7 @@ export interface ModelUpdate {
   error: string | null
   /** The models the last release to bring any added. */
   lastAdded: { at: number; source: string; models: AddedModel[] } | null
-  /** Every model Agent Planet adds to dsh's list now. */
+  /** Every model Agent Planet adds to Rpi's list now. */
   models: (AddedModel & { source: 'bundled' | 'fetched' | 'account' | 'registry' })[]
   /** The ChatGPT account's model list, which Agent Planet follows (adds from it, flags retired models). */
   account: {
@@ -671,7 +666,7 @@ export type LoginState =
 export interface AppState {
   /** `remote`: this page is a phone using remote access, not a window on the PC. */
   app: {
-    version: string; dshVersion: string; platform: string; dataDir: string; myPc: string; uiBuild: string; remote: boolean
+    version: string; platform: string; dataDir: string; myPc: string; uiBuild: string; remote: boolean
     /** Claude Code has recorded the user's consent to Code Mode. */
     codeModeConsented?: boolean
     /** What the user should know about this start, such as a damaged file that was moved aside. */
@@ -723,7 +718,7 @@ export interface UsageTotals {
   unpriced: number
 }
 
-/** Usage estimated from dsh's logs, across every task. Days are local. */
+/** Usage of Rpi tasks as each response is counted (crates/ad-server/src/ops/usage). Days are local. */
 export interface LocalUsage {
   today: UsageTotals
   month: UsageTotals

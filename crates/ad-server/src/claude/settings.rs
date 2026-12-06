@@ -63,8 +63,8 @@ mod tests {
         );
         // Without a model, Claude Code's own choice stays.
         assert_eq!(routed("cl", None, Some("low")), Subagents::default());
-        assert_eq!(routed("dsh", None, None), Subagents::default());
-        assert!(routed("dsh", Some("[\"openai-codex\",\"gpt-6-luna\"]"), None).native_off);
+        assert_eq!(routed("rpi", None, None), Subagents::default());
+        assert!(routed("rpi", Some("[\"openai-codex\",\"gpt-6-luna\"]"), None).native_off);
         let mut off = Settings {
             subagents_enabled: false,
             ..Settings::default()

@@ -105,23 +105,23 @@
 | `claudeCodeMode` | `false` | |
 | `skillButtons` / `favoriteSkills` | `[]` / `{}` | ボタンは 5 個まで。`favoriteSkills` は旧版互換の写し |
 | `contextLimits` | `{"openai-codex":null,"anthropic":null}` | |
-| `taskPresets` | `{delegate:{model,effort},review:{…}}` | `reviewDsh`、`reviewClaude`、`reviewAgy`（新版）、`reviewSelected` が増えることがある |
-| `subagentsEnabled` / `subagentRoutes` | `true` / `{dsh,cl,gp:{target,model,effort}}` | `subagent-routes.js`。新版では `target` に `agy`（モデルは `agy:<id>`）も選べる |
-| `customInstructionItems` | `[]` | `[{id,title,body,enabled,targets:{dsh,claude,agy}}]`。`agy`（Antigravity）は新版で追加。古い保存にはなく、オフとして読む（Claude Code 向けの指示を別のハーネスへ広げない） |
+| `taskPresets` | `{delegate:{model,effort},review:{…}}` | `reviewDsh`、`reviewClaude`、`reviewAgy`（新版）、`reviewSelected` が増えることがある。新版は `reviewDsh` を `reviewRpi` として読む |
+| `subagentsEnabled` / `subagentRoutes` | `true` / `{dsh,cl,gp:{target,model,effort}}` | `subagent-routes.js`。新版では `target` に `agy`（モデルは `agy:<id>`）も選べる。新版はキーと `target` の `dsh` を `rpi` として読む |
+| `customInstructionItems` | `[]` | `[{id,title,body,enabled,targets:{dsh,claude,agy}}]`。`agy`（Antigravity）は新版で追加。古い保存にはなく、オフとして読む（Claude Code 向けの指示を別のハーネスへ広げない）。新版は `targets.dsh` を `targets.rpi` として読む |
 | `localLlm` | `{baseURL:null,models:[],…}` | `models:[{id,contextWindow?,maxTokens?}]`。キーは credentials 側。新版では設定 → ローカル LLM タブでコンテキスト・ツール削減（`basicTools`, `builtinMcp`, `externalMcp`, `skillCatalog`, `instructionMaxBytes`, `goals`, `subagents`, `webSearch`, `compactPrompt`, `aggressivePrune`）、ローカル用パーソナライズ（`applyPersonalize`, `customInstructions`）、モデル・推論上書き（`contextWindow`, `maxOutput`, `thinking`, `supportsImages`, `temperature`）を持つ。既定は軽量コーディング（基本ツール＋Web 検索＋指示ファイル 8KB のみオン、MCP・Skills カタログ・パーソナライズ・その他の補助機能はオフ） |
 | `customModels` | `[]` | 新版のみ。設定 → カスタムモデル。`[{id, name, orchestrator, worker, workerEffort, maxCalls, checkCommand}]`（20 個まで）。`id` は英小文字・数字・`-`（64 文字まで）で、選んだタスクのモデルは `custom:<id>`。`name` は 1 行 40 文字まで・重複不可。`orchestrator`・`worker` はこのアプリ自身のモデル（`["provider","id"]`）だけ（`custom:`・`claude:`・`codex:`・`agy:` は入れられない）。`workerEffort` は空なら作業役の既定。`maxCalls`（既定 6、1〜30）は 1 回の依頼で作業役に頼める回数。`checkCommand`（4,000 字まで、空なら実行しない）は作業役の各回の後にタスクの権限で実行する。更新は一覧全体を `customModelsBase`（編集を始めたときの一覧）と一緒に送り、食い違えば拒否 |
 | `commandCodeZdr` | `false` | |
-| `agentTeams` | `TEAM_DEFAULTS`（`team-config.js:52-100`） | `models: [{provider, model, effort, tag?, harness?}]`（子に使えるモデル。24 個まで。**既定は空**。`tag` は新版のみの役割名（12 文字まで・1 行）、`harness` はその役の子への指示（500 字まで）。どちらも空なら書かない。同じモデル・推論レベルでもタグが違えば並べられる（タグは大文字小文字を区別しない））、`leaderProvider`、`toolMode`（既定 `ptc`）、`leader`、`gptLeader`、`dshLeader`、`leaderBypass`、`maxChildren`（6）、`batchReports`、`leanChildren`、`personalizeMode` など。旧版と 2026-11 までの新版は子のモデルを二通り（`modelMode` が `free` なら一覧 `freeModels`、それ以外はプロバイダーごとの `{enabled, low, mid}`）で持っていた。`models` が無い保存は読み込みで一覧に直す: チームの保存は使っていた方（低・中なら、オンのプロバイダーのオンでモデルがある枠）、アプリの設定は `freeModels` が空でなければそれを残す。低・中の GPT のモデルでリーダーにしていた場合は `gptLeader.model` に移す。新版はプロバイダー `agy`（Antigravity）を足した。`leaderProvider: "agy"` のときのモデルは `dshLeader: {provider:"agy", model}`（リーダーは AG タスク。フォールバックは持たない） |
+| `agentTeams` | `TEAM_DEFAULTS`（`team-config.js:52-100`） | `models: [{provider, model, effort, tag?, harness?}]`（子に使えるモデル。24 個まで。**既定は空**。`tag` は新版のみの役割名（12 文字まで・1 行）、`harness` はその役の子への指示（500 字まで）。どちらも空なら書かない。同じモデル・推論レベルでもタグが違えば並べられる（タグは大文字小文字を区別しない））、`leaderProvider`、`toolMode`（既定 `ptc`）、`leader`、`gptLeader`、`dshLeader`（新版は `rpiLeader` として読む。チームの保存も同じ）、`leaderBypass`、`maxChildren`（6）、`batchReports`、`leanChildren`、`personalizeMode` など。旧版と 2026-11 までの新版は子のモデルを二通り（`modelMode` が `free` なら一覧 `freeModels`、それ以外はプロバイダーごとの `{enabled, low, mid}`）で持っていた。`models` が無い保存は読み込みで一覧に直す: チームの保存は使っていた方（低・中なら、オンのプロバイダーのオンでモデルがある枠）、アプリの設定は `freeModels` が空でなければそれを残す。低・中の GPT のモデルでリーダーにしていた場合は `gptLeader.model` に移す。新版はプロバイダー `agy`（Antigravity）を足した。`leaderProvider: "agy"` のときのモデルは `rpiLeader: {provider:"agy", model}`（リーダーは AG タスク。フォールバックは持たない） |
 | `teamPresets` | `[]` | 新版のみ。チームの子の構成を名前で保存したもの `[{name, maxChildren, models}]`（`models` は `agentTeams.models` と同じ形で、タグとハーネスも持つ）（保存した順。20 個まで、名前は 40 文字まで）。`agentTeams` はチームを始めるたびに置き換わるので別に持つ。リーダーは含まない |
 | `tmParentHarness` / `tmChildHarness` と `…Enabled` | `""` / `true` | チームの親・子にだけ読ませる指示 |
-| `modelAutoUpdate` / `dshUpdateChannel` | `true` / `"latest"` | `dshUpdateChannel` は新版では不要 |
+| `modelAutoUpdate` / `dshUpdateChannel` | `true` / `"latest"` | `dshUpdateChannel` は新版では読み込みで捨てる |
 | `remoteAccess` | `false` | |
 | `fastModePeriods` | `{anthropic:[]}` | 削除済みの高速モードを使っていた期間。過去の使用量の料金計算にだけ使う |
 | `observerModel` | `null` | 対象外 |
 
 読み込み時の移行（`migrateSettings`、`settings.js:24-46`）。新版の取り込みも同じ規則にする。
 
-- `customInstructions` / `customInstructionsEnabled` → `customInstructionItems`（`id:"legacy"`、dsh と claude の両方が対象）。
+- `customInstructions` / `customInstructionsEnabled` → `customInstructionItems`（`id:"legacy"`、dsh（新版は rpi）と claude の両方が対象）。
 - `fastMode`、`checkpoints`、`ab*Harness*`、`eco*Harness*` は捨てる。新版は `observerModel`、`browserBackend` も捨てる。
 - `subagentModels` / `subagentEfforts` → `subagentRoutes`（`subagent-routes.js:81-97`）。
 - `favoriteSkills` → `skillButtons`（先頭 5 件）。
