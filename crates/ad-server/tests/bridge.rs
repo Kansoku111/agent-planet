@@ -458,6 +458,12 @@ async fn an_ordinary_task_delegates_to_antigravity_on_the_model_chosen() {
     );
     let running = server::start(config, server::bind(0, 1).await.unwrap()).unwrap();
     let mut window = Window::open(&running).await;
+    // AGY refuses work until its model list is read, which a busy machine reaches late.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+    while running.app.agy.models().is_empty() {
+        assert!(tokio::time::Instant::now() < deadline, "agy's models");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
     let patch = json!({ "patch": { "subagentRoutes": { "dsh":
         { "target": "agy", "model": "agy:gemini-test-high" } } } });
     window.ok("settings.update", patch).await;

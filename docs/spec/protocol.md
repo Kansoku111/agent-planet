@@ -63,7 +63,7 @@
 - 失敗の種類は 2 つ。`TransportError`（`code: CONNECTION_LOST`。切断・タイムアウト。**届いたかどうか分からない**）と `RequestError`（`REQUEST_REJECTED`。サーバーが `ok:false` を返した）。送信の確定判断はこの区別に頼る。したがってサーバーは、受理したのに `ok:false` を返してはいけない。
 - 接続の付け外しで、待ち中の要求はすべて失敗になる。変更系の要求は自動で再送しない。
 - タイムアウトした要求の遅れた応答は捨てる。
-- 新版で追加: `web/src/rpc-methods.ts` の `RpcMethods` に載せた要求は、`request`・`act` の呼び出しで名前・引数・応答を型で確かめる（型引数を付けて呼ぶと確かめないので、テストが断る）。載せた要求ごとに `web/tests/contracts/<名前>.json` に引数と応答の記録を置く。`cargo test -p ad-server --test contracts` が新しいサーバーに送って応答を記録と比べ、`web/tests/contracts.test.mjs` が記録を画面の型と比べる。応答を意図して変えたら `UPDATE_CONTRACTS=1 cargo test -p ad-server --test contracts` で記録し直す。今は `settings.update` だけ。
+- 新版で追加: `web/src/rpc-methods.ts` の `RpcMethods` に載せた要求は、`request`・`act` の呼び出しで名前・引数・応答を型で確かめる（型引数を付けて呼ぶと確かめないので、テストが断る）。載せた要求ごとに `web/tests/contracts/<名前>.json` に引数と応答の記録を置く。`cargo test -p ad-server --test integration contracts::` が新しいサーバーに送って応答を記録と比べ、`web/tests/contracts.test.mjs` が記録を画面の型と比べる。応答を意図して変えたら `UPDATE_CONTRACTS=1 cargo test -p ad-server --test integration contracts::` で記録し直す。今は `settings.update` だけ。
 
 ### 2.2 token の保存と再接続（`web/src/store.ts`）
 

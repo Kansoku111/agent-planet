@@ -10,6 +10,7 @@
 // once replaced the running app's UI, and the terminal's ones reach the running app itself.
 import { spawnSync } from 'node:child_process'
 import path from 'node:path'
+import { pruneTarget } from './prune-target.mjs'
 
 const root = path.resolve(import.meta.dirname, '..')
 const usage = 'usage: npm run check -- [-p <crate>]... [-j <jobs>]'
@@ -39,6 +40,8 @@ const steps = [
   ['clippy', 'cargo', ['clippy', ...scope, ...jobs, '--all-targets', '--', '-D', 'warnings']],
   ['cargo test', 'cargo', ['test', ...scope, ...jobs]],
 ]
+
+for (const line of pruneTarget(root)) console.log(`target: ${line}`)
 
 const results = []
 for (const [name, program, programArgs] of steps) {

@@ -38,7 +38,7 @@ ad-agent ──(ツール js)──> ad-ptc の JsTool ──(stdio, JSON lines)
 | 5 | `crates/ad-server/src/tasks/run.rs`・`mod.rs`・`model.rs`、`hello.rs` | `toolMode` の保存・変更・報告、ターンのツールと指示文、再開時の通知、停止・削除・終了でのエンジンの終了。hello の `app.ptc` |
 | 6 | `web/src/components/PtcToggle.tsx`・`Composer.tsx`・`TurnView.tsx`、`web/src/util.ts` | 送信欄の切り替え、`js` の表示 |
 
-テスト: `npm run test:ptc`（エンジンの約束）、`cargo test -p ad-ptc`（本物のエンジンとサンドボックス。Node が無ければ飛ばす）、`cargo test -p ad-server --test ptc`（偽のモデルが `js` を呼ぶタスク: `sh` の中継と項目、承認カード、停止、再起動後の通知、切り替え）、`cargo test -p ad-sandbox --test windows spawned`。
+テスト: `npm run test:ptc`（エンジンの約束）、`cargo test -p ad-ptc`（本物のエンジンとサンドボックス。Node が無ければ飛ばす）、`cargo test -p ad-server --test integration ptc::`（偽のモデルが `js` を呼ぶタスク: `sh` の中継と項目、承認カード、停止、再起動後の通知、切り替え）、`cargo test -p ad-sandbox --test windows spawned`。
 
 ### 実装で決めたこと（ptc）
 

@@ -604,7 +604,7 @@ async fn close_browser(home: &Path) {
 }
 
 /// The whole browser path with the real programs: run it by hand with
-/// `cargo test -p ad-server --test mcp -- --ignored`. The browser is headless, has a profile
+/// `cargo test -p ad-server --test integration mcp:: -- --ignored`. The browser is headless, has a profile
 /// in a temporary folder and only opens a `data:` page.
 #[tokio::test]
 #[ignore = "starts a real headless Chrome; needs the chrome-devtools-mcp package"]

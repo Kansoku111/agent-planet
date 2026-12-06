@@ -1,0 +1,5 @@
+[env]
+# ad-server's integration tests run in one binary (crates/ad-server/tests/integration.rs). On all
+# 16 threads of this machine, tests that wait on helper programs ran into each other's load and
+# failed now and then; 8 took the same time. An own RUST_TEST_THREADS still wins.
+RUST_TEST_THREADS = { value = "8", force = false }

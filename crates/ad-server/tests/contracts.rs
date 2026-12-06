@@ -4,7 +4,7 @@
 //! here until it is recorded again, and then there until the UI's types follow.
 //!
 //! After a deliberate change, record the new replies and read the diff:
-//! `UPDATE_CONTRACTS=1 cargo test -p ad-server --test contracts`.
+//! `UPDATE_CONTRACTS=1 cargo test -p ad-server --test integration contracts::`.
 
 mod common;
 

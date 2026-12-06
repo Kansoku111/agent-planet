@@ -41,6 +41,14 @@ async fn start(folder: &Folder) -> (ad_server::server::Running, Window) {
 }
 
 /// The last `agyTurn` of a task that `done` accepts.
+async fn models_loaded(running: &ad_server::server::Running) {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+    while running.app.agy.models().is_empty() {
+        assert!(tokio::time::Instant::now() < deadline, "agy's models");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
 async fn turn(window: &mut Window, task: &str, done: impl Fn(&Value) -> bool) -> Value {
     let frame = window
         .wait_for("an AGY turn", |frame| {
@@ -57,11 +65,7 @@ async fn an_agy_task_runs_asks_and_comes_back() {
     std::fs::create_dir_all(&work).unwrap();
     let (running, mut window) = start(&folder).await;
     assert_eq!(window.hello["agyTasks"], json!([]));
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
-    while running.app.agy.models().is_empty() {
-        assert!(tokio::time::Instant::now() < deadline, "agy's models");
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    }
+    models_loaded(&running).await;
     let refused = window
         .request(
             "agy.task.create",
@@ -131,6 +135,8 @@ async fn an_agy_task_runs_asks_and_comes_back() {
     let (running, mut window) = start(&folder).await;
     let listed = &window.hello["agyTasks"][0];
     assert_eq!(listed["pinned"], true);
+    // A send before the model list is read is refused, and a busy machine got there first.
+    models_loaded(&running).await;
     assert_eq!(listed["mode"], "plan");
     window
         .ok("agy.task.send", json!({ "taskId": task, "text": "again" }))

@@ -1,7 +1,7 @@
 //! Shared helpers of the integration tests: a data folder of their own, a server on a free
 //! loopback port and a WebSocket client.
 
-#![allow(dead_code)] // Each test binary uses its own part.
+#![allow(dead_code)] // Each test file uses its own part.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -34,8 +34,11 @@ pub struct Folder(pub PathBuf);
 impl Folder {
     pub fn new() -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
+        // Every test file has its own copy of this module inside the one test binary, so the
+        // file's name keeps the copies' counters from naming the same folder.
+        let file = module_path!().rsplit("::").nth(1).unwrap_or_default();
         let name = format!(
-            "ad-server-test-{}-{}",
+            "ad-server-test-{}-{file}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         );

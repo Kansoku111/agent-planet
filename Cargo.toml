@@ -66,3 +66,8 @@ tempfile = "3"
 # filled the drive; line tables still give file:line in backtraces.
 [profile.dev]
 debug = "line-tables-only"
+
+# The dependencies' line tables made each test binary's .pdb on Windows about 50 MB larger
+# (170 MB to 120 MB); frames inside them lose file:line, ours keep it.
+[profile.dev.package."*"]
+debug = false
