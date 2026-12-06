@@ -2694,6 +2694,17 @@ button.history-hit:hover { background: var(--bg-hover); }
   overflow-wrap: anywhere;
 }
 
+.custom-models { display: grid; gap: 14px; }
+.custom-model { display: grid; gap: 10px; padding-bottom: 14px; border-bottom: 1px solid var(--border); }
+.custom-model-head { display: flex; gap: 8px; align-items: center; }
+.custom-model-head input { flex: 1; min-width: 0; font-weight: 600; }
+.custom-model .ab-effort { white-space: nowrap; }
+.custom-model-row { display: flex; gap: 12px; align-items: center; font-size: 12px; }
+.custom-model-row label { display: flex; gap: 6px; align-items: center; white-space: nowrap; }
+.custom-model-row input[type="number"] { width: 56px; }
+.custom-model-check { flex: 1; min-width: 0; font-family: var(--font-mono); }
+.custom-models-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+
 .local-llm-presets {
   flex-wrap: wrap;
   align-self: flex-start;

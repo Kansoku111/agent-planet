@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use ad_config::catalog::{Billing, Endpoints};
 use ad_config::factory::ProviderEndpoints;
-use ad_config::model_value::parse_model_value;
-use ad_config::settings::{FallbackRoute, LocalLlmSettings, ToolMode};
+use ad_config::model_value::{custom_model_id, parse_model_value};
+use ad_config::settings::{CustomModel, FallbackRoute, LocalLlmSettings, ToolMode};
 use ad_config::{
     Accounts, ApiKeyKind, BuildError, Catalog, CredentialFile, ProviderFactory, Settings,
     SettingsStore, Snapshot, accounts_view,
@@ -331,6 +331,17 @@ impl Setup for Backend {
 
     fn select(&self, model: &str, effort: &str) -> anyhow::Result<Selection> {
         let settings = self.settings.get();
+        // A custom model's own turns run on its orchestrator; its worker is a tool of them.
+        // Saved orchestrators are never custom, so this goes one level only.
+        let model = match settings.custom_model(model) {
+            Some(custom) => custom.orchestrator.as_str(),
+            None if custom_model_id(model).is_some() => {
+                bail!(
+                    "このカスタムモデルは削除されています。設定 → カスタムモデルを確かめるか、モデルを選び直してください。"
+                )
+            }
+            None => model,
+        };
         let accounts = Accounts::read(&self.credentials)?;
         let snapshot = self.catalog.snapshot(&settings, &accounts);
         let Some(info) = snapshot.find_value(model) else {
@@ -382,6 +393,10 @@ impl Setup for Backend {
 
     fn custom_instructions(&self) -> String {
         self.settings.get().custom_instructions(false)
+    }
+
+    fn custom_model(&self, value: &str) -> Option<CustomModel> {
+        self.settings.get().custom_model(value).cloned()
     }
 
     fn local_llm(&self) -> Option<LocalLlmSettings> {

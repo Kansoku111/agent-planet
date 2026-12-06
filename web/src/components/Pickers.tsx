@@ -4,7 +4,7 @@ import {
 } from 'lucide-react'
 import { act, setState, useStore } from '../store'
 import type { AppState, CatalogModel, PermissionMode } from '../types'
-import { modelDisplayName, providerReady, visibleModels } from '../model-selection'
+import { customModelReady, effortModel, modelDisplayName, providerReady, visibleModels } from '../model-selection'
 import { commandCodeStatus } from '../command-code-status'
 export { pickDefaultModel, providerReady } from '../model-selection'
 import { basename, effortLabel, nearestEffort, parseModel, PERMISSION_INFO, pickableEfforts, workspaceLabel } from '../util'
@@ -38,11 +38,14 @@ export function byNewest(a: { id: string }, b: { id: string }) {
   return bm - am || bn - an || a.id.localeCompare(b.id)
 }
 
-/** `portal`: for a picker in a narrow panel, whose menu would otherwise leave the window. */
-export function ModelPicker({ value, onChange, portal }: { value: string | null; onChange: (value: string) => void; portal?: boolean }) {
+/**
+ * `portal`: for a picker in a narrow panel, whose menu would otherwise leave the window.
+ * `custom`: also offer the custom models (設定 → カスタムモデル), for a task's own turns.
+ */
+export function ModelPicker({ value, onChange, portal, custom = false }: { value: string | null; onChange: (value: string) => void; portal?: boolean; custom?: boolean }) {
   const server = useStore((state) => state.server)
   // Regrouped only when the server state changes, not on every render of the composer.
-  const { groups, order, selectable } = useMemo(() => {
+  const { groups, order, selectable, customs } = useMemo(() => {
     const groups = new Map<string, CatalogModel[]>()
     for (const model of server ? visibleModels(server) : []) {
       if (model.provider === 'codex') continue
@@ -56,11 +59,17 @@ export function ModelPicker({ value, onChange, portal }: { value: string | null;
     for (const list of groups.values()) list.sort((a, b) => Number(Boolean(a.retired)) - Number(Boolean(b.retired)) || byNewest(a, b))
     const order = [...new Set([...PROVIDER_ORDER, ...groups.keys()])].filter((provider) => groups.has(provider))
     // The wheel walks the models the menu offers, in menu order.
-    const selectable = server
-      ? order.filter((provider) => providerReady(server, provider)).flatMap((provider) => groups.get(provider)!.map((model) => model.value))
+    const customs = server && custom
+      ? (server.settings.customModels ?? []).map((model) => ({ value: `custom:${model.id}`, name: model.name, ready: customModelReady(server, model) }))
       : []
-    return { groups, order, selectable }
-  }, [server])
+    const selectable = server
+      ? [
+          ...customs.filter((model) => model.ready).map((model) => model.value),
+          ...order.filter((provider) => providerReady(server, provider)).flatMap((provider) => groups.get(provider)!.map((model) => model.value)),
+        ]
+      : []
+    return { groups, order, selectable, customs }
+  }, [server, custom])
   const wheel = useWheelSelect<HTMLButtonElement>(selectable, value, onChange)
   if (!server) return null
   const label = modelDisplayName(server, wheel.shown) ?? 'モデルを選択'
@@ -83,7 +92,25 @@ export function ModelPicker({ value, onChange, portal }: { value: string | null;
     >
       {(close) => (
         <div className="menu-scroll">
-          {order.length === 0 && <div className="menu-empty">{server.catalog.models.length ? '表示するモデルがありません。設定からチェックを入れてください。' : 'モデル一覧を読み込み中です…'}</div>}
+          {order.length === 0 && !customs.length && <div className="menu-empty">{server.catalog.models.length ? '表示するモデルがありません。設定からチェックを入れてください。' : 'モデル一覧を読み込み中です…'}</div>}
+          {customs.length > 0 && (
+            <div>
+              <MenuHeading>カスタム</MenuHeading>
+              {customs.map((model) => (
+                <MenuItem
+                  key={model.value}
+                  label={model.name}
+                  description={model.ready ? undefined : '未接続のモデルを含みます'}
+                  disabled={!model.ready}
+                  selected={model.value === value}
+                  onSelect={() => {
+                    onChange(model.value)
+                    close()
+                  }}
+                />
+              ))}
+            </div>
+          )}
           {order.map((provider, index) => {
             const ready = providerReady(server, provider)
             const command = ['command-code', 'command-code-claude'].includes(provider)
@@ -91,7 +118,7 @@ export function ModelPicker({ value, onChange, portal }: { value: string | null;
             const entries = groups.get(provider)!
             return (
               <div key={provider}>
-                {index > 0 && <MenuDivider />}
+                {(index > 0 || customs.length > 0) && <MenuDivider />}
                 <MenuHeading>
                   {providerHeading(server, provider)}
                   <span className="menu-heading-note">{PROVIDER_NOTE[provider] ?? ''}</span>
@@ -130,7 +157,7 @@ export function ModelPicker({ value, onChange, portal }: { value: string | null;
               </div>
             )
           })}
-          {order.length > 0 && <MenuDivider />}
+          {(order.length > 0 || customs.length > 0) && <MenuDivider />}
           <MenuItem
             label="表示するモデルを設定…"
             onSelect={() => {
@@ -144,8 +171,10 @@ export function ModelPicker({ value, onChange, portal }: { value: string | null;
   )
 }
 
-export function EffortPicker({ model, value, onChange, portal }: { model: string | null; value: string; onChange: (value: string) => void; portal?: boolean }) {
+export function EffortPicker({ model: chosen, value, onChange, portal }: { model: string | null; value: string; onChange: (value: string) => void; portal?: boolean }) {
   const catalog = useStore((state) => state.server?.catalog)
+  const settings = useStore((state) => state.server?.settings)
+  const model = effortModel(settings, chosen)
   const provider = parseModel(model)?.provider
   const command = ['command-code', 'command-code-claude'].includes(provider ?? '')
   const available = !catalog ? [] : command && model ? catalog.effortsByModel[model] ?? [] : (model && catalog.effortsByModel[model]) || catalog.fallbackEfforts

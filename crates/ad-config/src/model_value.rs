@@ -1,10 +1,21 @@
 //! How the UI and the saved settings name a model: the JSON text
 //! `["<provider>","<id>"]` (docs/spec/protocol.md). Claude Code and Codex tasks
-//! use `claude:<id>` and `codex:<id>` instead; those are not providers here.
+//! use `claude:<id>` and `codex:<id>` instead; those are not providers here. A custom
+//! model (設定 → カスタムモデル) is `custom:<id>`: two models picked as one.
 
 /// The old app's id for DeepSeek's API (its Anthropic-compatible route). The new
 /// app speaks Chat Completions to the same service and key, under `deepseek`.
 pub const LEGACY_DEEPSEEK: &str = "deepseek-official";
+
+/// The value of a custom model is this and its id.
+pub const CUSTOM_PREFIX: &str = "custom:";
+
+/// The id of a custom model's value.
+pub fn custom_model_id(value: &str) -> Option<&str> {
+    value
+        .strip_prefix(CUSTOM_PREFIX)
+        .filter(|id| !id.is_empty())
+}
 
 pub fn model_value(provider: &str, id: &str) -> String {
     serde_json::Value::from(vec![provider, id]).to_string()
@@ -54,5 +65,8 @@ mod tests {
         assert_eq!(current_model_value("claude:opus"), "claude:opus");
         assert_eq!(current_provider_id("deepseek-official"), "deepseek");
         assert_eq!(current_provider_id("anthropic"), "anthropic");
+        assert_eq!(custom_model_id("custom:pair-1"), Some("pair-1"));
+        assert_eq!(custom_model_id("custom:"), None);
+        assert_eq!(parse_model_value("custom:pair-1"), None);
     }
 }

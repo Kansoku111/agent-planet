@@ -3,7 +3,7 @@ import { ArrowUp, Clock3, CornerDownRight, Loader2, Paperclip, Square, X } from 
 import { act, isTouch, removeQueued, retryQueued, sendMessage, setState, startThread, steerQueued, uploadAttachment, useStore } from '../store'
 import type { Attachment, PermissionMode, ThreadSummary } from '../types'
 import { formatTokens } from '../util'
-import { isRetiredModel } from '../model-selection'
+import { effortModel, isRetiredModel } from '../model-selection'
 import { EffortPicker, ModelPicker, PermissionPicker } from './Pickers'
 import { PtcToggle } from './PtcToggle'
 import { AttachmentStrip } from './AttachmentStrip'
@@ -68,6 +68,8 @@ export const Composer = memo(function Composer({ thread, autoFocus }: { thread?:
   const permissionMode = thread ? thread.permissionMode : draft.permissionMode
   const toolMode = (thread ? thread.toolMode : draft.toolMode) ?? 'native'
   const ptc = useStore((state) => state.server?.app.ptc)
+  // A custom model runs its turns on its orchestrator, whose limits apply.
+  const routed = effortModel(useStore((state) => state.server?.settings), model)
   // A team's tasks run as the team decides, and a preset's worker as its start screen chose.
   const ptcSwitchable = !thread?.team && !thread?.preset
   // A retired model (OpenScale) is never sent: the user picks a model first.
@@ -230,7 +232,7 @@ export const Composer = memo(function Composer({ thread, autoFocus }: { thread?:
             }} />
           )}
           {!thread?.fallbackTo && <>
-          <ModelPicker value={model} onChange={setModel} />
+          <ModelPicker custom value={model} onChange={setModel} />
           <EffortPicker model={model} value={effort} onChange={setEffort} />
           <PermissionPicker value={permissionMode} onChange={setMode} existing={Boolean(thread?.sessionId)} disabled={running} />
           {ptcSwitchable && (
@@ -251,7 +253,7 @@ export const Composer = memo(function Composer({ thread, autoFocus }: { thread?:
           </>}
         </div>
         <div className="composer-right">
-          {model?.includes('"openai-codex"') && <ChatGptLimitChip />}
+          {routed?.includes('"openai-codex"') && <ChatGptLimitChip />}
           {thread?.usage && <UsageRing used={thread.usage.used} size={thread.usage.size} />}
           {running && !canSend
             ? (

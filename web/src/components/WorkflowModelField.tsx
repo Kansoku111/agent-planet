@@ -74,8 +74,10 @@ export function ModelField(props: {
   effort: string; efforts: string[]; effortsKnown?: boolean; onEffort: (value: string) => void; allowClearUnavailableEffort?: boolean; allowDefaultEffort?: boolean; unavailableEfforts?: string[]
   /** false: the wheel scrolls the page instead of stepping the model or level (fields stacked in a scrolling list). */
   wheel?: boolean
+  /** A model whose level is chosen elsewhere. */
+  hideEffort?: boolean
 }) {
-  const { label, labelAction, value, groups, currentName, disabled, onChange, wheel = true } = props
+  const { label, labelAction, value, groups, currentName, disabled, onChange, wheel = true, hideEffort = false } = props
   const entries = groups.flatMap((group) => group.models)
   const current = entries.find((entry) => holds(entry, value))
   // A model whose levels are model values of their own: its level picks the value, never a separate effort.
@@ -100,7 +102,7 @@ export function ModelField(props: {
   const effortName = !effortsKnown ? effort ? `${effortLabel(effort)}（未確認）` : '未確認' : clearUnavailableEffort ? `${effortLabel(effort)}（非対応）` : !efforts.length ? '指定不可' : effort ? `${effortLabel(effort)}${efforts.includes(effort) ? '' : '（非対応）'}` : allowDefaultEffort ? '既定' : '中'
   const name = routeName(groups, value, currentName)
   const modelWheel = useWheelSelect<HTMLButtonElement>(disabled || !wheel ? [] : entries.map((model) => model.value), current?.value ?? value, (next) => pick(entries.find((entry) => entry.value === next)))
-  const effortWheel = useWheelSelect<HTMLButtonElement>(disabled || !wheel || !value ? [] : effortChoices, effortChoices.includes(effort) ? effort : null, onEffort)
+  const effortWheel = useWheelSelect<HTMLButtonElement>(disabled || !wheel || !value || hideEffort ? [] : effortChoices, effortChoices.includes(effort) ? effort : null, onEffort)
   const shown = modelWheel.shown ?? value
   const wheelName = selectedName(groups, shown, shown === value ? currentName : undefined)
   const shownEffort = effortWheel.pending && effortWheel.shown ? effortLabel(effortWheel.shown) : effortName
@@ -133,7 +135,7 @@ export function ModelField(props: {
         </div>
       )}
     </Dropdown>
-    <Dropdown portal width={160} className="ab-effort-menu" trigger={({ toggle, open }) => (
+    {!hideEffort && <Dropdown portal width={160} className="ab-effort-menu" trigger={({ toggle, open }) => (
       <button ref={effortWheel.ref} type="button" className={`ab-effort ${effortWheel.pending ? 'wheeling' : ''}`} aria-label={`${label}の推論レベル: ${effortName}`} aria-haspopup="menu" aria-expanded={open} disabled={disabled || !value || !effortChoices.length} onClick={toggle}>
         <span>{shownEffort}</span><ChevronDown size={12} />
       </button>
@@ -142,6 +144,6 @@ export function ModelField(props: {
         {(clearUnavailableEffort || (allowDefaultEffort && efforts.length > 0)) && !unavailableEfforts.includes('') && <MenuItem key="none" label={allowDefaultEffort ? '既定' : '指定なし'} selected={!effort} onSelect={() => { onEffort(''); close() }} />}
         {efforts.filter((value) => !unavailableEfforts.includes(value)).map((value) => <MenuItem key={value} label={effortLabel(value)} selected={effort === value} onSelect={() => { onEffort(value); close() }} />)}
       </>}
-    </Dropdown></div>
+    </Dropdown>}</div>
   </div>
 }

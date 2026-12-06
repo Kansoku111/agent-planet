@@ -203,11 +203,24 @@ pub struct BridgeTools {
     pub guidance: Option<String>,
 }
 
+/// A turn of a custom model (設定 → カスタムモデル), which hands work to its worker.
+pub struct WorkerContext {
+    pub thread_id: String,
+    pub workspace: PathBuf,
+    pub mode: PermissionMode,
+    pub custom: ad_config::settings::CustomModel,
+}
+
 /// Where Codex and Claude Code plug in their subagents. A tool that waits for a remote child
 /// keeps the turn open; counting its usage on the turn is the bridge's concern.
 pub trait SubagentBridge: Send + Sync + 'static {
     /// An error says why the route cannot be served; the turn shows it.
     fn tools(&self, context: BridgeContext) -> anyhow::Result<BridgeTools>;
+
+    /// The worker tool of a custom model's turn, and what its orchestrator is told.
+    fn custom_worker(&self, _context: WorkerContext) -> anyhow::Result<BridgeTools> {
+        anyhow::bail!("カスタムモデルの作業役を動かせません")
+    }
 }
 
 /// Input for an agent that its model has not seen yet, which `wait_agent` waits for.

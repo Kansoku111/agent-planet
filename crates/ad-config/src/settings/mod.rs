@@ -172,6 +172,41 @@ pub struct CustomInstructionItem {
     pub targets: InstructionTargets,
 }
 
+/// Custom models a user keeps, the longest name, and the hand-offs one request may make.
+pub const CUSTOM_MODELS_MAX: usize = 20;
+pub const CUSTOM_MODEL_NAME_MAX: usize = 40;
+pub const CUSTOM_MODEL_CALLS_DEFAULT: u32 = 6;
+pub const CUSTOM_MODEL_CALLS_MAX: u32 = 30;
+pub const CUSTOM_MODEL_CHECK_MAX: usize = 4000;
+
+fn default_custom_calls() -> u32 {
+    CUSTOM_MODEL_CALLS_DEFAULT
+}
+
+/// A custom model (設定 → カスタムモデル), chosen as `custom:<id>` wherever ordinary tasks take a
+/// model: the orchestrator talks to the user, plans, briefs the worker and checks its results;
+/// the worker does the hands-on work. Both are this app's own models (`["provider","id"]`), so a
+/// custom model never contains another.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomModel {
+    pub id: String,
+    pub name: String,
+    pub orchestrator: String,
+    pub worker: String,
+    /// Empty: the worker's usual level. The orchestrator's is the task's.
+    #[serde(default)]
+    pub worker_effort: String,
+    /// Hand-offs one request may make: a weak worker that never succeeds must not spend
+    /// without end.
+    #[serde(default = "default_custom_calls")]
+    pub max_calls: u32,
+    /// Run after each hand-off, in the task's folder with the task's permissions. Set by the
+    /// user, never by a model. Empty runs nothing.
+    #[serde(default)]
+    pub check_command: String,
+}
+
 /// Default project-instruction byte budget for local LLMs (smaller than the 64 KiB cloud default).
 pub const LOCAL_LLM_DEFAULT_INSTRUCTION_BYTES: usize = 8_192;
 /// Largest project-instruction byte budget selectable for local LLMs (matches cloud default).
@@ -319,6 +354,7 @@ pub struct Settings {
     pub remote_access: bool,
     pub custom_instruction_items: Vec<CustomInstructionItem>,
     pub local_llm: LocalLlmSettings,
+    pub custom_models: Vec<CustomModel>,
     /// Ask Command Code for zero data retention.
     pub command_code_zdr: bool,
     pub agent_teams: TeamSettings,
@@ -374,6 +410,7 @@ impl Default for Settings {
             remote_access: false,
             custom_instruction_items: Vec::new(),
             local_llm: LocalLlmSettings::default(),
+            custom_models: Vec::new(),
             command_code_zdr: false,
             agent_teams: TeamSettings::default(),
             team_presets: Vec::new(),
@@ -423,6 +460,12 @@ impl Settings {
     /// this app's own agent and Codex; `claude` Claude Code).
     pub fn custom_instructions(&self, claude: bool) -> String {
         self.instructions_for(|targets| if claude { targets.claude } else { targets.dsh })
+    }
+
+    /// The custom model a value `custom:<id>` names.
+    pub fn custom_model(&self, value: &str) -> Option<&CustomModel> {
+        let id = crate::model_value::custom_model_id(value)?;
+        self.custom_models.iter().find(|model| model.id == id)
     }
 
     /// The enabled instructions for Antigravity.

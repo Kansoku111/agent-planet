@@ -339,6 +339,17 @@ impl Tasks {
         bridge.tools(context)
     }
 
+    fn custom_worker(
+        &self,
+        context: subagents::WorkerContext,
+    ) -> anyhow::Result<subagents::BridgeTools> {
+        let bridge = self
+            .bridge
+            .get()
+            .context("カスタムモデルの作業役を動かせません")?;
+        bridge.custom_worker(context)
+    }
+
     /// `subagents.list`: what the panel shows. Quietly empty for other kinds of task.
     pub async fn subagents(&self, id: &str) -> anyhow::Result<Vec<Value>> {
         if self.thread(id).is_none() {

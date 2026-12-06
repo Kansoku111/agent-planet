@@ -1,4 +1,4 @@
-import type { AgyModel, AppState, CatalogModel } from './types'
+import type { AgyModel, AppState, CatalogModel, CustomModel, Settings } from './types'
 
 /**
  * Removed providers and the names their saved choices keep. A saved choice on one is never
@@ -41,6 +41,28 @@ export function providerReady(server: AppState, provider: string) {
   if (provider === 'command-code' || provider === 'command-code-claude') return Boolean(server.accounts.commandCode?.configured)
   if (provider === 'local-llm') return Boolean(server.accounts.localLlm?.configured)
   return false
+}
+
+/** How a custom model (設定 → カスタムモデル) is chosen: `custom:<id>`. */
+export const CUSTOM_PREFIX = 'custom:'
+
+export function customModelOf(settings: Pick<Settings, 'customModels'> | null | undefined, value: string | null | undefined): CustomModel | undefined {
+  if (!value?.startsWith(CUSTOM_PREFIX)) return undefined
+  const id = value.slice(CUSTOM_PREFIX.length)
+  return settings?.customModels?.find((model) => model.id === id)
+}
+
+/** Both of its models can run now. */
+export function customModelReady(server: AppState, custom: CustomModel) {
+  return [custom.orchestrator, custom.worker].every((value) => {
+    const model = server.catalog.models.find((entry) => entry.value === value)
+    return Boolean(model && providerReady(server, model.provider))
+  })
+}
+
+/** The model whose reasoning levels a choice takes: a custom model's are its orchestrator's. */
+export function effortModel(settings: Pick<Settings, 'customModels'> | null | undefined, value: string | null) {
+  return customModelOf(settings, value)?.orchestrator ?? value
 }
 
 /** Explicit choices win; models possibly retired are hidden by default. */
@@ -143,6 +165,7 @@ export function modelDisplayName(server: AppState | null | undefined, value: str
     const id = value.slice(AGY_PREFIX.length)
     return knownAgyModel(server, value)?.name ?? id
   }
+  if (value.startsWith(CUSTOM_PREFIX)) return customModelOf(server?.settings, value)?.name ?? null
   const model = server?.catalog.models.find((entry) => entry.value === value)
   if (model) return model.name
   // A saved model on a removed provider is no longer in the catalog; it keeps its name, marked retired.
@@ -164,6 +187,8 @@ export function pickDefaultModel(server: AppState, current: string | null): stri
   // Prefer available models over possibly retired ones explicitly shown by the user.
   const pick = (allowRetired: boolean) => {
     const usable = (value: string | null) => {
+      const custom = customModelOf(server.settings, value)
+      if (custom) return customModelReady(server, custom) ? custom : null
       const model = models.find((entry) => entry.value === value)
       return model && providerReady(server, model.provider) && (allowRetired || !model.retired) ? model : null
     }

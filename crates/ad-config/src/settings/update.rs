@@ -9,10 +9,12 @@ use serde_json::{Map, Value};
 
 use super::team::is_claude_model;
 use super::{
-    CustomInstructionItem, FallbackRoute, InstructionTargets, LOCAL_LLM_MAX_CONTEXT_WINDOW,
-    LOCAL_LLM_MAX_INSTRUCTION_BYTES, LOCAL_LLM_MAX_MAX_OUTPUT, LOCAL_LLM_MIN_CONTEXT_WINDOW,
-    LOCAL_LLM_MIN_MAX_OUTPUT, LocalLlmSettings, LocalLlmThinking, MAX_TEAM_PRESETS, Settings,
-    SideChatChoice, SubagentRoute, SubagentRoutes, TeamPreset, Theme, ToolMode, UsageCurrency,
+    CUSTOM_MODEL_CALLS_MAX, CUSTOM_MODEL_CHECK_MAX, CUSTOM_MODEL_NAME_MAX, CUSTOM_MODELS_MAX,
+    CustomInstructionItem, CustomModel, FallbackRoute, InstructionTargets,
+    LOCAL_LLM_MAX_CONTEXT_WINDOW, LOCAL_LLM_MAX_INSTRUCTION_BYTES, LOCAL_LLM_MAX_MAX_OUTPUT,
+    LOCAL_LLM_MIN_CONTEXT_WINDOW, LOCAL_LLM_MIN_MAX_OUTPUT, LocalLlmSettings, LocalLlmThinking,
+    MAX_TEAM_PRESETS, Settings, SideChatChoice, SubagentRoute, SubagentRoutes, TeamPreset, Theme,
+    ToolMode, UsageCurrency,
 };
 use crate::model_value::{current_model_value, parse_model_value};
 
@@ -128,6 +130,16 @@ pub(super) fn apply(settings: &mut Settings, patch: &Value) -> Result<()> {
     }
     if let Some(value) = patch.get("localLlm") {
         next.local_llm = merge_local_llm(&current.local_llm, value)?;
+    }
+    if let Some(value) = patch.get("customModels") {
+        // A stale editor must not drop a model another window added.
+        let latest = serde_json::to_value(&current.custom_models).map_err(|e| e.to_string())?;
+        if patch.get("customModelsBase") != Some(&latest) {
+            return Err(
+                "カスタムモデルが別の画面で更新されました。最新の内容を確認してください。".into(),
+            );
+        }
+        next.custom_models = custom_models(value)?;
     }
     if let Some(value) = patch.get("agentTeams") {
         next.agent_teams = current.agent_teams.merged(value)?;
@@ -500,6 +512,82 @@ fn instructions(value: &Value) -> Result<Vec<CustomInstructionItem>> {
                 body: body.to_owned(),
                 enabled,
                 targets,
+            })
+        })
+        .collect()
+}
+
+/// The whole list. Both roles must be this app's own models: a custom model inside another
+/// would nest without end, and the other harnesses are not models of this app's loop.
+fn custom_models(value: &Value) -> Result<Vec<CustomModel>> {
+    let list = value
+        .as_array()
+        .filter(|list| list.len() <= CUSTOM_MODELS_MAX)
+        .ok_or_else(|| {
+            format!("カスタムモデルは {CUSTOM_MODELS_MAX} 個までの配列で指定してください")
+        })?;
+    let mut ids = HashSet::new();
+    let mut names = HashSet::new();
+    list.iter()
+        .map(|item| {
+            let item = record(item, "カスタムモデル")?;
+            let text = |key: &str| item.get(key).and_then(Value::as_str).unwrap_or_default();
+            let id = text("id");
+            let id_ok = (1..=64).contains(&id.len())
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+            if !id_ok || !ids.insert(id.to_owned()) {
+                return Err("カスタムモデルのIDが不正です".to_owned());
+            }
+            let name = text("name").trim();
+            if name.is_empty()
+                || length(name) > CUSTOM_MODEL_NAME_MAX
+                || name.contains(['\r', '\n'])
+            {
+                return Err(format!("名前は1行・{CUSTOM_MODEL_NAME_MAX}文字までです"));
+            }
+            if !names.insert(name.to_owned()) {
+                return Err(format!(
+                    "「{name}」という名前のカスタムモデルがすでにあります"
+                ));
+            }
+            let role = |key: &str, label: &str| {
+                let value = current_model_value(text(key));
+                match parse_model_value(&value) {
+                    Some(_) => Ok(value),
+                    None => Err(format!("「{name}」の{label}を選んでください")),
+                }
+            };
+            let orchestrator = role("orchestrator", "指揮役")?;
+            let worker = role("worker", "作業役")?;
+            let worker_effort = text("workerEffort").to_owned();
+            if length(&worker_effort) > 100 {
+                return Err("作業役の推論レベルが不正です".into());
+            }
+            let max_calls = match item.get("maxCalls") {
+                None | Some(Value::Null) => super::CUSTOM_MODEL_CALLS_DEFAULT,
+                Some(calls) => calls
+                    .as_u64()
+                    .filter(|calls| (1..=u64::from(CUSTOM_MODEL_CALLS_MAX)).contains(calls))
+                    .and_then(|calls| u32::try_from(calls).ok())
+                    .ok_or_else(|| format!("上限回数は 1〜{CUSTOM_MODEL_CALLS_MAX} 回です"))?,
+            };
+            let check_command = text("checkCommand").trim().to_owned();
+            if length(&check_command) > CUSTOM_MODEL_CHECK_MAX {
+                return Err(format!(
+                    "検証コマンドは {} 文字までです",
+                    thousands(CUSTOM_MODEL_CHECK_MAX)
+                ));
+            }
+            Ok(CustomModel {
+                id: id.to_owned(),
+                name: name.to_owned(),
+                orchestrator,
+                worker,
+                worker_effort,
+                max_calls,
+                check_command,
             })
         })
         .collect()

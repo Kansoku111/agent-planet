@@ -5,7 +5,7 @@
 // that the other does not follow fails one of them. Requests not listed are still unchecked.
 import type { UsageDisplay } from '../shared/usage-score.js'
 import type {
-  CustomInstructionItem, LocalLlmThinking, PermissionMode, RouteParent, Settings, SideChatKind, SubagentRoute, TeamPreset, TeamSettings, Theme, ToolMode, UpdateChannel,
+  CustomInstructionItem, CustomModel, LocalLlmThinking, PermissionMode, RouteParent, Settings, SideChatKind, SubagentRoute, TeamPreset, TeamSettings, Theme, ToolMode, UpdateChannel,
 } from './types'
 
 type Choice = { model?: string | null; effort?: string | null }
@@ -57,6 +57,9 @@ export type SettingsPatch = {
   /** The whole list, refused unless `customInstructionItemsBase` is the list the edit started from. */
   customInstructionItems?: CustomInstructionItem[]
   customInstructionItemsBase?: CustomInstructionItem[]
+  /** The whole list, refused unless `customModelsBase` is the list the edit started from. */
+  customModels?: CustomModel[]
+  customModelsBase?: CustomModel[]
   localLlm?: {
     baseURL?: string | null
     models?: { id: string; contextWindow?: number | null; maxTokens?: number | null }[]

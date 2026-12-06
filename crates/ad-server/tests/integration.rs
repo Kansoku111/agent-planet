@@ -21,6 +21,8 @@ mod bridge;
 mod claude;
 #[path = "contracts.rs"]
 mod contracts;
+#[path = "custom_models.rs"]
+mod custom_models;
 #[path = "fallback.rs"]
 mod fallback;
 #[path = "files.rs"]

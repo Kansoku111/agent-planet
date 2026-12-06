@@ -29,7 +29,7 @@ use super::model::{Item, Thread, TurnStatus};
 use super::owner::McpScope;
 use super::speed::{self, Speed, SpeedMeter};
 use super::store::Store;
-use super::subagents::{self, BridgeContext, Lead, Mailbox, Plan, Team};
+use super::subagents::{self, BridgeContext, Lead, Mailbox, Plan, Team, WorkerContext};
 use super::{AgentSlot, LiveTask, Tasks, errors, prompt, ptc};
 use crate::skills;
 
@@ -250,6 +250,8 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
         bail!("フォルダが見つかりません: {}", thread.workspace);
     }
     let selection = tasks.setup.select(&model_value, &thread.effort)?;
+    // Read with the selection: a custom model removed in between already failed above.
+    let custom = tasks.setup.custom_model(&model_value);
     // A level the model does not have was replaced: the task shows the one really sent.
     let used = selection.model.reasoning.as_deref().unwrap_or_default();
     if used != thread.effort {
@@ -391,13 +393,32 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
     // A command runs no conversation that could delegate. A team's tasks have no
     // subagents: a leader hands work to children, which the team panel shows, and a
     // child does its own.
+    // A custom model's orchestrator hands work to its worker instead: one way to delegate, so
+    // that the calls of a request are counted in one place.
     let delegating = match job.command {
         Some(_) => Plan::Off,
-        None if policy.is_some() || !subagents_on => Plan::Off,
+        None if policy.is_some() || !subagents_on || custom.is_some() => Plan::Off,
         None => subagents::plan(&tasks.setup.subagents()),
     };
     let mut team = None;
     let mut extra_guidance: Vec<String> = Vec::new();
+    // A side chat only reads and a command runs no conversation, so neither gets the worker.
+    if let Some(custom) = custom.filter(|_| !side && job.command.is_none() && policy.is_none()) {
+        let context = WorkerContext {
+            thread_id: thread.id.clone(),
+            workspace: workspace.clone(),
+            mode,
+            custom,
+        };
+        match tasks.custom_worker(context) {
+            Ok(worker) => {
+                tools.extend(worker.tools);
+                extra_guidance.extend(worker.guidance);
+            }
+            // Never on without the worker: the orchestrator would do the work itself.
+            Err(error) => bail!("{error:#}"),
+        }
+    }
     match delegating {
         Plan::Off => {}
         Plan::Unusable(reason) => live.notice("warning", &reason),

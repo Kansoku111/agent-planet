@@ -229,6 +229,7 @@
           "title": "Answer briefly"
         }
       ],
+      "customModels": [],
       "defaultEffort": "high",
       "defaultModel": "[\"openai-codex\",\"gpt-6-luna\"]",
       "defaultPermissionMode": "read-only",

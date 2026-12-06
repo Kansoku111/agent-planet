@@ -127,6 +127,10 @@ fn updates_are_saved_and_read_back() {
                 {"id": "b", "title": "AG", "body": "AGY だけ", "enabled": true,
                 "targets": {"dsh": false, "claude": false, "agy": true}}],
             "localLlm": {"baseURL": "http://127.0.0.1:11434/v1/", "models": [{"id": "qwen3:8b", "contextWindow": 8000}]},
+            "customModelsBase": [],
+            "customModels": [{"id": "opus-local", "name": " 指揮と実装 ",
+                "orchestrator": r#"["deepseek-official","deepseek-v4-pro"]"#,
+                "worker": r#"["local-llm","qwen3:8b"]"#, "checkCommand": " npm test "}],
             "agentTeams": {"maxChildren": 3, "models": [{"provider": "deepseek", "model": "deepseek-flash", "effort": null}]},
             "subagentRoutes": {"cl": {"target": "gp", "model": "codex:gpt-6-luna", "effort": "low"},
                 "dsh": {"target": "agy", "model": "agy:gemini-4-neon-high"}},
@@ -162,6 +166,13 @@ fn updates_are_saved_and_read_back() {
     assert_eq!(
         settings.local_llm.base_url.as_deref(),
         Some("http://127.0.0.1:11434/v1")
+    );
+    let custom = settings.custom_model("custom:opus-local").unwrap();
+    assert_eq!(custom.name, "指揮と実装");
+    assert_eq!(custom.orchestrator, r#"["deepseek","deepseek-v4-pro"]"#);
+    assert_eq!(
+        (custom.max_calls, custom.check_command.as_str()),
+        (6, "npm test")
     );
     assert_eq!(settings.agent_teams.models[0].model, "deepseek-flash");
     assert_eq!(settings.subagent_routes.cl.target, "gp");
@@ -211,6 +222,36 @@ fn a_rejected_update_changes_nothing() {
         (
             json!({"usageFallbackRoutes": []}),
             "別の画面で更新されました",
+        ),
+        (
+            json!({"customModels": [], "customModelsBase": [1]}),
+            "別の画面で更新されました",
+        ),
+        (
+            json!({"customModelsBase": [], "customModels": [{"id": "A b", "name": "x",
+                "orchestrator": r#"["anthropic","o"]"#, "worker": r#"["local-llm","w"]"#}]}),
+            "IDが不正です",
+        ),
+        (
+            json!({"customModelsBase": [], "customModels": [
+                {"id": "a", "name": "同じ", "orchestrator": r#"["anthropic","o"]"#, "worker": r#"["local-llm","w"]"#},
+                {"id": "b", "name": "同じ", "orchestrator": r#"["anthropic","o"]"#, "worker": r#"["local-llm","w"]"#}]}),
+            "すでにあります",
+        ),
+        (
+            json!({"customModelsBase": [], "customModels": [{"id": "a", "name": "x",
+                "orchestrator": "custom:b", "worker": r#"["local-llm","w"]"#}]}),
+            "指揮役を選んでください",
+        ),
+        (
+            json!({"customModelsBase": [], "customModels": [{"id": "a", "name": "x",
+                "orchestrator": r#"["anthropic","o"]"#, "worker": "claude:opus"}]}),
+            "作業役を選んでください",
+        ),
+        (
+            json!({"customModelsBase": [], "customModels": [{"id": "a", "name": "x",
+                "orchestrator": r#"["anthropic","o"]"#, "worker": r#"["local-llm","w"]"#, "maxCalls": 31}]}),
+            "上限回数は 1〜30 回です",
         ),
         (
             json!({"notifications": "yes"}),

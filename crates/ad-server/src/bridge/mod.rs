@@ -8,9 +8,13 @@
 //! headed by what ran it. The route is read again at each call: a child never runs on a model
 //! other than the one set now.
 //!
+//! A custom model's worker (`custom.rs`) runs as such a child too, on the model and with the
+//! note its settings name instead of the route's.
+//!
 //! Lock order: the panel's lock may be taken while nothing else is held.
 
 mod children;
+mod custom;
 mod panel;
 pub mod route;
 
@@ -41,9 +45,12 @@ use crate::claude::ClaudeOptions;
 use crate::gp;
 use crate::hub::Hub;
 use crate::ops::usage::Usage;
+use crate::presets::git::Checkpoints;
 use crate::tasks::Tasks;
 use crate::tasks::model::parse_mode;
-use crate::tasks::subagents::{BridgeContext, BridgeTools, DISABLED, SubagentBridge};
+use crate::tasks::subagents::{
+    BridgeContext, BridgeTools, DISABLED, SubagentBridge, WorkerContext,
+};
 
 /// The MCP server's name, which a task sees in its tool's name.
 pub const SERVER: &str = "agent-desk-subagent";
@@ -103,6 +110,13 @@ pub struct Options {
     pub builtin_mcp: Arc<BuiltinMcp>,
 }
 
+/// A child whose model and standing note the caller chose (a custom model's worker), not the
+/// route.
+pub struct Assigned {
+    pub target: Target,
+    pub note: String,
+}
+
 /// The server a Codex task was given, for as long as the app runs.
 struct Mounted {
     grant: String,
@@ -118,6 +132,8 @@ pub struct Bridge {
     claude: Runner,
     builtin_mcp: Arc<BuiltinMcp>,
     panel: Panel,
+    /// What a custom model's worker changed; apart from the presets' snapshots.
+    snapshots: Checkpoints,
     /// Who waits for a child's reports, by its session in Claude Code or task in Codex.
     waiting: Mutex<HashMap<String, mpsc::UnboundedSender<ChildEvent>>>,
     codex: Mutex<HashMap<String, Mounted>>,
@@ -180,6 +196,7 @@ impl Bridge {
             claude,
             builtin_mcp: options.builtin_mcp,
             panel: Panel::new(options.hub),
+            snapshots: Checkpoints::new(options.home.join("custom-models").join("snapshots")),
             waiting: Mutex::default(),
             codex: Mutex::default(),
             running: watch::Sender::new(0),
@@ -282,11 +299,36 @@ impl Bridge {
         prompt: String,
         cancel: CancellationToken,
     ) -> Result<String, String> {
+        self.spawn_child(parent, None, prompt, cancel).await
+    }
+
+    /// Like [`Bridge::call`], for a child the caller chose.
+    pub async fn call_assigned(
+        self: &Arc<Self>,
+        parent: Parent,
+        assigned: Assigned,
+        prompt: String,
+        cancel: CancellationToken,
+    ) -> Result<String, String> {
+        self.spawn_child(parent, Some(assigned), prompt, cancel)
+            .await
+    }
+
+    async fn spawn_child(
+        self: &Arc<Self>,
+        parent: Parent,
+        assigned: Option<Assigned>,
+        prompt: String,
+        cancel: CancellationToken,
+    ) -> Result<String, String> {
         let stop = self.closing.child_token();
         let guard = stop.clone().drop_guard();
         let (bridge, child_stop) = (self.clone(), stop.clone());
         // A task of its own: it cleans up even when the caller's future is dropped.
-        let work = tokio::spawn(async move { bridge.delegate(parent, prompt, child_stop).await });
+        let work =
+            tokio::spawn(
+                async move { bridge.delegate(parent, assigned, prompt, child_stop).await },
+            );
         tokio::pin!(work);
         let result = tokio::select! {
             result = &mut work => result,
@@ -302,24 +344,31 @@ impl Bridge {
     async fn delegate(
         self: Arc<Self>,
         parent: Parent,
+        assigned: Option<Assigned>,
         prompt: String,
         stop: CancellationToken,
     ) -> Result<String, String> {
         if self.closing.is_cancelled() {
             return Err(CLOSING.into());
         }
-        let target = match route::plan(parent.kind, &self.backend.settings.get()) {
-            Plan::Off => return Err(DISABLED.into()),
-            Plan::Native(_) => return Err(SETTING_CHANGED.into()),
-            Plan::Bridge(target) => target,
+        let (target, note) = match assigned {
+            Some(assigned) => (assigned.target, assigned.note),
+            None => {
+                let target = match route::plan(parent.kind, &self.backend.settings.get()) {
+                    Plan::Off => return Err(DISABLED.into()),
+                    Plan::Native(_) => return Err(SETTING_CHANGED.into()),
+                    Plan::Bridge(target) => target,
+                };
+                if parent
+                    .described
+                    .as_ref()
+                    .is_some_and(|described| *described != target)
+                {
+                    return Err(TARGET_CHANGED.into());
+                }
+                (target, CHILD_NOTE.to_string())
+            }
         };
-        if parent
-            .described
-            .as_ref()
-            .is_some_and(|described| *described != target)
-        {
-            return Err(TARGET_CHANGED.into());
-        }
         let child = route::child(&target, (parent.model.as_deref(), parent.effort.as_deref()));
         let header = match &child.effort {
             Some(effort) => format!("Ran on: {} (reasoning {effort})", child.label),
@@ -331,7 +380,7 @@ impl Bridge {
         let id = view.id.clone();
         self.panel.open(&parent.id, view);
         let answer = self
-            .run_child(&parent, &target, &child, &id, &prompt, stop.clone())
+            .run_child(&parent, &target, &child, &id, &prompt, &note, stop.clone())
             .await;
         let status = match &answer {
             Ok(_) => "done",
@@ -621,6 +670,11 @@ impl SubagentBridge for Ordinary {
             tools: vec![Arc::new(tool)],
             guidance: None,
         })
+    }
+
+    fn custom_worker(&self, context: WorkerContext) -> anyhow::Result<BridgeTools> {
+        let bridge = self.0.upgrade().context(CLOSING)?;
+        Ok(custom::tools(&bridge, context))
     }
 }
 

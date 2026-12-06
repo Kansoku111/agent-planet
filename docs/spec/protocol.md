@@ -144,7 +144,7 @@
 | `modelUpdate` | `ModelUpdate` | `index.js:319-342` |
 | `remoteAccess` | `RemoteAccessState` | リモートの閲覧者には `{enabled:true,phase:"listening",viewer:true}` だけ（`index.js:926-930`） |
 
-不透明な値の形: `catalog.models[].value` は文字列 `["<provider>","<id>"]`（JSON 配列を文字列にしたもの）。Codex は `codex:<id>`（provider `codex`、`templates:[]` を追加）、Claude Code は `claude:<id>`、Antigravity は `agy:<id>`（ID に推論レベルを含む。委託・独立レビューの担当、サブエージェント、チームの子とリーダーに使う。Antigravity の規約は、そのハーネスを外部のエージェントループの生のモデルとして使うことを禁じる。このアプリ自身のループに差し込むことになる通常タスクのモデルとフォールバック先には使わない。AG タスクとリーダーは AGY 自身のループで動く）。表示名は `catalog.js:7-15` の `PROVIDER_LABELS`（`openai-codex`、`anthropic`、`deepseek-official`、`opencode-go`、`command-code`、`command-code-claude`、`local-llm`）。
+不透明な値の形: `catalog.models[].value` は文字列 `["<provider>","<id>"]`（JSON 配列を文字列にしたもの）。Codex は `codex:<id>`（provider `codex`、`templates:[]` を追加）、Claude Code は `claude:<id>`、カスタムモデル（新版）は `custom:<id>`（設定 → カスタムモデルの組。通常タスクのモデル選択欄だけに出す。ターンは指揮役のモデルで動き、推論レベルも指揮役のもの。消えた組を選んだタスクは別のモデルで動かさずに止まる）、Antigravity は `agy:<id>`（ID に推論レベルを含む。委託・独立レビューの担当、サブエージェント、チームの子とリーダーに使う。Antigravity の規約は、そのハーネスを外部のエージェントループの生のモデルとして使うことを禁じる。このアプリ自身のループに差し込むことになる通常タスクのモデルとフォールバック先には使わない。AG タスクとリーダーは AGY 自身のループで動く）。表示名は `catalog.js:7-15` の `PROVIDER_LABELS`（`openai-codex`、`anthropic`、`deepseek-official`、`opencode-go`、`command-code`、`command-code-claude`、`local-llm`）。
 
 ## 4. 通知イベント
 

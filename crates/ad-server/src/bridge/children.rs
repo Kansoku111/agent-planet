@@ -52,7 +52,9 @@ enum Session {
 }
 
 impl Bridge {
-    /// Runs the child and returns its answer, or why there is none.
+    /// Runs the child and returns its answer, or why there is none. `note` is the standing
+    /// note of a child of the app's own agent; the other kinds keep theirs.
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn run_child(
         self: &Arc<Self>,
         parent: &Parent,
@@ -60,6 +62,7 @@ impl Bridge {
         child: &Child,
         view: &str,
         prompt: &str,
+        note: &str,
         stop: CancellationToken,
     ) -> Result<String, String> {
         if stop.is_cancelled() {
@@ -67,7 +70,7 @@ impl Bridge {
         }
         match target {
             Target::Ordinary { model_value, .. } => {
-                self.run_ordinary(parent, model_value, child, view, prompt, stop)
+                self.run_ordinary(parent, model_value, child, view, prompt, note, stop)
                     .await
             }
             Target::Claude { model, .. } => {
@@ -131,6 +134,7 @@ impl Bridge {
 
     /// One run of the app's own agent. Its panel shows the answer once it has one, as the old
     /// app's headless dsh did.
+    #[allow(clippy::too_many_arguments)]
     async fn run_ordinary(
         self: &Arc<Self>,
         parent: &Parent,
@@ -138,6 +142,7 @@ impl Bridge {
         child: &Child,
         view: &str,
         prompt: &str,
+        note: &str,
         stop: CancellationToken,
     ) -> Result<String, String> {
         let tasks = self
@@ -149,7 +154,7 @@ impl Bridge {
             mode: parent.mode,
             model_value: model_value.to_string(),
             effort: child.effort.clone(),
-            note: CHILD_NOTE.to_string(),
+            note: note.to_string(),
             prompt: prompt.to_string(),
         };
         let (bridge, task, id) = (self.clone(), parent.id.clone(), view.to_string());

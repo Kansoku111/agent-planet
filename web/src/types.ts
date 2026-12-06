@@ -477,6 +477,8 @@ export interface Settings extends UsageDisplay {
   customInstructionItems: CustomInstructionItem[]
   /** A local OpenAI-compatible server, its models, and local-only context/inference settings. */
   localLlm?: LocalLlmSettings
+  /** Two models picked as one (`custom:<id>`), in the order they were added. */
+  customModels?: CustomModel[]
   agentTeams: TeamSettings
   /** In the order they were first saved. */
   teamPresets?: TeamPreset[]
@@ -486,6 +488,23 @@ export interface Settings extends UsageDisplay {
   /** Off keeps the text but no agent reads it; older saves default to on. */
   tmParentHarnessEnabled?: boolean
   tmChildHarnessEnabled?: boolean
+}
+
+/**
+ * 設定 → カスタムモデル. The orchestrator talks with the user and briefs the worker, which does
+ * the work; both are this app's own models. The orchestrator's level is the task's.
+ */
+export interface CustomModel {
+  id: string
+  name: string
+  orchestrator: string
+  worker: string
+  /** Empty: the worker's usual level. */
+  workerEffort: string
+  /** Worker calls one request may make. */
+  maxCalls: number
+  /** Run after each worker call with the task's permissions; empty runs nothing. */
+  checkCommand: string
 }
 
 export type LocalLlmThinking = 'none' | 'reasoning-effort' | 'qwen' | 'qwen-chat-template' | 'deepseek'

@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use ad_config::pricing::Pricing;
-use ad_config::settings::{FallbackRoute, LocalLlmSettings};
+use ad_config::settings::{CustomModel, FallbackRoute, LocalLlmSettings};
 use ad_core::{ModelRef, Provider};
 use ad_mcp::McpServerConfig;
 use serde_json::Value;
@@ -45,6 +45,12 @@ pub trait Setup: Send + Sync + 'static {
     /// there are none. Read every turn.
     fn custom_instructions(&self) -> String {
         String::new()
+    }
+
+    /// The custom model a value `custom:<id>` names (設定 → カスタムモデル). `select` takes
+    /// such a value as its orchestrator; a turn on one also gets its worker.
+    fn custom_model(&self, _value: &str) -> Option<CustomModel> {
+        None
     }
 
     /// Settings for the user's own local OpenAI-compatible server (設定 → ローカル LLM).
