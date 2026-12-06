@@ -98,6 +98,7 @@ fn keys_and_a_local_server_add_their_models() {
                 context_window: Some(8192),
                 max_tokens: None,
             }],
+            ..LocalLlmSettings::default()
         },
         ..Settings::default()
     };
@@ -448,4 +449,49 @@ async fn a_failed_read_keeps_the_last_list() {
 fn list_endpoints_cannot_point_elsewhere() {
     assert!(Endpoints::loopback("https://example.com").is_err());
     assert!(Endpoints::loopback("http://localhost.evil.example").is_err());
+}
+
+#[test]
+fn local_llm_overrides_apply_in_catalog() {
+    use ad_config::settings::LocalLlmThinking;
+    let home = tempfile::tempdir().unwrap();
+    let catalog = Catalog::new(home.path());
+    let settings = Settings {
+        local_llm: LocalLlmSettings {
+            base_url: Some("http://127.0.0.1:11434/v1".into()),
+            models: vec![LocalModel {
+                id: "qwen3:8b".into(),
+                context_window: Some(32_768),
+                max_tokens: None,
+            }],
+            context_window: Some(16_384),
+            max_output: Some(2_048),
+            thinking: LocalLlmThinking::Qwen,
+            supports_images: false,
+            ..LocalLlmSettings::default()
+        },
+        ..Settings::default()
+    };
+    let snapshot = catalog.snapshot(&settings, &accounts(&[]));
+    let model = snapshot.find("local-llm", "qwen3:8b").unwrap();
+    assert_eq!(model.context_window, 16_384);
+    assert_eq!(model.max_output, 2_048);
+    assert!(!model.supports_images);
+    assert_eq!(model.reasoning_efforts, ["off", "high"]);
+
+    let effort_settings = Settings {
+        local_llm: LocalLlmSettings {
+            thinking: LocalLlmThinking::ReasoningEffort,
+            max_output: None,
+            ..settings.local_llm.clone()
+        },
+        ..Settings::default()
+    };
+    let model = catalog
+        .snapshot(&effort_settings, &accounts(&[]))
+        .find("local-llm", "qwen3:8b")
+        .unwrap()
+        .clone();
+    assert_eq!(model.reasoning_efforts, ["off", "low", "medium", "high"]);
+    assert_eq!(model.max_output, 4_096);
 }

@@ -8,7 +8,7 @@ use std::time::Duration;
 use ad_config::catalog::{Billing, Endpoints};
 use ad_config::factory::ProviderEndpoints;
 use ad_config::model_value::parse_model_value;
-use ad_config::settings::{FallbackRoute, ToolMode};
+use ad_config::settings::{FallbackRoute, LocalLlmSettings, ToolMode};
 use ad_config::{
     Accounts, ApiKeyKind, BuildError, Catalog, CredentialFile, ProviderFactory, Settings,
     SettingsStore, Snapshot, accounts_view,
@@ -382,6 +382,10 @@ impl Setup for Backend {
 
     fn custom_instructions(&self) -> String {
         self.settings.get().custom_instructions(false)
+    }
+
+    fn local_llm(&self) -> Option<LocalLlmSettings> {
+        Some(self.settings.get().local_llm.clone())
     }
 
     fn subagents(&self) -> SubagentSettings {

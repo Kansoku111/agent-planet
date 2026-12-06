@@ -8,9 +8,10 @@ use std::time::Duration;
 
 use ad_agent::{
     Agent, AgentError, AgentSettings, CompactionReason, ContextPurpose, EndDecision, EndInfo,
-    Event, Hooks, ProjectInstructions, PrunedResult, RetryPolicy, RunOutcome, RunStatus,
-    ToolCallInfo, ToolDecision, touched_file,
+    Event, Hooks, InstructionSettings, ProjectInstructions, PrunePolicy, PrunedResult, RetryPolicy,
+    RunOutcome, RunStatus, ToolCallInfo, ToolDecision, touched_file,
 };
+use ad_config::settings::LocalLlmSettings;
 use ad_core::{
     AgentEvent, AssistantMessage, CancellationToken, ContentBlock, Message, ModelRef,
     PermissionMode, StreamEvent, StreamOptions, Tool, ToolContext, ToolOutput, Usage, UserMessage,
@@ -38,8 +39,15 @@ const PUBLISH_AFTER: Duration = Duration::from_millis(60);
 const SAVE_AFTER: Duration = Duration::from_millis(400);
 
 const CHATGPT: &str = "openai-codex";
+pub(super) const LOCAL_LLM: &str = "local-llm";
 /// A ChatGPT failure asking to wait longer than this is not retried (ad-provider-openai).
 const LONGEST_RETRY_WAIT_MS: u64 = 60_000;
+/// Tighter tool-result pruning for small local LLM context windows.
+const LOCAL_AGGRESSIVE_PRUNE: PrunePolicy = PrunePolicy {
+    threshold_chars: 2_048,
+    head_chars: 1_024,
+    tail_chars: 512,
+};
 
 pub(super) struct Job {
     /// The task as it was when the message was accepted.
@@ -167,8 +175,47 @@ pub(super) fn builtin_tools(shell: &Shell) -> Vec<Arc<dyn Tool>> {
     ]
 }
 
+/// Local LLM settings when `provider` is the local server; `None` for cloud providers.
+pub(super) fn local_llm_for(
+    setup: &dyn crate::setup::Setup,
+    provider: &str,
+) -> Option<LocalLlmSettings> {
+    if provider == LOCAL_LLM {
+        setup.local_llm()
+    } else {
+        None
+    }
+}
+
+/// Byte budget per scope for `AGENTS.md` / `CLAUDE.md` files; `0` skips loading them.
+pub(super) fn instruction_budget(local: Option<&LocalLlmSettings>) -> usize {
+    local.map_or_else(
+        || InstructionSettings::default().max_bytes,
+        |settings| settings.instruction_max_bytes,
+    )
+}
+
+/// Standing instructions for a turn. On local LLMs, global personalization is opt-in and
+/// local-only instructions can be supplied independently.
+pub(super) fn personal_instructions(
+    setup: &dyn crate::setup::Setup,
+    local: Option<&LocalLlmSettings>,
+    allowed: bool,
+) -> Option<String> {
+    if !allowed {
+        return None;
+    }
+    match local {
+        Some(local) => {
+            let global = local.apply_personalize.then(|| setup.custom_instructions());
+            prompt::combine_instructions(global.as_deref(), Some(&local.custom_instructions))
+        }
+        None => prompt::user_instructions(&setup.custom_instructions()),
+    }
+}
+
 /// How the agents of ordinary tasks run, whichever of them calls `provider`.
-pub(super) fn agent_settings(provider: &str) -> AgentSettings {
+pub(super) fn agent_settings(provider: &str, local: Option<&LocalLlmSettings>) -> AgentSettings {
     let mut settings = AgentSettings::default();
     if provider == CHATGPT {
         // The old app's retries for ChatGPT (ad-provider-openai/README.md).
@@ -178,6 +225,9 @@ pub(super) fn agent_settings(provider: &str) -> AgentSettings {
             max_delay: Duration::from_secs(30),
             jitter: 0.2,
         };
+    }
+    if local.is_some_and(|local| local.aggressive_prune) {
+        settings.compaction.prune = Some(LOCAL_AGGRESSIVE_PRUNE);
     }
     settings
 }
@@ -233,13 +283,23 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
     let side = thread.side_chat_of.is_some();
     // How an agent team runs the turns of its tasks.
     let policy = tasks.owner().and_then(|owner| owner.policy(&thread));
+    let local = local_llm_for(tasks.setup.as_ref(), &selection.model.provider);
     let builtin_tools_on = policy.as_ref().is_none_or(|policy| policy.builtin_tools);
+    let basic_tools_on = local.as_ref().is_none_or(|local| local.basic_tools);
+    let builtin_mcp_on = builtin_tools_on && local.as_ref().is_none_or(|local| local.builtin_mcp);
+    let external_mcp_on = local.as_ref().is_none_or(|local| local.external_mcp);
+    let skill_catalog_on = local.as_ref().is_none_or(|local| local.skill_catalog);
+    let goals_on = !side
+        && policy.as_ref().is_none_or(|policy| policy.goals)
+        && local.as_ref().is_none_or(|local| local.goals);
+    let subagents_on = local.as_ref().is_none_or(|local| local.subagents);
+    let web_search_on = builtin_tools_on && local.as_ref().is_none_or(|local| local.web_search);
     let mcp_scope = policy.as_ref().map_or(McpScope::All, |policy| policy.mcp);
     let escalation = !side && policy.as_ref().is_none_or(|policy| policy.escalation);
     // PTC replaces the built-in tools with `js`; everything else the turn offers stays. A team
     // turn without the built-in tools gets no `js` either. Without Node the turn fails with the
     // reason: it never runs native instead (docs/ptc.md).
-    let ptc_turn = match ptc::is_ptc(&thread) && builtin_tools_on {
+    let ptc_turn = match ptc::is_ptc(&thread) && builtin_tools_on && basic_tools_on {
         true => Some(ptc::Turn {
             setup: tasks
                 .ptc
@@ -254,17 +314,18 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
     let (asks, mut questions) = mpsc::unbounded_channel();
     let mut tools: Vec<Arc<dyn Tool>> = match &ptc_turn {
         Some(turn) => vec![turn.tool(&tasks, &live, &asks)],
-        None => builtin_tools(&shell)
+        None if basic_tools_on => builtin_tools(&shell)
             .into_iter()
             .map(|tool| match escalation {
                 true => Escalatable::wrap(tool, mode, &grants),
                 false => tool,
             })
             .collect(),
+        None => Vec::new(),
     };
 
     // The MCP tool list is taken anew every turn.
-    let configured = match side || mcp_scope != McpScope::All {
+    let configured = match side || mcp_scope != McpScope::All || !external_mcp_on {
         true => Ok(Vec::new()),
         false => tasks.setup.mcp_servers(),
     };
@@ -273,8 +334,8 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
         Vec::new()
     });
     let offered = match mcp_scope {
-        McpScope::All => builtin_tools_on,
-        McpScope::Browser(wanted) => wanted,
+        McpScope::All => builtin_mcp_on,
+        McpScope::Browser(wanted) => wanted && local.as_ref().is_none_or(|local| local.builtin_mcp),
     };
     let builtin = match tasks.builtin_mcp.get().filter(|_| !side && offered) {
         Some(host) => {
@@ -294,8 +355,11 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
         live.notice("warning", &format!("MCP サーバーを使えません: {failure}"));
     }
 
-    let instructions = match tasks.instructions(&thread.id, &workspace).await {
-        Ok(instructions) => Some(instructions),
+    let instructions = match tasks
+        .instructions(&thread.id, &workspace, instruction_budget(local.as_ref()))
+        .await
+    {
+        Ok(instructions) => instructions,
         Err(error) => {
             live.notice(
                 "warning",
@@ -304,37 +368,36 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
             None
         }
     };
-    let skills = match tasks.skills(&workspace).await {
-        Ok(found) => skills::catalog_prompt(&found),
-        Err(error) => {
-            live.notice("warning", &format!("スキルを読めませんでした: {error:#}"));
-            None
+    let skills = if skill_catalog_on {
+        match tasks.skills(&workspace).await {
+            Ok(found) => skills::catalog_prompt(&found),
+            Err(error) => {
+                live.notice("warning", &format!("スキルを読めませんでした: {error:#}"));
+                None
+            }
         }
+    } else {
+        None
     };
     // A team's turn without the built-in tools gets no web search either.
-    let searching = builtin_tools_on && crate::web_search::offer(tasks.setup.as_ref(), &mut tools);
-    let mut system = match &ptc_turn {
-        Some(turn) => turn.instructions(&workspace),
-        None => prompt::system_prompt(&workspace, mode, shell.name, &tools, !side),
-    };
-    if searching {
-        system = format!("{system}\n\n{}", crate::web_search::GUIDANCE);
+    let searching = web_search_on && crate::web_search::offer(tasks.setup.as_ref(), &mut tools);
+    if skill_catalog_on {
+        tools.push(Arc::new(tasks.skill_tool()));
     }
-    tools.push(Arc::new(tasks.skill_tool()));
     let goals = GoalRun::new(tasks.clone(), &thread.id);
-    if !side && policy.as_ref().is_none_or(|policy| policy.goals) {
+    if goals_on {
         tools.extend(goals.tools());
-        system = format!("{system}\n\n{}", goal::guidance());
     }
     // A command runs no conversation that could delegate. A team's tasks have no
     // subagents: a leader hands work to children, which the team panel shows, and a
     // child does its own.
     let delegating = match job.command {
         Some(_) => Plan::Off,
-        None if policy.is_some() => Plan::Off,
+        None if policy.is_some() || !subagents_on => Plan::Off,
         None => subagents::plan(&tasks.setup.subagents()),
     };
     let mut team = None;
+    let mut extra_guidance: Vec<String> = Vec::new();
     match delegating {
         Plan::Off => {}
         Plan::Unusable(reason) => live.notice("warning", &reason),
@@ -349,7 +412,7 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
                 Ok(bridged) => {
                     tools.extend(bridged.tools);
                     if let Some(text) = bridged.guidance {
-                        system = format!("{system}\n\n{text}");
+                        extra_guidance.push(text);
                     }
                 }
                 Err(error) => live.notice("warning", &format!("{error:#}")),
@@ -367,7 +430,7 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
             match Team::open(tasks.clone(), &live, lead).await {
                 Ok(opened) => {
                     tools.extend(opened.lead_tools(pinned.as_ref(), live.input.clone()));
-                    system = format!("{system}\n\n{}", opened.guidance(pinned.as_ref()));
+                    extra_guidance.push(opened.guidance(pinned.as_ref()));
                     team = Some(opened);
                 }
                 Err(error) => live.notice(
@@ -386,7 +449,7 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
         });
         tools.extend(policy.tools.iter().cloned());
     }
-    if let Some(extensions) = tasks.extensions.get().filter(|_| !side && builtin_tools_on) {
+    if let Some(extensions) = tasks.extensions.get().filter(|_| !side && builtin_mcp_on) {
         for tool in extensions.tools() {
             let name = tool.spec().name;
             // A server of the user's with the same name wins: two tools cannot share one.
@@ -395,17 +458,42 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
             }
         }
     }
+    let mut system = match &ptc_turn {
+        Some(turn) => turn.instructions(&workspace),
+        None if local
+            .as_ref()
+            .is_some_and(|local| local.compact_prompt || !local.basic_tools) =>
+        {
+            prompt::compact_system_prompt(
+                &workspace,
+                mode,
+                shell.name,
+                !tools.is_empty(),
+                !side && escalation,
+            )
+        }
+        None => prompt::system_prompt(&workspace, mode, shell.name, &tools, !side),
+    };
+    if searching {
+        system = format!("{system}\n\n{}", crate::web_search::GUIDANCE);
+    }
+    if goals_on {
+        system = format!("{system}\n\n{}", goal::guidance());
+    }
+    for text in extra_guidance {
+        system = format!("{system}\n\n{text}");
+    }
     if let Some(text) = &mcp.instructions {
         system = format!("{system}\n\n{text}");
     }
     if let Some(text) = policy.as_ref().and_then(|policy| policy.prompt.as_ref()) {
         system = format!("{system}\n\n{text}");
     }
-    let personal = policy
-        .as_ref()
-        .is_none_or(|policy| policy.personalize)
-        .then(|| prompt::user_instructions(&tasks.setup.custom_instructions()))
-        .flatten();
+    let personal = personal_instructions(
+        tasks.setup.as_ref(),
+        local.as_ref(),
+        policy.as_ref().is_none_or(|policy| policy.personalize),
+    );
     let system = prompt::finish(system, instructions.as_deref(), skills, personal);
 
     let has_image = job
@@ -419,7 +507,7 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
         );
     }
 
-    let mut settings = agent_settings(&selection.model.provider);
+    let mut settings = agent_settings(&selection.model.provider, local.as_ref());
     if let Some(cap) = policy.as_ref().and_then(|policy| policy.compaction_cap) {
         settings.compaction.threshold_cap = Some(cap);
     }
@@ -450,6 +538,7 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
     };
     let options = StreamOptions {
         session_id: Some(session.clone()),
+        temperature: local.as_ref().and_then(|local| local.temperature),
         ..StreamOptions::default()
     };
     let agent = Agent::builder(selection.provider, selection.model, context)

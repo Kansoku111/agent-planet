@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use ad_config::pricing::Pricing;
-use ad_config::settings::FallbackRoute;
+use ad_config::settings::{FallbackRoute, LocalLlmSettings};
 use ad_core::{ModelRef, Provider};
 use ad_mcp::McpServerConfig;
 use serde_json::Value;
@@ -45,6 +45,13 @@ pub trait Setup: Send + Sync + 'static {
     /// there are none. Read every turn.
     fn custom_instructions(&self) -> String {
         String::new()
+    }
+
+    /// Settings for the user's own local OpenAI-compatible server (設定 → ローカル LLM).
+    /// Scripted test setups leave this `None` so dummy `"local-llm"` models keep full tools
+    /// unless a test explicitly tests local LLM policies.
+    fn local_llm(&self) -> Option<LocalLlmSettings> {
+        None
     }
 
     /// Whether ordinary tasks may start subagents, and where they run. Read at every use.

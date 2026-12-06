@@ -23,7 +23,7 @@ pub(crate) use builtin::{Definition, EFFORT_ORDER};
 use crate::credentials::{ApiKeyKind, CredentialError, CredentialFile};
 use crate::model_value::{current_provider_id, model_value, parse_model_value};
 use crate::pricing::{CostTable, Pricing, deepseek_pricing};
-use crate::settings::Settings;
+use crate::settings::{LocalLlmThinking, Settings};
 use lists::{CommandCodeModel, Endpoint, Lists};
 
 /// Provider ids and the names the UI shows (the old app's `PROVIDER_LABELS`;
@@ -610,32 +610,44 @@ fn command_code_model(model: &CommandCodeModel) -> ModelInfo {
 }
 
 fn local_models(settings: &Settings) -> Vec<ModelInfo> {
-    let Some(base_url) = settings.local_llm.base_url.as_deref() else {
+    let local = &settings.local_llm;
+    let Some(base_url) = local.base_url.as_deref() else {
         return Vec::new();
     };
     let strata = normalize_base_url(base_url).is_ok_and(|url| url == STRATA_BASE_URL);
-    settings
-        .local_llm
+    local
         .models
         .iter()
         .map(|model| {
-            let efforts: &[&str] = if strata && model.id == STRATA_REASONING_MODEL {
-                &["off", "low", "medium", "high"]
-            } else {
-                &[]
+            let efforts: &[&str] = match local.thinking {
+                LocalLlmThinking::None if strata && model.id == STRATA_REASONING_MODEL => {
+                    &["off", "low", "medium", "high"]
+                }
+                LocalLlmThinking::None => &[],
+                LocalLlmThinking::ReasoningEffort => &["off", "low", "medium", "high"],
+                LocalLlmThinking::Qwen
+                | LocalLlmThinking::QwenChatTemplate
+                | LocalLlmThinking::Deepseek => &["off", "high"],
+            };
+            let effective = ad_provider_chat::local::LocalModel {
+                id: model.id.clone(),
+                context_window: local.context_window.or(model.context_window),
+                max_tokens: model.max_tokens,
+            };
+            let context_window = effective.context_window_or_default();
+            let max_output = match local.max_output {
+                Some(limit) => limit.min(context_window),
+                None => effective.max_output(),
             };
             ModelInfo {
                 provider: "local-llm".into(),
                 id: model.id.clone(),
                 name: model.id.clone(),
                 api: Api::Chat,
-                context_window: model.context_window_or_default(),
-                max_context_window: model.context_window_or_default(),
-                max_output: model.max_output(),
-                // Images are sent by default: current local models (qwen and
-                // others) read them, and a text-only server rejects the request
-                // visibly rather than silently losing the picture.
-                supports_images: true,
+                context_window,
+                max_context_window: context_window,
+                max_output,
+                supports_images: local.supports_images,
                 reasoning_efforts: efforts.iter().map(|l| (*l).to_owned()).collect(),
                 pricing: None,
                 listed: true,

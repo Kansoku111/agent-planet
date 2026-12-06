@@ -16,14 +16,14 @@ use std::sync::{Arc, Mutex, PoisonError};
 use ad_core::{ModelRef, Provider};
 use ad_provider_anthropic::AnthropicConfig;
 use ad_provider_chat::local::is_model_id;
-use ad_provider_chat::{ApiKey, ChatConfig, ChatProvider, CompatOverride, presets};
+use ad_provider_chat::{ApiKey, ChatConfig, ChatProvider, CompatOverride, ThinkingParam, presets};
 use ad_provider_openai::auth::{AuthEndpoints, ChatGptAuth, CredentialStore};
 use ad_provider_openai::{CodexProvider, OpenAiProvider, Transport};
 
 use crate::catalog::{Api, Catalog, EFFORT_ORDER};
 use crate::credentials::{ApiKeyKind, CredentialError, CredentialFile};
 use crate::model_value::{LEGACY_DEEPSEEK, current_provider_id};
-use crate::settings::Settings;
+use crate::settings::{LocalLlmThinking, Settings};
 
 use routes::{AnthropicRoute, ChatGptRoute, Relabeled};
 
@@ -100,7 +100,7 @@ pub enum BuildError {
     MissingKey(ApiKeyKind),
     #[error("モデル {id} は {provider} のモデル一覧にありません。モデルを選び直してください")]
     UnknownModel { provider: String, id: String },
-    #[error("ローカル LLM の接続先が設定されていません（設定 → アカウント → ローカル LLM）")]
+    #[error("ローカル LLM の接続先が設定されていません（設定 → ローカル LLM）")]
     NoLocalServer,
     #[error(transparent)]
     Credentials(#[from] CredentialError),
@@ -358,17 +358,37 @@ impl ProviderFactory {
                 }
             }
             "local-llm" => {
-                let base_url = settings
-                    .local_llm
-                    .base_url
-                    .as_deref()
-                    .ok_or(BuildError::NoLocalServer)?;
-                if !is_model_id(model_id)
-                    || !settings.local_llm.models.iter().any(|m| m.id == model_id)
-                {
+                let local = &settings.local_llm;
+                let base_url = local.base_url.as_deref().ok_or(BuildError::NoLocalServer)?;
+                if !is_model_id(model_id) || !local.models.iter().any(|m| m.id == model_id) {
                     return Err(unknown());
                 }
-                let config = presets::local_llm(base_url);
+                let mut config = presets::local_llm(base_url);
+                config.compat.images = local.supports_images;
+                match local.thinking {
+                    LocalLlmThinking::None => {}
+                    LocalLlmThinking::ReasoningEffort => {
+                        config.compat.thinking = ThinkingParam::None;
+                        config.compat.reasoning_effort = true;
+                        config
+                            .compat
+                            .effort_map
+                            .insert("off".into(), Some("none".into()));
+                    }
+                    LocalLlmThinking::Qwen => {
+                        config.compat.thinking = ThinkingParam::Qwen;
+                        config.compat.reasoning_effort = false;
+                    }
+                    LocalLlmThinking::QwenChatTemplate => {
+                        config.compat.thinking = ThinkingParam::QwenChatTemplate;
+                        config.compat.reasoning_effort = false;
+                    }
+                    LocalLlmThinking::Deepseek => {
+                        config.compat.thinking = ThinkingParam::Deepseek;
+                        config.compat.reasoning_effort = false;
+                        config.compat.require_reasoning_content = true;
+                    }
+                }
                 self.chat(config, self.local_key(base_url.to_owned()))?
             }
             other => return Err(BuildError::UnknownProvider(other.to_owned())),

@@ -67,14 +67,31 @@
       "imageTool": true,
       "lastWorkspace": "D:/work/project",
       "localLlm": {
+        "aggressivePrune": true,
+        "applyPersonalize": false,
         "baseURL": "http://127.0.0.1:1234/v1",
+        "basicTools": true,
+        "builtinMcp": false,
+        "compactPrompt": true,
+        "contextWindow": 16384,
+        "customInstructions": "短く答えて",
+        "externalMcp": false,
+        "goals": false,
+        "instructionMaxBytes": 8192,
+        "maxOutput": 2048,
         "models": [
           {
             "contextWindow": 32768,
             "id": "qwen3:8b",
             "maxTokens": 8192
           }
-        ]
+        ],
+        "skillCatalog": false,
+        "subagents": false,
+        "supportsImages": false,
+        "temperature": 0.4,
+        "thinking": "qwen",
+        "webSearch": false
       },
       "modelAutoUpdate": false,
       "modelVisibility": {
@@ -223,14 +240,31 @@
       "imageTool": true,
       "lastWorkspace": "D:/work/project",
       "localLlm": {
+        "aggressivePrune": true,
+        "applyPersonalize": false,
         "baseURL": "http://127.0.0.1:1234/v1",
+        "basicTools": true,
+        "builtinMcp": false,
+        "compactPrompt": true,
+        "contextWindow": 16384,
+        "customInstructions": "短く答えて",
+        "externalMcp": false,
+        "goals": false,
+        "instructionMaxBytes": 8192,
+        "maxOutput": 2048,
         "models": [
           {
             "contextWindow": 32768,
             "id": "qwen3:8b",
             "maxTokens": 8192
           }
-        ]
+        ],
+        "skillCatalog": false,
+        "subagents": false,
+        "supportsImages": false,
+        "temperature": 0.4000000059604645,
+        "thinking": "qwen",
+        "webSearch": false
       },
       "modelAutoUpdate": false,
       "modelVisibility": {

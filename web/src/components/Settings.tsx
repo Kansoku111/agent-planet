@@ -6,6 +6,7 @@ import { UsagePanel } from './UsagePanel'
 import { AboutSettings } from './settings/AboutSettings'
 import { AccountsSettings } from './settings/AccountsSettings'
 import { GeneralSettings } from './settings/GeneralSettings'
+import { LocalLlmSettings } from './settings/LocalLlmSettings'
 import { ModelsSettings } from './settings/ModelsSettings'
 import { PersonalizeSettings } from './settings/PersonalizeSettings'
 import { SkillsSettings } from './settings/SkillsSettings'
@@ -17,6 +18,7 @@ export function SettingsDialog({ tab }: { tab: SettingsTab }) {
   const tabs: { id: SettingsTab; label: string }[] = [
     { id: 'accounts', label: 'アカウント' },
     { id: 'models', label: 'モデル' },
+    { id: 'localLlm', label: 'ローカル LLM' },
     { id: 'general', label: '一般' },
     { id: 'teams', label: 'エージェントチーム' },
     { id: 'personalize', label: 'パーソナライズ' },
@@ -45,6 +47,7 @@ export function SettingsDialog({ tab }: { tab: SettingsTab }) {
         <div className="settings-content">
           {tab === 'accounts' && <AccountsSettings />}
           {tab === 'models' && <ModelsSettings contextOptions={CONTEXT_OPTIONS} />}
+          {tab === 'localLlm' && <LocalLlmSettings />}
           {tab === 'teams' && <TeamSettings />}
           {tab === 'personalize' && <PersonalizeSettings />}
           {tab === 'skills' && <SkillsSettings />}

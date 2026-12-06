@@ -2694,6 +2694,41 @@ button.history-hit:hover { background: var(--bg-hover); }
   overflow-wrap: anywhere;
 }
 
+.local-llm-presets {
+  flex-wrap: wrap;
+  align-self: flex-start;
+}
+
+.local-llm-field h4,
+.account-card .setting.compact h4 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.local-llm-field p {
+  margin: 2px 0 0;
+  font-size: 12px;
+}
+
+.account-card .setting.compact p {
+  font-size: 12px;
+}
+
+.account-card .setting.compact select {
+  max-width: 100%;
+  flex: none;
+}
+
+.account-card .setting.compact.local-llm-select-row {
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+
+.instructions-input.local-llm-instructions {
+  min-height: 96px;
+}
+
 .instructions-input {
   width: 100%;
   min-height: 180px;

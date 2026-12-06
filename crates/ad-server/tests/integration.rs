@@ -29,6 +29,8 @@ mod files;
 mod gp;
 #[path = "key_checks.rs"]
 mod key_checks;
+#[path = "local_llm.rs"]
+mod local_llm;
 #[path = "mcp.rs"]
 mod mcp;
 #[path = "ops_models.rs"]

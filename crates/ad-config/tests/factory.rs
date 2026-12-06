@@ -128,6 +128,7 @@ async fn setup_with(
                 context_window: Some(16_000),
                 max_tokens: None,
             }],
+            ..LocalLlmSettings::default()
         },
         ..Settings::default()
     };
@@ -653,4 +654,42 @@ async fn a_changed_key_applies_to_the_next_request() {
         .await;
     assert!(result.is_err());
     assert!(setup.server.requests().is_empty());
+}
+
+#[tokio::test]
+async fn local_llm_thinking_dialect_is_sent_on_wire() {
+    use ad_config::settings::LocalLlmThinking;
+    let mut setup = setup().await;
+    setup.settings.local_llm.thinking = LocalLlmThinking::Qwen;
+    let model = setup.model("local-llm", "qwen3:8b", Some("high"));
+    let provider = setup.factory.build(&model, &setup.settings).unwrap();
+    let mut events = provider
+        .stream(
+            &model,
+            &hello(),
+            &StreamOptions::default(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    while events.next().await.is_some() {}
+    let body = setup.server.take().remove(0).json();
+    assert_eq!(body["enable_thinking"], json!(true));
+    assert!(body.get("reasoning_effort").is_none());
+
+    setup.settings.local_llm.thinking = LocalLlmThinking::ReasoningEffort;
+    let model = setup.model("local-llm", "qwen3:8b", Some("off"));
+    let provider = setup.factory.build(&model, &setup.settings).unwrap();
+    let mut events = provider
+        .stream(
+            &model,
+            &hello(),
+            &StreamOptions::default(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    while events.next().await.is_some() {}
+    let body = setup.server.take().remove(0).json();
+    assert_eq!(body["reasoning_effort"], json!("none"));
 }

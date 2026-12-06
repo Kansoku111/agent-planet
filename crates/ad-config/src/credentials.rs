@@ -177,9 +177,7 @@ pub enum CredentialError {
     #[error("{0}")]
     InvalidKey(&'static str),
     /// The local server's key is saved for one server, so it needs its URL.
-    #[error(
-        "ローカル LLM のキーは接続先の URL と一緒に保存します（設定 → アカウント → ローカル LLM）"
-    )]
+    #[error("ローカル LLM のキーは接続先の URL と一緒に保存します（設定 → ローカル LLM）")]
     NeedsServer,
 }
 

@@ -42,6 +42,62 @@ pub fn user_instructions(body: &str) -> Option<String> {
     })
 }
 
+/// Combines optional global and local-LLM-only standing instructions into a single
+/// [`user_instructions`] section.
+pub fn combine_instructions(global: Option<&str>, local: Option<&str>) -> Option<String> {
+    let parts: Vec<&str> = [global, local]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .collect();
+    if parts.is_empty() {
+        return None;
+    }
+    user_instructions(&parts.join("\n\n"))
+}
+
+/// Shorter base system prompt for local LLMs. When `has_tools` is false (pure chat mode),
+/// omits workspace, shell and permission instructions entirely.
+pub fn compact_system_prompt(
+    cwd: &Path,
+    mode: PermissionMode,
+    shell: &str,
+    has_tools: bool,
+    can_ask: bool,
+) -> String {
+    let date = chrono::Local::now().format("%Y-%m-%d");
+    if !has_tools {
+        return format!(
+            "You are a helpful assistant in Agent Planet. Reply in the language of the user's latest message.\n\
+             Today's date: {date}"
+        );
+    }
+    let platform = match std::env::consts::OS {
+        "windows" => "Windows",
+        "macos" => "macOS",
+        other => other,
+    };
+    let (permissions, asking) = match mode {
+        PermissionMode::ReadOnly => (
+            "read-only",
+            " (retry once with `sandbox_permissions` and `justification` to request access)",
+        ),
+        PermissionMode::WorkspaceWrite => (
+            "workspace-write",
+            " (retry once with `sandbox_permissions` and `justification` to request access)",
+        ),
+        PermissionMode::FullAccess => ("danger-full-access", ""),
+    };
+    let asking = if can_ask { asking } else { "" };
+    format!(
+        "You are a coding agent in Agent Planet. Reply in the language of the user's latest message. Verify your work with tools before finishing.\n\
+         Workspace: {} ({platform}, {shell}, {date})\n\
+         Permissions: {permissions}{asking}",
+        cwd.display()
+    )
+}
+
 /// `shell` names what the shell tool runs, e.g. "Windows PowerShell 5.1". `can_ask`: the
 /// agent may ask the user for a wider mode (a subagent cannot).
 pub fn system_prompt(

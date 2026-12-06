@@ -182,18 +182,43 @@ async fn build(
             .await?
             .context("このサブエージェントの会話の記録がありません")?,
     };
+    let local = run::local_llm_for(tasks.setup.as_ref(), &selection.model.provider);
     let mode = team.lead.mode;
     let shell = run::shell_of(&tasks, mode);
-    let mut tool_list: Vec<Arc<dyn Tool>> = run::builtin_tools(&shell);
-    tool_list.push(Arc::new(tasks.skill_tool()));
-    let searching = crate::web_search::offer(tasks.setup.as_ref(), &mut tool_list);
-    tool_list.extend(tools::control(team, &name, inbox.clone()));
-    let instructions = tasks.load_instructions(&cwd).await.ok();
-    let catalog = match tasks.skills(&cwd).await {
-        Ok(found) => skills::catalog_prompt(&found),
-        Err(_) => None,
+    let basic_tools_on = local.as_ref().is_none_or(|local| local.basic_tools);
+    let skill_catalog_on = local.as_ref().is_none_or(|local| local.skill_catalog);
+    let web_search_on = local.as_ref().is_none_or(|local| local.web_search);
+    let mut tool_list: Vec<Arc<dyn Tool>> = if basic_tools_on {
+        run::builtin_tools(&shell)
+    } else {
+        Vec::new()
     };
-    let mut system = prompt::system_prompt(&cwd, mode, shell.name, &tool_list, false);
+    if skill_catalog_on {
+        tool_list.push(Arc::new(tasks.skill_tool()));
+    }
+    let searching = web_search_on && crate::web_search::offer(tasks.setup.as_ref(), &mut tool_list);
+    tool_list.extend(tools::control(team, &name, inbox.clone()));
+    let instructions = tasks
+        .load_instructions(&cwd, run::instruction_budget(local.as_ref()))
+        .await
+        .ok()
+        .flatten();
+    let catalog = if skill_catalog_on {
+        match tasks.skills(&cwd).await {
+            Ok(found) => skills::catalog_prompt(&found),
+            Err(_) => None,
+        }
+    } else {
+        None
+    };
+    let mut system = if local
+        .as_ref()
+        .is_some_and(|local| local.compact_prompt || !local.basic_tools)
+    {
+        prompt::compact_system_prompt(&cwd, mode, shell.name, !tool_list.is_empty(), false)
+    } else {
+        prompt::system_prompt(&cwd, mode, shell.name, &tool_list, false)
+    };
     system = format!(
         "{system}\n\n{}\n\n{}",
         tools::CHILD_CONTEXT,
@@ -202,7 +227,7 @@ async fn build(
     if searching {
         system = format!("{system}\n\n{}", crate::web_search::GUIDANCE);
     }
-    let personal = prompt::user_instructions(&tasks.setup.custom_instructions());
+    let personal = run::personal_instructions(tasks.setup.as_ref(), local.as_ref(), true);
     let system = prompt::finish(system, instructions.as_deref(), catalog, personal);
     let hooks = Arc::new(ChildHooks {
         inbox,
@@ -215,9 +240,10 @@ async fn build(
     };
     let options = StreamOptions {
         session_id: Some(session.clone()),
+        temperature: local.as_ref().and_then(|local| local.temperature),
         ..StreamOptions::default()
     };
-    let settings = run::agent_settings(&selection.model.provider);
+    let settings = run::agent_settings(&selection.model.provider, local.as_ref());
     let agent = Agent::builder(selection.provider, selection.model.clone(), context)
         .system_prompt(system)
         .tools(tool_list)

@@ -9,9 +9,10 @@ use serde_json::{Map, Value};
 
 use super::team::is_claude_model;
 use super::{
-    CustomInstructionItem, FallbackRoute, InstructionTargets, LocalLlmSettings, MAX_TEAM_PRESETS,
-    Settings, SideChatChoice, SubagentRoute, SubagentRoutes, TeamPreset, Theme, ToolMode,
-    UsageCurrency,
+    CustomInstructionItem, FallbackRoute, InstructionTargets, LOCAL_LLM_MAX_CONTEXT_WINDOW,
+    LOCAL_LLM_MAX_INSTRUCTION_BYTES, LOCAL_LLM_MAX_MAX_OUTPUT, LOCAL_LLM_MIN_CONTEXT_WINDOW,
+    LOCAL_LLM_MIN_MAX_OUTPUT, LocalLlmSettings, LocalLlmThinking, MAX_TEAM_PRESETS, Settings,
+    SideChatChoice, SubagentRoute, SubagentRoutes, TeamPreset, Theme, ToolMode, UsageCurrency,
 };
 use crate::model_value::{current_model_value, parse_model_value};
 
@@ -126,7 +127,7 @@ pub(super) fn apply(settings: &mut Settings, patch: &Value) -> Result<()> {
         next.custom_instruction_items = instructions(value)?;
     }
     if let Some(value) = patch.get("localLlm") {
-        next.local_llm = local_llm(value)?;
+        next.local_llm = merge_local_llm(&current.local_llm, value)?;
     }
     if let Some(value) = patch.get("agentTeams") {
         next.agent_teams = current.agent_teams.merged(value)?;
@@ -504,59 +505,160 @@ fn instructions(value: &Value) -> Result<Vec<CustomInstructionItem>> {
         .collect()
 }
 
-fn local_llm(value: &Value) -> Result<LocalLlmSettings> {
+fn merge_local_llm(current: &LocalLlmSettings, value: &Value) -> Result<LocalLlmSettings> {
     let value = record(value, "localLlm")?;
-    let base_url = match value.get("baseURL") {
-        Some(Value::Null) => None,
-        other => {
-            let text = other.and_then(Value::as_str).unwrap_or_default();
-            Some(normalize_base_url(text).map_err(|error| error.to_string())?)
-        }
-    };
-    let list = value
-        .get("models")
-        .and_then(Value::as_array)
-        .filter(|list| list.len() <= LOCAL_MODELS_MAX)
-        .ok_or_else(|| {
-            format!("localLlm.models は {LOCAL_MODELS_MAX} 件までの配列で指定してください")
-        })?;
-    let mut models = Vec::new();
-    for model in list {
-        let id = model["id"]
-            .as_str()
-            .filter(|id| is_model_id(id))
-            .ok_or("使えないモデル ID です")?;
-        let positive = |key: &str, message: &str| match &model[key] {
-            Value::Null => Ok(None),
-            value => value
-                .as_u64()
-                .filter(|number| *number > 0)
-                .map(Some)
-                .ok_or_else(|| message.to_owned()),
+    let mut next = current.clone();
+    if let Some(base_url) = value.get("baseURL") {
+        next.base_url = match base_url {
+            Value::Null => None,
+            other => {
+                let text = other.as_str().unwrap_or_default();
+                Some(normalize_base_url(text).map_err(|error| error.to_string())?)
+            }
         };
-        let context_window = positive(
-            "contextWindow",
-            "contextWindow は正の整数で指定してください",
-        )?;
-        let message = "maxTokens はコンテキスト長以下の正の整数で指定してください";
-        let max_tokens = positive("maxTokens", message)?;
-        if max_tokens
-            .zip(context_window)
-            .is_some_and(|(max, context)| max > context)
-        {
-            return Err(message.into());
+    }
+    if let Some(list) = value.get("models") {
+        let list = list
+            .as_array()
+            .filter(|list| list.len() <= LOCAL_MODELS_MAX)
+            .ok_or_else(|| {
+                format!("localLlm.models は {LOCAL_MODELS_MAX} 件までの配列で指定してください")
+            })?;
+        let mut models = Vec::new();
+        for model in list {
+            let id = model["id"]
+                .as_str()
+                .filter(|id| is_model_id(id))
+                .ok_or("使えないモデル ID です")?;
+            let positive = |key: &str, message: &str| match &model[key] {
+                Value::Null => Ok(None),
+                value => value
+                    .as_u64()
+                    .filter(|number| *number > 0)
+                    .map(Some)
+                    .ok_or_else(|| message.to_owned()),
+            };
+            let context_window = positive(
+                "contextWindow",
+                "contextWindow は正の整数で指定してください",
+            )?;
+            let message = "maxTokens はコンテキスト長以下の正の整数で指定してください";
+            let max_tokens = positive("maxTokens", message)?;
+            if max_tokens
+                .zip(context_window)
+                .is_some_and(|(max, context)| max > context)
+            {
+                return Err(message.into());
+            }
+            models.push(LocalModel {
+                id: id.to_owned(),
+                context_window,
+                max_tokens,
+            });
         }
-        models.push(LocalModel {
-            id: id.to_owned(),
-            context_window,
-            max_tokens,
-        });
+        next.models = models;
     }
-    // No server means no models either.
-    if base_url.is_none() {
-        models.clear();
+    // No server means no models either; other preferences stay saved for the next connection.
+    if next.base_url.is_none() {
+        next.models.clear();
     }
-    Ok(LocalLlmSettings { base_url, models })
+    for (key, field) in [
+        ("basicTools", &mut next.basic_tools),
+        ("builtinMcp", &mut next.builtin_mcp),
+        ("externalMcp", &mut next.external_mcp),
+        ("skillCatalog", &mut next.skill_catalog),
+        ("goals", &mut next.goals),
+        ("subagents", &mut next.subagents),
+        ("webSearch", &mut next.web_search),
+        ("compactPrompt", &mut next.compact_prompt),
+        ("aggressivePrune", &mut next.aggressive_prune),
+        ("applyPersonalize", &mut next.apply_personalize),
+        ("supportsImages", &mut next.supports_images),
+    ] {
+        if let Some(flag) = value.get(key) {
+            *field = boolean(flag, &format!("localLlm.{key}"))?;
+        }
+    }
+    if let Some(bytes) = value.get("instructionMaxBytes") {
+        let parsed = bytes
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .filter(|n| *n <= LOCAL_LLM_MAX_INSTRUCTION_BYTES)
+            .ok_or_else(|| {
+                format!(
+                    "指示ファイルの上限は 0〜{} バイトの整数で指定してください",
+                    thousands(LOCAL_LLM_MAX_INSTRUCTION_BYTES)
+                )
+            })?;
+        next.instruction_max_bytes = parsed;
+    }
+    if let Some(text) = value.get("customInstructions") {
+        let text = text
+            .as_str()
+            .ok_or("ローカル LLM 専用の指示は文字列で指定してください")?;
+        if length(text) > INSTRUCTIONS_MAX {
+            return Err(format!(
+                "ローカル LLM 専用の指示は {} 文字までです",
+                thousands(INSTRUCTIONS_MAX)
+            ));
+        }
+        next.custom_instructions = text.to_owned();
+    }
+    if let Some(window) = value.get("contextWindow") {
+        next.context_window = match window {
+            Value::Null => None,
+            other => Some(
+                other
+                    .as_u64()
+                    .filter(|n| {
+                        (LOCAL_LLM_MIN_CONTEXT_WINDOW..=LOCAL_LLM_MAX_CONTEXT_WINDOW).contains(n)
+                    })
+                    .ok_or_else(|| {
+                        format!(
+                            "コンテキスト長は {}〜{} の整数で指定してください",
+                            LOCAL_LLM_MIN_CONTEXT_WINDOW, LOCAL_LLM_MAX_CONTEXT_WINDOW
+                        )
+                    })?,
+            ),
+        };
+    }
+    if let Some(max_output) = value.get("maxOutput") {
+        next.max_output = match max_output {
+            Value::Null => None,
+            other => Some(
+                other
+                    .as_u64()
+                    .filter(|n| (LOCAL_LLM_MIN_MAX_OUTPUT..=LOCAL_LLM_MAX_MAX_OUTPUT).contains(n))
+                    .ok_or_else(|| {
+                        format!(
+                            "最大出力トークン数は {}〜{} の整数で指定してください",
+                            LOCAL_LLM_MIN_MAX_OUTPUT, LOCAL_LLM_MAX_MAX_OUTPUT
+                        )
+                    })?,
+            ),
+        };
+    }
+    if let (Some(max_output), Some(context_window)) = (next.max_output, next.context_window)
+        && max_output > context_window
+    {
+        return Err("最大出力トークン数はコンテキスト長以下で指定してください".into());
+    }
+    if let Some(thinking) = value.get("thinking") {
+        next.thinking = choose::<LocalLlmThinking>(thinking, "localLlm.thinking")?;
+    }
+    if let Some(temperature) = value.get("temperature") {
+        next.temperature = match temperature {
+            Value::Null => None,
+            other => {
+                let parsed = other
+                    .as_f64()
+                    .filter(|n| n.is_finite() && (0.0..=2.0).contains(n))
+                    .ok_or("temperature は 0〜2 の数値で指定してください")?;
+                Some(parsed as f32)
+            }
+        };
+    }
+    Ok(next)
 }
 
 // ------------------------------------------------------------ subagent routes

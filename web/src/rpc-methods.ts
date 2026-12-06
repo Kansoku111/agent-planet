@@ -5,7 +5,7 @@
 // that the other does not follow fails one of them. Requests not listed are still unchecked.
 import type { UsageDisplay } from '../shared/usage-score.js'
 import type {
-  CustomInstructionItem, PermissionMode, RouteParent, Settings, SideChatKind, SubagentRoute, TeamPreset, TeamSettings, Theme, ToolMode, UpdateChannel,
+  CustomInstructionItem, LocalLlmThinking, PermissionMode, RouteParent, Settings, SideChatKind, SubagentRoute, TeamPreset, TeamSettings, Theme, ToolMode, UpdateChannel,
 } from './types'
 
 type Choice = { model?: string | null; effort?: string | null }
@@ -57,7 +57,27 @@ export type SettingsPatch = {
   /** The whole list, refused unless `customInstructionItemsBase` is the list the edit started from. */
   customInstructionItems?: CustomInstructionItem[]
   customInstructionItemsBase?: CustomInstructionItem[]
-  localLlm?: { baseURL: string | null; models: { id: string; contextWindow?: number | null; maxTokens?: number | null }[] }
+  localLlm?: {
+    baseURL?: string | null
+    models?: { id: string; contextWindow?: number | null; maxTokens?: number | null }[]
+    basicTools?: boolean
+    builtinMcp?: boolean
+    externalMcp?: boolean
+    skillCatalog?: boolean
+    instructionMaxBytes?: number
+    goals?: boolean
+    subagents?: boolean
+    webSearch?: boolean
+    compactPrompt?: boolean
+    aggressivePrune?: boolean
+    applyPersonalize?: boolean
+    customInstructions?: string
+    contextWindow?: number | null
+    maxOutput?: number | null
+    thinking?: LocalLlmThinking
+    supportsImages?: boolean
+    temperature?: number | null
+  }
   agentTeams?: TeamSettingsPatch
   /** Merged by name; null removes one. */
   teamPresets?: Record<string, Omit<TeamPreset, 'name'> | null>

@@ -220,6 +220,11 @@ async fn blocking<T: Send + 'static>(
         .context("a file task stopped")?
 }
 
+struct CachedInstructions {
+    max_bytes: usize,
+    instructions: Arc<Mutex<ProjectInstructions>>,
+}
+
 pub struct Tasks {
     paths: AppPaths,
     user: UserFolders,
@@ -240,8 +245,9 @@ pub struct Tasks {
     creating: tokio::sync::Mutex<()>,
     removing: Mutex<HashSet<String>>,
     publishing: Mutex<()>,
-    /// Each task's instruction files, so that a folder's instructions are added once.
-    instructions: Mutex<HashMap<String, Arc<Mutex<ProjectInstructions>>>>,
+    /// Each task's instruction files and the byte budget they were loaded with, so that a folder's
+    /// instructions are added once and a changed budget reloads on the next turn.
+    instructions: Mutex<HashMap<String, CachedInstructions>>,
     mcp: mcp::McpCache,
     extensions: OnceLock<Arc<dyn Extensions>>,
     builtin_mcp: OnceLock<Arc<BuiltinMcp>>,
@@ -613,20 +619,40 @@ impl Tasks {
         &self,
         id: &str,
         workspace: &Path,
-    ) -> anyhow::Result<Arc<Mutex<ProjectInstructions>>> {
-        if let Some(found) = lock(&self.instructions).get(id) {
-            return Ok(found.clone());
+        max_bytes: usize,
+    ) -> anyhow::Result<Option<Arc<Mutex<ProjectInstructions>>>> {
+        if max_bytes == 0 {
+            lock(&self.instructions).remove(id);
+            return Ok(None);
         }
-        let loaded = self.load_instructions(workspace).await?;
-        lock(&self.instructions).insert(id.to_string(), loaded.clone());
-        Ok(loaded)
+        if let Some(found) = lock(&self.instructions).get(id)
+            && found.max_bytes == max_bytes
+        {
+            return Ok(Some(found.instructions.clone()));
+        }
+        let Some(loaded) = self.load_instructions(workspace, max_bytes).await? else {
+            return Ok(None);
+        };
+        lock(&self.instructions).insert(
+            id.to_string(),
+            CachedInstructions {
+                max_bytes,
+                instructions: loaded.clone(),
+            },
+        );
+        Ok(Some(loaded))
     }
 
-    /// The instruction files of a folder, not yet added to any conversation.
+    /// The instruction files of a folder, not yet added to any conversation. `max_bytes == 0`
+    /// skips reading instruction files altogether.
     async fn load_instructions(
         &self,
         workspace: &Path,
-    ) -> anyhow::Result<Arc<Mutex<ProjectInstructions>>> {
+        max_bytes: usize,
+    ) -> anyhow::Result<Option<Arc<Mutex<ProjectInstructions>>>> {
+        if max_bytes == 0 {
+            return Ok(None);
+        }
         // The old app's user files: AGENTS.md in the data folder and in the agents folder.
         let mut user_files = vec![self.paths.home.join("AGENTS.md")];
         if let Some(agents) = &self.user.agents {
@@ -634,11 +660,12 @@ impl Tasks {
         }
         let settings = InstructionSettings {
             user_files,
+            max_bytes,
             ..InstructionSettings::default()
         };
         let workspace = workspace.to_path_buf();
         let loaded = blocking(move || Ok(ProjectInstructions::load(&workspace, settings)?)).await?;
-        Ok(Arc::new(Mutex::new(loaded)))
+        Ok(Some(Arc::new(Mutex::new(loaded))))
     }
 
     /// The skills a task in `workspace` sees, read anew.

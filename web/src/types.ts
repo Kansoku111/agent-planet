@@ -475,8 +475,8 @@ export interface Settings extends UsageDisplay {
   remoteAccess: boolean
   /** Standing instructions, in the order they are listed (設定 → パーソナライズ). */
   customInstructionItems: CustomInstructionItem[]
-  /** A local OpenAI-compatible server and the models it listed (older saves lack it). */
-  localLlm?: { baseURL: string | null; models: { id: string; contextWindow?: number; maxTokens?: number }[] }
+  /** A local OpenAI-compatible server, its models, and local-only context/inference settings. */
+  localLlm?: LocalLlmSettings
   agentTeams: TeamSettings
   /** In the order they were first saved. */
   teamPresets?: TeamPreset[]
@@ -486,6 +486,30 @@ export interface Settings extends UsageDisplay {
   /** Off keeps the text but no agent reads it; older saves default to on. */
   tmParentHarnessEnabled?: boolean
   tmChildHarnessEnabled?: boolean
+}
+
+export type LocalLlmThinking = 'none' | 'reasoning-effort' | 'qwen' | 'qwen-chat-template' | 'deepseek'
+
+export interface LocalLlmSettings {
+  baseURL: string | null
+  models: { id: string; contextWindow?: number; maxTokens?: number }[]
+  basicTools?: boolean
+  builtinMcp?: boolean
+  externalMcp?: boolean
+  skillCatalog?: boolean
+  instructionMaxBytes?: number
+  goals?: boolean
+  subagents?: boolean
+  webSearch?: boolean
+  compactPrompt?: boolean
+  aggressivePrune?: boolean
+  applyPersonalize?: boolean
+  customInstructions?: string
+  contextWindow?: number | null
+  maxOutput?: number | null
+  thinking?: LocalLlmThinking
+  supportsImages?: boolean
+  temperature?: number | null
 }
 
 /**

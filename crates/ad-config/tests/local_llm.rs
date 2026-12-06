@@ -53,7 +53,17 @@ async fn connecting_saves_the_listed_models_and_removing_forgets_them() {
     let model = offered.find("local-llm", "qwen3:8b").unwrap();
     assert_eq!(model.context_window, 40960);
 
-    // Reconnecting without typing uses the saved key.
+    // Reconnecting without typing uses the saved key and keeps local preferences.
+    settings
+        .update(&json!({
+            "localLlm": {
+                "builtinMcp": true,
+                "customInstructions": "短く答えて",
+                "thinking": "qwen",
+                "temperature": 0.4,
+            }
+        }))
+        .unwrap();
     local_llm::connect(&settings, &credentials, &address, None)
         .await
         .unwrap();
@@ -62,10 +72,19 @@ async fn connecting_saves_the_listed_models_and_removing_forgets_them() {
         request.header("authorization"),
         Some(&*format!("Bearer {KEY}"))
     );
+    assert!(settings.get().local_llm.builtin_mcp);
+    assert_eq!(settings.get().local_llm.custom_instructions, "短く答えて");
+    assert_eq!(
+        settings.get().local_llm.thinking,
+        ad_config::settings::LocalLlmThinking::Qwen
+    );
+    assert_eq!(settings.get().local_llm.temperature, Some(0.4));
 
     let removed = local_llm::remove(&settings, &credentials).unwrap();
     assert_eq!(removed.current.local_llm.base_url, None);
     assert!(removed.current.local_llm.models.is_empty());
+    assert!(removed.current.local_llm.builtin_mcp);
+    assert_eq!(removed.current.local_llm.custom_instructions, "短く答えて");
     assert!(!credentials.has_api_key(ApiKeyKind::LocalLlm).unwrap());
 }
 

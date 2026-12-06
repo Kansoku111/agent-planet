@@ -172,12 +172,103 @@ pub struct CustomInstructionItem {
     pub targets: InstructionTargets,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+/// Default project-instruction byte budget for local LLMs (smaller than the 64 KiB cloud default).
+pub const LOCAL_LLM_DEFAULT_INSTRUCTION_BYTES: usize = 8_192;
+/// Largest project-instruction byte budget selectable for local LLMs (matches cloud default).
+pub const LOCAL_LLM_MAX_INSTRUCTION_BYTES: usize = 65_536;
+/// Valid context window override range for local LLMs.
+pub const LOCAL_LLM_MIN_CONTEXT_WINDOW: u64 = 1_024;
+pub const LOCAL_LLM_MAX_CONTEXT_WINDOW: u64 = 2_000_000;
+/// Valid max output tokens override range for local LLMs.
+pub const LOCAL_LLM_MIN_MAX_OUTPUT: u64 = 128;
+pub const LOCAL_LLM_MAX_MAX_OUTPUT: u64 = 1_000_000;
+
+/// How a local OpenAI-compatible server switches thinking / reasoning.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LocalLlmThinking {
+    /// Send no thinking / reasoning parameter and keep the server default.
+    #[default]
+    None,
+    /// OpenAI-style `reasoning_effort` (with `off` mapped to `"none"`).
+    ReasoningEffort,
+    /// `enable_thinking: bool` (Qwen / Ollama / vLLM).
+    Qwen,
+    /// `chat_template_kwargs: { enable_thinking, preserve_thinking }`.
+    QwenChatTemplate,
+    /// `thinking: { type: "enabled" | "disabled" }` (DeepSeek style).
+    Deepseek,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct LocalLlmSettings {
     #[serde(rename = "baseURL")]
     pub base_url: Option<String>,
     pub models: Vec<LocalModel>,
+    /// Offer built-in coding tools (read/write/edit/ls/glob/grep/shell, or PTC). Off = pure chat.
+    pub basic_tools: bool,
+    /// Offer built-in MCP servers (browser, desktop, image, history) and app extensions.
+    pub builtin_mcp: bool,
+    /// Offer user-configured external MCP servers (`mcp.json`).
+    pub external_mcp: bool,
+    /// Inject the Skills catalog into the system prompt and expose the `skill` tool.
+    /// Explicit `/skill-name` mentions in user messages still work when false.
+    pub skill_catalog: bool,
+    /// Byte budget per scope for `AGENTS.md` / `CLAUDE.md` files; `0` disables loading them.
+    pub instruction_max_bytes: usize,
+    /// Offer `/goal` tools and guidance.
+    pub goals: bool,
+    /// Offer subagent delegation tools and guidance.
+    pub subagents: bool,
+    /// Offer the ChatGPT-backed `web_search` tool and guidance.
+    pub web_search: bool,
+    /// Use a shorter base system prompt without verbose per-tool guidance.
+    pub compact_prompt: bool,
+    /// Prune long tool results more aggressively before compaction.
+    pub aggressive_prune: bool,
+    /// Also apply global standing instructions from 設定 → パーソナライズ.
+    pub apply_personalize: bool,
+    /// Standing instructions applied only to local LLM turns.
+    pub custom_instructions: String,
+    /// Manual context window override (tokens); `None` uses the server's value or 32,768.
+    pub context_window: Option<u64>,
+    /// Manual max output tokens override; `None` derives from the context window.
+    pub max_output: Option<u64>,
+    /// Thinking / reasoning wire parameter dialect.
+    pub thinking: LocalLlmThinking,
+    /// Whether to send images to local models.
+    pub supports_images: bool,
+    /// Sampling temperature override; `None` leaves the server default.
+    pub temperature: Option<f32>,
+}
+
+impl Default for LocalLlmSettings {
+    /// Lightweight coding preset: keeps basic coding tools and modest instruction files
+    /// while omitting heavy MCP schemas, skill catalogs, global personalization and extras.
+    fn default() -> Self {
+        LocalLlmSettings {
+            base_url: None,
+            models: Vec::new(),
+            basic_tools: true,
+            builtin_mcp: false,
+            external_mcp: false,
+            skill_catalog: false,
+            instruction_max_bytes: LOCAL_LLM_DEFAULT_INSTRUCTION_BYTES,
+            goals: false,
+            subagents: false,
+            web_search: true,
+            compact_prompt: true,
+            aggressive_prune: true,
+            apply_personalize: false,
+            custom_instructions: String::new(),
+            context_window: None,
+            max_output: None,
+            thinking: LocalLlmThinking::None,
+            supports_images: true,
+            temperature: None,
+        }
+    }
 }
 
 /// The settings. Field names in the file are camelCase (see the old app's

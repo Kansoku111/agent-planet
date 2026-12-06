@@ -76,7 +76,23 @@ fn a_new_install_has_the_old_apps_shape() {
     assert_eq!(value["theme"], "dark");
     assert_eq!(value["usageCurrency"], "USD");
     assert_eq!(value["defaultPermissionMode"], "workspace-write");
-    assert_eq!(value["localLlm"], json!({"baseURL": null, "models": []}));
+    assert_eq!(value["localLlm"]["baseURL"], Value::Null);
+    assert_eq!(value["localLlm"]["models"], json!([]));
+    assert_eq!(value["localLlm"]["basicTools"], true);
+    assert_eq!(value["localLlm"]["builtinMcp"], false);
+    assert_eq!(value["localLlm"]["externalMcp"], false);
+    assert_eq!(value["localLlm"]["skillCatalog"], false);
+    assert_eq!(value["localLlm"]["instructionMaxBytes"], 8192);
+    assert_eq!(value["localLlm"]["goals"], false);
+    assert_eq!(value["localLlm"]["subagents"], false);
+    assert_eq!(value["localLlm"]["webSearch"], true);
+    assert_eq!(value["localLlm"]["compactPrompt"], true);
+    assert_eq!(value["localLlm"]["aggressivePrune"], true);
+    assert_eq!(value["localLlm"]["applyPersonalize"], false);
+    assert_eq!(value["localLlm"]["customInstructions"], "");
+    assert_eq!(value["localLlm"]["thinking"], "none");
+    assert_eq!(value["localLlm"]["supportsImages"], true);
+    assert_eq!(value["localLlm"]["temperature"], Value::Null);
     assert_eq!(
         value["contextLimits"],
         json!({"openai-codex": null, "anthropic": null})
