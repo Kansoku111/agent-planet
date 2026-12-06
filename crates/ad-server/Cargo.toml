@@ -11,6 +11,12 @@ autotests = false
 name = "integration"
 path = "tests/integration.rs"
 
+# Points HOME and the like at a folder of its own for the whole process, which the other tests
+# must not share.
+[[test]]
+name = "gp_real_codex"
+path = "tests/gp_real_codex.rs"
+
 [dependencies]
 ad-core.workspace = true
 ad-agent = { path = "../ad-agent" }

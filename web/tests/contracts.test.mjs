@@ -35,7 +35,7 @@ test('the recorded parameters and replies fit the UI types', async () => {
     const lines = [`import type { RpcMethods } from '${types}'`]
     recorded.forEach((method, index) => {
       const { params, result } = JSON.parse(fs.readFileSync(path.join(recordings, `${method}.json`), 'utf8'))
-      assert.ok(result, `${method}: no reply recorded (UPDATE_CONTRACTS=1 cargo test -p ad-server --test contracts)`)
+      assert.ok(result, `${method}: no reply recorded (UPDATE_CONTRACTS=1 cargo test -p ad-server --test integration contracts::)`)
       lines.push(`export const params${index}: RpcMethods['${method}']['params'] = ${JSON.stringify(params, null, 2)}`)
       lines.push(`export const result${index}: RpcMethods['${method}']['result'] = ${JSON.stringify(result, null, 2)}`)
     })

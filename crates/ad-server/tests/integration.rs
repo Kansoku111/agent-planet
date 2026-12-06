@@ -2,7 +2,9 @@
 //! of its own that linked the whole server (on Windows about 50 MB with a 200 MB .pdb), so a
 //! change relinked all of them and the target folder grew by gigabytes a build. Cargo.toml turns
 //! off autotests; `every_test_file_is_listed` fails for a new file that is not added here, since it
-//! would never run. One file's tests: `cargo test -p ad-server --test integration <file>::`.
+//! would never run, unless Cargo.toml gives it a [[test]] of its own (gp_real_codex, which changes
+//! the process's environment). A file's tests: `cargo test -p ad-server --test integration <file>::`
+//! (a filter on test names, so `tasks::` takes `agy_tasks::` too).
 //!
 //! `#[path]` keeps each file's own `mod common;` resolving to tests/common, so the files still
 //! read as they did on their own. Each loads its own copy of tests/common; that is cheap, and a
@@ -25,8 +27,6 @@ mod fallback;
 mod files;
 #[path = "gp.rs"]
 mod gp;
-#[path = "gp_real_codex.rs"]
-mod gp_real_codex;
 #[path = "key_checks.rs"]
 mod key_checks;
 #[path = "mcp.rs"]
@@ -65,12 +65,14 @@ mod web_search;
 #[test]
 fn every_test_file_is_listed() {
     let listed = include_str!("integration.rs");
+    let own = include_str!("../Cargo.toml");
     let tests = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
     for entry in std::fs::read_dir(tests).unwrap() {
         let name = entry.unwrap().file_name().into_string().unwrap();
         if name.ends_with(".rs") && name != "integration.rs" {
             assert!(
-                listed.contains(&format!("#[path = \"{name}\"]")),
+                listed.contains(&format!("#[path = \"{name}\"]"))
+                    || own.contains(&format!("path = \"tests/{name}\"")),
                 "tests/{name} is not in tests/integration.rs, so it never runs"
             );
         }

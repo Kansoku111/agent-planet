@@ -112,11 +112,11 @@ ad-server（`src/builtin_mcp.rs`）は通常タスクに次のように登録す
 
 ## テスト
 
-`cargo test -p ad-builtin-mcp`。ad-mcp をクライアントにして、一覧と呼び出しを確かめる。`PATH` に Node.js が必要。デスクトップ操作は `tests/fake/` の代役を使うので、画面は動かない。ad-server への登録は `cargo test -p ad-server --test mcp`。
+`cargo test -p ad-builtin-mcp`。ad-mcp をクライアントにして、一覧と呼び出しを確かめる。`PATH` に Node.js が必要。デスクトップ操作は `tests/fake/` の代役を使うので、画面は動かない。ad-server への登録は `cargo test -p ad-server --test integration mcp::`。
 
 実物を使うテストは、指定したときだけ動く。
 
 | コマンド | すること | 必要なもの |
 |---|---|---|
 | `cargo test -p ad-builtin-mcp --test desktop -- --ignored` | 実際の helper で画面とウィンドウ一覧を読む。入力はしない。中身は表示も保存もしない | Windows（`ui_list` の確認には agent-desktop も） |
-| `cargo test -p ad-server --test mcp -- --ignored` | タスクから headless の Chrome を操作する（一時プロファイル、`data:` の URL） | Chrome か Edge、chrome-devtools-mcp |
+| `cargo test -p ad-server --test integration mcp:: -- --ignored` | タスクから headless の Chrome を操作する（一時プロファイル、`data:` の URL） | Chrome か Edge、chrome-devtools-mcp |

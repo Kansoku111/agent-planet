@@ -3,7 +3,7 @@
 //! sign-in, and no request goes to a model.
 //!
 //! Ignored by default (it needs `npm install` and starts the real program):
-//! `cargo test -p ad-server --test integration gp_real_codex:: -- --ignored --nocapture`
+//! `cargo test -p ad-server --test gp_real_codex -- --ignored --nocapture`
 
 mod common;
 

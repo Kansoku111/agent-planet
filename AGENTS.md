@@ -10,8 +10,8 @@ Agent Desk（F:\Agent-Desk-DSH、Node + dsh）を Rust で作り直すリポジ�
 ## 開発と検証
 
 - Rust は Cargo ワークスペース（`crates/*`）。コミットの前に `npm run check` で整形・画面の型・clippy（警告も失敗）・テストをまとめて確かめる。担当クレートだけなら `npm run check -- -p <crate>`（ワークスペース全体の build は統合担当だけ）。並行作業中は `-j 4` を付け、`CARGO_TARGET_DIR` を `target/<自分の名前>` にして他の担当とビルドを取り合わない。画面を開く確認（`npm run ui:smoke`、`npm run e2e:*`）は別に動かす。
-- `npm run check` は最初に `target/` を片づける（`scripts/prune-target.mjs`。5日使っていないビルド置き場と、20GB を超えた自分の置き場を消す。単独では `npm run prune`）。`target/release` は消さない。
-- ad-server の結合テストは `tests/integration.rs` にまとめた1つのバイナリ（ファイルごとに別だと 1 個 250MB が 27 個できた）。テストファイルを足したらそこにも載せる（載せ忘れはテストが落とす）。1ファイル分だけなら `cargo test -p ad-server --test integration <ファイル名>::`。
+- `npm run check` は最初に `target/` を片づける（`scripts/prune-target.mjs`。このチェックアウトの `target/` 直下で5日ビルドしていない置き場を消し、自分の置き場が 20GB を超えたら知らせる。単独では `npm run prune`）。`target/release` と自分の置き場は消さない。
+- ad-server の結合テストは `tests/integration.rs` にまとめた1つのバイナリ（ファイルごとに別だと 1 個 250MB が 27 個できた）。テストファイルを足したらそこにも載せる（載せ忘れはテストが落とす）。プロセス全体の環境変数を変えるテストは `Cargo.toml` で別の `[[test]]` にする（`gp_real_codex`）。1ファイル分は `cargo test -p ad-server --test integration <ファイル名>::`（名前の部分一致なので `tasks::` は `agy_tasks::` も含む）。
 - 共通の型とトレイトは `crates/ad-core`。変更が要るときは自分で書き換えず、報告で必要な変更を伝える（統合担当が入れる）。
 - ワークスペース共通の依存（ルート `Cargo.toml` の `[workspace.dependencies]`）は統合担当だけが変える。クレート固有の依存は自分のクレートの `Cargo.toml` に直接書いてよい。`Cargo.lock` は統合担当がコミットする。
 - コミットは担当範囲のパスだけ: `git add <自分のパス>` のあと `git commit -m "..." -- <自分のパス>`。`index.lock` で失敗したら少し待って再実行する。

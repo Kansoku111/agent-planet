@@ -244,20 +244,24 @@ fn tool_items(turn: &Value) -> Vec<&Value> {
         .collect()
 }
 
-/// The turn frame in which a cell's command waits for an answer.
-async fn asking(window: &mut Window, thread: &str) -> (Value, String) {
+/// The turn frame in which a cell's command waits for an answer. `answered` is a card already
+/// answered: frames sent before that answer still show it, and answering it again is refused.
+async fn asking(window: &mut Window, thread: &str, answered: Option<&str>) -> (Value, String) {
+    let open = |item: &Value| {
+        item["permission"]["requestId"]
+            .as_str()
+            .is_some_and(|id| Some(id) != answered)
+    };
     let frame = window
         .wait_for("approval card", |frame| {
             frame["event"] == "turn"
                 && frame["threadId"] == thread
-                && tool_items(&frame["turn"])
-                    .iter()
-                    .any(|item| item["permission"]["requestId"].is_string())
+                && tool_items(&frame["turn"]).iter().any(|item| open(item))
         })
         .await;
     let item = tool_items(&frame["turn"])
         .into_iter()
-        .find(|item| item["permission"].is_object())
+        .find(|item| open(item))
         .unwrap()
         .clone();
     let request = item["permission"]["requestId"]
@@ -366,7 +370,7 @@ async fn a_command_asking_for_more_gets_the_approval_card() {
     let thread = create(&mut window, &work, "workspace-write", "書いて").await;
     let id = thread["id"].as_str().unwrap().to_string();
 
-    let (item, request) = asking(&mut window, &id).await;
+    let (item, request) = asking(&mut window, &id, None).await;
     // The card is on the command, with its reason, not on the whole cell.
     assert_eq!(item["name"], "sh");
     assert_eq!(item["input"]["justification"], "外のフォルダーに書くため");
@@ -379,7 +383,7 @@ async fn a_command_asking_for_more_gets_the_approval_card() {
         )
         .await;
 
-    let (_, second) = asking(&mut window, &id).await;
+    let (_, second) = asking(&mut window, &id, Some(&request)).await;
     window
         .ok(
             "permission.respond",
