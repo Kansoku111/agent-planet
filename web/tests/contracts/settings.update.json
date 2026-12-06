@@ -3,11 +3,6 @@
     "patch": {
       "agentTeams": {
         "batchReports": false,
-        "rpiLeader": {
-          "effort": "high",
-          "model": "deepseek-v4-pro",
-          "provider": "deepseek"
-        },
         "fallbackEffort": "low",
         "leader": {
           "effort": "high"
@@ -30,6 +25,11 @@
           }
         ],
         "personalizeMode": "leader",
+        "rpiLeader": {
+          "effort": "high",
+          "model": "deepseek-v4-pro",
+          "provider": "deepseek"
+        },
         "toolMode": "ptc"
       },
       "browserHeadless": true,
@@ -169,11 +169,6 @@
     "settings": {
       "agentTeams": {
         "batchReports": false,
-        "rpiLeader": {
-          "effort": "high",
-          "model": "deepseek-v4-pro",
-          "provider": "deepseek"
-        },
         "fallbackEffort": "low",
         "gptLeader": {
           "effort": "high",
@@ -202,6 +197,11 @@
         ],
         "personalizeMode": "leader",
         "retiredProviders": [],
+        "rpiLeader": {
+          "effort": "high",
+          "model": "deepseek-v4-pro",
+          "provider": "deepseek"
+        },
         "toolMode": "ptc"
       },
       "agyDefaults": null,
@@ -296,14 +296,14 @@
           "model": "agy:gemini-4-neon-high",
           "target": "agy"
         },
-        "rpi": {
-          "effort": "medium",
-          "model": "codex:gpt-6-luna",
-          "target": "gp"
-        },
         "gp": {
           "effort": null,
           "model": null,
+          "target": "gp"
+        },
+        "rpi": {
+          "effort": "medium",
+          "model": "codex:gpt-6-luna",
           "target": "gp"
         }
       },

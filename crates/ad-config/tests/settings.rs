@@ -133,7 +133,8 @@ fn updates_are_saved_and_read_back() {
             "agentTeams": {"maxChildren": 3, "models": [{"provider": "deepseek", "model": "deepseek-flash", "effort": null}]},
             "subagentRoutes": {"cl": {"target": "gp", "model": "codex:gpt-6-luna", "effort": "low"},
                 "rpi": {"target": "agy", "model": "agy:gemini-4-neon-high"}},
-            "taskPresets": {"reviewAgy": {"model": "agy:gemini-4-neon-high", "effort": null}},
+            "taskPresets": {"reviewAgy": {"model": "agy:gemini-4-neon-high", "effort": null},
+                "reviewRpi": {"model": r#"["openai-codex","gpt-6-luna"]"#, "effort": "high"}},
             "tmChildHarness": "短く",
             "sideChatChoices": {"thread": {"model": r#"["deepseek-official","deepseek-v4-pro"]"#, "effort": "high"},
                 "terminal": {"model": "opus", "effort": null}, "agy": {"model": "gemini-4-neon-high", "effort": null}},
@@ -179,6 +180,10 @@ fn updates_are_saved_and_read_back() {
     assert_eq!(
         settings.task_presets["reviewAgy"].model.as_deref(),
         Some("agy:gemini-4-neon-high")
+    );
+    assert_eq!(
+        settings.task_presets["reviewRpi"].effort.as_deref(),
+        Some("high")
     );
     let side = &settings.side_chat_choices;
     assert_eq!(
@@ -286,6 +291,10 @@ fn a_rejected_update_changes_nothing() {
         ),
         (
             json!({"taskPresets": {"reviewAgy": {"model": "claude:opus"}}}),
+            "選択したハーネスのモデルを指定してください",
+        ),
+        (
+            json!({"taskPresets": {"reviewRpi": {"model": "claude:opus"}}}),
             "選択したハーネスのモデルを指定してください",
         ),
         (
@@ -532,10 +541,50 @@ fn keys_that_named_the_agent_dsh_are_read_as_rpi() {
     assert!(!settings.task_presets.contains_key("reviewDsh"));
     let leader = settings.agent_teams.rpi_leader.as_ref().unwrap();
     assert_eq!(leader.model, "qwen3:8b");
-    let saved = serde_json::to_value(&*settings).unwrap();
-    assert!(saved.get("dshUpdateChannel").is_none());
-    assert!(saved["agentTeams"].get("dshLeader").is_none());
-    assert_eq!(saved["subagentRoutes"]["rpi"]["target"], "cl");
+    drop(settings);
+    // The file written by the next change holds only the new names.
+    store.update(&json!({"theme": "light"})).unwrap();
+    let file = saved(home.path());
+    assert!(file.get("dshUpdateChannel").is_none());
+    assert!(file["subagentRoutes"].get("dsh").is_none());
+    assert_eq!(file["subagentRoutes"]["rpi"]["target"], "cl");
+    assert_eq!(file["subagentRoutes"]["cl"]["target"], "rpi");
+    assert_eq!(
+        file["customInstructionItems"][0]["targets"],
+        json!({"rpi": true, "claude": false, "agy": false})
+    );
+    assert!(file["taskPresets"].get("reviewDsh").is_none());
+    assert!(file["agentTeams"].get("dshLeader").is_none());
+    assert_eq!(file["agentTeams"]["rpiLeader"]["model"], "qwen3:8b");
+}
+
+#[test]
+fn a_team_saved_before_rpi_keeps_its_leader() {
+    use ad_config::settings::TeamSettings;
+    // A running team's own settings (teams.json) are read here, not through the settings file.
+    let saved = json!({
+        "leaderProvider": "local",
+        "dshLeader": {"provider": "local", "model": "qwen3:8b", "effort": null},
+        "models": [{"provider": "local", "model": "qwen3:8b", "effort": null}],
+    });
+    let team = TeamSettings::from_saved(&saved);
+    assert_eq!(team.rpi_leader.as_ref().unwrap().model, "qwen3:8b");
+    // Its leader still matches its provider, so the team's settings can change.
+    let changed = team.merged(&json!({"maxChildren": 2})).unwrap();
+    assert_eq!(changed.rpi_leader, team.rpi_leader);
+    let value = serde_json::to_value(&changed).unwrap();
+    assert!(value.get("dshLeader").is_none());
+    assert_eq!(value["rpiLeader"]["model"], "qwen3:8b");
+    // With both names the new one is read.
+    let both = json!({
+        "leaderProvider": "local",
+        "rpiLeader": {"provider": "local", "model": "new", "effort": null},
+        "dshLeader": {"provider": "local", "model": "old", "effort": null},
+    });
+    assert_eq!(
+        TeamSettings::from_saved(&both).rpi_leader.unwrap().model,
+        "new"
+    );
 }
 
 #[test]

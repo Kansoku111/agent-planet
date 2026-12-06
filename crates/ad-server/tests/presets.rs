@@ -725,6 +725,25 @@ async fn an_opinion_is_only_read_and_goes_back_by_itself() {
         refused,
         "独立レビューには実装とは別のモデルを選択してください"
     );
+    // A request that names the harness reads Rpi's own review model; `dsh` was its old name.
+    let named = |harness: &str| {
+        json!({ "requestId": new_id(), "source": thread_source(&source), "kind": "review",
+            "reviewMode": "opinion", "harness": harness })
+    };
+    let refused = window
+        .request("preset.create", named("dsh"))
+        .await
+        .unwrap_err();
+    assert_eq!(refused, "ハーネスの選択が不正です");
+    choose(&mut window, "reviewRpi", MODEL, "medium").await;
+    let refused = window
+        .request("preset.create", named("rpi"))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        refused,
+        "独立レビューには実装とは別のモデルを選択してください"
+    );
 
     choose(&mut window, "reviewSelected", REVIEWER, "high").await;
     script.push(

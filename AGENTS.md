@@ -5,7 +5,7 @@ Agent Desk（F:\Agent-Desk-DSH、Node + dsh）を Rust で作り直すリポジ�
 ## 名前
 
 - アプリ名は Agent Planet（旧名 Agent Desk Pi。作業フォルダは `F:\Agent-Planet`）。単に「Agent Desk」と書くと旧版を指す。
-- このアプリ自身のエージェント（通常タスク）は Rpi（Rust pi）、識別子は `rpi`。`dsh` は旧版が使っていた DeepSeek Harness だけを指す（出典・ライセンス表記、旧データの読み込み）。保存済みの `dsh` 系の名前は読み込みで `rpi` 系に直す（`crates/ad-config/src/settings/load.rs` の `rename_dsh`）。
+- このアプリ自身のエージェント（通常タスク）は Rpi（Rust pi）、識別子は `rpi`。`dsh` は旧版が使っていた DeepSeek Harness だけを指す（出典・ライセンス表記、旧データの読み込み）。保存済みの `dsh` 系の名前は読み込みで `rpi` 系に直す（設定は `crates/ad-config/src/settings/load.rs` の `rename_dsh`、実行中のチームの保存は `team.rs` の `TeamSettings::from_saved`）。
 - `[Agent Desk …]` の目印、`agent-desk-*` の MCP サーバー名と画面の保存キー、`agent_desk` の名前空間、`AGENT_DESK_TERMINAL_*` などの環境変数、ChatGPT・Codex の接続で送る識別子（`Agent-Desk-SIWC`、`agent_desk` など）、`Agent Desk checkpoint v2` は、保存済みの会話や接続が壊れるので名前を変えない。サンドボックスの SID の種（`agent-desk-pi sandbox`）も同じ。
 
 ## 開発と検証
