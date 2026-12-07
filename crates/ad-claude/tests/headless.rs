@@ -294,7 +294,8 @@ async fn work_in_the_background_is_waited_for() {
     runner
         .run(&id, "background 300", Extras::default())
         .unwrap();
-    assert_eq!(finished(&mut events).await.1, "finished");
+    // No work in the turn that followed: it adds to the report.
+    assert_eq!(finished(&mut events).await.1, "started\n\nfinished");
     runner
         .run(&id, "background-quiet 300", Extras::default())
         .unwrap();
@@ -309,6 +310,20 @@ async fn work_in_the_background_is_waited_for() {
     let (status, text, _) = finished(&mut events).await;
     assert_eq!(status, "done");
     assert!(text.ends_with("止まった作業: npm test）"), "{text}");
+
+    // A watch holds the process past a closed input: it is asked to stop.
+    let waits = Waits {
+        watch: Duration::from_millis(300),
+        ..Waits::default()
+    };
+    let (runner, mut events) = Runner::load(setup.options(waits)).unwrap();
+    runner.run(&id, "watch", Extras::default()).unwrap();
+    let (status, text, _) = finished(&mut events).await;
+    assert_eq!(status, "done");
+    assert!(
+        text.starts_with("report") && text.ends_with("止まった作業: log watch）"),
+        "{text}"
+    );
 }
 
 #[tokio::test]

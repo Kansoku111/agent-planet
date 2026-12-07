@@ -2,7 +2,8 @@
 //! picks what happens: `fail`, `crash`, `hang`, `tool`, `deny`,
 //! `no-message-usage`, `steer` (waits for a second message), `ignore-steer`,
 //! `background <ms>` (`0`: it never ends), `background-quiet <ms>` (it ends
-//! without a turn of Claude Code's own); anything else is answered with an echo.
+//! without a turn of Claude Code's own), `watch` (a Monitor that only
+//! `stop_task` ends); anything else is answered with an echo.
 
 use std::io::{BufRead, Write};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
@@ -242,15 +243,43 @@ pub(super) fn run(flags: Flags) -> i32 {
                     Some(ms) => Duration::from_millis(ms),
                 };
                 // A closed input ends the wait, as the real one does.
-                if receive(&inputs, wait) == Err(RecvTimeoutError::Disconnected) {
+                let received = receive(&inputs, wait);
+                if received == Err(RecvTimeoutError::Disconnected) {
                     return 0;
                 }
                 run.background(json!([]));
+                if received.is_ok_and(|line| line["type"] == "control_request") {
+                    continue;
+                }
                 if first == "background" {
                     run.init();
                     run.say("finished");
                     run.result("finished", json!({}));
                 }
+            }
+            "watch" => {
+                run.assistant(
+                    json!([{ "type": "tool_use", "id": "toolu_w", "name": "Monitor",
+                        "input": { "command": "tail -F log" } }]),
+                    true,
+                );
+                send(
+                    json!({ "type": "system", "subtype": "task_started", "task_id": "w1",
+                    "tool_use_id": "toolu_w" }),
+                );
+                run.background(json!([{ "task_id": "w1", "task_type": "local_bash",
+                    "description": "log watch" }]));
+                run.say("report");
+                run.result("report", json!({}));
+                // As the real one: a watch outlives the input.
+                loop {
+                    match receive(&inputs, FOREVER) {
+                        Ok(line) if line["request"]["task_id"] == "w1" => break,
+                        Ok(_) => {}
+                        Err(_) => thread::sleep(FOREVER),
+                    }
+                }
+                run.background(json!([]));
             }
             _ => run.echo(&text),
         }

@@ -224,7 +224,7 @@ pub fn child_prompt(name: Option<&str>, background: bool, harness: &str, role: R
         None => "a child agent".to_string(),
     };
     let commands = if background {
-        "- A long command may run in the background (Bash with run_in_background, or Monitor): you may end your turn while it runs, and you are woken when it ends. Only the reply you give once nothing of yours runs in the background reaches the leader, so stop servers and watchers you no longer need before your final reply."
+        "- A long command may run in the background (Bash with run_in_background, or Monitor): you may end your turn while it runs, and you are woken when it ends. Only the reply you give once nothing of yours runs in the background reaches the leader, so stop servers and watchers you no longer need before your final reply. A Monitor with no background command of yours beside it is stopped after 5 minutes without an event."
     } else {
         "- Wait for every command to finish before you end your turn: your session may stop between turns, and a command left running in the background can be cut off."
     };

@@ -664,17 +664,19 @@ impl Inner {
         state.live.get(id)?.run.deadline().map(Instant::from_std)
     }
 
-    fn on_time(&self, id: &str) -> bool {
+    /// The lines to write, and whether the input is then to be closed.
+    fn on_time(&self, id: &str) -> (Vec<String>, bool) {
         let mut state = self.lock();
         let now = Instant::now().into_std();
         let Some(live) = state.live.get_mut(id) else {
-            return false;
+            return (Vec::new(), false);
         };
         let close = live.run.on_time(now);
+        let lines = live.run.take_stops();
         if let Some(speed) = live.run.speed_changed() {
             self.send_speed(id, &live.run, speed);
         }
-        close
+        (lines, close)
     }
 
     fn send_speed(&self, id: &str, run: &Run, speed: Option<Speed>) {
@@ -819,7 +821,11 @@ async fn drive(
                 if drained_by.is_some_and(|at| at <= now) {
                     break;
                 }
-                if inner.on_time(&id) {
+                let (lines, close) = inner.on_time(&id);
+                for line in lines {
+                    write(&process, line);
+                }
+                if close {
                     process.input = None;
                 }
             }

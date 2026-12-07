@@ -31,6 +31,10 @@ pub struct Waits {
     /// `run_in_background`, Monitor): Claude Code goes on by itself when they end, as long as
     /// its input stays open.
     pub background: Duration,
+    /// The same, when only watches (Monitor) are left. A watch often outlives what it
+    /// watched (`tail -F` never ends by itself), which would hold the report back until
+    /// the watch expires. Each event of a watch starts a turn and this wait anew.
+    pub watch: Duration,
     /// Once nothing runs in the background after the answer, for that turn of its own.
     pub wake_grace: Duration,
 }
@@ -40,6 +44,7 @@ impl Default for Waits {
         Waits {
             steer_grace: Duration::from_secs(15),
             background: Duration::from_secs(2 * 60 * 60),
+            watch: Duration::from_secs(5 * 60),
             wake_grace: Duration::from_secs(30),
         }
     }
@@ -52,6 +57,14 @@ pub(super) fn user_line(content: &Value, uuid: Option<&str>) -> String {
     if let Some(uuid) = uuid {
         line["uuid"] = uuid.into();
     }
+    format!("{line}\n")
+}
+
+/// Asks Claude Code to end a background task. Closing the input alone does not end a run
+/// with a watch armed, and this wakes no turn.
+fn stop_task_line(task: &str) -> String {
+    let line = json!({ "type": "control_request", "request_id": Uuid::new_v4().to_string(),
+        "request": { "subtype": "stop_task", "task_id": task } });
     format!("{line}\n")
 }
 
@@ -135,6 +148,17 @@ pub(super) struct Run {
     /// Commands running in the background: task ID and description.
     background: Vec<(String, String)>,
     cut_off_background: Vec<String>,
+    /// Monitor calls, and the task IDs of the watches among the background tasks.
+    monitor_calls: HashSet<String>,
+    watches: HashSet<String>,
+    /// How long the wait for the background that now runs is.
+    waited: Duration,
+    /// Lines for stdin that end what the wait gave up on.
+    stops: Vec<String>,
+    /// What is reported: the replies since the last turn that did work.
+    reply: String,
+    /// The turn now running did work, or took a message: its reply stands on its own.
+    worked: bool,
     responses: Vec<Response>,
     streaming: Option<String>,
     /// Calls whose own replies are not in this stream.
@@ -170,6 +194,12 @@ impl Run {
             answered: false,
             background: Vec::new(),
             cut_off_background: Vec::new(),
+            monitor_calls: HashSet::new(),
+            watches: HashSet::new(),
+            waited: waits.background,
+            stops: Vec::new(),
+            reply: String::new(),
+            worked: false,
             responses: Vec::new(),
             streaming: None,
             elsewhere: HashSet::new(),
@@ -231,6 +261,11 @@ impl Run {
                 .iter()
                 .map(|(_, what)| what.clone())
                 .collect();
+            self.stops = self
+                .background
+                .iter()
+                .map(|(task, _)| stop_task_line(task))
+                .collect();
             return self.close();
         }
         if due(self.wake_until) {
@@ -241,6 +276,26 @@ impl Run {
             return self.close();
         }
         false
+    }
+
+    /// What to write before the input closes.
+    pub fn take_stops(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.stops)
+    }
+
+    fn only_watched(&self) -> bool {
+        self.background
+            .iter()
+            .all(|(task, _)| self.watches.contains(task))
+    }
+
+    fn wait_for_background(&mut self, now: Instant) {
+        self.waited = if self.only_watched() {
+            self.waits.watch.min(self.waits.background)
+        } else {
+            self.waits.background
+        };
+        self.background_until = Some(now + self.waited);
     }
 
     fn clear_waits(&mut self) {
@@ -263,7 +318,7 @@ impl Run {
             return false;
         }
         if !self.background.is_empty() {
-            self.background_until = Some(now + self.waits.background);
+            self.wait_for_background(now);
             return false;
         }
         if self.steers.iter().all(|steer| steer.taken) {
@@ -280,6 +335,14 @@ impl Run {
             .into_iter()
             .flatten()
             .filter(|task| task.is_object())
+            .inspect(|task| {
+                // A Monitor of a command is a `local_bash` like any other: see task_started.
+                let kind = task["task_type"].as_str().unwrap_or("");
+                if kind.starts_with("monitor") {
+                    let id = task["task_id"].as_str().unwrap_or("");
+                    self.watches.insert(id.to_string());
+                }
+            })
             .map(|task| {
                 let text = |name: &str| task[name].as_str();
                 let what = text("description").or_else(|| text("task_type"));
@@ -289,7 +352,15 @@ impl Run {
                 )
             })
             .collect();
-        if !self.background.is_empty() || !self.answered || !self.input_open {
+        if !self.answered || !self.input_open {
+            return;
+        }
+        if !self.background.is_empty() {
+            // A command ended without a turn of its own and left only watches.
+            let soon = now + self.waits.watch;
+            if self.only_watched() && self.background_until.is_none_or(|until| until > soon) {
+                self.wait_for_background(now);
+            }
             return;
         }
         // The last one ended after the answer: Claude Code goes on by itself; if it does
@@ -411,9 +482,25 @@ impl Run {
         }
     }
 
+    /// A turn that only answers a notice ("the watch expired") adds to the report before
+    /// it instead of taking its place.
+    fn keep_reply(&mut self, said: &str) {
+        let worked = std::mem::take(&mut self.worked);
+        if said.is_empty() {
+            return;
+        }
+        if worked {
+            self.reply.clear();
+        } else if !self.reply.is_empty() {
+            self.reply.push_str("\n\n");
+        }
+        self.reply.push_str(said);
+    }
+
     fn on_result(&mut self, event: &Value, now: Instant) -> bool {
         self.streaming = None;
         self.result = Some(event.clone());
+        self.keep_reply(event["result"].as_str().unwrap_or(""));
         // Without usage on the replies, the result's own totals are all there is.
         if self.responses.is_empty()
             && let Some(usage) = events::result_usage(event)
@@ -470,6 +557,15 @@ impl Run {
                 self.clear_waits();
                 return effects;
             }
+            (Some("system"), Some("task_started")) => {
+                if let (Some(task), Some(call)) =
+                    (event["task_id"].as_str(), event["tool_use_id"].as_str())
+                    && self.monitor_calls.contains(call)
+                {
+                    self.watches.insert(task.to_string());
+                }
+                return effects;
+            }
             (Some("system"), Some("background_tasks_changed")) => {
                 self.on_background(&event["tasks"], now);
                 return effects;
@@ -488,10 +584,19 @@ impl Run {
         if event["type"] == "assistant" && !nested {
             let message = &event["message"];
             for block in message["content"].as_array().into_iter().flatten() {
-                if block["type"] == "tool_use"
-                    && block["name"].as_str().is_some_and(spends_elsewhere)
-                    && let Some(id) = block["id"].as_str()
-                {
+                if block["type"] != "tool_use" {
+                    continue;
+                }
+                let name = block["name"].as_str().unwrap_or("");
+                // Looking after watches is not work whose reply replaces the report.
+                self.worked |= !matches!(name, "Monitor" | "TaskStop" | "ToolSearch");
+                let Some(id) = block["id"].as_str() else {
+                    continue;
+                };
+                if name == "Monitor" {
+                    self.monitor_calls.insert(id.to_string());
+                }
+                if spends_elsewhere(name) {
                     self.elsewhere.insert(id.to_string());
                 }
             }
@@ -510,6 +615,7 @@ impl Run {
         {
             if !steer.taken {
                 steer.taken = true;
+                self.worked = true;
                 self.turn.items.push(Item::Steer {
                     id: steer.uuid.clone(),
                     text: steer.text.clone(),
@@ -618,10 +724,10 @@ impl Run {
             .filter(|result| self.cli != Cli::Agy || code == Some(0) || result["is_error"] == true);
         let usage = result.and_then(events::result_usage);
         let denials = std::mem::take(&mut self.denials);
-        if let Some(result) = result.filter(|result| result["is_error"] != true) {
-            let mut text = result["result"].as_str().unwrap_or("").to_string();
+        if result.is_some_and(|result| result["is_error"] != true) {
+            let mut text = std::mem::take(&mut self.reply);
             if !self.cut_off_background.is_empty() {
-                let minutes = (self.waits.background.as_secs() + 30) / 60;
+                let minutes = (self.waited.as_secs() + 30) / 60;
                 let left: Vec<&str> = self
                     .cut_off_background
                     .iter()

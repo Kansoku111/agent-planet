@@ -50,6 +50,7 @@ impl Fed {
         let waits = Waits {
             steer_grace: Duration::from_secs(15),
             background: Duration::from_secs(120 * 60),
+            watch: Duration::from_secs(5 * 60),
             wake_grace: Duration::from_secs(30),
         };
         Fed {
@@ -337,7 +338,8 @@ fn work_in_the_background_is_waited_for_and_its_own_turn_is_the_reply() {
     fed.at(3600, background(&[]));
     fed.at(3601, init());
     assert!(!fed.passed(3700));
-    fed.at(3700, said("m2", "集計しました"));
+    fed.at(3700, called("m2", "t2", "Read"));
+    fed.at(3700, said("m3", "集計しました"));
     fed.at(3700, denied("集計しました", "Write"));
     let (_, report) = fed.exit(0);
     assert_eq!(report.text, "集計しました");
@@ -368,6 +370,65 @@ fn background_work_that_outlasts_the_wait_is_named_in_the_report() {
         report.text,
         "server is up\n\n（バックグラウンドの作業が 120 分たっても終わらなかったため、待つのをやめました。止まった作業: npx vite、名前なし）"
     );
+}
+
+fn called(id: &str, call: &str, tool: &str) -> Value {
+    json!({ "type": "assistant", "message": { "id": id,
+        "content": [{ "type": "tool_use", "id": call, "name": tool, "input": {} }] } })
+}
+
+fn task_started(task: &str, call: &str) -> Value {
+    json!({ "type": "system", "subtype": "task_started", "task_id": task, "tool_use_id": call })
+}
+
+#[test]
+fn a_watch_alone_is_waited_for_shortly_and_then_stopped() {
+    let mut fed = Fed::new();
+    fed.event(called("m1", "t1", "Monitor"));
+    fed.event(background(&[("w1", "log watch")]));
+    fed.event(task_started("w1", "t1"));
+    assert!(!fed.event(result("報告")).close_input);
+    assert!(!fed.passed(299));
+    assert!(fed.run.take_stops().is_empty());
+    assert!(fed.passed(300));
+    let stops = fed.run.take_stops();
+    let stop: Value = serde_json::from_str(&stops[0]).unwrap();
+    assert_eq!(
+        stop["request"],
+        json!({ "subtype": "stop_task", "task_id": "w1" })
+    );
+    let (_, report) = fed.exit(0);
+    assert_eq!(
+        report.text,
+        "報告\n\n（バックグラウンドの作業が 5 分たっても終わらなかったため、待つのをやめました。止まった作業: log watch）"
+    );
+}
+
+#[test]
+fn a_command_beside_a_watch_keeps_the_long_wait_until_it_ends() {
+    let mut fed = Fed::new();
+    fed.event(called("m1", "t1", "Monitor"));
+    fed.event(task_started("w1", "t1"));
+    fed.event(background(&[("w1", "watch"), ("b1", "build")]));
+    fed.event(result("started"));
+    assert!(!fed.passed(60 * 60));
+    // The command ends and no turn follows: only the watch is left.
+    fed.at(3600, background(&[("w1", "watch")]));
+    assert!(!fed.passed(3600 + 299));
+    assert!(fed.passed(3600 + 300));
+}
+
+#[test]
+fn a_turn_that_only_answers_a_notice_does_not_replace_the_report() {
+    let mut fed = Fed::new();
+    fed.event(called("m1", "t1", "Bash"));
+    fed.event(background(&[("b1", "server")]));
+    fed.event(result("報告"));
+    fed.at(10, init());
+    fed.at(10, called("m2", "t2", "TaskStop"));
+    fed.at(10, result("監視が期限切れです"));
+    let (_, report) = fed.exit(0);
+    assert_eq!(report.text, "報告\n\n監視が期限切れです");
 }
 
 #[test]

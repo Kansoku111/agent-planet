@@ -60,8 +60,9 @@ impl Run {
                     &result["response"]
                 };
                 // In the shape the report reads.
-                self.result =
-                    Some(json!({ "is_error": failed, "result": said.as_str().unwrap_or("") }));
+                let said = said.as_str().unwrap_or("");
+                self.keep_reply(said);
+                self.result = Some(json!({ "is_error": failed, "result": said }));
                 effects.close_input = self.answered(now);
             }
             _ => {}
