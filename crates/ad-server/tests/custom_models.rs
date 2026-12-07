@@ -1,7 +1,8 @@
 //! Custom models (設定 → カスタムモデル) end to end against a loopback OpenAI-compatible server
 //! that plays both roles: the orchestrator's turn gets the worker tool and no other way to
 //! delegate, each call runs the worker model on the brief in the app's layout, and the result
-//! carries the diff, the check command's output and the calls left, up to the cap.
+//! carries the diff, the check command's output when files changed and the calls left, up to
+//! the cap.
 
 mod common;
 
@@ -272,6 +273,19 @@ async fn a_custom_model_briefs_its_worker_and_sees_what_changed() {
         results[1]
     );
     assert!(results[1].contains("No files changed."), "{}", results[1]);
+    // The check runs only after a call that changed files: the first shows its output beside
+    // the command, the second names the command alone.
+    assert!(
+        results[0].matches("CHECK-OK").count() >= 2,
+        "{}",
+        results[0]
+    );
+    assert!(
+        results[1].contains("Not run: no files changed in this call."),
+        "{}",
+        results[1]
+    );
+    assert_eq!(results[1].matches("CHECK-OK").count(), 1, "{}", results[1]);
     assert!(results[2].contains("used up"), "{}", results[2]);
 
     // The worker's runs show beside the task, as subagents do.

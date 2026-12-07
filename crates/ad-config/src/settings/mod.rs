@@ -208,7 +208,8 @@ pub struct CustomModel {
     /// without end.
     #[serde(default = "default_custom_calls")]
     pub max_calls: u32,
-    /// Run after each hand-off, in the task's folder with the task's permissions. Set by the
+    /// Run after each hand-off that changed files (or may have), in the task's folder with the
+    /// task's permissions. Set by the
     /// user, never by a model. Empty runs nothing.
     #[serde(default)]
     pub check_command: String,

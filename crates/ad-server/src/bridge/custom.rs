@@ -3,9 +3,9 @@
 //! The orchestrator's brief goes out in a fixed English layout, and each call runs one child on
 //! the worker model, through the same panel and permissions as a subagent. The answer carries
 //! what the folder looks like afterwards (from snapshots in the app's own repository, never the
-//! folder's git) and the user's check command, so that the orchestrator checks the work instead
-//! of trusting the report. Calls per request are capped here, in one place; nothing here does
-//! the work in the worker's place when it fails.
+//! folder's git) and, when files changed, the user's check command, so that the orchestrator
+//! checks the work instead of trusting the report. Calls per request are capped here, in one
+//! place; nothing here does the work in the worker's place when it fails.
 //!
 //! The orchestrator runs in its own harness's loop: an ordinary task gets the tool as a tool of
 //! its agent, a Claude Code, Codex or AGY task as an MCP server the app serves ([`WORKER_SERVER`]).
@@ -42,9 +42,9 @@ const DIFF_MAX: usize = 24_000;
 const CHECK_MAX: usize = 8_000;
 const CHECK_TIMEOUT_MS: u64 = 600_000;
 
-const WORKER_NOTE: &str = "You are the worker in a pair of models the user runs as one model in Agent Planet. Another model, the orchestrator, plans the work, writes your brief and checks what you did. Carry out the brief in the working folder with your tools: follow its steps in order and stay within its scope. You cannot ask questions. If something blocks you or the brief looks wrong, stop and explain it in your report instead of improvising a different change. End with a short report in English: what you changed (files), how you checked it, and anything left undone or uncertain.";
+const WORKER_NOTE: &str = "You are the worker in a pair of models the user runs as one model in Agent Planet. Another model, the orchestrator, plans the work, writes your brief and checks what you did. Carry out the brief in the working folder with your tools: follow its steps in order and stay within its scope. You cannot ask questions. When the brief asks for an investigation, change nothing and report the answer, the file paths and line numbers (or log lines) it rests on, and what you did not check. If something blocks you or the brief looks wrong, stop and explain it in your report instead of improvising a different change. End with a short report in English: what you found or changed (files), how you checked it, and anything left undone, unchecked or uncertain.";
 
-const REPORT_ASK: &str = "Reply with what you changed (files), how you checked it, and anything left undone or uncertain.";
+const REPORT_ASK: &str = "Reply with what you found or changed (files, with line numbers for findings), how you checked it, and anything left undone, unchecked or uncertain.";
 
 const DO_NOT_TAKE_OVER: &str = "Do not do this work yourself. Send a corrected brief, or tell the user what changed, what failed and what is left.";
 /// The tool named one worker; the settings now name another, or none.
@@ -152,12 +152,12 @@ fn parent(kind: Kind, id: String, workspace: PathBuf, mode: PermissionMode) -> P
 
 fn description(label: &str, workspace: &Path, checking: bool) -> String {
     let check = if checking {
-        ", and the result of the user's check command"
+        ", and the result of the user's check command when files changed"
     } else {
         ""
     };
     format!(
-        "Hand one focused piece of work to the worker model ({label}). It works in {} with this task's permissions and its own tools, starts with no memory of this conversation, and returns its report with the files that changed and their diff{check}. Write every field in English, concrete and complete: exact files, functions, commands and expected results.",
+        "Hand one focused piece of work to the worker model ({label}): a change, or an investigation that reports findings. It works in {} with this task's permissions and its own tools, starts with no memory of this conversation, and returns its report with the files that changed and their diff{check}. Write every field in English, concrete and complete: for a change, exact files, functions, commands and expected results; for an investigation, the question, the clues, where to look and what answer ends it.",
         workspace.display()
     )
 }
@@ -166,7 +166,7 @@ fn guidance(kind: Kind, label: &str, custom: &CustomModel, read_only: bool) -> S
     let check = if custom.check_command.is_empty() {
         ""
     } else {
-        ", and the result of the check command the user set"
+        ", and the result of the check command the user set (run only when files changed)"
     };
     let read_only = if read_only {
         "\n- This task is read-only, so the worker cannot change files either. Use it to investigate, or tell the user that changes need a mode that allows writing."
@@ -179,13 +179,14 @@ fn guidance(kind: Kind, label: &str, custom: &CustomModel, read_only: bool) -> S
         "\n- Hand work over only with that tool: do not use your own subagents or other ways to delegate."
     };
     format!(
-        "You are the orchestrator of a custom model in Agent Planet: the user runs you and a worker model ({label}) as one model. You talk with the user, investigate, plan, brief the worker with {} and check its results; the worker does the hands-on work.
-- Do not change files yourself or run commands that change anything, not even small fixes: every change goes to the worker. Reading files and running commands that change nothing, to plan and to check, is fine.
-- The worker may be a smaller model and knows nothing of this conversation. Brief it in English with a concrete plan: the exact files and functions, the steps in order, and how to tell it is done. One focused job per call; split large work into several calls.
-- Each call returns the worker's report, the changed files and the diff{check}. Check them yourself before trusting the report; if something is wrong or missing, send a corrective brief.
+        "You are the orchestrator of a custom model in Agent Planet: the user runs you and a worker model ({label}) as one model. You talk with the user, investigate, plan, brief the worker with {} and check its results; the worker does the hands-on work, longer investigation included.
+- Do not change files yourself or run commands that change anything, not even small fixes: every change goes to the worker.
+- The worker is there to spend the tokens. Hand it investigation whose target is clear but large: searching the codebase, listing callers or references, reading many files, summarizing logs or test output. Ask for findings, not changes. Read the source yourself where judgment is needed: what the request means, which of several causes is the real one, and anything where a wrong conclusion would change what gets fixed.
+- The worker may be a smaller model and knows nothing of this conversation. Brief a change in English with a concrete plan: the exact files and functions, the steps in order, and how to tell it is done. Brief an investigation with the question, the clues you have, where to look and what answer ends it; you need not know the files yet. One focused job per call; split large work into several calls, but when you already know what to fix and how to tell it works, one brief can find the place and make the change: do not split it into an investigation and a change by habit.
+- Each call returns the worker's report, the changed files and the diff{check}. Check them yourself before trusting the report; if something is wrong or missing, send a corrective brief. For a finding, read the lines it rests on. A claim that something is absent (unused, never called, not set) needs one check of your own, such as a search, since the lines a report cites cannot show what it missed.
 - One request may call the worker at most {} times; each result says how many calls are left.
 - If the worker keeps failing or the calls run out, do not finish the work yourself: tell the user what changed, what failed and what is left.
-- Answer questions that need no change yourself, without the worker.{own_agents}{read_only}
+- Answer questions yourself when a quick look settles them; when one needs a long investigation, have the worker investigate and answer from its findings.{own_agents}{read_only}
 - Reply to the user in Japanese unless they write in another language. Your final answer says what was done, how it was checked, and anything left.",
         tool_name(kind),
         custom.max_calls.max(1)
@@ -210,11 +211,11 @@ fn parameters() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "goal": { "type": "string", "description": "What the worker must achieve, in one or two sentences." },
+            "goal": { "type": "string", "description": "What the worker must achieve, in one or two sentences: the change, or the question an investigation must answer." },
             "context": { "type": "string", "description": "What it needs to know: the relevant files, functions, conventions and constraints." },
             "steps": { "type": "array", "items": { "type": "string" },
                 "description": "The steps in order, each concrete enough to follow without guessing." },
-            "doneWhen": { "type": "string", "description": "How the worker can tell it is finished: the commands to run and the results to expect." },
+            "doneWhen": { "type": "string", "description": "How the worker can tell it is finished: the commands to run and the results to expect, or what an investigation must establish." },
         },
         "required": ["goal", "steps"],
     })
@@ -301,14 +302,18 @@ fn snapshot_name(task: &str, which: &str) -> String {
 }
 
 impl Job {
-    /// What changed in the folder during the call, or why that is unknown.
-    async fn changes(&self, bridge: &Bridge, before: anyhow::Result<Baseline>) -> String {
+    /// What changed in the folder during the call, or why that is unknown, and whether anything
+    /// may have changed (false only when the snapshots show nothing did).
+    async fn changes(&self, bridge: &Bridge, before: anyhow::Result<Baseline>) -> (String, bool) {
         let workspace = self.parent.workspace.to_string_lossy().into_owned();
         let before = match before {
             Ok(before) => before,
             Err(error) => {
-                return format!(
-                    "## Changed files\n(unknown: the folder could not be recorded before the call: {error:#})"
+                return (
+                    format!(
+                        "## Changed files\n(unknown: the folder could not be recorded before the call: {error:#})"
+                    ),
+                    true,
                 );
             }
         };
@@ -319,8 +324,11 @@ impl Job {
         {
             Ok(after) => after,
             Err(error) => {
-                return format!(
-                    "## Changed files\n(unknown: the folder could not be recorded after the call: {error:#})"
+                return (
+                    format!(
+                        "## Changed files\n(unknown: the folder could not be recorded after the call: {error:#})"
+                    ),
+                    true,
                 );
             }
         };
@@ -332,14 +340,16 @@ impl Job {
             .await
         {
             Ok(diff) => diff,
-            Err(error) => return format!("## Changed files\n(unknown: {error:#})"),
+            Err(error) => return (format!("## Changed files\n(unknown: {error:#})"), true),
         };
         if diff.files.is_empty() {
             let mut text = "## Changed files\nNo files changed.".to_string();
+            // A warning means the snapshots left something out, so a change may be unseen.
+            let unsure = diff.warning.is_some();
             if let Some(warning) = diff.warning {
                 text.push_str(&format!("\n({warning})"));
             }
-            return text;
+            return (text, unsure);
         }
         let files: Vec<String> = diff
             .files
@@ -365,7 +375,7 @@ impl Job {
         if let Some(warning) = diff.warning {
             text.push_str(&format!("\n({warning})"));
         }
-        text
+        (text, true)
     }
 
     /// The user's check command, run like the task's own shell commands.
@@ -445,9 +455,20 @@ impl Job {
             Ok(report) => parts.push(format!("## Worker report\n{report}")),
             Err(error) => parts.push(format!("## The worker failed\n{error}\n{DO_NOT_TAKE_OVER}")),
         }
-        parts.push(self.changes(bridge, before).await);
+        let (changes, changed) = self.changes(bridge, before).await;
+        parts.push(changes);
+        // A call that changed nothing (an investigation) leaves the check nothing to judge, so it
+        // would only spend time and the orchestrator's tokens. A diff that is unknown or leaves
+        // files out may hide a change, so that still runs it.
         if !self.custom.check_command.is_empty() {
-            parts.push(self.check(ctx, cancel).await);
+            if changed {
+                parts.push(self.check(ctx, cancel).await);
+            } else {
+                parts.push(format!(
+                    "## Check: `{}`\nNot run: no files changed in this call.",
+                    self.custom.check_command
+                ));
+            }
         }
         let text = parts.join("\n\n");
         if failed {
