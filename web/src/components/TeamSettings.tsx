@@ -2,7 +2,7 @@ import { type CSSProperties, type KeyboardEvent, useEffect, useState } from 'rea
 import { ChevronRight, Plus, Tag, Trash2 } from 'lucide-react'
 import { act, request, setState, startTeam, useStore } from '../store'
 import type { AppState, TeamModelChoice, TeamPersonalizeMode, TeamProvider, TeamSettings as Config, TeamSummary } from '../types'
-import { agyJoin, agySplit, isRetiredModel, isRetiredProvider, knownAgyModel, retiredLabel, retiredModelName, visibleAgyFamilies } from '../model-selection'
+import { CUSTOM_PREFIX, agyJoin, agySplit, customModelOf, customModelReady, harnessCustoms, isRetiredModel, isRetiredProvider, knownAgyModel, retiredLabel, retiredModelName, UNUSABLE_CUSTOM_NAME, visibleAgyFamilies } from '../model-selection'
 import { parseModel, pickableEfforts, workspaceLabel } from '../util'
 import type { TeamSettingsPatch } from '../rpc-methods'
 import { Modal } from './Modal'
@@ -13,7 +13,7 @@ import { TeamPresetMenu } from './TeamPresetMenu'
 import { imeComposing } from '../drafts'
 import { ModeSection } from './ModeSections'
 import { FallbackSummary } from './FallbackSummary'
-import { ModelField, groupsHold, holds, modelGroups } from './WorkflowModelField'
+import { ModelField, type ModelGroup, groupsHold, holds, modelGroups } from './WorkflowModelField'
 import { Dropdown, MenuDivider, MenuHeading, MenuItem } from './Popover'
 import { needsClaudeAuth, type AuthConsentState } from '../team-auth-consent'
 import { workflowEffortSupported, workflowLevels } from '../../shared/workflow-effort.js'
@@ -22,7 +22,7 @@ import { MAX_CHILDREN_LIMIT, MAX_TEAM_MODELS, TEAM_ROLE_HARNESS_MAX, TEAM_TAG_MA
 import { usesClaudeApi } from '../subagent-routes'
 import { PtcToggle, ptcUnavailable } from './PtcToggle'
 
-const PROVIDER_NAME: Record<TeamProvider, string> = { gpt: 'GPT', codex: 'Codex', claude: 'Claude', claudeApi: 'Claude（API）', deepseek: 'DeepSeek', opencodeGo: 'OpenCode Go', commandCode: 'Command Code', commandCodeClaude: 'Command Code（Claude）', local: 'ローカル LLM', agy: 'Antigravity' }
+const PROVIDER_NAME: Record<TeamProvider, string> = { gpt: 'GPT', codex: 'Codex', claude: 'Claude', claudeApi: 'Claude（API）', deepseek: 'DeepSeek', opencodeGo: 'OpenCode Go', commandCode: 'Command Code', commandCodeClaude: 'Command Code（Claude）', local: 'ローカル LLM', agy: 'Antigravity', custom: 'カスタムモデル' }
 type RpiProvider = 'gpt' | 'codex' | 'claudeApi' | 'deepseek' | 'opencodeGo' | 'commandCode' | 'commandCodeClaude' | 'local'
 /** Each Rpi provider's models in the model list. */
 const CATALOG_PROVIDER = { gpt: 'openai-codex', codex: 'codex', claudeApi: 'anthropic', deepseek: 'deepseek', opencodeGo: 'opencode-go', commandCode: 'command-code', commandCodeClaude: 'command-code-claude', local: 'local-llm' } as const
@@ -32,17 +32,19 @@ const teamModelGroups = (server: AppState) => modelGroups(server, true, true).fi
 const leaderGroups = (server: AppState) => teamModelGroups(server)
 // A removed provider's saved choice keeps its own provider name, so it is still shown and never sent to another route.
 const modelValue = (entry: { provider: TeamProvider; model: string }) => entry.provider === 'claude' ? `claude:${entry.model}` : entry.provider === 'codex' ? `codex:${entry.model}`
-  : entry.provider === 'agy' ? `agy:${entry.model}`
+  : entry.provider === 'agy' ? `agy:${entry.model}` : entry.provider === 'custom' ? CUSTOM_PREFIX + entry.model
   : JSON.stringify([isRetiredProvider(entry.provider) ? entry.provider : CATALOG_PROVIDER[entry.provider], entry.model])
 /** The name of a saved choice that the menu does not list: a removed provider's model is marked retired. */
 const savedName = (server: AppState, entry: { provider: TeamProvider; model: string }) => entry.provider === 'claude' ? claudeModelName(server, entry.model) ?? entry.model
   : entry.provider === 'agy' ? server.agyModels?.find((model) => model.id === entry.model)?.name ?? entry.model
+  : entry.provider === 'custom' ? customModelOf(server.settings, modelValue(entry))?.name ?? UNUSABLE_CUSTOM_NAME
   : isRetiredProvider(entry.provider) ? retiredModelName(modelValue(entry))
   : server.catalog.models.find((model) => model.value === modelValue(entry))?.name ?? entry.model
 function pickerChoice(value: string): TeamModelChoice | null {
   if (value.startsWith('claude:')) return { provider: 'claude', model: value.slice(7), effort: null }
   if (value.startsWith('codex:')) return { provider: 'codex', model: value.slice(6), effort: null }
   if (value.startsWith('agy:')) return { provider: 'agy', model: value.slice(4), effort: null }
+  if (value.startsWith(CUSTOM_PREFIX)) return { provider: 'custom', model: value.slice(CUSTOM_PREFIX.length), effort: null }
   const parsed = parseModel(value)
   const provider = parsed && CATALOG_TO_TEAM[parsed.provider]
   return parsed && provider ? { provider, model: parsed.id, effort: null } : null
@@ -98,6 +100,28 @@ const PROVIDER_NOTE: Record<TeamProvider, string> = {
   commandCodeClaude: 'Command Code Provider API',
   local: '課金なし。小さく明確な作業向け',
   agy: 'Google AI プラン（agy）· フルアクセス',
+  custom: '',
+}
+
+/**
+ * The custom models a child may run as: an Antigravity orchestrator cannot be given its worker in a child's
+ * headless run (the server refuses it too).
+ */
+function customGroup(server: AppState): ModelGroup[] {
+  const models = [...harnessCustoms(server, 'app'), ...harnessCustoms(server, 'claude'), ...harnessCustoms(server, 'codex')]
+    .filter((model) => model.ready)
+    .map((model) => ({ value: model.value, name: model.name }))
+  return models.length ? [{ id: 'custom', heading: 'カスタムモデル', note: '', models }] : []
+}
+
+/** The reasoning levels of a model value; a custom model's are its orchestrator's. */
+function valueEfforts(server: AppState, value: string): string[] {
+  const custom = customModelOf(server.settings, value)
+  if (custom) return customModelReady(server, custom) ? valueEfforts(server, custom.orchestrator) : []
+  if (value.startsWith('claude:')) return claudeEfforts(server, value.slice(7) || null)
+  const choice = pickerChoice(value)
+  return choice && !['claude', 'agy', 'custom'].includes(choice.provider) && !isRetiredProvider(choice.provider)
+    ? rpiEfforts(server, choice.model, choice.provider as RpiProvider) : []
 }
 
 /** Roles compare as the server does: trimmed, without case; blank is none. */
@@ -134,7 +158,7 @@ function ChildModels({ server, config, onChange }: { server: AppState; config: C
     if (codexSignedIn && !codexModelCount) void request('codex.models').catch(() => {})
   }, [codexSignedIn, codexModelCount])
   const models = config.models ?? []
-  const groups = teamModelGroups(server)
+  const groups = [...teamModelGroups(server), ...customGroup(server)]
   const families = visibleAgyFamilies(server)
   // An unavailable selection may still be removed; a hidden AG model appears only in its own row.
   const missing = Array.from(new Map(models.filter((entry) => !groupsHold(groups, modelValue(entry)) && !knownAgyModel(server, modelValue(entry)))
@@ -182,7 +206,7 @@ function ChildModels({ server, config, onChange }: { server: AppState; config: C
       }
       // A removed provider's row keeps its saved level: no other level is offered for it, so its level cannot change.
       const family = entry.provider === 'agy' ? agySplit(families, entry.model)?.family : undefined
-      const levels = family ? family.levels.map((level) => level.effort) : isRetiredProvider(entry.provider) || entry.provider === 'agy' ? [] : entry.provider === 'claude' ? claudeEfforts(server, entry.model) : rpiEfforts(server, entry.model, entry.provider)
+      const levels = family ? family.levels.map((level) => level.effort) : isRetiredProvider(entry.provider) || entry.provider === 'agy' ? [] : entry.provider === 'claude' ? claudeEfforts(server, entry.model) : valueEfforts(server, value)
       const otherEfforts = new Set(family
         ? models.filter((other, i) => i !== index && other.provider === 'agy' && agySplit(families, other.model)?.family === family && sameTag(other.tag, entry.tag)).map((other) => agySplit(families, other.model)?.effort ?? null)
         : models.filter((other, i) => i !== index && modelValue(other) === value && sameTag(other.tag, entry.tag)).map((other) => other.effort ?? null))
@@ -266,11 +290,7 @@ function TeamLeaderField({ server, value, effort, disabled, onChange }: { server
     const name = value.startsWith('claude:') ? claudeModelName(server, value.slice(7) || null) ?? 'Claude Code の既定' : isRetiredModel(value) ? retiredModelName(value) : server.catalog.models.find((entry) => entry.value === value)?.name ?? value
     groups.unshift({ id: 'current', heading: '選択済み', note: '', models: [{ value, name }] })
   }
-  const efforts = (model: string) => {
-    if (model.startsWith('claude:')) return claudeEfforts(server, model.slice(7) || null)
-    const choice = pickerChoice(model)
-    return choice && choice.provider !== 'claude' && choice.provider !== 'agy' ? rpiEfforts(server, choice.model, choice.provider) : []
-  }
+  const efforts = (model: string) => valueEfforts(server, model)
   return (
     <section className="account-card">
       <div className="team-leader-picker">
@@ -443,9 +463,9 @@ export function TeamStartDialog({ workspace }: { workspace: string }) {
   // An AGY leader has no fallback: the server drops the one the settings name.
   const fallback = draft.leaderProvider === 'agy' ? '' : shared ? target?.model ?? '' : draft.leaderFallback ?? ''
   const effort = draft.leaderProvider === 'agy' ? '' : shared ? target?.effort ?? '' : draft.fallbackEffort ?? ''
-  const needsAuth = needsClaudeAuth({ ...draft, leaderFallback: fallback }) || Boolean(server.settings.usageFallbackRoutes?.some((route) => route.model.startsWith('claude:')))
+  const needsAuth = needsClaudeAuth({ ...draft, leaderFallback: fallback }, undefined, server.settings.customModels) || Boolean(server.settings.usageFallbackRoutes?.some((route) => route.model.startsWith('claude:')))
   // Then the consent has to say that it is for the fallback, which this dialog does not show.
-  const fallbackOnlyAuth = !needsClaudeAuth({ ...draft, leaderFallback: '' })
+  const fallbackOnlyAuth = !needsClaudeAuth({ ...draft, leaderFallback: '' }, undefined, server.settings.customModels)
   const noFallback = draft.leaderProvider === 'codex' || draft.leaderProvider === 'agy'
   const fallbackReady = !fallback || (!noFallback && !fallback.startsWith('agy:') && !fallback.startsWith('codex:') && fallback !== leaderValue && groupsHold(teamModelGroups(server), fallback) && workflowEffortSupported(effort, workflowLevels(server.catalog, fallback)))
   // A retired leader, or the children's removed settings, must be fixed first: nothing is started in its place.
@@ -531,7 +551,7 @@ export function TeamConfigDialog({ team, onClose }: { team: TeamSummary; onClose
   const nextLeader = leaderChoice ?? { model: currentLeader ?? '', effort: currentEffort }
   const leaderChanged = switchable && (nextLeader.model !== currentLeader || nextLeader.effort !== currentEffort)
   const leaderToClaude = leaderChanged && nextLeader.model.startsWith('claude:')
-  const needsAuth = needsClaudeAuth(draft, team) || leaderToClaude
+  const needsAuth = needsClaudeAuth(draft, team, server.settings.customModels) || leaderToClaude
   const showAuth = needsAuth || team.children.some((child) => child.kind === 'agent' && child.state !== 'removed')
   const teamTarget = team.sharedFallbackPolicy && Array.isArray(team.usageFallbackRoutes) && !team.leaderFallbackUsed ? usageFallbackChoice(team.usageFallbackRoutes, currentLeader) : null
   const teamFallback = teamTarget?.model ?? (team.sharedFallbackPolicy && Array.isArray(team.usageFallbackRoutes) && !team.leaderFallbackUsed ? '' : draft.leaderFallback ?? '')

@@ -11,6 +11,8 @@ use std::sync::Arc;
 use ad_claude::agy;
 use ad_claude::headless::{Cli, Extras, NewSession};
 use ad_codex::runner::{NewTask as CodexTask, Patch};
+use ad_config::model_value::CUSTOM_PREFIX;
+use ad_config::settings::CUSTOM_PROVIDER;
 use ad_core::PermissionMode;
 use anyhow::{Context as _, anyhow, bail};
 use serde_json::{Map, Value, json};
@@ -55,6 +57,7 @@ impl Guard {
 struct ChildRole {
     tag: Option<String>,
     harness: Option<String>,
+    paired: bool,
 }
 
 impl ChildRole {
@@ -62,8 +65,14 @@ impl ChildRole {
         prompts::Role {
             tag: self.tag.as_deref(),
             harness: self.harness.as_deref(),
+            paired: self.paired,
         }
     }
+}
+
+/// The value of the custom model a child runs as.
+pub(super) fn custom_value(child: &Child) -> Option<String> {
+    (child.provider == CUSTOM_PROVIDER).then(|| format!("{CUSTOM_PREFIX}{}", child.model))
 }
 
 fn child_role(team: &Team, child: &Child) -> ChildRole {
@@ -83,6 +92,7 @@ fn child_role(team: &Team, child: &Child) -> ChildRole {
     ChildRole {
         tag: child.tag.clone(),
         harness,
+        paired: child.provider == CUSTOM_PROVIDER,
     }
 }
 
@@ -325,6 +335,7 @@ impl Teams {
                 mcp: McpScope::All,
                 escalation: true,
                 compaction_cap: Some(CHILD_COMPACTION_CAP),
+                custom_worker: true,
             });
         }
         if mark["role"] != "leader" || team.leader_kind != LeaderKind::Thread {
@@ -339,12 +350,16 @@ impl Teams {
             mcp: McpScope::All,
             escalation: true,
             compaction_cap: None,
+            custom_worker: false,
         })
     }
 
     pub(super) fn leader_prompt(&self, team: &Team, codex: bool) -> String {
         let settings = team.settings();
-        let catalog = self.app().map(|app| app.catalog()).unwrap_or(Value::Null);
+        let catalog = self
+            .app()
+            .map(|app| app.team_catalog())
+            .unwrap_or(Value::Null);
         let harness = self.harness(Side::Parent);
         prompts::leader_prompt(&prompts::LeaderPrompt {
             workspace: &team.workspace,
@@ -358,7 +373,12 @@ impl Teams {
 
     /// The file a Claude child reads its instructions from, rewritten before each turn so
     /// that a resumed conversation reads the current ones.
-    fn write_child_prompt(&self, team: &Team, child: &Child) -> anyhow::Result<PathBuf> {
+    fn write_child_prompt(
+        &self,
+        team: &Team,
+        child: &Child,
+        told: Option<&str>,
+    ) -> anyhow::Result<PathBuf> {
         let role = child_role(team, child);
         let mut text = prompts::child_prompt(
             Some(&child.name),
@@ -366,6 +386,9 @@ impl Teams {
             &self.harness(Side::Child),
             role.as_role(),
         );
+        if let Some(told) = told {
+            text = format!("{text}\n\n{told}");
+        }
         if self.personalizes(team, false) {
             let own = self.app()?.backend.settings.get().custom_instructions(true);
             let section = ad_claude::launch::instructions_section(&own);
@@ -430,13 +453,44 @@ impl Teams {
         Ok(text)
     }
 
-    /// The flags of every turn of a Claude child. An Antigravity child gets none of Claude
-    /// Code's: it keeps its own tools and MCP servers.
-    fn agent_args(&self, team: &Team, child: &Child) -> anyhow::Result<Vec<String>> {
-        if child.provider == "agy" {
-            return Ok(agy::worker_args(true));
+    /// A Claude child of a custom model: the orchestrator's model, what it is told and its
+    /// worker's server, which replaces the one its previous turn had.
+    fn claude_worker(
+        &self,
+        team: &Team,
+        child: &Child,
+        task: &str,
+    ) -> anyhow::Result<Option<(String, String, ad_builtin_mcp::ServerSpec)>> {
+        let Some(value) = custom_value(child) else {
+            return Ok(None);
+        };
+        let app = self.app()?;
+        let (model, told, grant, spec) =
+            app.bridge
+                .claude_worker(task, &value, Path::new(&team.workspace))?;
+        if let Some(old) = self.lock().worker_grants.insert(child.id.clone(), grant) {
+            app.builtin_mcp.http.revoke(&old);
         }
-        let prompt = self.write_child_prompt(team, child)?;
+        // Its worker calls count from zero for each message, as in a terminal.
+        app.bridge.new_request(task);
+        Ok(Some((model, told, spec)))
+    }
+
+    /// The flags of every turn of a Claude child, and for a custom model's the model its
+    /// orchestrator runs now. An Antigravity child gets none of Claude Code's: it keeps its own
+    /// tools and MCP servers.
+    fn agent_args(
+        &self,
+        team: &Team,
+        child: &Child,
+        task: &str,
+    ) -> anyhow::Result<(Vec<String>, Option<String>)> {
+        if child.provider == "agy" {
+            return Ok((agy::worker_args(true), None));
+        }
+        let worker = self.claude_worker(team, child, task)?;
+        let told = worker.as_ref().map(|(_, told, _)| told.as_str());
+        let prompt = self.write_child_prompt(team, child, told)?;
         let mut args: Vec<String> = [
             "--permission-mode",
             "bypassPermissions",
@@ -447,9 +501,14 @@ impl Teams {
         .map(String::from)
         .to_vec();
         args.push(path_text(&prompt));
+        let mut servers = Map::new();
         if let Some(spec) = self.child_images(team, child)? {
-            let mut servers = Map::new();
             servers.insert(spec.name.clone(), crate::claude::claude_entry(&spec));
+        }
+        if let Some((_, _, spec)) = &worker {
+            servers.insert(spec.name.clone(), crate::claude::claude_entry(spec));
+        }
+        if !servers.is_empty() {
             let file = self.write_file(
                 &team.id,
                 &format!("{}-image-mcp.json", child.id),
@@ -458,14 +517,14 @@ impl Teams {
             args.push("--mcp-config".into());
             args.push(path_text(&file));
         }
-        // A lean child has no MCP servers: their tools would be in every turn. Any other
-        // one gets Claude in Chrome, which `-p` leaves out without `--chrome`.
+        // A lean child has no MCP servers but its worker's: their tools would be in every
+        // turn. Any other one gets Claude in Chrome, which `-p` leaves out without `--chrome`.
         if self.lean(team, child) {
             args.extend(["--strict-mcp-config", "--no-chrome"].map(String::from));
         } else {
             args.push("--chrome".into());
         }
-        Ok(args)
+        Ok((args, worker.map(|(model, _, _)| model)))
     }
 
     // ------------------------------------------------------------- starting
@@ -575,9 +634,14 @@ impl Teams {
                 if super::RETIRED.contains(&child.provider.as_str()) {
                     bail!(super::retired_message(&child.provider));
                 }
-                let catalog = app.catalog();
-                let provider = prompts::catalog_provider(&child.provider);
-                let model = tools::model_value_in(&catalog, provider, &child.model);
+                let model = match custom_value(&child) {
+                    Some(value) => value,
+                    None => {
+                        let catalog = app.team_catalog();
+                        let provider = prompts::catalog_provider(&child.provider);
+                        tools::model_value_in(&catalog, provider, &child.model)
+                    }
+                };
                 let id = app
                     .tasks
                     .create_owned(
@@ -613,12 +677,20 @@ impl Teams {
                 if let Some(spec) = self.child_images(&team, &child)? {
                     servers.insert(spec.name.clone(), gp::codex_mcp_entry(&spec));
                 }
+                let custom = custom_value(&child);
+                // A custom model's orchestrator model is set with its worker before each
+                // message ([`Self::send_codex`]).
+                let model = match &custom {
+                    Some(_) => None,
+                    None => Some(child.model.clone()),
+                };
                 let summary = app
                     .gp
                     .runner
                     .create(CodexTask {
                         workspace: team.workspace.clone(),
-                        model: Some(child.model.clone()),
+                        model,
+                        custom,
                         effort: child.effort.clone(),
                         permission_mode: Some("danger-full-access".into()),
                         instructions: prompts::child_prompt(
@@ -651,34 +723,34 @@ impl Teams {
                     .await?;
                 self.start_check(guard, child_id)?;
                 let message = prompts::cli_task(&child.title, task);
-                app.gp.runner.send(&id, &message, Vec::new()).await?;
+                self.send_codex(&child, &id, &message).await?;
             }
             ChildKind::Agent => {
-                let args = self.agent_args(&team, &child)?;
+                // The flags are written for each turn (`run_agent`), once the session is known:
+                // a custom model's worker server is granted to it.
                 let session = if child.provider == "agy" {
                     self.claude.create(NewSession {
                         cli: Cli::Agy,
                         workspace: team.workspace.clone(),
                         // Its model's ID carries the reasoning level.
                         model: Some(child.model.clone()),
-                        args,
                         instructions: self.agy_instructions(&team, &child)?,
                         ..NewSession::default()
                     })
                 } else {
                     self.claude.create(NewSession {
                         workspace: team.workspace.clone(),
-                        model: Some(child.model.clone()),
+                        // A custom model's is its orchestrator's, set by `run_agent`.
+                        model: custom_value(&child).is_none().then(|| child.model.clone()),
                         effort: child.effort.clone(),
-                        args,
                         ..NewSession::default()
                     })
                 };
                 *made = Some(session.id.clone());
                 self.adopt(team_id, child_id, &session.id)?;
-                self.start_check(guard, child_id)?;
+                let (team, _) = self.start_check(guard, child_id)?;
                 let message = prompts::cli_task(&child.title, task);
-                self.claude.run(&session.id, &message, Extras::default())?;
+                self.run_agent(&team, child_id, &message)?;
             }
         }
         Ok(())
@@ -738,7 +810,7 @@ impl Teams {
                     return Ok(if steered { STEERED } else { later(self) });
                 }
                 self.preset_guard(&team.workspace, Some(&task))?;
-                app.gp.runner.send(&task, body, Vec::new()).await?;
+                self.send_codex(child, &task, body).await?;
             }
             ChildKind::Agent => {
                 // A Claude child that works reads it at its next step.
@@ -762,10 +834,32 @@ impl Teams {
         self.preset_guard(&team.workspace, Some(task))?;
         // The grant of the image server ends with the app, so the flags (and the prompt file
         // they name) are written again.
-        let args = self.agent_args(team, child)?;
+        let (args, model) = self.agent_args(team, child, task)?;
         self.claude.set_args(task, args)?;
+        // A custom model runs on the orchestrator its settings name now.
+        if let Some(model) = model
+            && self.claude.get(task).and_then(|session| session.model) != Some(model.clone())
+        {
+            self.claude
+                .configure(task, Some(model), child.effort.clone())?;
+        }
         self.claude.run(task, text, Extras::default())?;
         Ok(())
+    }
+
+    /// A message to a Codex child; a custom model's gets its worker and orchestrator first, as
+    /// a Codex task the user runs does.
+    pub(super) async fn send_codex(
+        &self,
+        child: &Child,
+        task: &str,
+        text: &str,
+    ) -> anyhow::Result<()> {
+        let app = self.app()?;
+        if custom_value(child).is_some() {
+            app.bridge.mount_codex(task).await?;
+        }
+        app.gp.runner.send(task, text, Vec::new()).await
     }
 
     /// A Claude child that has answered and only waits for the background takes the user's
@@ -847,8 +941,8 @@ impl Teams {
                 .send_from_app(&task, text, Vec::new())
                 .await
                 .map(|_| ()),
-            (ChildKind::Codex, Ok(app)) => match self.preset_guard(&team.workspace, Some(&task)) {
-                Ok(()) => app.gp.runner.send(&task, &text, Vec::new()).await,
+            (ChildKind::Codex, Ok(_)) => match self.preset_guard(&team.workspace, Some(&task)) {
+                Ok(()) => self.send_codex(child, &task, &text).await,
                 Err(error) => Err(error),
             },
             (ChildKind::Agent, Ok(_)) => self.run_agent(&team, child_id, &text),

@@ -276,7 +276,7 @@ impl Teams {
         let app = self.app()?;
         let leader = team.leader_id.clone();
         let way = {
-            let catalog = app.catalog();
+            let catalog = app.team_catalog();
             let message =
                 report::reports_message(&team, items, &|child| self.label(child, &catalog));
             match stopped {

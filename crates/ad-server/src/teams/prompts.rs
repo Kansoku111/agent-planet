@@ -39,6 +39,15 @@ pub fn one_line(text: &str) -> String {
 /// A model as the user's model list names it (a Claude alias gets its display name).
 /// `catalog` is the hello frame's.
 pub fn model_name(provider: &str, model: &str, catalog: &Value) -> String {
+    if provider == ad_config::settings::CUSTOM_PROVIDER {
+        let name = catalog["customModels"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|entry| entry["id"] == model)
+            .and_then(|entry| entry["name"].as_str());
+        return name.unwrap_or("削除されたカスタムモデル").to_string();
+    }
     if provider == "claude" {
         let alias = match model {
             "opus" => Some("Opus（最新）"),
@@ -84,6 +93,9 @@ pub fn model_lines(config: &TeamSettings, catalog: &Value) -> Vec<String> {
             model_name(&choice.provider, &choice.model, catalog),
             effort_json(choice.effort.as_deref())
         ));
+        if choice.provider == ad_config::settings::CUSTOM_PROVIDER {
+            lines.push("  A custom model the user set up: one model plans and checks, and hands the hands-on work to a worker model of its own.".into());
+        }
         if let Some(harness) = &choice.harness {
             lines.push(format!(
                 "  Its children are also told: {}",
@@ -194,6 +206,8 @@ pub fn leader_prompt(prompt: &LeaderPrompt<'_>) -> String {
 pub struct Role<'a> {
     pub tag: Option<&'a str>,
     pub harness: Option<&'a str>,
+    /// A custom model's orchestrator, which hands the hands-on work to its worker.
+    pub paired: bool,
 }
 
 /// The prompt section of a child's role; None for a child without one.
@@ -234,14 +248,24 @@ pub fn child_prompt(name: Option<&str>, background: bool, harness: &str, role: R
         "A leader agent gave you a task. Your replies go to that leader, not to a person.".into(),
         "- By default, do not stop to ask: pick reasonable defaults yourself and mention them in your report. When you do need the leader's answer first, and the task does not say you cannot ask, end your turn with your questions as the report (what you did so far, then the questions); the leader answers with a message and you continue. Never wait inside a turn for an answer. If an external dependency prevents further work, do not poll or wait for it: report the completed work and blocker to the leader and end your turn.".into(),
         "- Change only what your task covers. Other agents may work in the same folder at the same time: never revert, stash, reset or reformat changes you did not make, and when you commit, stage only your own changes. If a check fails because of files outside your task, report it instead of fixing it. Use the work directory assigned in the task, not an inherited current directory.".into(),
-        "- You have no subagent tools: do the whole task yourself. If part of it should run in parallel, say so in your report, and the leader can start another child.".into(),
-        "- In long work, if this session permits file writes, keep a short progress note in a file as you go, so you can pick up where you were after the conversation is compacted or restarted.".into(),
-        commands.into(),
+        if role.paired {
+            "- You are a custom model's orchestrator: your other instructions say how your worker does the hands-on work. You have no other subagent tools. If part of the task should run in parallel, say so in your report, and the leader can start another child."
+        } else {
+            "- You have no subagent tools: do the whole task yourself. If part of it should run in parallel, say so in your report, and the leader can start another child."
+        }
+        .into(),
+    ];
+    // An orchestrator changes no file itself.
+    if !role.paired {
+        lines.push("- In long work, if this session permits file writes, keep a short progress note in a file as you go, so you can pick up where you were after the conversation is compacted or restarted.".into());
+    }
+    lines.extend([
+        String::from(commands),
         "- Before you report, compare every explicit deliverable and required check with what you actually made and ran. Passing existing/public tests does not finish a task that also requests new tests or other files. If remaining work is feasible within your permissions, continue it rather than ending after the main implementation. If you cannot go further, report partly done, list the missing deliverables and checks, and name the concrete blocker; do not claim completion. Check your work the way the task allows (run the tests, the build or the program, or look at the result).".into(),
         "- When the task is done (or you cannot go further), your final reply is your report to the leader. It covers: 1) result (done / partly done / failed), 2) what you did, 3) how you checked it and what came out (or \"not checked\" and why), 4) paths of what you made or changed, 5) open problems or decisions for the leader. By default keep it short and in this order. Only if this session permits file writes, put long details in a file and give its path; otherwise return details in the report with references to existing files.".into(),
         "- Write in the language of your task.".into(),
         "- The leader may send you more instructions later. Handle them the same way and report again.".into(),
-    ];
+    ]);
     if let Some(section) = harness_section(harness, Side::Child) {
         lines.push(String::new());
         lines.push(section);
@@ -346,6 +370,7 @@ mod tests {
         let role = Role {
             tag: Some("調査"),
             harness: Some("出典を\n付ける"),
+            paired: false,
         };
         let text = child_prompt(Some("子1"), false, "共通", role);
         let common = text.find("<child_harness>").unwrap();
@@ -359,6 +384,7 @@ mod tests {
             Role {
                 tag: Some("調査"),
                 harness: None,
+                paired: false,
             },
         );
         assert!(

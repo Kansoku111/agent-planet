@@ -526,11 +526,7 @@ fn custom_models(value: &Value) -> Result<Vec<CustomModel>> {
             let item = record(item, "カスタムモデル")?;
             let text = |key: &str| item.get(key).and_then(Value::as_str).unwrap_or_default();
             let id = text("id");
-            let id_ok = (1..=64).contains(&id.len())
-                && id
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
-            if !id_ok || !ids.insert(id.to_owned()) {
+            if !crate::model_value::is_custom_id(id) || !ids.insert(id.to_owned()) {
                 return Err("カスタムモデルのIDが不正です".to_owned());
             }
             let name = text("name").trim();

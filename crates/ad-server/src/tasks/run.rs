@@ -403,7 +403,8 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
     let mut team = None;
     let mut extra_guidance: Vec<String> = Vec::new();
     // A side chat only reads and a command runs no conversation, so neither gets the worker.
-    if let Some(custom) = custom.filter(|_| !side && job.command.is_none() && policy.is_none()) {
+    let worker_allowed = policy.as_ref().is_none_or(|policy| policy.custom_worker);
+    if let Some(custom) = custom.filter(|_| !side && job.command.is_none() && worker_allowed) {
         let context = WorkerContext {
             thread_id: thread.id.clone(),
             workspace: workspace.clone(),

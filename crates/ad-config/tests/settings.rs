@@ -595,6 +595,27 @@ fn a_team_saved_before_rpi_keeps_its_leader() {
 }
 
 #[test]
+fn a_custom_model_may_be_a_child_but_not_the_leader() {
+    use ad_config::settings::TeamSettings;
+    let team = TeamSettings::default()
+        .merged(&json!({"models": [{"provider": "custom", "model": "pair-1", "effort": null}]}))
+        .unwrap();
+    assert_eq!(team.models[0].provider, "custom");
+    let bad_id = TeamSettings::default()
+        .merged(&json!({"models": [{"provider": "custom", "model": "Pair 1", "effort": null}]}))
+        .unwrap_err();
+    assert!(bad_id.contains("子のモデル"), "{bad_id}");
+    let leader = TeamSettings::default()
+        .merged(&json!({"leaderProvider": "custom"}))
+        .unwrap_err();
+    assert!(leader.contains("リーダー"), "{leader}");
+    assert_eq!(
+        TeamSettings::from_saved(&json!({"leaderProvider": "custom"})).leader_provider,
+        "claude"
+    );
+}
+
+#[test]
 fn team_choices_of_a_retired_provider_stay_as_saved() {
     use ad_config::settings::TeamSettings;
     let saved = json!({

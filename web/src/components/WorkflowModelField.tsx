@@ -12,7 +12,7 @@ export const CLAUDE_CODE = CLAUDE_CODE_ALIASES
 
 /** `levels`: a model whose reasoning levels are separate model values (AGY's); the field shows it as one model. */
 interface ModelEntry { value: string; name: string; levels?: { effort: string; value: string }[] }
-interface ModelGroup { id: string; heading: string; note: string; models: ModelEntry[]; empty?: string; status?: string }
+export interface ModelGroup { id: string; heading: string; note: string; models: ModelEntry[]; empty?: string; status?: string }
 
 /** Whether an entry is the given value, at any of its levels. */
 export function holds(entry: Pick<ModelEntry, 'value' | 'levels'>, value: string | null | undefined) {

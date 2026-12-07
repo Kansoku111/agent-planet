@@ -106,6 +106,22 @@ impl App {
         catalog
     }
 
+    /// The model list with the custom models' names, which the teams show for a child of one
+    /// (`teams::prompts::model_name`). The windows read those from the settings.
+    pub fn team_catalog(&self) -> Value {
+        let mut catalog = self.catalog();
+        let customs: Vec<Value> = self
+            .backend
+            .settings
+            .get()
+            .custom_models
+            .iter()
+            .map(|custom| json!({ "id": custom.id, "name": custom.name }))
+            .collect();
+        catalog["customModels"] = Value::from(customs);
+        catalog
+    }
+
     pub fn config_view(&self) -> ConfigView {
         ConfigView {
             settings: self.backend.settings_json(),

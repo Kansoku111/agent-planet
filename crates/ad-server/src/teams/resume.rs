@@ -182,7 +182,7 @@ impl Teams {
                 }
                 ChildKind::Codex => {
                     self.preset_guard(&team.workspace, Some(&task))?;
-                    app.gp.runner.send(&task, RESUME_TEXT, Vec::new()).await?;
+                    self.send_codex(child, &task, RESUME_TEXT).await?;
                 }
                 ChildKind::Agent => self.run_agent(&team, child_id, RESUME_TEXT)?,
             }

@@ -116,10 +116,13 @@ export interface TerminalSummary {
   team: { id: string; role: 'leader' | 'child'; childId?: string } | null
 }
 
-/** Who a team's children run on (Claude (API), DeepSeek, OpenCode Go and local: as an Rpi task on the user's API key or own server). */
-export type TeamProvider = 'gpt' | 'codex' | 'claude' | 'claudeApi' | 'deepseek' | 'opencodeGo' | 'commandCode' | 'commandCodeClaude' | 'local' | 'agy'
+/**
+ * Who a team's children run on (Claude (API), DeepSeek, OpenCode Go and local: as an Rpi task on the user's API key or own server).
+ * `custom`: a custom model, its id as the model; children only, on the task of its orchestrator's harness.
+ */
+export type TeamProvider = 'gpt' | 'codex' | 'claude' | 'claudeApi' | 'deepseek' | 'opencodeGo' | 'commandCode' | 'commandCodeClaude' | 'local' | 'agy' | 'custom'
 /** Every provider can lead: Antigravity leads as an AGY task. */
-export type TeamLeaderProvider = TeamProvider
+export type TeamLeaderProvider = Exclude<TeamProvider, 'custom'>
 export type TeamPersonalizeMode = 'off' | 'leader' | 'all'
 /** `tag` names a role the leader spawns by; `harness` is what that role's children are told. */
 export type TeamModelChoice = { provider: TeamProvider; model: string; effort: string | null; tag?: string | null; harness?: string | null }
@@ -215,7 +218,7 @@ export interface TeamSettings {
   /** A GPT leader's model (null: the first GPT model of the children). */
   gptLeader: { model: string | null; effort: string | null }
   /** Leaders on other Rpi routes; older settings lack this field. */
-  rpiLeader?: { provider: Exclude<TeamProvider, 'claude' | 'gpt'>; model: string; effort: string | null } | null
+  rpiLeader?: { provider: Exclude<TeamLeaderProvider, 'claude' | 'gpt'>; model: string; effort: string | null } | null
   leaderFallback?: string; fallbackEffort?: string
   toolMode?: ToolMode
   personalizeMode?: TeamPersonalizeMode

@@ -113,7 +113,7 @@ impl Teams {
         if validate_model(&app, target).is_err() {
             bail!("フォールバック先のモデルを選び直してください");
         }
-        let levels = worker_levels(&app.catalog(), target);
+        let levels = worker_levels(&app.team_catalog(), target);
         let effort = workflow_effort(effort, levels.as_deref());
         if !tools::effort_supported(&effort, levels.as_deref()) {
             bail!("フォールバック先の推論レベルを選び直してください");
@@ -599,7 +599,7 @@ impl Teams {
             bail!("リーダーのモデルを選び直してください");
         }
         if !effort.is_empty()
-            && let Some(levels) = worker_levels(&app.catalog(), model)
+            && let Some(levels) = worker_levels(&app.team_catalog(), model)
             && !levels.iter().any(|level| level == effort)
         {
             bail!("リーダーの推論レベルを選び直してください");

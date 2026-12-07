@@ -256,7 +256,26 @@ impl Provider for Script {
 
 struct ScriptSetup(Arc<Script>);
 
+const PAIR_VALUE: &str = "custom:pair";
+
+/// A custom model whose orchestrator and worker are both the scripted model.
+fn pair() -> ad_config::settings::CustomModel {
+    ad_config::settings::CustomModel {
+        id: "pair".into(),
+        name: "ペア".into(),
+        orchestrator: MODEL.into(),
+        worker: MODEL.into(),
+        worker_effort: String::new(),
+        max_calls: 2,
+        check_command: String::new(),
+    }
+}
+
 impl Setup for ScriptSetup {
+    fn custom_model(&self, value: &str) -> Option<ad_config::settings::CustomModel> {
+        (value == PAIR_VALUE).then(pair)
+    }
+
     fn catalog(&self) -> Value {
         json!({ "providers": { "local-llm": "ローカル LLM" }, "effortsByModel": {},
             "fallbackEfforts": [], "models": [{ "value": MODEL, "provider": "local-llm",
@@ -264,6 +283,8 @@ impl Setup for ScriptSetup {
     }
 
     fn select(&self, model: &str, effort: &str) -> anyhow::Result<Selection> {
+        // A custom model's own turns run on its orchestrator.
+        let model = if model == PAIR_VALUE { MODEL } else { model };
         anyhow::ensure!(model == MODEL, "このモデルは利用できません: {model}");
         Ok(Selection {
             provider: self.0.clone(),
@@ -543,6 +564,183 @@ async fn a_leader_hears_its_childs_report_and_answers_its_approval() {
     );
     let reopened = Window::open(&running).await;
     assert_eq!(reopened.hello["teams"][0]["id"], team.id.as_str());
+    running.stop().await.unwrap();
+}
+
+/// A child may run as a custom model: its orchestrator gets the worker tool instead of doing
+/// the work itself, and the worker runs on the brief.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_child_of_a_custom_model_hands_its_work_to_the_worker() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let script = Script::new();
+    script.push(
+        LEAD,
+        [
+            team_tool(
+                "spawn",
+                json!({ "name": "g1", "title": "g1 の仕事", "task": "数を数えてください",
+                    "provider": "custom", "model": "gpair" }),
+            ),
+            spawn("p1", "custom"),
+            Step::Text("待ちます"),
+        ],
+    );
+    script.push(
+        "p1",
+        [
+            Step::Tool(
+                "worker",
+                json!({ "goal": "Count to three.", "steps": ["Count"] }),
+            ),
+            Step::Text("ペアの報告です"),
+        ],
+    );
+    let (running, mut window) = start(&folder, &script).await;
+    // An Antigravity orchestrator cannot be given its worker in a child's headless run.
+    let agy = json!({ "id": "gpair", "name": "AG ペア", "orchestrator": "agy:gemini-test-high",
+        "worker": MODEL });
+    window
+        .ok(
+            "settings.update",
+            json!({ "patch": { "customModelsBase": [], "customModels": [pair(), agy] } }),
+        )
+        .await;
+    let team = create_team(
+        &mut window,
+        json!({ "workspace": work, "choices": choices(json!({
+            "models": [{ "provider": "custom", "model": "pair", "effort": "medium" },
+                { "provider": "custom", "model": "gpair", "effort": null }],
+        })) }),
+    )
+    .await;
+    tell_leader(&mut window, &team, "数えて").await;
+    script.lead_heard("ペアの報告です").await;
+    let refused = script.requests(LEAD)[1].last();
+    assert!(refused.contains("チームの子にできません"), "{refused}");
+    let lead = &script.requests(LEAD)[0];
+    assert!(
+        lead.system
+            .contains(r#"provider "custom", model "pair": ペア"#),
+        "{}",
+        lead.system
+    );
+
+    let child = &script.requests("p1")[0];
+    assert!(
+        child.tools.iter().any(|tool| tool == "worker"),
+        "{:?}",
+        child.tools
+    );
+    assert!(
+        child.system.contains("orchestrator of a custom model")
+            && child
+                .system
+                .contains("You are a custom model's orchestrator")
+            && !child.system.contains("do the whole task yourself"),
+        "{}",
+        child.system
+    );
+    // The worker starts from the brief alone.
+    let worker = eventually("the worker's request", || {
+        script.requests("?").into_iter().find(|request| {
+            request.has(
+                "# Goal
+Count to three.",
+            )
+        })
+    })
+    .await;
+    assert!(
+        worker.system.contains("You are the worker"),
+        "{}",
+        worker.system
+    );
+    assert!(!worker.tools.iter().any(|tool| tool == "worker"));
+    let results = script.requests("p1")[1].last();
+    assert!(results.contains("Worker call 1 of 2"), "{results}");
+
+    let now = settled(&running, &team).await;
+    let p1 = child_of(&now, "p1");
+    assert_eq!(
+        (&p1["provider"], &p1["modelName"], &p1["kind"]),
+        (&json!("custom"), &json!("ペア"), &json!("thread")),
+        "{now}"
+    );
+    running.stop().await.unwrap();
+}
+
+/// A custom model led by Claude Code runs as a Claude child: on the orchestrator's model, told
+/// how to brief its worker, with the worker's server beside its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_claude_child_of_a_custom_model_gets_its_worker() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let script = Script::new();
+    script.push(LEAD, [spawn("c1", "custom"), Step::Text("待ちます")]);
+    let extras = Extras {
+        claude: Some(fake_claude()),
+        ..Extras::default()
+    };
+    let (running, mut window) = start_with(&folder, &script, &extras).await;
+    window
+        .ok(
+            "settings.update",
+            json!({ "patch": { "customModelsBase": [], "customModels": [{
+                "id": "cpair", "name": "Claude ペア", "orchestrator": "claude:sonnet",
+                "worker": MODEL, "maxCalls": 3 }] } }),
+        )
+        .await;
+    let shown = window
+        .ok("team.claudeAuth", json!({ "workspace": work }))
+        .await;
+    let team = create_team(
+        &mut window,
+        json!({ "workspace": work, "choices": choices(json!({
+            "models": [{ "provider": "custom", "model": "cpair", "effort": null }],
+        })), "authConfirmation": { "challenge": shown["challenge"] } }),
+    )
+    .await;
+    tell_leader(&mut window, &team, "任せて").await;
+    script.lead_heard("echo: # Task from the team leader").await;
+    let now = settled(&running, &team).await;
+    let child = child_of(&now, "c1");
+    assert_eq!(
+        (&child["kind"], &child["modelName"]),
+        (&json!("agent"), &json!("Claude ペア")),
+        "{now}"
+    );
+
+    let starts: Vec<Value> = std::fs::read_to_string(folder.0.join("starts.jsonl"))
+        .unwrap()
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect();
+    let args: Vec<String> = starts
+        .iter()
+        .filter_map(|start| serde_json::from_value::<Vec<String>>(start["args"].clone()).ok())
+        .find(|args| args.iter().any(|arg| arg == "-p"))
+        .unwrap();
+    let after = |flag: &str| {
+        let at = args.iter().position(|arg| arg == flag).unwrap();
+        args[at + 1].clone()
+    };
+    assert_eq!(after("--model"), "sonnet");
+    let servers: Value =
+        serde_json::from_str(&std::fs::read_to_string(after("--mcp-config")).unwrap()).unwrap();
+    assert!(
+        servers["mcpServers"]["agent-desk-worker"].is_object(),
+        "{servers}"
+    );
+    let prompt = std::fs::read_to_string(after("--append-system-prompt-file")).unwrap();
+    for wanted in [
+        "You are a custom model's orchestrator",
+        "mcp__agent-desk-worker__worker",
+        "at most 3 times",
+    ] {
+        assert!(prompt.contains(wanted), "{wanted}: {prompt}");
+    }
+    assert!(!prompt.contains("do the whole task yourself"), "{prompt}");
     running.stop().await.unwrap();
 }
 
@@ -1532,6 +1730,62 @@ async fn connect_tools(url: &Value, headers: &Value) -> McpServer {
     McpServer::start(config, &CancellationToken::new())
         .await
         .unwrap()
+}
+
+/// A custom model led by Codex runs as a Codex child with its worker's server, and is told how
+/// to use it even when the team keeps the user's own instructions from its children.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_child_of_a_custom_model_gets_its_worker() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let fake = Fake::new(&folder);
+    let log = fake.log.clone();
+    let script = Script::new();
+    script.push(LEAD, [spawn("x1", "custom"), Step::Text("待ちます")]);
+    let extras = Extras {
+        codex: Some(fake),
+        ..Extras::default()
+    };
+    let (running, mut window) = start_with(&folder, &script, &extras).await;
+    window
+        .ok(
+            "settings.update",
+            json!({ "patch": { "customModelsBase": [], "customModels": [{
+                "id": "xpair", "name": "Codex ペア", "orchestrator": "codex:gpt-6-luna",
+                "worker": MODEL }] } }),
+        )
+        .await;
+    let team = create_team(
+        &mut window,
+        json!({ "workspace": work, "choices": choices(json!({ "personalizeMode": "leader",
+            "models": [{ "provider": "custom", "model": "xpair", "effort": "low" }] })) }),
+    )
+    .await;
+    tell_leader(&mut window, &team, "任せて").await;
+    script.lead_heard("Hello from the fake.").await;
+    let now = settled(&running, &team).await;
+    let child = child_of(&now, "x1");
+    assert_eq!(
+        (&child["kind"], &child["modelName"]),
+        (&json!("codex"), &json!("Codex ペア")),
+        "{now}"
+    );
+    let started = &sent(&log, "thread/start")[0];
+    assert_eq!(started["model"], "gpt-6-luna", "{started}");
+    assert!(
+        started.to_string().contains("agent_desk_worker")
+            || started.to_string().contains("agent-desk-worker"),
+        "{started}"
+    );
+    let instructions = started["developerInstructions"].as_str().unwrap();
+    for wanted in [
+        "child agent \"x1\"",
+        "You are a custom model's orchestrator",
+        "orchestrator of a custom model",
+    ] {
+        assert!(instructions.contains(wanted), "{wanted}: {instructions}");
+    }
+    running.stop().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -78,14 +78,16 @@ pub fn open(
         // keeps them from (its choice at its start).
         instructions: Arc::new(move |task| {
             let app = teams.get().and_then(Weak::upgrade);
-            if app
+            let own = if app
                 .as_ref()
                 .is_some_and(|app| !app.teams.personalizes_codex(task))
             {
-                return String::new();
-            }
-            let own = instructions.settings.get().custom_instructions(false);
-            // A custom model's orchestrator is also told how to work with its worker.
+                String::new()
+            } else {
+                instructions.settings.get().custom_instructions(false)
+            };
+            // A custom model's orchestrator is also told how to work with its worker, a team's
+            // child too.
             let told = app.map(|app| app.bridge.codex_guidance(task));
             [own, told.unwrap_or_default()]
                 .into_iter()

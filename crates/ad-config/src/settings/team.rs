@@ -32,6 +32,11 @@ pub const TEAM_PROVIDERS: [&str; 10] = [
     "agy",
 ];
 
+/// A child of a custom model (設定 → カスタムモデル): its model is the custom model's id. Only a
+/// child takes it: a leader already hands work to children, and a second way to delegate would
+/// split the work between two kinds of helper.
+pub const CUSTOM_PROVIDER: &str = "custom";
+
 /// Providers removed from the app. Saved choices of them are kept as they are,
 /// so that their work is never moved to another provider or billing route.
 pub const RETIRED_PROVIDERS: [(&str, &str); 1] = [("openscale", "OpenScale")];
@@ -63,6 +68,7 @@ pub fn provider_name(key: &str) -> &str {
         "commandCodeClaude" => "Command Code（Claude）",
         "local" => "ローカル LLM",
         "agy" => "Antigravity",
+        CUSTOM_PROVIDER => "カスタムモデル",
         other => RETIRED_PROVIDERS
             .iter()
             .find(|(retired, _)| *retired == other)
@@ -103,6 +109,7 @@ fn id_like(text: &str, max: usize, allowed: impl Fn(char) -> bool) -> bool {
 fn model_ok(provider: &str, model: &str) -> bool {
     match provider {
         "claude" => is_claude_model(model),
+        CUSTOM_PROVIDER => crate::model_value::is_custom_id(model),
         // A local server's ids may carry a tag or a path (qwen3:8b).
         "local" | "commandCode" | "commandCodeClaude" => {
             ad_provider_chat::local::is_model_id(model)
@@ -670,7 +677,7 @@ fn checked(value: &Value, ok: impl Fn(&str) -> bool, name: &str) -> Result<Optio
 }
 
 fn child_model(provider: &str, entry: &Map<String, Value>) -> Result<TeamModel, String> {
-    if !TEAM_PROVIDERS.contains(&provider) {
+    if !TEAM_PROVIDERS.contains(&provider) && provider != CUSTOM_PROVIDER {
         return Err("子のモデルのプロバイダーが不正です".into());
     }
     let model = checked(

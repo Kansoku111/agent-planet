@@ -33,6 +33,9 @@ pub struct TurnPolicy {
     pub escalation: bool,
     /// Compaction starts no later than at this many tokens.
     pub compaction_cap: Option<u64>,
+    /// A custom model's orchestrator gets its worker: a team's child may run as one, its leader
+    /// hands work to children instead.
+    pub custom_worker: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

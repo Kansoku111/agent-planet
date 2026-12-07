@@ -42,6 +42,14 @@ pub fn harness_of<'a>(value: &'a str) -> Option<Harness<'a>> {
 /// The value of a custom model is this and its id.
 pub const CUSTOM_PREFIX: &str = "custom:";
 
+/// The form of a custom model's id (設定 → カスタムモデル).
+pub fn is_custom_id(id: &str) -> bool {
+    (1..=64).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
 /// The id of a custom model's value.
 pub fn custom_model_id(value: &str) -> Option<&str> {
     value

@@ -4,7 +4,8 @@
 use std::sync::{Arc, Weak};
 
 use ad_builtin_mcp::{CallContext, ToolServer};
-use ad_config::settings::{TEAM_PROVIDERS, TeamModel, TeamSettings, same_tag};
+use ad_config::model_value::Harness;
+use ad_config::settings::{CUSTOM_PROVIDER, TEAM_PROVIDERS, TeamModel, TeamSettings, same_tag};
 use ad_core::{CancellationToken, Tool, ToolContext, ToolOutput, ToolSpec};
 use anyhow::{Context as _, anyhow, bail};
 use async_trait::async_trait;
@@ -204,10 +205,13 @@ fn choose(config: &TeamSettings, children: &[Child], args: &Value) -> anyhow::Re
         .filter(|name| !name.is_empty() && *name != "auto");
     if let Some(name) = provider
         && !TEAM_PROVIDERS.contains(&name)
+        && name != CUSTOM_PROVIDER
     {
+        let mut known = TEAM_PROVIDERS.to_vec();
+        known.push(CUSTOM_PROVIDER);
         bail!(
             "provider は {} のどれかで指定してください",
-            provider_list(&TEAM_PROVIDERS)
+            provider_list(&known)
         );
     }
     if let Some(tag) = tag_asked
@@ -280,6 +284,28 @@ fn choose(config: &TeamSettings, children: &[Child], args: &Value) -> anyhow::Re
         .min_by_key(|entry| used(entry))
         .cloned()
         .context("使えるモデルがありません")
+}
+
+/// What runs a child of a custom model: the task of its orchestrator's harness. An
+/// Antigravity orchestrator would need the worker's MCP server for one run, which a child's
+/// headless `agy` cannot be given without changing the user's own AGY settings.
+fn custom_kind(app: &crate::app::App, id: &str) -> anyhow::Result<ChildKind> {
+    let settings = app.backend.settings.get();
+    let value = format!("{}{id}", ad_config::model_value::CUSTOM_PREFIX);
+    let custom = settings.custom_model(&value).context(
+        "このカスタムモデルは削除されています。チームの設定で子のモデルを選び直してください",
+    )?;
+    Ok(
+        match ad_config::model_value::harness_of(&custom.orchestrator) {
+            Some(Harness::App) => ChildKind::Thread,
+            Some(Harness::Codex(_)) => ChildKind::Codex,
+            Some(Harness::Claude(_)) => ChildKind::Agent,
+            Some(Harness::Agy(_)) | None => bail!(
+                "カスタムモデル「{}」は指揮役が Antigravity のため、チームの子にできません",
+                custom.name
+            ),
+        },
+    )
 }
 
 /// A child starts, or starts again, only where a place is free: closed children do not
@@ -441,7 +467,7 @@ impl Teams {
             // Failing here only leaves the list empty, which the check below reports.
             let _ = app.gp.runner.models(false).await;
         }
-        let catalog = app.catalog();
+        let catalog = app.team_catalog();
         let hidden = app.backend.settings.get().model_visibility.clone();
         guard.check(self)?;
         let now = now_ms();
@@ -476,14 +502,15 @@ impl Teams {
             {
                 bail!(why);
             }
-            check_room(team)?;
-            let name = child_name(team, &text_of(args, "name"))?;
             let kind = match choice.provider.as_str() {
                 // Antigravity runs on the same headless runner as Claude Code.
                 "claude" | "agy" => ChildKind::Agent,
                 "codex" => ChildKind::Codex,
+                CUSTOM_PROVIDER => custom_kind(&app, &choice.model)?,
                 _ => ChildKind::Thread,
             };
+            check_room(team)?;
+            let name = child_name(team, &text_of(args, "name"))?;
             let child = Child {
                 id: uuid::Uuid::new_v4().to_string(),
                 name,
@@ -692,7 +719,7 @@ impl Teams {
     fn status_tool(&self, team_id: &str) -> anyhow::Result<String> {
         let team = self.require(team_id)?;
         let config = team.settings();
-        let catalog = self.app()?.catalog();
+        let catalog = self.app()?.team_catalog();
         let open = team.children.iter().filter(|child| !child.closed).count();
         let mut lines = vec![
             format!(

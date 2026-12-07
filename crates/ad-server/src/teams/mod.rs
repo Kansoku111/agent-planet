@@ -158,6 +158,8 @@ struct State {
     codex_mounts: HashMap<String, String>,
     /// The image servers given to children, by child ID.
     child_grants: HashMap<String, String>,
+    /// The worker servers given to Claude children of custom models, by child ID.
+    worker_grants: HashMap<String, String>,
     /// Which team (or none) each shown Claude sign-in was for.
     challenges: HashMap<String, Option<String>>,
 }
@@ -569,7 +571,10 @@ impl Teams {
         } else {
             "idle"
         };
-        let catalog = self.app().map(|app| app.catalog()).unwrap_or(Value::Null);
+        let catalog = self
+            .app()
+            .map(|app| app.team_catalog())
+            .unwrap_or(Value::Null);
         let children: Vec<Value> = team
             .children
             .iter()
@@ -754,7 +759,13 @@ impl Teams {
             let mut grants: Vec<String> = team
                 .children
                 .iter()
-                .filter_map(|child| state.child_grants.remove(&child.id))
+                .flat_map(|child| {
+                    [
+                        state.child_grants.remove(&child.id),
+                        state.worker_grants.remove(&child.id),
+                    ]
+                })
+                .flatten()
                 .collect();
             grants.extend(state.codex_mounts.remove(&team.leader_id));
             (team, grants)

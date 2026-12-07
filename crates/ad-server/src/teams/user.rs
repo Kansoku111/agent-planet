@@ -146,7 +146,7 @@ impl Teams {
             "agy" => LeaderKind::Agy,
             _ => LeaderKind::Thread,
         };
-        let catalog = app.catalog();
+        let catalog = app.team_catalog();
         let (model, effort) = match kind {
             // None is Claude Code's own default.
             LeaderKind::Terminal => (
@@ -344,7 +344,7 @@ impl Teams {
         if app.gp.runner.cached_models().is_empty() {
             let _ = app.gp.runner.models(false).await;
         }
-        if !app.catalog()["models"]
+        if !app.team_catalog()["models"]
             .as_array()
             .is_some_and(|models| models.iter().any(|entry| entry["value"] == value))
             || app.backend.settings.get().model_visibility.get(value) == Some(&false)
@@ -572,7 +572,7 @@ impl Teams {
             }
             self.app()?.tasks.tool_mode(Some(&next.tool_mode))?;
         }
-        let catalog = self.app()?.catalog();
+        let catalog = self.app()?.team_catalog();
         let before = leader_label(&current, &catalog);
         let saved = serde_json::to_value(&next)?;
         if let Some(team) = self.lock().team_mut(team_id) {

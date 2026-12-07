@@ -362,7 +362,7 @@ impl Teams {
         guard.check(self)?;
         let team = self.require(team_id)?;
         let app = self.app()?;
-        let catalog = app.catalog();
+        let catalog = app.team_catalog();
         let message = report::reports_message(&team, items, &|child| self.label(child, &catalog));
         match team.leader_kind {
             LeaderKind::Thread => {

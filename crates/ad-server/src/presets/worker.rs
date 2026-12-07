@@ -39,6 +39,7 @@ pub(super) fn policy(thread: &Thread) -> Option<TurnPolicy> {
         mcp: McpScope::Browser(mark["browser"] == true),
         escalation: false,
         compaction_cap: None,
+        custom_worker: false,
     })
 }
 

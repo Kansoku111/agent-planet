@@ -255,9 +255,17 @@ impl Teams {
             self.cancel_timer(&format!("approval:{approval}"));
         }
         self.cancel_timer(&resume_key(child_id));
-        let grant = self.lock().child_grants.remove(child_id);
-        if let (Some(grant), Ok(app)) = (grant, self.app()) {
-            app.builtin_mcp.http.revoke(&grant);
+        let grants = {
+            let mut state = self.lock();
+            [
+                state.child_grants.remove(child_id),
+                state.worker_grants.remove(child_id),
+            ]
+        };
+        if let Ok(app) = self.app() {
+            for grant in grants.into_iter().flatten() {
+                app.builtin_mcp.http.revoke(&grant);
+            }
         }
     }
 
