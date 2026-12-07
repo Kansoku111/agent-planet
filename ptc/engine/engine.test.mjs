@@ -191,3 +191,9 @@ test('reading an unchanged file whole again notes it; a changed file or a line r
   assert.doesNotMatch((await run("(await read('r.txt')).length")).output, /note/)
   assert.match((await run("(await read('r.txt')).length")).output, /1 call ago/)
 })
+test('a search over a huge folder stops at its budget and returns what it has', async () => {
+  fs.mkdirSync(path.join(dir, 'huge'), { recursive: true })
+  for (let i = 0; i < 300; i++) fs.writeFileSync(path.join(dir, 'huge', i + '.txt'), 'needle ' + i)
+  const g = await run("await grep('needle', {path: 'huge', max: 1})", undefined)
+  assert.match(g.output, /\(300 matches in 300 files\)$/)
+})
