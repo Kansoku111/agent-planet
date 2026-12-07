@@ -63,16 +63,19 @@ pub fn tool_description(info: &PromptInfo) -> String {
          - await read(file, fromLine?, lineCount?) returns the file's text (lines from fromLine, 1-based).\n\
          - await write(file, text) creates or replaces a file (folders are created).\n\
          - await edit(file, oldText, newText, {{all?}}) replaces exactly one occurrence of oldText (or every one with all: true); it throws if oldText is missing or ambiguous.\n\
-         - await find(glob?, {{path?, all?}}) lists files as paths relative to the task folder (node_modules, .git, dist and build are skipped unless all: true).\n\
-         - await grep(pattern, {{path?, glob?, ignoreCase?, context?, max?}}) searches file contents (a regex string or a RegExp) and returns the matches as {{file, line, text}}, shown as file:line: text.\n\
+         - await find(glob?, {{path?, all?, max?}}) lists files as paths relative to the task folder (node_modules, .git, dist, build, target and similar folders are skipped unless all: true; at most max = 150 are returned, .total counts all).\n\
+         - await grep(pattern, {{path?, glob?, ignoreCase?, context?, max?}}) searches file contents (a regex string or a RegExp) and returns the matches as {{file, line, text}}, shown as file:line: text (at most max = 100; .total counts all).\n\
          - await view(file, fromLine?, lineCount?) returns the lines with their numbers (read returns the plain text); await editLines(file, fromLine, toLine, newText) replaces those lines (toLine = fromLine - 1 inserts before fromLine).\n\
          - data: the optional data argument of this call, as parsed JSON (undefined when not given; replaced on every call, so keep your own values under other names).\n\
          - fs, fsp (fs/promises), path, require, and every Node.js global.\n\
-         Several independent steps belong in one call (Promise.all for parallel work). A thrown error ends the call; the variables set before it stay. Start other processes only through sh.",
+         Several independent steps belong in one call (Promise.all for parallel work), for example:\n\
+         const [hits, cards, turn] = await Promise.all([grep('ATTACK', {{path: 'src'}}), view('src/cards.ts', 95, 140), view('src/turn.ts', 255, 190)])\n\
+         hits\n\
+         A thrown error ends the call; the variables set before it stay. Start other processes only through sh.",
         info.sh_line()
     );
     if info.mode == PermissionMode::ReadOnly {
-        text.push_str(" This task is read-only: write, edit and fs writes fail, and so do commands that change files.");
+        text.push_str(" This task is read-only: write, edit, editLines and fs writes fail, and so do commands that change files.");
     }
     if info.sandboxed() && info.escalation {
         // dsh's escalation arguments (crates/ad-server/src/tasks/approval.rs), so that models
