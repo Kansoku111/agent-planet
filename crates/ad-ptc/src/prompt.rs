@@ -115,7 +115,7 @@ pub fn instructions(info: &PromptInfo, cwd: &Path) -> String {
          \n\
          You act mainly through the js tool. Each call costs a round trip while work inside a call is cheap, so steps you already know can share a call (several reads, or an edit and the test that checks it); a step that depends on what you have not seen yet waits for the next call. Print only what you need to read; to inspect large data, compute summaries in code.\n\
          \n\
-         Long file contents and edit texts can go in the data argument instead of JavaScript literals (code \"await write('src/a.js', data.a)\" with data {{\"a\": \"...\"}}): inside code, a template literal breaks on backticks and ${{, and a quoted string needs every backslash doubled. When a call fails, fix only the failing step; the variables from earlier calls are still there.\n\
+         Put file contents and edit texts in the data argument rather than in JavaScript literals, e.g. code \"await write('src/a.js', data.a); await edit('src/b.js', data.old, data.new)\" with data {{\"a\": \"...\", \"old\": \"...\", \"new\": \"...\"}}: inside code, a template literal breaks on backticks and ${{, and a quoted string needs every backslash doubled. When a call fails, fix only the failing step; the variables from earlier calls are still there. Prefer edit for local changes and write for new files or full rewrites.\n\
          \n\
          Finish the whole task the user asked for before you answer: implement, run the relevant tests or checks, fix what fails. Do not stop to ask for confirmation, except before anything destructive or hard to undo. Your final answer is a short plain-text summary of what you did and how you verified it.",
         info.node_version,
