@@ -772,3 +772,59 @@ async fn agy_shows_the_public_api_equivalent_for_a_reported_model_and_marks_miss
     assert_eq!(second["totalScore"]["points"], score["points"]);
     running.stop().await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agy_task_runs_a_custom_model_as_its_orchestrator() {
+    let folder = Folder::new();
+    let work = folder.0.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let (running, mut window) = start(&folder).await;
+    models_loaded(&running).await;
+    let patch = json!({ "patch": { "customModelsBase": [], "customModels": [{
+        "id": "pair", "name": "Pair", "orchestrator": "agy:gemini-test-high",
+        "worker": "agy:gemini-test-low" }] } });
+    window.ok("settings.update", patch).await;
+    let created = window
+        .ok(
+            "agy.task.create",
+            json!({ "workspace": work, "custom": "custom:pair" }),
+        )
+        .await;
+    assert_eq!(created["task"]["custom"], "custom:pair", "{created}");
+    assert_eq!(created["task"]["model"], "gemini-test-high");
+    let task = created["task"]["id"].as_str().unwrap().to_string();
+    window
+        .ok("agy.task.send", json!({ "taskId": task, "text": "hello" }))
+        .await;
+    turn(&mut window, &task, |turn| turn["status"] == "done").await;
+
+    let log = std::fs::read_to_string(folder.0.join("agy.jsonl")).unwrap();
+    let session: Value = log
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|line| line["acp"] == "session/new")
+        .unwrap();
+    let params = &session["params"];
+    assert_eq!(
+        params["mcpServers"][0]["name"], "agent-desk-worker",
+        "{params}"
+    );
+    let told = params["_meta"]["antigravity"]["systemPrompt"]["append"]
+        .as_str()
+        .unwrap();
+    assert!(told.contains("orchestrator of a custom model"), "{told}");
+
+    // The next task starts as the same custom model; a model on its own ends it.
+    let next = window
+        .ok("agy.task.create", json!({ "workspace": work }))
+        .await;
+    assert_eq!(next["task"]["custom"], "custom:pair", "{next}");
+    let plain = window
+        .ok(
+            "agy.task.update",
+            json!({ "taskId": task, "model": "gemini-test-low" }),
+        )
+        .await;
+    assert!(plain["task"]["custom"].is_null(), "{plain}");
+    running.stop().await.unwrap();
+}

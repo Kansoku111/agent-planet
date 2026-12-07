@@ -769,6 +769,80 @@ async fn a_codex_task_gets_the_tool_and_its_child_runs_on_the_tasks_own_model() 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_task_runs_a_custom_model_as_its_orchestrator() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let (running, mut window) = start_with_codex(&folder).await;
+    let patch = json!({ "patch": { "customModelsBase": [], "customModels": [{
+        "id": "pair", "name": "Pair", "orchestrator": "codex:gpt-6-luna",
+        "worker": "codex:gpt-6-luna", "workerEffort": "low", "maxCalls": 1 }] } });
+    window.ok("settings.update", patch).await;
+    let created = window
+        .ok(
+            "codex.task.create",
+            json!({ "workspace": work, "custom": "custom:pair",
+                "permissionMode": "danger-full-access" }),
+        )
+        .await;
+    assert_eq!(created["task"]["custom"], "custom:pair", "{created}");
+    assert_eq!(created["task"]["model"], "gpt-6-luna");
+    let task = created["task"]["id"].as_str().unwrap().to_string();
+    codex_send(&mut window, &task, "hello").await;
+
+    let thread = sent(&folder, "thread/start")[0].clone();
+    let servers = &thread["config"]["mcp_servers"];
+    assert!(servers[SERVER].is_null(), "{servers}");
+    let entry = servers["agent-desk-worker"].clone();
+    let instructions = thread["developerInstructions"].as_str().unwrap();
+    assert!(
+        instructions.contains("orchestrator of a custom model"),
+        "{instructions}"
+    );
+    assert!(
+        instructions.contains("mcp__agent_desk_worker__worker"),
+        "{instructions}"
+    );
+
+    let client = connect(&entry).await;
+    let brief = json!({ "goal": "Say hello.", "steps": ["hello"] });
+    let call = || async {
+        client
+            .call_tool("worker", brief.clone(), &CancellationToken::new())
+            .await
+            .unwrap()
+            .to_string()
+    };
+    let first = call().await;
+    assert!(first.contains("Worker call 1 of 1"), "{first}");
+    assert!(first.contains("Ran on: Codex gpt-6-luna"), "{first}");
+    let child = sent(&folder, "thread/start")[1].clone();
+    let note = child["developerInstructions"].as_str().unwrap();
+    assert!(note.contains("You are the worker"), "{note}");
+    assert!(call().await.contains("used up"));
+
+    // The next request counts from zero.
+    codex_send(&mut window, &task, "hello").await;
+    assert!(call().await.contains("Worker call 1 of 1"));
+
+    // A model chosen on its own takes the worker away from the next turn.
+    let plain = window
+        .ok(
+            "codex.task.update",
+            json!({ "taskId": task, "model": "gpt-6-luna", "effort": "low" }),
+        )
+        .await;
+    assert!(plain["task"]["custom"].is_null(), "{plain}");
+    codex_send(&mut window, &task, "hello").await;
+    let resumed = sent(&folder, "thread/resume").pop().unwrap();
+    assert!(
+        resumed["config"]["mcp_servers"]["agent-desk-worker"].is_null(),
+        "{resumed}"
+    );
+    client.shutdown().await;
+    running.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_ordinary_child_of_a_codex_task_counts_in_the_usage_history() {
     let folder = Folder::new();
     let work = workspace(&folder);

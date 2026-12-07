@@ -72,6 +72,9 @@ pub struct FallbackRoute {
 pub struct CodexDefaults {
     #[serde(default)]
     pub model: Option<String>,
+    /// The custom model (`custom:<id>`) last chosen, whose orchestrator is `model`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom: Option<String>,
     #[serde(default)]
     pub effort: Option<String>,
     pub permission_mode: PermissionMode,
@@ -83,6 +86,9 @@ pub struct CodexDefaults {
 #[serde(rename_all = "camelCase", default)]
 pub struct AgyDefaults {
     pub model: Option<String>,
+    /// The custom model (`custom:<id>`) last chosen, whose orchestrator is `model`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub custom: Option<String>,
     pub mode: Option<String>,
 }
 
@@ -183,10 +189,11 @@ fn default_custom_calls() -> u32 {
     CUSTOM_MODEL_CALLS_DEFAULT
 }
 
-/// A custom model (設定 → カスタムモデル), chosen as `custom:<id>` wherever ordinary tasks take a
-/// model: the orchestrator talks to the user, plans, briefs the worker and checks its results;
-/// the worker does the hands-on work. Both are this app's own models (`["provider","id"]`), so a
-/// custom model never contains another.
+/// A custom model (設定 → カスタムモデル), chosen as `custom:<id>`: the orchestrator talks to the
+/// user, plans, briefs the worker and checks its results; the worker does the hands-on work.
+/// Each is a model of this app (`["provider","id"]`), of Claude Code (`claude:`), of Codex
+/// (`codex:`) or of Antigravity (`agy:`), never another custom model. The orchestrator's harness
+/// says which kind of task takes the custom model.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CustomModel {

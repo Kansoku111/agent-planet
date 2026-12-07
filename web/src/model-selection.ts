@@ -52,12 +52,42 @@ export function customModelOf(settings: Pick<Settings, 'customModels'> | null | 
   return settings?.customModels?.find((model) => model.id === id)
 }
 
+/** Whose agent loop runs a model value; a custom model's orchestrator says which tasks take it. */
+export type Harness = 'app' | 'claude' | 'codex' | 'agy'
+
+export const HARNESS_NAME: Record<Harness, string> = { app: 'Agent Planet', claude: 'Claude Code', codex: 'Codex', agy: 'Antigravity' }
+
+export function harnessOf(value: string): Harness {
+  if (value.startsWith('claude:')) return 'claude'
+  if (value.startsWith('codex:')) return 'codex'
+  if (value.startsWith('agy:')) return 'agy'
+  return 'app'
+}
+
 /** Both of its models can run now. */
 export function customModelReady(server: AppState, custom: CustomModel) {
   return [custom.orchestrator, custom.worker].every((value) => {
+    const harness = harnessOf(value)
+    // Claude Code takes no account of this app's.
+    if (harness === 'claude') return true
+    if (harness === 'codex') return providerReady(server, 'codex')
+    if (harness === 'agy') return Boolean(knownAgyModel(server, value))
     const model = server.catalog.models.find((entry) => entry.value === value)
     return Boolean(model && providerReady(server, model.provider))
   })
+}
+
+/** Shown for a task whose custom model was removed, or no longer fits its kind. */
+export const UNUSABLE_CUSTOM_NAME = '使えないカスタムモデル'
+
+/** The custom models one kind of task takes; `orchestrator` is without its prefix. */
+export function harnessCustoms(server: AppState, harness: Harness) {
+  return (server.settings.customModels ?? [])
+    .filter((model) => harnessOf(model.orchestrator) === harness)
+    .map((model) => ({
+      value: CUSTOM_PREFIX + model.id, name: model.name, ready: customModelReady(server, model),
+      orchestrator: harness === 'app' ? model.orchestrator : model.orchestrator.slice(harness.length + 1),
+    }))
 }
 
 /** The model whose reasoning levels a choice takes: a custom model's are its orchestrator's. */
@@ -188,7 +218,8 @@ export function pickDefaultModel(server: AppState, current: string | null): stri
   const pick = (allowRetired: boolean) => {
     const usable = (value: string | null) => {
       const custom = customModelOf(server.settings, value)
-      if (custom) return customModelReady(server, custom) ? custom : null
+      // One led by another harness is never the model of an ordinary task.
+      if (custom) return harnessOf(custom.orchestrator) === 'app' && customModelReady(server, custom) ? custom : null
       const model = models.find((entry) => entry.value === value)
       return model && providerReady(server, model.provider) && (allowRetired || !model.retired) ? model : null
     }

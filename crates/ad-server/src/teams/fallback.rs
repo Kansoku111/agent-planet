@@ -631,7 +631,7 @@ impl Teams {
             (LeaderKind::Terminal, Some(model)) => {
                 let (model, effort) = (Some(chosen(model)), Some(chosen(effort)));
                 app.claude
-                    .configure(&team.leader_id, None, model, effort)
+                    .configure(&team.leader_id, None, model, effort, None)
                     .await?;
                 return Ok(());
             }

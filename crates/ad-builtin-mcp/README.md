@@ -104,8 +104,8 @@ ad-server（`src/builtin_mcp.rs`）は通常タスクに次のように登録す
 
 ## 旧版との違い
 
-- 画像生成（`imagegen`）とサブエージェントの橋渡し（`agent-desk-subagent`）はアプリの状態が
-  要るので、このクレートではなく `ad-server` が出す（`gp.rs`、`bridge/`）。チームのツール
+- 画像生成（`imagegen`）、サブエージェントの橋渡し（`agent-desk-subagent`）、カスタムモデルの
+  作業役（`agent-desk-worker`）はアプリの状態が要るので、このクレートではなく `ad-server` が出す（`gp.rs`、`bridge/`）。チームのツール
   `agent-team` は、定義（`team.rs`）がこのクレートで、実行は `ad-server` の `teams/`。
 - `ui_*` は agent-desktop が見つかるときだけ一覧に出す（旧版は常に出し、呼ぶとエラーになる）。
 - chrome-devtools-mcp の更新確認を止める（`CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS`）。旧版は止めておらず、利用者のホームに書き込み、npm registry に問い合わせる別プロセスが残る。

@@ -19,6 +19,8 @@ pub enum Kind {
     Claude,
     /// A Codex task (`gp`).
     Codex,
+    /// An AGY task, which only a custom model's worker is run for: it has no subagent route.
+    Agy,
 }
 
 impl Kind {
@@ -27,6 +29,7 @@ impl Kind {
             Kind::Ordinary => "rpi",
             Kind::Claude => "cl",
             Kind::Codex => "gp",
+            Kind::Agy => "agy",
         }
     }
 }
@@ -71,6 +74,7 @@ pub fn plan(parent: Kind, settings: &Settings) -> Plan {
         Kind::Ordinary => &routes.rpi,
         Kind::Claude => &routes.cl,
         Kind::Codex => &routes.gp,
+        Kind::Agy => return Plan::Off,
     };
     route_plan(parent, route)
 }
@@ -132,6 +136,8 @@ pub fn route_plan(parent: Kind, route: &SubagentRoute) -> Plan {
                 model: named(CODEX_PREFIX),
                 effort,
             },
+            // No route names it as its own kind (see above).
+            Kind::Agy => return Plan::Off,
         });
     }
     Plan::Native(match (parent, model) {

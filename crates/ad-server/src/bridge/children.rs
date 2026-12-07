@@ -15,7 +15,7 @@ use tokio::time::Instant;
 
 use super::panel::{items_of, usage_of};
 use super::route::{Child, Target};
-use super::{Bridge, CHILD_NOTE, Parent};
+use super::{Bridge, Parent};
 use crate::tasks::model::mode_name;
 use crate::tasks::one_shot::OneShot;
 
@@ -53,7 +53,7 @@ enum Session {
 
 impl Bridge {
     /// Runs the child and returns its answer, or why there is none. `note` is the standing
-    /// note of a child of the app's own agent; the other kinds keep theirs.
+    /// note it starts with.
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn run_child(
         self: &Arc<Self>,
@@ -74,11 +74,14 @@ impl Bridge {
                     .await
             }
             Target::Claude { model, .. } => {
-                self.run_claude(parent, model, child, view, prompt, stop)
+                self.run_claude(parent, model, child, view, prompt, note, stop)
                     .await
             }
-            Target::Codex { .. } => self.run_codex(parent, child, view, prompt, stop).await,
-            Target::Agy { model } => self.run_agy(parent, model, view, prompt, stop).await,
+            Target::Codex { .. } => {
+                self.run_codex(parent, child, view, prompt, note, stop)
+                    .await
+            }
+            Target::Agy { model } => self.run_agy(parent, model, view, prompt, note, stop).await,
         }
     }
 
@@ -89,6 +92,7 @@ impl Bridge {
         model: &str,
         view: &str,
         prompt: &str,
+        note: &str,
         stop: CancellationToken,
     ) -> Result<String, String> {
         if parent.mode == PermissionMode::WorkspaceWrite {
@@ -109,7 +113,7 @@ impl Bridge {
             }
         }
         let custom = self.backend.settings.get().agy_instructions();
-        let parts = [agy::HEADLESS_NOTE, CHILD_NOTE, custom.as_str()];
+        let parts = [agy::HEADLESS_NOTE, note, custom.as_str()];
         let instructions: Vec<&str> = parts.into_iter().filter(|part| !part.is_empty()).collect();
         let session = self.claude.create(NewSession {
             cli: Cli::Agy,
@@ -171,6 +175,7 @@ impl Bridge {
         Ok(text)
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn run_claude(
         self: &Arc<Self>,
         parent: &Parent,
@@ -178,6 +183,7 @@ impl Bridge {
         child: &Child,
         view: &str,
         prompt: &str,
+        note: &str,
         stop: CancellationToken,
     ) -> Result<String, String> {
         if parent.mode == PermissionMode::WorkspaceWrite {
@@ -190,7 +196,7 @@ impl Bridge {
             effort: child.effort.clone(),
             args: worker_args(
                 parent.mode == PermissionMode::FullAccess,
-                &format!("{CHILD_NOTE}\n\n{instructions}"),
+                &format!("{note}\n\n{instructions}"),
             ),
             ..NewSession::default()
         });
@@ -213,6 +219,7 @@ impl Bridge {
         child: &Child,
         view: &str,
         prompt: &str,
+        note: &str,
         stop: CancellationToken,
     ) -> Result<String, String> {
         let runner = &self.gp.runner;
@@ -222,7 +229,7 @@ impl Bridge {
                 model: child.model.clone(),
                 effort: child.effort.clone(),
                 permission_mode: Some(mode_name(parent.mode).to_string()),
-                instructions: CHILD_NOTE.to_string(),
+                instructions: note.to_string(),
                 unattended: true,
                 subagent: Some(json!({ "parent": format!("{}:{}", parent.kind.key(), parent.id) })),
                 ..NewTask::default()

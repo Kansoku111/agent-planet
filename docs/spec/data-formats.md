@@ -58,7 +58,7 @@
 | `desktop-ui/` | デスクトップ操作の作業場所（画面の文字が残る） | `desktop-ui.js` | 不要 |
 | `dsh-home/sessions/` | dsh のセッションログ（`session.v4.jsonl.zstd`） | dsh、`usage.js`、`usage-history.js`、`subagents.js` | 不要（4.3） |
 | `dsh-home/cordis.patch.yml`、`team-child.patch.yml`、`team-observer.patch.yml`、`task-preset.patch.yml`、`subagent-<kind>.patch.yml` | dsh の設定の重ね書き | `dsh-config.js` ほか | 不要 |
-| `claude-terminal-settings.json`、`claude-team-leader-settings.json`、`claude-instructions.md`、`claude-task-mcp/<id>.json` | Claude Code に渡す設定（起動のたびに作る） | `terminals.js` ほか | 不要（ただし 4.4） |
+| `claude-terminal-settings.json`、`claude-team-leader-settings.json`、`claude-instructions.md`、`claude-task-mcp/<id>.json`、`claude-custom-models/<id>.md`（新版のみ。カスタムモデルの CL タスク） | Claude Code に渡す設定（起動のたびに作る） | `terminals.js` ほか | 不要（ただし 4.4） |
 | `subagent-bridge.json` | サブエージェント橋渡しの secret | `subagent-bridge.js` | 不要 |
 | `catalog.json`、`opencode-go-catalog.json`、`opencode-go-models.json`、`opencode-go-definitions.json`、`command-code-models.json`、`equivalent-pricing.json`、`siwc-models.json`、`model-updates.json` | モデル一覧・価格のキャッシュ | `catalog.js`、`opencode-go-*.js`、`command-code.js`、`equivalent-pricing.js`、`siwc-models.js`、`model-updates.js` | 不要（取り直し） |
 | `claude-cost.json`、`claude-limits.json` | Claude の費用と利用上限の最後の値 | `claude-cost.js`、`claude-limits.js` | 不要 |
@@ -91,8 +91,8 @@
 | `defaultModel` / `defaultEffort` | `null` / `"medium"` | `defaultModel` は不透明な `["provider","id"]` 文字列など |
 | `defaultPermissionMode` | `"workspace-write"` | |
 | `defaultToolMode` | `"native"` | 新版で追加。新しいタスクの `toolMode`（最後に選んだ値） |
-| `codexDefaults` | `null` | GP の前回の選択 |
-| `agyDefaults` | `null` | 新版で追加。AG の前回の選択 `{model, mode}`（`model` は推論レベルを含む ID、`null` は AGY の既定）。チームのリーダーは変えない |
+| `codexDefaults` | `null` | GP の前回の選択。新版は `custom?`（前回選んだ `custom:<id>`）も持つ |
+| `agyDefaults` | `null` | 新版で追加。AG の前回の選択 `{model, mode, custom?}`（`model` は推論レベルを含む ID、`null` は AGY の既定。`custom` は `custom:<id>`）。チームのリーダーは変えない |
 | `sideChatChoices` | `{}` | 新版で追加。`{thread?, codex?, terminal?, agy?}` それぞれ `{model, effort}`。新しいサイドチャットの最初の選択（その種類で最後に選んだもの） |
 | `usageFallbackRoutes` | `null` | `[{model, effort}]` 順の利用上限フォールバック |
 | `workspaces` / `hiddenProjects` / `lastWorkspace` | `[]` / `[]` / `null` | 絶対パス。`workspaces` は 30 件まで |
@@ -109,7 +109,7 @@
 | `subagentsEnabled` / `subagentRoutes` | `true` / `{dsh,cl,gp:{target,model,effort}}` | `subagent-routes.js`。新版では `target` に `agy`（モデルは `agy:<id>`）も選べる。新版はキーと `target` の `dsh` を `rpi` として読む |
 | `customInstructionItems` | `[]` | `[{id,title,body,enabled,targets:{dsh,claude,agy}}]`。`agy`（Antigravity）は新版で追加。古い保存にはなく、オフとして読む（Claude Code 向けの指示を別のハーネスへ広げない）。新版は `targets.dsh` を `targets.rpi` として読む |
 | `localLlm` | `{baseURL:null,models:[],…}` | `models:[{id,contextWindow?,maxTokens?}]`。キーは credentials 側。新版では設定 → ローカル LLM タブでコンテキスト・ツール削減（`basicTools`, `builtinMcp`, `externalMcp`, `skillCatalog`, `instructionMaxBytes`, `goals`, `subagents`, `webSearch`, `compactPrompt`, `aggressivePrune`）、ローカル用パーソナライズ（`applyPersonalize`, `customInstructions`）、モデル・推論上書き（`contextWindow`, `maxOutput`, `thinking`, `supportsImages`, `temperature`）を持つ。既定は軽量コーディング（基本ツール＋Web 検索＋指示ファイル 8KB のみオン、MCP・Skills カタログ・パーソナライズ・その他の補助機能はオフ） |
-| `customModels` | `[]` | 新版のみ。設定 → カスタムモデル。`[{id, name, orchestrator, worker, workerEffort, maxCalls, checkCommand}]`（20 個まで）。`id` は英小文字・数字・`-`（64 文字まで）で、選んだタスクのモデルは `custom:<id>`。`name` は 1 行 40 文字まで・重複不可。`orchestrator`・`worker` はこのアプリ自身のモデル（`["provider","id"]`）だけ（`custom:`・`claude:`・`codex:`・`agy:` は入れられない）。`workerEffort` は空なら作業役の既定。`maxCalls`（既定 6、1〜30）は 1 回の依頼で作業役に頼める回数。`checkCommand`（4,000 字まで、空なら実行しない）は作業役の各回の後にタスクの権限で実行する。更新は一覧全体を `customModelsBase`（編集を始めたときの一覧）と一緒に送り、食い違えば拒否 |
+| `customModels` | `[]` | 新版のみ。設定 → カスタムモデル。`[{id, name, orchestrator, worker, workerEffort, maxCalls, checkCommand}]`（20 個まで）。`id` は英小文字・数字・`-`（64 文字まで）で、選んだタスクのモデルは `custom:<id>`。`name` は 1 行 40 文字まで・重複不可。`orchestrator`・`worker` はこのアプリ自身のモデル（`["provider","id"]`）、`claude:<id>`、`codex:<id>`、`agy:<id>`（`custom:` は入れられない）。指揮役の種類で、使うタスクの種類（通常・CL・GP・AG）が決まる。`workerEffort` は空なら作業役の既定。`maxCalls`（既定 6、1〜30）は 1 回の依頼で作業役に頼める回数。`checkCommand`（4,000 字まで、空なら実行しない）は作業役の各回の後にタスクの権限で実行する。更新は一覧全体を `customModelsBase`（編集を始めたときの一覧）と一緒に送り、食い違えば拒否 |
 | `commandCodeZdr` | `false` | |
 | `agentTeams` | `TEAM_DEFAULTS`（`team-config.js:52-100`） | `models: [{provider, model, effort, tag?, harness?}]`（子に使えるモデル。24 個まで。**既定は空**。`tag` は新版のみの役割名（12 文字まで・1 行）、`harness` はその役の子への指示（500 字まで）。どちらも空なら書かない。同じモデル・推論レベルでもタグが違えば並べられる（タグは大文字小文字を区別しない））、`leaderProvider`、`toolMode`（既定 `ptc`）、`leader`、`gptLeader`、`dshLeader`（新版は `rpiLeader` として読む。チームの保存も同じ）、`leaderBypass`、`maxChildren`（6）、`batchReports`、`leanChildren`、`personalizeMode` など。旧版と 2026-11 までの新版は子のモデルを二通り（`modelMode` が `free` なら一覧 `freeModels`、それ以外はプロバイダーごとの `{enabled, low, mid}`）で持っていた。`models` が無い保存は読み込みで一覧に直す: チームの保存は使っていた方（低・中なら、オンのプロバイダーのオンでモデルがある枠）、アプリの設定は `freeModels` が空でなければそれを残す。低・中の GPT のモデルでリーダーにしていた場合は `gptLeader.model` に移す。新版はプロバイダー `agy`（Antigravity）を足した。`leaderProvider: "agy"` のときのモデルは `rpiLeader: {provider:"agy", model}`（リーダーは AG タスク。フォールバックは持たない） |
 | `teamPresets` | `[]` | 新版のみ。チームの子の構成を名前で保存したもの `[{name, maxChildren, models}]`（`models` は `agentTeams.models` と同じ形で、タグとハーネスも持つ）（保存した順。20 個まで、名前は 40 文字まで）。`agentTeams` はチームを始めるたびに置き換わるので別に持つ。リーダーは含まない |
@@ -204,6 +204,7 @@ Item =
 
 ```ts
 { id, title, workspace, model: string|null, effort: string|null,
+  custom?,                         // 新版のみ。`custom:<id>` で動くタスク（model は指揮役）
   accountKey,                      // sha256([email, workspaceName])。別アカウントでの再開を防ぐ
   permissionMode, instructions, mcpServers, permissionPolicy: "ask"|"deny",
   sessionId,                       // Codex の thread id
@@ -219,6 +220,7 @@ Item =
 
 ```ts
 { id, title, workspace, model: string|null /* null は AGY の既定 */,
+  custom? /* `custom:<id>` で動くタスク。model は指揮役 */,
   mode: "default"|"accept-edits"|"auto"|"full-access"|"plan",
   instructions /* チームがリーダーに足す指示 */, mcpServers /* ACP の形。headers は空にして保存する */,
   sessionId /* AGY の会話 ID */, status, createdAt, updatedAt, archived, pinned,
@@ -245,9 +247,9 @@ Item =
 `terminals.json`:
 
 ```ts
-{ defaults: {model, effort},
+{ defaults: {model, effort, custom?},
   terminals: [{ id, workspace, title, renamed, sessionId, transcriptPath, createdAt, updatedAt, archived, pinned?,
-    model: string|null, effort: string|null, team?: {id, role, childId?}, codeMode?,
+    model: string|null, effort: string|null, custom? /* 新版のみ。`custom:<id>`。model は指揮役 */, team?: {id, role, childId?}, codeMode?,
     usageFallbackFrom?, usageFallbackInterrupted?, usageFallbackError?, fallbackTo?, score?, responseScores? }] }
 ```
 

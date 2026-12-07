@@ -55,7 +55,8 @@ app-server は 2 つ。作業用（GP タスク。`work-state/` は残す）と�
   1 項目にする。GP タスクの記録には `http_headers`（grant のトークン）を保存しないので、HTTP の
   サーバーはアプリを起動し直したら設定し直す。
 - GP タスクに渡す Agent Planet の MCP サーバーは、サブエージェントの橋渡し
-  （`agent-desk-subagent`、`ad-server` の `bridge/`）だけ。Codex 自身のサブエージェント
+  （`agent-desk-subagent`、`ad-server` の `bridge/`）だけ。Codex が指揮役のカスタムモデルの
+  タスクは、代わりに `agent-desk-worker`（`worker` ツール）を渡す。Codex 自身のサブエージェント
   （`multi_agent`）はいつもオフなので、旧版と同じく同じ種類（Codex）の子も橋渡しで動かす。
   `codex.task.send` のたびに、いまの設定に合わせて付け外しする。付けたサーバーは承認なしで
   使え（`trusted_mcp`）、開発者向けの指示（`mcp_guidance`）でそのツールを使うよう伝える。

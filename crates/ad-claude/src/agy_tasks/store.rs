@@ -36,6 +36,9 @@ pub struct Meta {
     /// app grants anew each time it runs.
     #[serde(default, serialize_with = "without_headers")]
     pub mcp_servers: Vec<Value>,
+    /// The custom model (`custom:<id>`) the task runs as; `model` is its orchestrator.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom: Option<String>,
     /// AGY's session (conversation) ID.
     #[serde(default)]
     pub session_id: Option<String>,

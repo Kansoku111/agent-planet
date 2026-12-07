@@ -204,6 +204,7 @@ pub fn start(config: ServerConfig, listener: TcpListener) -> anyhow::Result<Runn
     // Before the CL tasks, whose starts may ask it for the subagent tool.
     let bridge = Bridge::start(bridge::Options {
         agy: agy.clone(),
+        agy_tasks: agy_tasks.clone(),
         home: config.paths.home.clone(),
         backend: backend.clone(),
         hub: hub.clone(),

@@ -7,6 +7,38 @@
 /// app speaks Chat Completions to the same service and key, under `deepseek`.
 pub const LEGACY_DEEPSEEK: &str = "deepseek-official";
 
+/// Whose agent loop runs a saved model value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Harness<'a> {
+    /// This app's own agent, on a model of its providers.
+    App,
+    /// Claude Code, on `claude:<model>`.
+    Claude(&'a str),
+    /// Codex, on `codex:<model>`.
+    Codex(&'a str),
+    /// Antigravity, on `agy:<model>`.
+    Agy(&'a str),
+}
+
+/// The harness of a model value; None for a custom model's own value or anything else.
+pub fn harness_of<'a>(value: &'a str) -> Option<Harness<'a>> {
+    let named = |model: &str| {
+        !model.is_empty()
+            && model.len() <= 200
+            && !model.chars().any(|c| c.is_whitespace() || c.is_control())
+    };
+    for (prefix, harness) in [
+        ("claude:", Harness::Claude as fn(&'a str) -> Harness<'a>),
+        ("codex:", Harness::Codex),
+        ("agy:", Harness::Agy),
+    ] {
+        if let Some(model) = value.strip_prefix(prefix) {
+            return named(model).then(|| harness(model));
+        }
+    }
+    parse_model_value(value).map(|_| Harness::App)
+}
+
 /// The value of a custom model is this and its id.
 pub const CUSTOM_PREFIX: &str = "custom:";
 
@@ -68,5 +100,18 @@ mod tests {
         assert_eq!(custom_model_id("custom:pair-1"), Some("pair-1"));
         assert_eq!(custom_model_id("custom:"), None);
         assert_eq!(parse_model_value("custom:pair-1"), None);
+        assert_eq!(harness_of("claude:opus"), Some(Harness::Claude("opus")));
+        assert_eq!(
+            harness_of("codex:gpt-6-luna"),
+            Some(Harness::Codex("gpt-6-luna"))
+        );
+        assert_eq!(
+            harness_of("agy:gemini-4-high"),
+            Some(Harness::Agy("gemini-4-high"))
+        );
+        assert_eq!(harness_of(r#"["openai","m"]"#), Some(Harness::App));
+        for wrong in ["", "claude:", "agy:a b", "custom:x", "opus"] {
+            assert_eq!(harness_of(wrong), None, "{wrong:?}");
+        }
     }
 }

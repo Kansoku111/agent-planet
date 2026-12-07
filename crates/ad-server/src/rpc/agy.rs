@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 use super::{Ctx, Reply, Router, parse};
 use crate::app::App;
+use crate::bridge::{self, route::Kind};
 use crate::skills;
 
 const NOT_FOUND: &str = "AGY タスクが見つかりません";
@@ -24,6 +25,9 @@ struct Create {
     model: Option<String>,
     #[serde(default)]
     mode: Option<String>,
+    /// A custom model whose orchestrator is Antigravity.
+    #[serde(default)]
+    custom: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -56,6 +60,8 @@ struct Update {
     model: Option<String>,
     #[serde(default)]
     mode: Option<String>,
+    #[serde(default)]
+    custom: Option<String>,
 }
 
 fn task(app: &App, id: &str) -> anyhow::Result<(Meta, Value)> {
@@ -79,6 +85,13 @@ fn check_model(app: &App, model: Option<&str>) -> anyhow::Result<()> {
     }
 }
 
+/// The AGY model a custom model runs on.
+fn orchestrator_model(app: &App, custom: &str) -> anyhow::Result<String> {
+    bridge::orchestrator(&app.backend.settings.get(), Kind::Agy, custom)
+        .map(|(model, _)| model)
+        .context("このカスタムモデルは AGY タスクで使えません")
+}
+
 /// What the next AG task starts with: `task`'s model (with its level) and its mode, each when
 /// the user chose it. What was never chosen keeps its saved value.
 fn remember(settings: &mut Settings, task: &Value, model: bool, mode: bool) {
@@ -88,6 +101,7 @@ fn remember(settings: &mut Settings, task: &Value, model: bool, mode: bool) {
             .as_str()
             .filter(|model| !model.is_empty())
             .map(str::to_string);
+        next.custom = task["custom"].as_str().map(str::to_string);
     }
     if mode {
         next.mode = task["mode"].as_str().map(str::to_string);
@@ -102,11 +116,14 @@ async fn create(app: &App, request: Create) -> Reply {
         bail!("AGY のモードが不正です");
     }
     check_model(app, request.model.as_deref())?;
+    if let Some(custom) = &request.custom {
+        check_model(app, Some(&orchestrator_model(app, custom)?))?;
+    }
     let workspace = crate::tasks::resolve_workspace(&request.workspace)
         .await?
         .to_string_lossy()
         .into_owned();
-    let chose_model = request.model.is_some();
+    let chose_model = request.model.is_some() || request.custom.is_some();
     let chose_mode = request.mode.is_some();
     // A saved model AGY no longer lists stays as chosen: the task shows it, its first turn says
     // why it cannot run, and the user picks another (never switched to another model unasked).
@@ -117,12 +134,21 @@ async fn create(app: &App, request: Create) -> Reply {
         .agy_defaults
         .clone()
         .unwrap_or_default();
+    // The last choice is kept only while that custom model still runs on Antigravity.
+    let custom = request.custom.or_else(|| {
+        (request.model.is_none())
+            .then(|| saved.custom.clone())
+            .flatten()
+            .filter(|custom| orchestrator_model(app, custom).is_ok())
+    });
+    let model = match &custom {
+        Some(custom) => Some(orchestrator_model(app, custom)?),
+        None => request.model,
+    };
     let task = app.agy_tasks.create(NewTask {
         workspace: workspace.clone(),
-        model: request
-            .model
-            .or(saved.model)
-            .filter(|model| !model.is_empty()),
+        custom,
+        model: model.or(saved.model).filter(|model| !model.is_empty()),
         mode: request
             .mode
             .or(saved.mode.filter(|mode| MODES.contains(&mode.as_str()))),
@@ -169,6 +195,8 @@ async fn send(ctx: Ctx, message: Message) -> Reply {
     };
     // A leader needs its team's tools before the turn starts.
     app.teams.prepare_agy(&message.task_id).await?;
+    // And a custom model's orchestrator its worker.
+    app.bridge.mount_agy(&message.task_id).await?;
     app.agy_tasks
         .send(&message.task_id, &message.text, images, &skill_context)?;
     app.teams.user_wrote(&message.task_id).await;
@@ -178,16 +206,25 @@ async fn send(ctx: Ctx, message: Message) -> Reply {
 async fn update(app: &App, request: Update) -> Reply {
     let (meta, _) = task(app, &request.task_id)?;
     let leads = app.teams.agy_team(&meta.id).is_some();
-    if leads && (request.model.is_some() || request.mode.is_some()) {
+    if leads && (request.model.is_some() || request.mode.is_some() || request.custom.is_some()) {
         bail!(TEAM_SETTINGS);
     }
-    check_model(app, request.model.as_deref())?;
+    // A model chosen on its own ends the custom model; a custom model brings its own.
+    let (model, custom) = match request.custom {
+        Some(custom) => (Some(orchestrator_model(app, &custom)?), Some(Some(custom))),
+        None => {
+            let ended = request.model.is_some().then_some(None);
+            (request.model, ended)
+        }
+    };
+    check_model(app, model.as_deref())?;
     let patch = Patch {
         title: request.title,
         archived: request.archived,
         pinned: request.pinned,
-        model: request.model,
+        model,
         mode: request.mode,
+        custom,
         ..Patch::default()
     };
     let chose_model = patch.model.is_some();

@@ -112,6 +112,9 @@ ad-server が渡すのは次の 3 つで、どれも設定がそう指すとき�
 - `agent-desk-subagent`: サブエージェントを Claude Code 以外の種類のタスクに向ける設定のときの
   `subagent` ツール（`ad-server` の `bridge/`）。鍵は起動ごとに新しくし、`timeout` は 6 時間。
   このとき、旧版と同じく Claude Code 自身の `Agent` / `Task` は使えなくする。
+- `agent-desk-worker`: Claude Code が指揮役のカスタムモデル（`Record.custom`）のタスクの `worker`
+  ツール。`agent-desk-subagent` の代わりに渡し、`Agent` / `Task` も使えなくする。`--model` は起動の
+  たびに設定の指揮役を読み、指示は `claude-custom-models/<id>.md` に書いて渡す。
 
 ターンが終わるたび（Stop、Esc や定期確認で見つけた終わり、作業中のプロセスの終了、
 作業中のタスクの削除）に `Host::turn_ended` を呼ぶ。ad-server はそこで

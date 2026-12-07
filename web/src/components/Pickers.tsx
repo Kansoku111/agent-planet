@@ -4,7 +4,7 @@ import {
 } from 'lucide-react'
 import { act, setState, useStore } from '../store'
 import type { AppState, CatalogModel, PermissionMode } from '../types'
-import { customModelReady, effortModel, modelDisplayName, providerReady, visibleModels } from '../model-selection'
+import { HARNESS_NAME, customModelReady, effortModel, harnessOf, modelDisplayName, providerReady, visibleModels, type Harness } from '../model-selection'
 import { commandCodeStatus } from '../command-code-status'
 export { pickDefaultModel, providerReady } from '../model-selection'
 import { basename, effortLabel, nearestEffort, parseModel, PERMISSION_INFO, pickableEfforts, workspaceLabel } from '../util'
@@ -41,8 +41,15 @@ export function byNewest(a: { id: string }, b: { id: string }) {
 /**
  * `portal`: for a picker in a narrow panel, whose menu would otherwise leave the window.
  * `custom`: also offer the custom models (設定 → カスタムモデル), for a task's own turns.
+ * `onHarness`: a new task's picker also offers those another harness leads, and opens its task.
  */
-export function ModelPicker({ value, onChange, portal, custom = false }: { value: string | null; onChange: (value: string) => void; portal?: boolean; custom?: boolean }) {
+export function ModelPicker({ value, onChange, portal, custom = false, onHarness }: {
+  value: string | null
+  onChange: (value: string) => void
+  portal?: boolean
+  custom?: boolean
+  onHarness?: (value: string, harness: Harness) => void
+}) {
   const server = useStore((state) => state.server)
   // Regrouped only when the server state changes, not on every render of the composer.
   const { groups, order, selectable, customs } = useMemo(() => {
@@ -60,16 +67,19 @@ export function ModelPicker({ value, onChange, portal, custom = false }: { value
     const order = [...new Set([...PROVIDER_ORDER, ...groups.keys()])].filter((provider) => groups.has(provider))
     // The wheel walks the models the menu offers, in menu order.
     const customs = server && custom
-      ? (server.settings.customModels ?? []).map((model) => ({ value: `custom:${model.id}`, name: model.name, ready: customModelReady(server, model) }))
+      ? (server.settings.customModels ?? [])
+          .map((model) => ({ value: `custom:${model.id}`, name: model.name, ready: customModelReady(server, model), harness: harnessOf(model.orchestrator) }))
+          .filter((model) => model.harness === 'app' || onHarness)
       : []
     const selectable = server
       ? [
-          ...customs.filter((model) => model.ready).map((model) => model.value),
+          // The wheel never opens another task.
+          ...customs.filter((model) => model.ready && model.harness === 'app').map((model) => model.value),
           ...order.filter((provider) => providerReady(server, provider)).flatMap((provider) => groups.get(provider)!.map((model) => model.value)),
         ]
       : []
     return { groups, order, selectable, customs }
-  }, [server, custom])
+  }, [server, custom, onHarness])
   const wheel = useWheelSelect<HTMLButtonElement>(selectable, value, onChange)
   if (!server) return null
   const label = modelDisplayName(server, wheel.shown) ?? 'モデルを選択'
@@ -100,11 +110,12 @@ export function ModelPicker({ value, onChange, portal, custom = false }: { value
                 <MenuItem
                   key={model.value}
                   label={model.name}
-                  description={model.ready ? undefined : '未接続のモデルを含みます'}
+                  description={!model.ready ? '未接続のモデルを含みます' : model.harness === 'app' ? undefined : `${HARNESS_NAME[model.harness]} で開きます`}
                   disabled={!model.ready}
                   selected={model.value === value}
                   onSelect={() => {
-                    onChange(model.value)
+                    if (model.harness === 'app') onChange(model.value)
+                    else onHarness?.(model.value, model.harness)
                     close()
                   }}
                 />

@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Brain, ChevronDown } from 'lucide-react'
 import { act, useStore } from '../store'
 import type { AppState, TerminalSummary } from '../types'
-import { isModelVisible } from '../model-selection'
+import { CUSTOM_PREFIX, UNUSABLE_CUSTOM_NAME, customModelOf, harnessCustoms, isModelVisible } from '../model-selection'
 import { effortLabel, pickableEfforts } from '../util'
 import { byNewest } from './Pickers'
 import { Dropdown, MenuHeading, MenuItem } from './Popover'
@@ -37,6 +37,9 @@ export function claudeModels(server: AppState | null) {
 /** A model's name without the "Claude" every entry here shares. */
 export function claudeModelName(server: AppState | null, id: string | null) {
   if (!id) return null
+  const custom = customModelOf(server?.settings, id)
+  if (custom) return custom.name
+  if (id.startsWith(CUSTOM_PREFIX)) return UNUSABLE_CUSTOM_NAME
   const name = ALIASES.find((alias) => alias.id === id)?.name
     ?? server?.catalog.models.find((model) => model.provider === 'anthropic' && model.id === id)?.name
     ?? id
@@ -44,12 +47,14 @@ export function claudeModelName(server: AppState | null, id: string | null) {
 }
 
 /** The levels a model has, as the model list knows them; else all of Claude Code's. */
-export function claudeEfforts(server: AppState | null, model: string | null) {
+export function claudeEfforts(server: AppState | null, chosen: string | null) {
+  // A custom model takes the levels of its orchestrator.
+  const model = customModelOf(server?.settings, chosen)?.orchestrator.replace(/^claude:/, '') ?? chosen
   const known = model ? server?.catalog.effortsByModel[JSON.stringify(['anthropic', model])] : undefined
   return known ? pickableEfforts(known).map((effort) => effort.value).filter((value) => CLAUDE_EFFORTS.includes(value)) : CLAUDE_EFFORTS
 }
 
-function configure(terminal: TerminalSummary, patch: { model?: string | null; effort?: string | null }) {
+function configure(terminal: TerminalSummary, patch: { model?: string | null; effort?: string | null; custom?: string }) {
   void act('terminal.configure', { terminalId: terminal.id, ...patch })
 }
 
@@ -61,13 +66,16 @@ interface Draft {
 }
 
 export function TerminalModelPicker({ terminal }: { terminal: TerminalSummary }) {
+  const server = useStore((state) => state.server)
+  const customs = server && !terminal.team ? harnessCustoms(server, 'claude').filter((entry) => entry.ready) : []
   const busy = terminal.state !== 'running'
     ? null
     : terminal.activity !== 'idle'
       ? '作業中は変更できません'
       : terminal.background > 0 ? '裏で作業中は変更できません' : null
-  return <ClaudeModelPicker model={terminal.model} effort={terminal.effort} modelInUse={terminal.modelInUse} effortInUse={terminal.effortInUse}
-    busy={busy} note={NOTE} onChange={(patch) => configure(terminal, patch)} />
+  return <ClaudeModelPicker model={terminal.custom ?? terminal.model} effort={terminal.effort} modelInUse={terminal.custom ? null : terminal.modelInUse} effortInUse={terminal.effortInUse}
+    busy={busy} note={NOTE} customs={customs}
+    onChange={({ model, ...patch }) => configure(terminal, model?.startsWith('custom:') ? { ...patch, custom: model } : { ...patch, ...(model === undefined ? null : { model }) })} />
 }
 
 /**
@@ -76,7 +84,7 @@ export function TerminalModelPicker({ terminal }: { terminal: TerminalSummary })
  * both at once (for a terminal, in a single restart of it). The wheel over either
  * half of the chip steps that half on its own. `onChange` gets only what changed.
  */
-export function ClaudeModelPicker({ model, effort, modelInUse = null, effortInUse = null, busy = null, note, portal, onChange }: {
+export function ClaudeModelPicker({ model, effort, modelInUse = null, effortInUse = null, busy = null, note, portal, customs = [], onChange }: {
   model: string | null
   effort: string | null
   modelInUse?: string | null
@@ -85,6 +93,8 @@ export function ClaudeModelPicker({ model, effort, modelInUse = null, effortInUs
   busy?: string | null
   note: string
   portal?: boolean
+  /** Custom models Claude Code leads, chosen like a model. */
+  customs?: { value: string; name: string }[]
   onChange: (patch: { model?: string | null; effort?: string | null }) => void
 }) {
   const server = useStore((state) => state.server)
@@ -92,7 +102,7 @@ export function ClaudeModelPicker({ model, effort, modelInUse = null, effortInUs
   const models = claudeModels(server)
   const efforts = claudeEfforts(server, model ?? modelInUse)
   // Nothing to step through while Claude Code is working.
-  const modelWheel = useWheelSelect<HTMLSpanElement>(busy ? [] : ['', ...models.map((entry) => entry.id)], model ?? '',
+  const modelWheel = useWheelSelect<HTMLSpanElement>(busy ? [] : ['', ...customs.map((entry) => entry.value), ...models.map((entry) => entry.id)], model ?? '',
     (value) => onChange({ model: value || null }))
   const effortWheel = useWheelSelect<HTMLSpanElement>(busy ? [] : ['', ...efforts], effort ?? '',
     (value) => onChange({ effort: value || null }))
@@ -151,6 +161,15 @@ export function ClaudeModelPicker({ model, effort, modelInUse = null, effortInUs
           <>
             <div className="terminal-picker-columns">
               <div className="menu-scroll">
+                {customs.length > 0 && <MenuHeading>カスタム</MenuHeading>}
+                {customs.map((entry) => (
+                  <MenuItem
+                    key={entry.value}
+                    label={entry.name}
+                    selected={entry.value === draft.model}
+                    onSelect={() => pick({ model: entry.value }, 'model')}
+                  />
+                ))}
                 <MenuHeading>モデル</MenuHeading>
                 <MenuItem
                   label="既定"

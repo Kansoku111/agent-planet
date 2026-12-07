@@ -107,6 +107,8 @@ pub struct NewTask {
     pub instructions: String,
     pub mcp_servers: Vec<Value>,
     pub team: Option<Value>,
+    /// The custom model (`custom:<id>`) the task runs as; `model` is its orchestrator.
+    pub custom: Option<String>,
 }
 
 /// What `update` changes; `None` leaves a field as it is. An empty model is AGY's own choice.
@@ -119,6 +121,8 @@ pub struct Patch {
     pub mode: Option<String>,
     pub instructions: Option<String>,
     pub mcp_servers: Option<Vec<Value>>,
+    /// `Some(None)` ends the custom model.
+    pub custom: Option<Option<String>>,
 }
 
 /// The task is working; a message waits for the user or the team to send it again.
@@ -527,6 +531,7 @@ impl Runner {
             mode,
             instructions: new.instructions,
             mcp_servers: new.mcp_servers,
+            custom: new.custom,
             session_id: None,
             status: "idle".into(),
             created_at: at,
@@ -586,7 +591,11 @@ impl Runner {
                 || patch
                     .mcp_servers
                     .as_ref()
-                    .is_some_and(|servers| *servers != entry.meta.mcp_servers);
+                    .is_some_and(|servers| *servers != entry.meta.mcp_servers)
+                || patch
+                    .custom
+                    .as_ref()
+                    .is_some_and(|custom| *custom != entry.meta.custom);
             if reconfigures && entry.run.is_some() {
                 return Err(anyhow::Error::new(Busy));
             }
@@ -614,6 +623,9 @@ impl Runner {
             }
             if let Some(servers) = &patch.mcp_servers {
                 entry.meta.mcp_servers = servers.clone();
+            }
+            if let Some(custom) = &patch.custom {
+                entry.meta.custom = custom.clone();
             }
             entry.meta.updated_at = now();
             let closed = if reconfigures {

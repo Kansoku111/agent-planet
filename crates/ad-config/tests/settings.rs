@@ -129,7 +129,9 @@ fn updates_are_saved_and_read_back() {
             "customModelsBase": [],
             "customModels": [{"id": "opus-local", "name": " 指揮と実装 ",
                 "orchestrator": r#"["deepseek-official","deepseek-v4-pro"]"#,
-                "worker": r#"["local-llm","qwen3:8b"]"#, "checkCommand": " npm test "}],
+                "worker": r#"["local-llm","qwen3:8b"]"#, "checkCommand": " npm test "},
+                {"id": "cross", "name": "他のハーネス",
+                "orchestrator": "agy:gemini-4-neon-high", "worker": "claude:opus"}],
             "agentTeams": {"maxChildren": 3, "models": [{"provider": "deepseek", "model": "deepseek-flash", "effort": null}]},
             "subagentRoutes": {"cl": {"target": "gp", "model": "codex:gpt-6-luna", "effort": "low"},
                 "rpi": {"target": "agy", "model": "agy:gemini-4-neon-high"}},
@@ -173,6 +175,11 @@ fn updates_are_saved_and_read_back() {
     assert_eq!(
         (custom.max_calls, custom.check_command.as_str()),
         (6, "npm test")
+    );
+    let cross = settings.custom_model("custom:cross").unwrap();
+    assert_eq!(
+        (cross.orchestrator.as_str(), cross.worker.as_str()),
+        ("agy:gemini-4-neon-high", "claude:opus")
     );
     assert_eq!(settings.agent_teams.models[0].model, "deepseek-flash");
     assert_eq!(settings.subagent_routes.cl.target, "gp");
@@ -249,7 +256,7 @@ fn a_rejected_update_changes_nothing() {
         ),
         (
             json!({"customModelsBase": [], "customModels": [{"id": "a", "name": "x",
-                "orchestrator": r#"["anthropic","o"]"#, "worker": "claude:opus"}]}),
+                "orchestrator": r#"["anthropic","o"]"#, "worker": "claude:"}]}),
             "作業役を選んでください",
         ),
         (

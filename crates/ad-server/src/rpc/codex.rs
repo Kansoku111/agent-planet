@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use super::{Ctx, Reply, Router, parse};
 use crate::app::App;
 use crate::attachments;
+use crate::bridge::{self, route::Kind};
 use crate::tasks::model::{mode_name, parse_mode};
 
 const NOT_FOUND: &str = "Codex タスクが見つかりません";
@@ -44,6 +45,9 @@ struct Create {
     effort: Option<String>,
     #[serde(default)]
     permission_mode: Option<String>,
+    /// A custom model whose orchestrator is Codex.
+    #[serde(default)]
+    custom: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -68,6 +72,7 @@ struct Update {
     model: Option<String>,
     effort: Option<String>,
     permission_mode: Option<String>,
+    custom: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -136,6 +141,7 @@ fn remember(settings: &mut Settings, task: &Value, model: bool, mode: bool) {
         .codex_defaults
         .clone()
         .unwrap_or_else(|| CodexDefaults {
+            custom: text("custom"),
             model: text("model"),
             effort: text("effort"),
             permission_mode,
@@ -143,6 +149,7 @@ fn remember(settings: &mut Settings, task: &Value, model: bool, mode: bool) {
     if model {
         next.model = text("model");
         next.effort = text("effort");
+        next.custom = text("custom");
     }
     if mode {
         next.permission_mode = permission_mode;
@@ -150,17 +157,36 @@ fn remember(settings: &mut Settings, task: &Value, model: bool, mode: bool) {
     settings.codex_defaults = Some(next);
 }
 
+/// The Codex model a custom model runs on.
+fn orchestrator_model(app: &App, custom: &str) -> anyhow::Result<String> {
+    bridge::orchestrator(&app.backend.settings.get(), Kind::Codex, custom)
+        .map(|(model, _)| model)
+        .context("このカスタムモデルは Codex タスクで使えません")
+}
+
 async fn create(app: Arc<App>, request: Create) -> Reply {
     let defaults = app.backend.settings.get().codex_defaults.clone();
-    let chose_model = request.model.is_some() || request.effort.is_some();
+    let chose_model =
+        request.model.is_some() || request.effort.is_some() || request.custom.is_some();
     let chose_mode = request.permission_mode.is_some();
-    // The saved level belongs to the saved model.
-    let same_model = request.model.is_none()
-        || request.model == defaults.as_ref().and_then(|saved| saved.model.clone());
     let saved = |pick: fn(&CodexDefaults) -> Option<String>| defaults.as_ref().and_then(pick);
+    // The last choice is kept only while that custom model still runs on Codex.
+    let custom = request.custom.or_else(|| {
+        (request.model.is_none())
+            .then(|| saved(|saved| saved.custom.clone()))
+            .flatten()
+            .filter(|custom| orchestrator_model(&app, custom).is_ok())
+    });
+    let model = match &custom {
+        Some(custom) => Some(orchestrator_model(&app, custom)?),
+        None => request.model,
+    };
+    // The saved level belongs to the saved model.
+    let same_model = model.is_none() || model == saved(|saved| saved.model.clone());
     let new = NewTask {
         workspace: request.workspace,
-        model: request.model.or_else(|| saved(|saved| saved.model.clone())),
+        custom,
+        model: model.or_else(|| saved(|saved| saved.model.clone())),
         effort: request.effort.or_else(|| {
             same_model
                 .then(|| saved(|saved| saved.effort.clone()))
@@ -229,17 +255,27 @@ async fn update(app: Arc<App>, request: Update) -> Reply {
     if belongs_to_others(&app, &meta) {
         bail!("チームの担当設定はここでは変更できません");
     }
-    let chose_model = request.model.is_some() || request.effort.is_some();
+    let chose_model =
+        request.model.is_some() || request.effort.is_some() || request.custom.is_some();
     let chose_mode = request.permission_mode.is_some();
     let leads = app.teams.codex_team(&meta.id).is_some();
     if (meta.is_team() || leads) && (chose_model || chose_mode) {
         bail!("チームの実行設定はチーム設定から変更してください");
     }
+    // A model chosen on its own ends the custom model; a custom model brings its own.
+    let (model, custom) = match request.custom {
+        Some(custom) => (Some(orchestrator_model(&app, &custom)?), Some(Some(custom))),
+        None => {
+            let ended = request.model.is_some().then_some(None);
+            (request.model, ended)
+        }
+    };
     let patch = Patch {
         title: request.title,
         archived: request.archived,
         pinned: request.pinned,
-        model: request.model,
+        custom,
+        model,
         effort: request.effort,
         permission_mode: request.permission_mode,
         ..Patch::default()

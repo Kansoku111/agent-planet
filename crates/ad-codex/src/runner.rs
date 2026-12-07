@@ -97,6 +97,8 @@ pub struct NewTask {
     pub subagent: Option<Value>,
     /// `{id, childId}` or `{id, role: "leader"}` of a task a team owns (`Meta::team`).
     pub team: Option<Value>,
+    /// The custom model the task runs as (`Meta::custom`).
+    pub custom: Option<String>,
 }
 
 /// A copy of a task's conversation, made for a side chat beside it.
@@ -121,6 +123,8 @@ pub struct Patch {
     pub permission_mode: Option<String>,
     pub instructions: Option<String>,
     pub mcp_servers: Option<Map<String, Value>>,
+    /// `Some(None)` ends the custom model.
+    pub custom: Option<Option<String>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -816,6 +820,7 @@ impl Runner {
             workspace,
             model: Some(choice.model),
             effort: Some(choice.effort),
+            custom: new.custom,
             account_key: choice.account_key,
             permission_mode: mode,
             instructions: new.instructions,
@@ -924,6 +929,7 @@ impl Runner {
             workspace: from.workspace,
             model: Some(choice.model),
             effort: Some(choice.effort),
+            custom: None,
             account_key: choice.account_key,
             permission_mode: "read-only".into(),
             instructions: String::new(),
@@ -1001,7 +1007,8 @@ impl Runner {
         let config_change = model_change
             || patch.permission_mode.is_some()
             || patch.instructions.is_some()
-            || patch.mcp_servers.is_some();
+            || patch.mcp_servers.is_some()
+            || patch.custom.is_some();
         let _configuring = {
             let mut state = self.state();
             if !state.entries.contains_key(id) {
@@ -1078,6 +1085,11 @@ impl Runner {
             if let Some(instructions) = &patch.instructions {
                 meta.instructions = instructions.clone();
             }
+            if let Some(custom) = &patch.custom {
+                // Its guidance is part of what the conversation was loaded with.
+                entry.reload |= meta.custom != *custom;
+                meta.custom = custom.clone();
+            }
             if let Some(servers) = &patch.mcp_servers {
                 entry.reload |= meta.mcp_servers != *servers;
                 meta.mcp_servers = servers.clone();
@@ -1112,6 +1124,9 @@ impl Runner {
                 }
                 if patch.mcp_servers.is_some() {
                     meta.mcp_servers = before.mcp_servers;
+                }
+                if patch.custom.is_some() {
+                    meta.custom = before.custom;
                 }
                 meta.updated_at = before.updated_at;
                 entry.changed();

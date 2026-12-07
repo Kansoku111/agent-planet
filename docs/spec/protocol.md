@@ -144,7 +144,7 @@
 | `modelUpdate` | `ModelUpdate` | `index.js:319-342` |
 | `remoteAccess` | `RemoteAccessState` | リモートの閲覧者には `{enabled:true,phase:"listening",viewer:true}` だけ（`index.js:926-930`） |
 
-不透明な値の形: `catalog.models[].value` は文字列 `["<provider>","<id>"]`（JSON 配列を文字列にしたもの）。Codex は `codex:<id>`（provider `codex`、`templates:[]` を追加）、Claude Code は `claude:<id>`、カスタムモデル（新版）は `custom:<id>`（設定 → カスタムモデルの組。通常タスクのモデル選択欄だけに出す。ターンは指揮役のモデルで動き、推論レベルも指揮役のもの。消えた組を選んだタスクは別のモデルで動かさずに止まる）、Antigravity は `agy:<id>`（ID に推論レベルを含む。委託・独立レビューの担当、サブエージェント、チームの子とリーダーに使う。Antigravity の規約は、そのハーネスを外部のエージェントループの生のモデルとして使うことを禁じる。このアプリ自身のループに差し込むことになる通常タスクのモデルとフォールバック先には使わない。AG タスクとリーダーは AGY 自身のループで動く）。表示名は `catalog.js:7-15` の `PROVIDER_LABELS`（`openai-codex`、`anthropic`、`deepseek-official`、`opencode-go`、`command-code`、`command-code-claude`、`local-llm`）。
+不透明な値の形: `catalog.models[].value` は文字列 `["<provider>","<id>"]`（JSON 配列を文字列にしたもの）。Codex は `codex:<id>`（provider `codex`、`templates:[]` を追加）、Claude Code は `claude:<id>`、カスタムモデル（新版）は `custom:<id>`（設定 → カスタムモデルの組。指揮役の種類のタスクのモデル選択欄に出し、新規の通常タスクの欄にはすべて出して指揮役の種類のタスクを開く。ターンは指揮役のモデルで動き、推論レベルも指揮役のもの。消えた組を選んだタスクは別のモデルで動かさずに止まる）、Antigravity は `agy:<id>`（ID に推論レベルを含む。委託・独立レビューの担当、サブエージェント、チームの子とリーダー、カスタムモデルの指揮役（AG タスク）と作業役に使う。Antigravity の規約は、そのハーネスを外部のエージェントループの生のモデルとして使うことを禁じる。このアプリ自身のループに差し込むことになる通常タスクのモデルとフォールバック先には使わない。AG タスクとリーダーは AGY 自身のループで動く）。表示名は `catalog.js:7-15` の `PROVIDER_LABELS`（`openai-codex`、`anthropic`、`deepseek-official`、`opencode-go`、`command-code`、`command-code-claude`、`local-llm`）。
 
 ## 4. 通知イベント
 
@@ -283,21 +283,21 @@
 | メソッド | 引数 | 戻り値 | 行 |
 |---|---|---|---|
 | `codex.models` | `{}` | `{models: CodexModel[]}` | :23 |
-| `codex.task.create` | `{workspace, model?, effort?, permissionMode?}`（省略値は `settings.codexDefaults`） | `{task: CodexTaskSummary}` | :24 |
+| `codex.task.create` | `{workspace, model?, effort?, permissionMode?, custom?}`（省略値は `settings.codexDefaults`。`custom` は Codex が指揮役の `custom:<id>` で、`model` は指揮役になる） | `{task: CodexTaskSummary}` | :24 |
 | `codex.task.get` | `{taskId}` | `{task, turns, permissions: CodexPermission[]}` | :41 |
 | `codex.skills` | `{taskId}` | `{skills:[{name, description, path}]}` | :42 |
 | `codex.task.send` | `{taskId, text, images}` | `{sent:true}`。実行中なら steer になる | :43 |
 | `codex.task.stop` | `{taskId}` | `{task}` | :53 |
-| `codex.task.update` | `{taskId, title?, archived?, pinned?, model?, effort?, permissionMode?}` | `{task}` | :58 |
+| `codex.task.update` | `{taskId, title?, archived?, pinned?, model?, effort?, permissionMode?, custom?}`（`model` だけを送るとカスタムモデルをやめる） | `{task}` | :58 |
 | `codex.task.remove` | `{taskId}` | `{removed:true}`。チームのリーダーならチームごと消す | :68 |
 | `codex.task.permissions` | `{taskId}` | `{permissions}` | :75 |
 | `codex.task.respond` | `{taskId, requestId, decision:"accept"\|"decline"\|"cancel"}` | `{accepted:true}` | :76 |
-| `agy.task.create` | `{workspace, model?, mode?}`（新版のみ。以下 `agy.task.*` も。省略値は `settings.agyDefaults`） | `{task: AgyTaskSummary}`。指定したモデルが使えない・モードが不正なら断る。指定した値と、`agy.task.update` で変えた値は `agyDefaults` に残る | — |
+| `agy.task.create` | `{workspace, model?, mode?, custom?}`（新版のみ。以下 `agy.task.*` も。省略値は `settings.agyDefaults`。`custom` は Antigravity が指揮役の `custom:<id>`） | `{task: AgyTaskSummary}`。指定したモデルが使えない・モードが不正なら断る。指定した値と、`agy.task.update` で変えた値は `agyDefaults` に残る | — |
 | `agy.task.get` | `{taskId}` | `{task, turns}` | — |
 | `agy.skills` | `{taskId}` | `{skills:[{name, description}]}`。タスクの作業フォルダから呼び出せる Antigravity と Agent Planet のスキル | — |
 | `agy.task.send` | `{taskId, text, images}` | `{sent:true}`。先頭の `/名前` が Agent Planet のスキルなら本文を添える。作業中は断る（ACP は 1 度に 1 プロンプト）。AGY の質問は `permission.respond` で答える | — |
 | `agy.task.stop` | `{taskId}` | `{task \| null}` | — |
-| `agy.task.update` | `{taskId, title?, archived?, pinned?, model?（"" で AGY の既定）, mode?}` | `{task}`。作業中のモデル・モード変更と、リーダーのモデル・モード変更は断る | — |
+| `agy.task.update` | `{taskId, title?, archived?, pinned?, model?（"" で AGY の既定。送るとカスタムモデルをやめる）, mode?, custom?}` | `{task}`。作業中のモデル・モード変更と、リーダーのモデル・モード変更は断る | — |
 | `agy.task.remove` | `{taskId}` | `{removed:true}`。チームのリーダーならチームごと消す | — |
 | `codex.task.answer` | `{taskId, requestId, answers:{<questionId>:{answers:string[]}}}`。`answers` が空なら質問を閉じる | `{accepted:true}` | :81 |
 
@@ -307,7 +307,7 @@
 
 | メソッド | 引数 | 戻り値 | 行 |
 |---|---|---|---|
-| `terminal.create` | `{workspace, size}` | `{terminal: TerminalSummary}` | :10 |
+| `terminal.create` | `{workspace, size, custom?}`（`custom` は Claude Code が指揮役の `custom:<id>`。省略は前回の選択） | `{terminal: TerminalSummary}` | :10 |
 | `terminal.attach` | `{terminalId, size}` | `{snapshot（端末画面の直列化）, terminal, size}`。以後この接続に `termData` などを送る | :20 |
 | `terminal.detach` | `{terminalId}` | `null` | :21 |
 | `terminal.input` | `{terminalId, data, reply?}` | `null`（`reply` は端末の問い合わせへの自動応答） | :24 |
@@ -322,7 +322,7 @@
 | `terminal.resize` | `{terminalId, size, claim}` | `null` | :47 |
 | `terminal.insertFile` | `{terminalId, file}`（`attachment.add` の `file`） | `{inserted:true}` | :50 |
 | `terminal.restart` | `{terminalId, size}` | `{terminal}` | :57 |
-| `terminal.configure` | `{terminalId, model?, effort?}`（`null` は Claude Code の既定、省略は変えない） | `{terminal}` | :59 |
+| `terminal.configure` | `{terminalId, model?, effort?, custom?}`（`null` は Claude Code の既定、省略は変えない。`model` だけを送るとカスタムモデルをやめる） | `{terminal}` | :59 |
 | `terminal.stop` | `{terminalId}` | `{terminal}` | :60 |
 | `terminal.update` | `{terminalId, title?, archived?, pinned?}` | `{terminal}` | :61 |
 | `terminal.remove` | `{terminalId}` | `{removed}`。チームのリーダーならチームごと消す | :63 |

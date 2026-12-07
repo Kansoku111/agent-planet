@@ -21,6 +21,8 @@ export interface TaskPresetRun {
 
 export interface CodexTaskSummary {
   id: string; title: string; workspace: string; model: string | null; effort: string | null
+  /** The custom model (`custom:<id>`) it runs as; `model` is its orchestrator. */
+  custom?: string | null
   permissionMode: PermissionMode; sessionId: string | null
   status: 'idle' | 'running' | 'done' | 'error' | 'stopped'; pendingApproval: boolean
   createdAt: number; updatedAt: number; archived: boolean; pinned: boolean
@@ -43,6 +45,8 @@ export type AgyMode = 'default' | 'accept-edits' | 'auto' | 'full-access' | 'pla
 /** A task on the user's `agy acp` (server agy-tasks/<id>.json). */
 export interface AgyTaskSummary {
   id: string; title: string; workspace: string; model: string | null; mode: AgyMode; sessionId: string | null
+  /** The custom model (`custom:<id>`) it runs as; `model` is its orchestrator. */
+  custom?: string | null
   status: '' | 'idle' | 'running' | 'done' | 'error' | 'stopped'; state: 'running' | 'idle'; pendingApproval: boolean
   createdAt: number; updatedAt: number; archived: boolean; pinned: boolean
   usage?: { used: number; size: number }; team?: { id: string; role?: string } | null
@@ -77,6 +81,8 @@ export interface ThreadSummary {
 
 /** A Claude Code task ("CL"): the user's own `claude` CLI in a terminal (server/terminals.js). */
 export interface TerminalSummary {
+  /** The custom model (`custom:<id>`) it runs as; `model` is its orchestrator. */
+  custom?: string | null
   id: string
   title: string
   workspace: string

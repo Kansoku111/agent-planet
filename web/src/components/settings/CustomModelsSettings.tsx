@@ -2,6 +2,9 @@ import { useState } from 'react'
 import { Plus, Trash2 } from 'lucide-react'
 import { act, useStore } from '../../store'
 import type { AppState, CustomModel } from '../../types'
+import { AGY_PREFIX } from '../../model-selection'
+import type { AuthConsentState } from '../../team-auth-consent'
+import { ClaudeAuthConsent } from '../ClaudeAuthConsent'
 import { ModelField, groupsHold, modelGroups } from '../WorkflowModelField'
 import { workflowLevels, workflowOptions } from '../../../shared/workflow-effort.js'
 
@@ -47,8 +50,12 @@ function CustomModelList({ server }: { server: AppState }) {
   const [base, setBase] = useState(() => copy(saved))
   const [models, setModels] = useState(() => copy(saved))
   const [saving, setSaving] = useState(false)
-  // Only this app's own models: Claude Code, Codex and Antigravity run loops of their own.
-  const groups = modelGroups(server).filter((group) => group.id !== 'claude-code')
+  const [auth, setAuth] = useState<AuthConsentState>({ ready: false })
+  const [authRevision, setAuthRevision] = useState(0)
+  const groups = modelGroups(server, true, true)
+  // A Claude Code worker runs without a screen, so how it is paid is agreed to first.
+  const usesClaude = models.some((model) => model.worker.startsWith('claude:'))
+  const workspace = server.settings.lastWorkspace ?? server.app.myPc
   const stale = !saving && !same(saved, base)
   const dirty = !same(models, base)
   const problem = problemOf(models, groups)
@@ -59,21 +66,23 @@ function CustomModelList({ server }: { server: AppState }) {
     id: newId(), name: '', orchestrator: '', worker: '', workerEffort: '', maxCalls: CALLS_DEFAULT, checkCommand: '',
   }])
   const save = async () => {
-    if (saving || stale || problem) return
+    if (saving || stale || problem || (usesClaude && !auth.ready)) return
     setSaving(true)
     try {
+      if (usesClaude && !await act('fallback.confirmClaude', { workspace, confirmation: auth.confirmation })) return
       const trimmed = models.map((model) => ({ ...model, name: model.name.trim(), checkCommand: model.checkCommand.trim() }))
       const result = await act('settings.update', { patch: { customModels: trimmed, customModelsBase: base } })
       if (result) {
         const next = result.settings.customModels ?? []
         setBase(copy(next))
         setModels(copy(next))
+        if (usesClaude) { setAuth({ ready: false }); setAuthRevision((value) => value + 1) }
       }
     } finally { setSaving(false) }
   }
 
   return (
-    <section className="account-card custom-models">
+    <section className="account-card custom-model-list">
       {models.map((model, index) => (
         <div className="custom-model" key={model.id}>
           <div className="custom-model-head">
@@ -83,7 +92,8 @@ function CustomModelList({ server }: { server: AppState }) {
               onClick={() => setModels((previous) => previous.filter((_, i) => i !== index))}><Trash2 size={15} /></button>
           </div>
           <div className="ab-model-grid">
-            <ModelField label="指揮役" value={model.orchestrator} groups={groups} disabled={saving} wheel={false} hideEffort
+            <ModelField label="指揮役" value={model.orchestrator} groups={groups} disabled={saving} wheel={false}
+              hideEffort={!model.orchestrator.startsWith(AGY_PREFIX)}
               effort="" efforts={[]} onEffort={() => {}} onChange={(orchestrator) => change(index, { orchestrator })} />
             <ModelField label="作業役" value={model.worker} groups={groups} disabled={saving} wheel={false}
               effort={model.workerEffort} efforts={workflowOptions(model.workerEffort, workflowLevels(server.catalog, model.worker)) ?? []}
@@ -103,9 +113,10 @@ function CustomModelList({ server }: { server: AppState }) {
           </div>
         </div>
       ))}
-      <div className="custom-models-actions">
+      {usesClaude && <ClaudeAuthConsent key={authRevision} workspace={workspace} customWorker onChange={setAuth} />}
+      <div className="custom-model-actions">
         <button type="button" className="button" disabled={saving || models.length >= MODELS_MAX} onClick={add}><Plus size={14} /> 追加</button>
-        <button type="button" className="button primary" disabled={saving || stale || !dirty || Boolean(problem)} onClick={() => void save()}>保存</button>
+        <button type="button" className="button primary" disabled={saving || stale || (!dirty && !auth.confirmation) || Boolean(problem) || (usesClaude && !auth.ready)} onClick={() => void save()}>保存</button>
         {dirty && problem && <span className="form-error">{problem}</span>}
       </div>
       {stale && <div className="team-warning" role="alert">別の画面で変更されました。 <button type="button" className="button" disabled={saving} onClick={reload}>読み直す</button></div>}

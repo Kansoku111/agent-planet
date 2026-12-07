@@ -16,7 +16,7 @@ use super::{
     MAX_TEAM_PRESETS, Settings, SideChatChoice, SubagentRoute, SubagentRoutes, TeamPreset, Theme,
     ToolMode, UsageCurrency,
 };
-use crate::model_value::{current_model_value, parse_model_value};
+use crate::model_value::{current_model_value, harness_of, parse_model_value};
 
 pub const SKILL_BUTTONS_MAX: usize = 5;
 pub const INSTRUCTIONS_MAX: usize = 10_000;
@@ -510,8 +510,8 @@ fn instructions(value: &Value) -> Result<Vec<CustomInstructionItem>> {
         .collect()
 }
 
-/// The whole list. Both roles must be this app's own models: a custom model inside another
-/// would nest without end, and the other harnesses are not models of this app's loop.
+/// The whole list. A role is a model of any harness, never a custom model: one inside another
+/// would nest without end.
 fn custom_models(value: &Value) -> Result<Vec<CustomModel>> {
     let list = value
         .as_array()
@@ -547,7 +547,7 @@ fn custom_models(value: &Value) -> Result<Vec<CustomModel>> {
             }
             let role = |key: &str, label: &str| {
                 let value = current_model_value(text(key));
-                match parse_model_value(&value) {
+                match harness_of(&value) {
                     Some(_) => Ok(value),
                     None => Err(format!("「{name}」の{label}を選んでください")),
                 }

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useRef, useState } from 'react'
 import { Brain, ChevronDown } from 'lucide-react'
 import type { CodexModel, CodexTaskSummary } from '../types'
 import { codexChoice, type CodexChoice } from '../codex-selection'
@@ -94,12 +94,16 @@ export function CodexModelPicker({ task, models, disabled, onChange, currentMode
     }
     return <>
       <div className="terminal-picker-columns">
-        <div className="menu-scroll"><MenuHeading>モデル</MenuHeading>{models.map((model) => (
-          <MenuItem key={model.id} label={model.name} selected={model.id === draft.model} onSelect={() => {
-            const choice = codexChoice(models, model.id, draft.effort)
-            if (choice) pick(choice, 'model')
-          }} />
-        ))}</div>
+        <div className="menu-scroll">{[true, false].map((custom) => {
+          const listed = models.filter((model) => model.id.startsWith('custom:') === custom)
+          if (!listed.length) return null
+          return <Fragment key={String(custom)}><MenuHeading>{custom ? 'カスタム' : 'モデル'}</MenuHeading>{listed.map((model) => (
+            <MenuItem key={model.id} label={model.name} selected={model.id === draft.model} onSelect={() => {
+              const choice = codexChoice(models, model.id, draft.effort)
+              if (choice) pick(choice, 'model')
+            }} />
+          ))}</Fragment>
+        })}</div>
         <div className="menu-scroll"><MenuHeading>推論の深さ</MenuHeading>{levels.map((effort) => (
           <MenuItem key={effort} label={effortLabel(effort)} selected={effort === draft.effort} onSelect={() => pick({ model: draft.model, effort }, 'effort')} />
         ))}</div>

@@ -12,6 +12,8 @@ import { SideChatPanel, SideChatToggle } from './SideChat'
 import { TaskPresetRuns, TaskPresetToggle } from './TaskPresets'
 import { useConversationScroll } from './useConversationScroll'
 import { insertSkill, SkillPicker } from './SkillPicker'
+import { SubagentToggle } from './ThreadView'
+import { SubagentPanel } from './SubagentPanel'
 
 const MODES: Record<AgyMode, { label: string; Icon: typeof Shield }> = {
   default: { label: '確認する', Icon: ShieldQuestion },
@@ -46,6 +48,7 @@ export function AgyView({ taskId }: { taskId: string }) {
   const team = useStore((state) => state.server?.teams?.find((entry) => entry.leaderId === taskId))
   const teamPanel = useStore((state) => state.teamPanel)
   const sideOpen = useStore((state) => state.sideChatPanel)
+  const subagentPanel = useStore((state) => state.subagentPanel)
   const [presetOpen, setPresetOpen] = useState(() => !isNarrow())
   const draftKey = `agy:${taskId}`
   const [text, setText] = useDraft(draftKey)
@@ -88,6 +91,7 @@ export function AgyView({ taskId }: { taskId: string }) {
     <AgentTaskHeader mark="AG" markClass="ag-mark" title={task.title} workspace={task.workspace} team={team} leads={task.team?.role === 'leader' || Boolean(team)}
       state={task.pendingApproval ? 'approval' : working ? 'running' : task.status === 'error' ? 'error' : 'idle'}
       tools={team ? <TeamToggle team={team} /> : !owned && <>
+        <SubagentToggle threadId={taskId} />
         <SideChatToggle kind="agy" id={taskId} />
         <TaskPresetToggle source={source} open={presetOpen} onToggle={() => setPresetOpen((open) => !open)} />
       </>}
@@ -112,12 +116,13 @@ export function AgyView({ taskId }: { taskId: string }) {
           setText(next.text)
           requestAnimationFrame(() => { element?.focus(); element?.setSelectionRange(next.caret, next.caret) })
         }} />
-        <AgyModelPicker value={task.model} disabled={working || owned} onChange={(model) => void update({ model: model ?? '' })} />
+        <AgyModelPicker value={task.model} disabled={working || owned} onChange={(model) => void update({ model: model ?? '' })}
+          custom={task.custom} onCustom={(custom) => void update({ custom })} />
         <AgyModePicker value={task.mode} disabled={working || owned} onChange={(mode) => void update({ mode })} />
       </div><div className="composer-right">{working
         ? <StopButton onStop={stop} />
         : <button type="button" className="send-button" title="送信" aria-label="送信" disabled={busy || uploading || (!text.trim() && !images.length)} onPointerDown={(event) => { event.preventDefault(); ime.confirm() }} onClick={() => void send()}><ArrowUp size={17} /></button>}</div></div>
-    </div></div></div></div>{sideOpen && !owned ? <SideChatPanel kind="agy" id={taskId} workspace={task.workspace} /> : team && teamPanel && <TeamPanel team={team} />}
+    </div></div></div></div>{sideOpen && !owned ? <SideChatPanel kind="agy" id={taskId} workspace={task.workspace} /> : team ? teamPanel && <TeamPanel team={team} /> : subagentPanel && <SubagentPanel taskId={taskId} workspace={task.workspace} />}
     {!owned && presetOpen && <TaskPresetRuns source={source} onClose={() => setPresetOpen(false)} />}</div>
   </div>
 }

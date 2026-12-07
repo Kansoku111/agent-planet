@@ -158,6 +158,17 @@ pub struct TeamLaunch {
     pub bypass: bool,
 }
 
+/// What the Claude Code of a custom model's orchestrator starts with, in place of the user's
+/// subagent route and a task's own MCP servers: its one way to delegate is the worker.
+#[derive(Default)]
+pub struct CustomLaunch {
+    /// The orchestrator's model, as the custom model says now.
+    pub model: String,
+    /// Added to Claude Code's own system prompt, after the user's instructions.
+    pub instructions: String,
+    pub mcp: TaskMcp,
+}
+
 /// Why a team leader's Claude Code may not start; `None` when it may.
 pub type Refusal = Pin<Box<dyn Future<Output = Option<String>> + Send>>;
 
@@ -171,6 +182,21 @@ pub trait Host: Send + Sync {
     /// image generation and desktop control.
     fn task_mcp(&self, _task: &str, _workspace: &Path) -> TaskMcp {
         TaskMcp::default()
+    }
+    /// The Claude Code model a custom model (`custom:<id>`) runs on; `None` when it is gone
+    /// or its orchestrator is not Claude Code.
+    fn custom_model(&self, _custom: &str) -> Option<String> {
+        None
+    }
+    /// What the task starts with as a custom model's orchestrator. An error refuses the start:
+    /// without its worker the orchestrator would do the work itself.
+    fn custom_launch(
+        &self,
+        _task: &str,
+        _custom: &str,
+        _workspace: &Path,
+    ) -> anyhow::Result<CustomLaunch> {
+        anyhow::bail!("カスタムモデルを利用できません")
     }
     /// What the leader of a team (the task's `team` mark) starts with. An error refuses
     /// the start, as when the team is gone or moved on to another leader.
@@ -310,6 +336,8 @@ pub struct Summary {
     /// Code reports using.
     pub model: Option<String>,
     pub effort: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub custom: Option<String>,
     pub model_in_use: Option<String>,
     pub effort_in_use: Option<String>,
     /// A team's leader or child; `None` for a task of its own.
@@ -529,6 +557,7 @@ impl Manager {
                 .defaults
                 .effort
                 .filter(|effort| crate::EFFORTS.contains(&effort.as_str())),
+            custom: saved.defaults.custom,
         };
         let saver = Saver::new(options.store_file.clone())?;
         let mut records = saved.terminals;
@@ -651,6 +680,7 @@ impl Manager {
             workspace_trust_required: live.is_some_and(|live| live.trust_required),
             model: record.model.clone(),
             effort: record.effort.clone(),
+            custom: record.custom.clone(),
             model_in_use: live.and_then(|live| live.model.clone()),
             effort_in_use: live.and_then(|live| live.effort.clone()),
             team: record.extra.get("team").cloned().unwrap_or(Value::Null),

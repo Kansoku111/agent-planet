@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use ad_config::catalog::{Billing, Endpoints};
 use ad_config::factory::ProviderEndpoints;
-use ad_config::model_value::{custom_model_id, parse_model_value};
+use ad_config::model_value::{Harness, custom_model_id, harness_of, parse_model_value};
 use ad_config::settings::{CustomModel, FallbackRoute, LocalLlmSettings, ToolMode};
 use ad_config::{
     Accounts, ApiKeyKind, BuildError, Catalog, CredentialFile, ProviderFactory, Settings,
@@ -334,7 +334,14 @@ impl Setup for Backend {
         // A custom model's own turns run on its orchestrator; its worker is a tool of them.
         // Saved orchestrators are never custom, so this goes one level only.
         let model = match settings.custom_model(model) {
-            Some(custom) => custom.orchestrator.as_str(),
+            Some(custom) if harness_of(&custom.orchestrator) == Some(Harness::App) => {
+                custom.orchestrator.as_str()
+            }
+            // Its harness runs a loop of its own: it is never turned into a model of this one.
+            Some(custom) => bail!(
+                "カスタムモデル「{}」の指揮役は通常タスクのモデルではありません。指揮役のタスク（Claude Code・Codex・Antigravity）で選んでください。",
+                custom.name
+            ),
             None if custom_model_id(model).is_some() => {
                 bail!(
                     "このカスタムモデルは削除されています。設定 → カスタムモデルを確かめるか、モデルを選び直してください。"

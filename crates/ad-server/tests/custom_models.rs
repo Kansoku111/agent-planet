@@ -8,7 +8,7 @@ mod common;
 use std::sync::{Arc, Mutex};
 
 use ad_config::model_value::model_value;
-use common::{Folder, TOKEN, Window, offline, start_server};
+use common::{Folder, TOKEN, Window, claude_options, offline, start_config, start_server};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -179,7 +179,7 @@ async fn a_custom_model_briefs_its_worker_and_sees_what_changed() {
         .ok("localLlm.set", json!({ "baseURL": base, "key": "" }))
         .await;
 
-    // Nesting and other harnesses are refused: both roles are this app's own models.
+    // Nesting is refused: a role is never another custom model.
     let nested = window
         .request(
             "settings.update",
@@ -303,5 +303,75 @@ async fn a_custom_model_briefs_its_worker_and_sees_what_changed() {
     let message = turn["error"]["message"].as_str().unwrap_or_default();
     assert!(message.contains("削除"), "{message}");
 
+    running.stop().await.unwrap();
+}
+
+/// The fake claude, which plays agy too.
+fn fake_agy() -> std::path::PathBuf {
+    let test = std::env::current_exe().unwrap();
+    let fake = test
+        .parent()
+        .and_then(std::path::Path::parent)
+        .unwrap()
+        .join("examples")
+        .join(format!(
+            "fake-claude-server{}",
+            std::env::consts::EXE_SUFFIX
+        ));
+    assert!(fake.is_file(), "run `cargo test -p ad-server`");
+    fake
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_ordinary_orchestrator_hands_work_to_an_antigravity_worker() {
+    let folder = Folder::new();
+    let work = folder.0.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let dir = work.to_string_lossy().into_owned();
+    let (base, bodies) = fake_server().await;
+    let desktop = Arc::new(common::FakeDesktop::default());
+    let mut config = common::config(&folder, "s", TOKEN, offline(), None, desktop);
+    config.claude = claude_options(&folder, Some(fake_agy()), &[]);
+    let running = start_config(config).await;
+    let mut window = Window::open(&running).await;
+    // AGY refuses work until its model list is read.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+    while running.app.agy.models().is_empty() {
+        assert!(tokio::time::Instant::now() < deadline, "agy's models");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    window
+        .ok("localLlm.set", json!({ "baseURL": base, "key": "" }))
+        .await;
+    window
+        .ok(
+            "settings.update",
+            json!({ "patch": { "customModelsBase": [], "customModels": [{
+                "id": "pair", "name": "Pair",
+                "orchestrator": model_value("local-llm", "orch"),
+                "worker": "agy:gemini-test-high", "maxCalls": 1 }] } }),
+        )
+        .await;
+    let created = window
+        .ok(
+            "thread.create",
+            json!({ "workspace": dir, "model": "custom:pair", "effort": "medium",
+                    "permissionMode": "danger-full-access", "text": "頼む", "images": [] }),
+        )
+        .await;
+    let thread = created["thread"]["id"].as_str().unwrap().to_string();
+    let turn = window.turn_ended(&thread).await;
+    assert_eq!(turn["status"], "done", "{turn}");
+
+    let bodies = bodies.lock().unwrap().clone();
+    let results = tool_results(bodies.last().unwrap());
+    // The fake agy echoes what it was told and asked: the worker's note, then the brief.
+    for wanted in [
+        "Ran on: Antigravity gemini-test-high",
+        "You are the worker",
+        "# Goal\nCreate hello.txt.",
+    ] {
+        assert!(results[0].contains(wanted), "{wanted}: {}", results[0]);
+    }
     running.stop().await.unwrap();
 }

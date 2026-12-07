@@ -77,17 +77,29 @@ pub fn open(
         // The old app gave GP the instructions meant for dsh, but for the members a team
         // keeps them from (its choice at its start).
         instructions: Arc::new(move |task| {
-            let team = teams.get().and_then(Weak::upgrade);
-            if team.is_some_and(|app| !app.teams.personalizes_codex(task)) {
+            let app = teams.get().and_then(Weak::upgrade);
+            if app
+                .as_ref()
+                .is_some_and(|app| !app.teams.personalizes_codex(task))
+            {
                 return String::new();
             }
-            instructions.settings.get().custom_instructions(false)
+            let own = instructions.settings.get().custom_instructions(false);
+            // A custom model's orchestrator is also told how to work with its worker.
+            let told = app.map(|app| app.bridge.codex_guidance(task));
+            [own, told.unwrap_or_default()]
+                .into_iter()
+                .filter(|text| !text.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n\n")
         }),
         price: price(),
-        // The app's own servers run without asking: the subagent bridge, and the team
-        // tools of a Codex leader, which the user chose by starting a team.
+        // The app's own servers run without asking: the subagent bridge, a custom model's
+        // worker, and the team tools of a Codex leader, which the user chose by starting a
+        // team.
         trusted_mcp: vec![
             bridge::SERVER.into(),
+            bridge::WORKER_SERVER.into(),
             ad_builtin_mcp::team::SERVER_NAME.to_string(),
         ],
         mcp_guidance: vec![(bridge::SERVER.into(), bridge::CODEX_GUIDANCE.into())],

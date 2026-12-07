@@ -14,18 +14,19 @@ use ad_builtin_mcp::ServerSpec;
 use ad_claude::auth::Auth;
 use ad_claude::launch::{self, Env};
 use ad_claude::manager::{
-    Environment, Event, FindClaude, HookReport, Host, Lease, LimitedTurn, Manager, Options,
-    Refusal, TaskMcp, TaskSettings, TeamLaunch, Timing,
+    CustomLaunch, Environment, Event, FindClaude, HookReport, Host, Lease, LimitedTurn, Manager,
+    Options, Refusal, TaskMcp, TaskSettings, TeamLaunch, Timing,
 };
 use ad_claude::pty::NativePty;
 use ad_claude::usage::{Pricer, Rates};
 use ad_config::pricing::Pricing;
 use ad_config::{Accounts, Snapshot};
 use anyhow::Context as _;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
 
 use crate::backend::Backend;
+use crate::bridge::{self, route::Kind};
 use crate::builtin_mcp::BuiltinMcp;
 use crate::config::AppPaths;
 use crate::gp;
@@ -123,6 +124,56 @@ pub(crate) fn claude_entry(spec: &ServerSpec) -> Value {
     entry
 }
 
+/// The servers of one start being put together.
+#[derive(Default)]
+struct Given {
+    servers: Map<String, Value>,
+    grants: Vec<Grant>,
+}
+
+impl Given {
+    fn add(&mut self, host: &ServerHost, spec: &ServerSpec, grant: String) {
+        self.servers.insert(spec.name.clone(), claude_entry(spec));
+        self.grants.push(Grant {
+            builtin_mcp: host.builtin_mcp.clone(),
+            id: grant,
+        });
+    }
+}
+
+impl From<Given> for TaskMcp {
+    fn from(given: Given) -> TaskMcp {
+        let lease: Option<Lease> = match given.grants.is_empty() {
+            true => None,
+            false => Some(Box::new(given.grants)),
+        };
+        TaskMcp {
+            servers: given.servers,
+            lease,
+        }
+    }
+}
+
+impl ServerHost {
+    /// What every task of its own gets, however it delegates.
+    fn own_mcp(&self, workspace: &Path) -> Given {
+        let mut given = Given {
+            servers: self.builtin_mcp.for_claude(workspace),
+            grants: Vec::new(),
+        };
+        if let Some(app) = self.app.get().and_then(Weak::upgrade) {
+            match gp::grant_image_server(&app, workspace.to_path_buf()) {
+                Ok(Some((grant, spec))) => given.add(self, &spec, grant.id),
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::warn!("Claude Code starts without image generation: {error:#}");
+                }
+            }
+        }
+        given
+    }
+}
+
 impl Host for ServerHost {
     fn hook_url(&self) -> String {
         self.hook_url.clone()
@@ -135,36 +186,45 @@ impl Host for ServerHost {
     /// The desktop tool, image generation and the tool that runs subagents of another kind,
     /// as in the old app.
     fn task_mcp(&self, task: &str, workspace: &Path) -> TaskMcp {
-        let mut servers = self.builtin_mcp.for_claude(workspace);
-        let mut grants: Vec<Grant> = Vec::new();
-        let mut give = |spec: &ServerSpec, id: String| {
-            servers.insert(spec.name.clone(), claude_entry(spec));
-            grants.push(Grant {
-                builtin_mcp: self.builtin_mcp.clone(),
-                id,
-            });
-        };
+        let mut given = self.own_mcp(workspace);
         if let Some(app) = self.app.get().and_then(Weak::upgrade) {
-            match gp::grant_image_server(&app, workspace.to_path_buf()) {
-                Ok(Some((grant, spec))) => give(&spec, grant.id),
-                Ok(None) => {}
-                Err(error) => {
-                    tracing::warn!("Claude Code starts without image generation: {error:#}");
-                }
-            }
             match app.bridge.claude_server(task, workspace) {
-                Ok(Some((grant, spec))) => give(&spec, grant),
+                Ok(Some((grant, spec))) => given.add(self, &spec, grant),
                 Ok(None) => {}
                 Err(error) => {
                     tracing::warn!("Claude Code starts without its subagent tool: {error:#}");
                 }
             }
         }
-        let lease: Option<Lease> = match grants.is_empty() {
-            true => None,
-            false => Some(Box::new(grants)),
-        };
-        TaskMcp { servers, lease }
+        given.into()
+    }
+
+    fn custom_model(&self, custom: &str) -> Option<String> {
+        bridge::orchestrator(&self.backend.settings.get(), Kind::Claude, custom)
+            .map(|(model, _)| model)
+    }
+
+    /// As [`Host::task_mcp`], with the worker's server in place of the subagent tool.
+    fn custom_launch(
+        &self,
+        task: &str,
+        custom: &str,
+        workspace: &Path,
+    ) -> anyhow::Result<CustomLaunch> {
+        let app = self
+            .app
+            .get()
+            .and_then(Weak::upgrade)
+            .context("アプリを終了しています")?;
+        let (model, instructions, grant, spec) =
+            app.bridge.claude_worker(task, custom, workspace)?;
+        let mut given = self.own_mcp(workspace);
+        given.add(self, &spec, grant);
+        Ok(CustomLaunch {
+            model,
+            instructions,
+            mcp: given.into(),
+        })
     }
 
     /// What a team's leader starts with. The manager's lock is held: nothing of it may be
@@ -204,6 +264,15 @@ impl Host for ServerHost {
     }
 
     fn event(&self, event: Event) {
+        // A custom model's worker calls are counted anew for each prompt it takes.
+        if let Event::Hook {
+            id,
+            report: HookReport::Prompt { .. },
+        } = &event
+            && let Some(app) = self.app.get().and_then(Weak::upgrade)
+        {
+            app.bridge.new_request(id);
+        }
         if let Some(signal) = preset_signal(&event) {
             let _ = self.reports.send(Report::Preset(signal));
         }

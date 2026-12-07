@@ -5,10 +5,12 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use anyhow::{anyhow, bail};
+use anyhow::{Context as _, anyhow, bail};
 use serde_json::{Value, json};
 
-use super::{Event, Lease, Live, Manager, State, Summary, TaskMcp, io, not_found, now_ms};
+use super::{
+    Event, Lease, Live, Manager, State, Subagents, Summary, TaskMcp, io, not_found, now_ms,
+};
 use crate::hook_client::{HOOK_URL_ENV, ID_ENV, SECRET_ENV, SUBAGENT_EFFORT_ENV};
 use crate::hooks::{self, Activity, Background, HookOptions};
 use crate::launch::{self, CODE_MODE_ENV, Env, SUBAGENT_MODEL_ENV, SUBAGENT_MODEL_FORCE_ENV};
@@ -21,6 +23,7 @@ const SETTINGS_FILE: &str = "claude-terminal-settings.json";
 const LEADER_SETTINGS_FILE: &str = "claude-team-leader-settings.json";
 const INSTRUCTIONS_FILE: &str = "claude-instructions.md";
 const LEADER_INSTRUCTIONS_FOLDER: &str = "claude-team-leaders";
+const CUSTOM_INSTRUCTIONS_FOLDER: &str = "claude-custom-models";
 const TASK_MCP_FOLDER: &str = "claude-task-mcp";
 
 pub const NOT_CLEARED: &str =
@@ -77,6 +80,9 @@ pub struct NewTask {
     pub switch: Option<SwitchTarget>,
     /// Set for a team's leader: its mark (`{id, role}`), and the check it passed.
     pub team: Option<(Value, Cleared)>,
+    /// The custom model (`custom:<id>`) the user starts it as. Left out with `model`, the
+    /// task takes the last choice, custom or not.
+    pub custom: Option<String>,
 }
 
 /// The task a switch makes: hidden until [`Manager::reveal`].
@@ -116,6 +122,22 @@ impl Manager {
             None => (None, None),
         };
         let (team, cleared) = task.team.unzip();
+        let host = &self.options().host;
+        let chosen = task.custom.is_some();
+        // The last choice is kept only while that custom model still runs on Claude Code.
+        let custom = task.custom.or_else(|| {
+            (task.model.is_none())
+                .then(|| state.defaults.custom.clone())
+                .flatten()
+                .filter(|custom| host.custom_model(custom).is_some())
+        });
+        let model = match &custom {
+            Some(custom) => Some(
+                host.custom_model(custom)
+                    .context("このカスタムモデルは Claude Code タスクで使えません")?,
+            ),
+            None => task.model.unwrap_or_else(|| state.defaults.model.clone()),
+        };
         let mut record = Record {
             id: id.clone(),
             workspace: task.workspace.clone(),
@@ -126,8 +148,9 @@ impl Manager {
             session_id: uuid::Uuid::new_v4().to_string(),
             created_at: now,
             updated_at: now,
-            model: task.model.unwrap_or_else(|| state.defaults.model.clone()),
+            model,
             effort: task.effort.unwrap_or_else(|| state.defaults.effort.clone()),
+            custom,
             code_mode,
             ..Record::default()
         };
@@ -139,6 +162,11 @@ impl Manager {
         if let Err(error) = self.start(&mut state, &id, size, None, cleared) {
             state.records.retain(|record| record.id != id);
             return Err(error);
+        }
+        if chosen && let Some(record) = state.record(&id) {
+            let (model, custom) = (record.model.clone(), record.custom.clone());
+            state.defaults.model = model;
+            state.defaults.custom = custom;
         }
         self.save(&state);
         self.changed(&state, &id);
@@ -259,6 +287,15 @@ impl Manager {
             .transcript_file(record.transcript_path.as_deref(), &record.session_id)
             .is_some();
         let settings = options.host.settings();
+        // A custom model's orchestrator, read from the settings at each start.
+        let custom = match (&record.custom, &leader) {
+            (Some(custom), None) => Some(options.host.custom_launch(
+                id,
+                custom,
+                Path::new(&record.workspace),
+            )?),
+            _ => None,
+        };
         // Written at each start, so a resume takes what the settings say now. A team's
         // leader has its own instructions, which carry the user's where the team says so.
         let (standing, instructions_file) = match &leader {
@@ -269,20 +306,39 @@ impl Manager {
                     .join(LEADER_INSTRUCTIONS_FOLDER)
                     .join(format!("{id}.md")),
             ),
-            None => (
-                launch::instructions_section(&settings.instructions),
-                options.data_dir.join(INSTRUCTIONS_FILE),
-            ),
+            None => match &custom {
+                Some(custom) => {
+                    let mut standing = launch::instructions_section(&settings.instructions);
+                    if !standing.is_empty() {
+                        standing.push_str("\n\n");
+                    }
+                    standing.push_str(&custom.instructions);
+                    let file = options
+                        .data_dir
+                        .join(CUSTOM_INSTRUCTIONS_FOLDER)
+                        .join(format!("{id}.md"));
+                    (standing, file)
+                }
+                None => (
+                    launch::instructions_section(&settings.instructions),
+                    options.data_dir.join(INSTRUCTIONS_FILE),
+                ),
+            },
         };
         if !standing.is_empty() {
             write_atomic(&instructions_file, standing.as_bytes())?;
         }
         // The user's agents can change between starts.
         let denied = launch::unrouted_agents(&options.claude_home, &env);
-        // A team's leader hands its work to its children instead.
-        let subagents = match leader {
-            Some(_) => Default::default(),
-            None => settings.subagents,
+        // A team's leader hands its work to its children instead, a custom model's
+        // orchestrator to its worker.
+        let subagents = match (&leader, &custom) {
+            (Some(_), _) => Default::default(),
+            (None, Some(_)) => Subagents {
+                native_off: true,
+                ..Subagents::default()
+            },
+            (None, None) => settings.subagents,
         };
         let hook_settings = hooks::settings(
             &options.hook_program,
@@ -297,9 +353,14 @@ impl Manager {
             None => SETTINGS_FILE,
         });
         write_atomic(&settings_file, &serde_json::to_vec_pretty(&hook_settings)?)?;
-        let (mcp, bypass, allowed_tools) = match leader {
-            Some(leader) => (leader.mcp, leader.bypass, leader.allowed_tools),
-            None => (
+        let mut model = record.model.clone();
+        let (mcp, bypass, allowed_tools) = match (leader, custom) {
+            (Some(leader), _) => (leader.mcp, leader.bypass, leader.allowed_tools),
+            (None, Some(custom)) => {
+                model = Some(custom.model);
+                (custom.mcp, false, Vec::new())
+            }
+            (None, None) => (
                 options.host.task_mcp(id, Path::new(&record.workspace)),
                 false,
                 Vec::new(),
@@ -312,7 +373,7 @@ impl Manager {
         let mut args = vec![session.to_string(), record.session_id.clone()];
         // These apply to this session only; a `/model` typed in Claude Code
         // would change the user's default everywhere.
-        if let Some(model) = &record.model {
+        if let Some(model) = &model {
             args.extend(["--model".into(), model.clone()]);
         }
         if let Some(effort) = &record.effort {
@@ -404,7 +465,7 @@ impl Manager {
                 exit_code: None,
                 controller: None,
                 sizes: HashMap::new(),
-                model: record.model.clone(),
+                model: model.clone(),
                 effort: record.effort.clone(),
                 background: Background::default(),
                 started: Instant::now(),
@@ -427,6 +488,10 @@ impl Manager {
                 lease,
             },
         );
+        // The custom model's orchestrator may have changed since the last start.
+        if let Some(record) = state.record_mut(id) {
+            record.model = model;
+        }
         if prompt.is_some() {
             self.limit_prompt_start(id, generation);
         }
@@ -493,6 +558,7 @@ impl Manager {
         viewer: Option<u64>,
         model: Option<Option<String>>,
         effort: Option<Option<String>>,
+        custom: Option<Option<String>>,
     ) -> anyhow::Result<Summary> {
         // Checked before the running one is ended: a refusal leaves it as it is.
         let running = self.state().live.get(id).is_some_and(|live| live.alive);
@@ -503,9 +569,29 @@ impl Manager {
         let (generation, size, mut exited) = {
             let mut state = self.state();
             state.refuse_handed_over(id)?;
+            // A team's leader starts with its team's own tools, which leave no worker.
+            if matches!(custom, Some(Some(_)))
+                && state.record(id).and_then(super::team_of).is_some()
+            {
+                bail!("チームのタスクではカスタムモデルを使えません");
+            }
             state.call_off_switch(id);
             let record = state.record(id).ok_or_else(not_found)?;
-            let model = model.unwrap_or_else(|| record.model.clone());
+            // A model chosen on its own ends the custom model; a custom model brings its own.
+            let custom = match (custom, &model) {
+                (Some(custom), _) => custom,
+                (None, Some(_)) => None,
+                (None, None) => record.custom.clone(),
+            };
+            let model = match &custom {
+                Some(custom) => Some(
+                    self.options()
+                        .host
+                        .custom_model(custom)
+                        .context("このカスタムモデルは Claude Code タスクで使えません")?,
+                ),
+                None => model.unwrap_or_else(|| record.model.clone()),
+            };
             let effort = effort.unwrap_or_else(|| record.effort.clone());
             check_choice(model.as_deref(), effort.as_deref())?;
             if let Some(live) = state.live.get(id).filter(|live| live.alive) {
@@ -522,7 +608,9 @@ impl Manager {
             if let Some(record) = state.record_mut(id) {
                 record.model = model.clone();
                 record.effort = effort.clone();
+                record.custom = custom.clone();
             }
+            state.defaults.custom = custom;
             state.defaults.model = model;
             state.defaults.effort = effort;
             self.save(&state);
@@ -671,6 +759,13 @@ impl Manager {
         state.viewers.remove(id);
         self.inner.watchers.drop_task(id);
         self.delete_mcp_file(id);
+        // Absent unless the task ran as a custom model.
+        let _ = std::fs::remove_file(
+            self.options()
+                .data_dir
+                .join(CUSTOM_INSTRUCTIONS_FOLDER)
+                .join(format!("{id}.md")),
+        );
         self.save(&state);
         if !hidden {
             self.options()

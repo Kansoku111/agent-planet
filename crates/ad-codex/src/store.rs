@@ -29,6 +29,9 @@ pub struct Meta {
     pub model: Option<String>,
     #[serde(default)]
     pub effort: Option<String>,
+    /// The custom model (`custom:<id>`) the task runs as; `model` is its orchestrator.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom: Option<String>,
     /// Names the account the conversation belongs to. Derived from personal data: never
     /// logged or sent to the windows.
     #[serde(default)]

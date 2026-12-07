@@ -369,6 +369,7 @@ async fn claude_runs_in_the_windows_terminal_and_reports_through_its_hooks() {
             None,
             Some(Some("haiku".into())),
             Some(Some("low".into())),
+            None,
         )
         .await
         .unwrap();

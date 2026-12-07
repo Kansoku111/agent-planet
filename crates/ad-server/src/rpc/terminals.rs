@@ -91,6 +91,7 @@ fn create(ctx: &Ctx, params: &Value) -> Reply {
     let terminal = claude(ctx).create(NewTask {
         workspace: text(params, "workspace").to_string(),
         size: Some(clamp_size(params.get("size"))),
+        custom: params["custom"].as_str().map(str::to_string),
         ..NewTask::default()
     })?;
     let app = &ctx.app;
@@ -262,10 +263,11 @@ pub fn register(router: &mut Router) {
     router.add("terminal.configure", |ctx, params| async move {
         let model = choice(&params, "model", "このモデルは指定できません")?;
         let effort = choice(&params, "effort", "この推論レベルは指定できません")?;
+        let custom = choice(&params, "custom", "このカスタムモデルは指定できません")?;
         consented(&ctx, id(&params), |_| true).await?;
         task(
             claude(&ctx)
-                .configure(id(&params), Some(ctx.client.id), model, effort)
+                .configure(id(&params), Some(ctx.client.id), model, effort, custom)
                 .await?,
         )
     });

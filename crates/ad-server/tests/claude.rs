@@ -44,6 +44,17 @@ fn starts(folder: &Folder) -> Vec<Value> {
         .collect()
 }
 
+/// Waits for the fake's `count`th start.
+async fn started(folder: &Folder, count: usize) {
+    for _ in 0..500 {
+        if starts(folder).len() >= count {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("Claude Code did not start {count} times");
+}
+
 /// A server whose CL tasks run the fake claude.
 async fn serve(folder: &Folder) -> Running {
     serve_with(folder, offline()).await
@@ -672,6 +683,99 @@ async fn a_claude_code_task_sends_its_subagents_to_codex_when_the_settings_say_s
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     panic!("the removed task's subagents stayed");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_claude_code_task_runs_a_custom_model_as_its_orchestrator() {
+    let folder = Folder::new();
+    let work = folder.0.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let running = serve_with(&folder, scripted_codex(&folder)).await;
+    let mut window = Window::open(&running).await;
+    running.app.gp.account.read().await.unwrap();
+    let patch = json!({ "patch": { "customModelsBase": [], "customModels": [{
+        "id": "pair", "name": "Pair", "orchestrator": "claude:haiku",
+        "worker": "codex:gpt-6-luna", "workerEffort": "low", "maxCalls": 1 }] } });
+    window.ok("settings.update", patch).await;
+    let created = window
+        .ok(
+            "terminal.create",
+            json!({ "workspace": work, "size": size(), "custom": "custom:pair" }),
+        )
+        .await;
+    let id = created["terminal"]["id"].as_str().unwrap().to_string();
+    assert_eq!(created["terminal"]["custom"], "custom:pair");
+    assert_eq!(created["terminal"]["model"], "haiku");
+    // The fake writes what it was started with once it runs.
+    started(&folder, 1).await;
+    let start = &starts(&folder)[0];
+    let args: Vec<&str> = start["args"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    let after = |flag: &str| args[args.iter().position(|arg| *arg == flag).unwrap() + 1];
+    assert_eq!(after("--model"), "haiku");
+    // The worker is its only way to delegate.
+    assert_eq!(after("--disallowedTools"), "Agent,Task");
+    let told = std::fs::read_to_string(after("--append-system-prompt-file")).unwrap();
+    assert!(told.contains("orchestrator of a custom model"), "{told}");
+    assert!(told.contains("mcp__agent-desk-worker__worker"), "{told}");
+    let servers = given_mcp(start).unwrap();
+    assert!(servers["agent-desk-subagent"].is_null(), "{servers}");
+    let entry = servers["agent-desk-worker"].clone();
+    assert_eq!(entry["timeout"], 21_600_000);
+    let url = entry["url"].as_str().unwrap().to_string();
+    let headers = serde_json::from_value(entry["headers"].clone()).unwrap();
+    let transport = ad_mcp::McpTransport::Http { url, headers };
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let config = ad_mcp::McpServerConfig::new("agent-desk-worker", transport);
+    let client = ad_mcp::McpServer::start(config, &cancel).await.unwrap();
+    assert_eq!(client.tools()[0].name, "worker");
+    let brief = json!({ "goal": "Say hello.", "steps": ["hello"] });
+    let reply = client
+        .call_tool("worker", brief.clone(), &cancel)
+        .await
+        .unwrap();
+    let text = reply["content"][0]["text"].as_str().unwrap();
+    assert_ne!(reply["isError"], true, "{reply}");
+    for wanted in [
+        "Worker call 1 of 1 (0 left).",
+        "Ran on: Codex gpt-6-luna (reasoning low)",
+        "## Changed files",
+    ] {
+        assert!(text.contains(wanted), "{wanted}: {text}");
+    }
+    let reply = client.call_tool("worker", brief, &cancel).await.unwrap();
+    assert!(reply.to_string().contains("used up"), "{reply}");
+    let list = window.ok("subagents.list", json!({ "threadId": id })).await;
+    assert_eq!(list["subagents"][0]["modelName"], "Codex gpt-6-luna");
+    client.shutdown().await;
+    // The next task starts as the same custom model.
+    window
+        .ok("terminal.stop", json!({ "terminalId": id }))
+        .await;
+    terminal_where(&mut window, "the stop", &id, |t| t["state"] == "exited").await;
+    let next = window
+        .ok(
+            "terminal.create",
+            json!({ "workspace": work, "size": size() }),
+        )
+        .await;
+    assert_eq!(next["terminal"]["custom"], "custom:pair", "{next}");
+    // A model chosen on its own ends the custom model.
+    let other = next["terminal"]["id"].as_str().unwrap().to_string();
+    started(&folder, 2).await;
+    let plain = window
+        .ok(
+            "terminal.configure",
+            json!({ "terminalId": other, "model": "sonnet" }),
+        )
+        .await;
+    assert!(plain["terminal"]["custom"].is_null(), "{plain}");
+    assert_eq!(plain["terminal"]["model"], "sonnet");
+    running.stop().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -15,12 +15,14 @@ import { TaskPresetRuns, TaskPresetToggle } from './TaskPresets'
 import { useConversationScroll } from './useConversationScroll'
 import { AgentTaskHeader, StopButton } from './AgentTaskHeader'
 import { insertSkill, SkillPicker } from './SkillPicker'
+import { UNUSABLE_CUSTOM_NAME, customModelOf, harnessCustoms } from '../model-selection'
 
 export function CodexView({ taskId }: { taskId: string }) {
   const task = useStore((state) => state.server?.codexTasks?.find((entry) => entry.id === taskId))
   const turns = useStore((state) => state.codexTurns[taskId])
   const permissions = useStore((state) => state.codexPermissions[taskId])
   const initialModels = useStore((state) => state.server?.codexModels)
+  const server = useStore((state) => state.server)
   const team = useStore((state) => state.server?.teams?.find((entry) => entry.leaderId === taskId || entry.children.some((child) => child.kind === 'codex' && child.taskId === taskId)))
   const teamPanel = useStore((state) => state.teamPanel)
   const subagentPanel = useStore((state) => state.subagentPanel)
@@ -35,7 +37,15 @@ export function CodexView({ taskId }: { taskId: string }) {
   const input = useRef<HTMLInputElement>(null)
   const { scroller, stick, showJump, onScroll } = useConversationScroll(taskId, Boolean(task), turns)
   useEffect(() => { void request('codex.models').catch(() => {}) }, [])
-  const choices = initialModels ?? []
+  const models = initialModels ?? []
+  // Custom models Codex leads are chosen like a model, with their orchestrator's levels.
+  const choices = [
+    ...(server ? harnessCustoms(server, 'codex') : []).flatMap((entry) => {
+      const lead = models.find((model) => model.id === entry.orchestrator)
+      return (entry.ready || entry.value === task?.custom) && lead ? [{ ...lead, id: entry.value, name: entry.name, isDefault: false }] : []
+    }),
+    ...models,
+  ]
   if (!task) return <div className="main-empty">タスクが見つかりません</div>
   const working = task.status === 'running'
   const teamChild = team?.children.find((entry) => entry.kind === 'codex' && entry.taskId === taskId)
@@ -109,7 +119,9 @@ export function CodexView({ taskId }: { taskId: string }) {
           setText(next.text)
           requestAnimationFrame(() => { element?.focus(); element?.setSelectionRange(next.caret, next.caret) })
         }} />}
-        <CodexModelPicker task={task} models={choices} disabled={working || owned} onChange={update} />
+        <CodexModelPicker task={{ model: task.custom ?? task.model, effort: task.effort }} models={choices} disabled={working || owned}
+          currentModelName={task.custom ? customModelOf(server?.settings, task.custom)?.name ?? UNUSABLE_CUSTOM_NAME : undefined}
+          onChange={({ model, effort }) => update(model.startsWith('custom:') ? { custom: model, effort } : { model, effort })} />
         <CodexPermissionPicker value={task.permissionMode} disabled={working || owned} onChange={(permissionMode) => void update({ permissionMode })} />
       </div><div className="composer-right">{working && !text && !images.length && !uploading
         ? <StopButton onStop={stop} />

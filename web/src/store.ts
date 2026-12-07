@@ -409,7 +409,7 @@ function handleFrame(frame: any) {
       if (route.view === 'codex') void loadCodexTask(route.id)
       if (route.view === 'agy') void loadAgyTask(route.id)
       if (route.view === 'thread') void loadThread(route.id)
-      if (route.view === 'codex' || route.view === 'terminal') void loadSubagents(route.id)
+      if (route.view === 'codex' || route.view === 'terminal' || route.view === 'agy') void loadSubagents(route.id)
       if (route.view === 'agent') void loadAgentTurns(route.id)
       announceNewModels(server.modelUpdate)
       for (const listener of helloListeners) listener()
@@ -673,13 +673,13 @@ export async function loadCodexTask(taskId: string) {
   )
 }
 
-export async function startCodexTask(workspace: string) {
+export async function startCodexTask(workspace: string, custom?: string) {
   if (!state.server?.accounts.codex?.signedIn) {
     toast('GPを使うには設定でCodexにサインインしてください')
     setState({ settingsOpen: 'accounts', ...(isNarrow() ? { sidebarOpen: false } : {}) })
     return false
   }
-  const result = await act<{ task: CodexTaskSummary }>('codex.task.create', { workspace })
+  const result = await act<{ task: CodexTaskSummary }>('codex.task.create', { workspace, custom })
   if (!result) return false
   upsertCodexTask(result.task)
   navigate({ view: 'codex', id: result.task.id })
@@ -707,13 +707,13 @@ export async function loadAgyTask(taskId: string) {
   )
 }
 
-export async function startAgyTask(workspace: string) {
+export async function startAgyTask(workspace: string, custom?: string) {
   const status = state.server?.agyStatus
   if (status !== 'ready' && status !== 'failed') {
     toast(status === 'loading' ? 'agy を確認しています' : 'Antigravity の agy が見つかりません', 'error')
     return false
   }
-  const result = await act<{ task: AgyTaskSummary }>('agy.task.create', { workspace })
+  const result = await act<{ task: AgyTaskSummary }>('agy.task.create', { workspace, custom })
   if (!result) return false
   upsertAgyTask(result.task)
   navigate({ view: 'agy', id: result.task.id })
@@ -771,9 +771,18 @@ function upsertTerminal(terminal: TerminalSummary) {
   updateServer({ terminals })
 }
 
+/** Opens the task a custom model another harness leads runs as, in the new task's folder. */
+export function startCustomTask(custom: string, harness: 'app' | 'claude' | 'codex' | 'agy') {
+  const workspace = state.draft.workspace ?? state.server?.app.myPc
+  if (!workspace) return
+  if (harness === 'claude') void startTerminal(workspace, custom)
+  else if (harness === 'codex') void startCodexTask(workspace, custom)
+  else if (harness === 'agy') void startAgyTask(workspace, custom)
+}
+
 /** Starts Claude Code in a project (or My PC) and shows it. */
-export async function startTerminal(workspace: string) {
-  const result = await act<{ terminal: TerminalSummary }>('terminal.create', { workspace })
+export async function startTerminal(workspace: string, custom?: string) {
+  const result = await act<{ terminal: TerminalSummary }>('terminal.create', { workspace, custom })
   if (!result) return false
   upsertTerminal(result.terminal)
   navigate({ view: 'terminal', id: result.terminal.id })
@@ -858,7 +867,7 @@ export function navigate(route: Route) {
   if (route.view === 'codex') void loadCodexTask(route.id)
   if (route.view === 'agy') void loadAgyTask(route.id)
   if (route.view === 'thread' && !state.turns[route.id]) void loadThread(route.id)
-  else if ((route.view === 'thread' || route.view === 'codex' || route.view === 'terminal') && !state.subagents[route.id]) void loadSubagents(route.id)
+  else if ((route.view === 'thread' || route.view === 'codex' || route.view === 'terminal' || route.view === 'agy') && !state.subagents[route.id]) void loadSubagents(route.id)
   else if (route.view === 'agent') void loadAgentTurns(route.id)
 }
 

@@ -9,7 +9,7 @@
 //! other than the one set now.
 //!
 //! A custom model's worker (`custom.rs`) runs as such a child too, on the model and with the
-//! note its settings name instead of the route's.
+//! note its settings name instead of the route's, for an orchestrator of any harness.
 //!
 //! Lock order: the panel's lock may be taken while nothing else is held.
 
@@ -37,6 +37,7 @@ use tokio::sync::{mpsc, watch};
 use uuid::Uuid;
 
 use self::children::ChildEvent;
+pub use self::custom::{WORKER_SERVER, orchestrator};
 use self::panel::{Panel, View, now_ms, usage_of};
 use self::route::{Child, Kind, Plan, Target};
 use crate::backend::Backend;
@@ -97,6 +98,8 @@ pub struct Parent {
 pub struct Options {
     /// Antigravity's models, which its children are checked against.
     pub agy: Arc<crate::agy::Agy>,
+    /// The AGY tasks a custom model's orchestrator may be one of.
+    pub agy_tasks: Arc<ad_claude::agy_tasks::Runner>,
     pub home: PathBuf,
     pub backend: Arc<Backend>,
     pub hub: Arc<Hub>,
@@ -125,6 +128,7 @@ struct Mounted {
 
 pub struct Bridge {
     agy: Arc<crate::agy::Agy>,
+    agy_tasks: Arc<ad_claude::agy_tasks::Runner>,
     backend: Arc<Backend>,
     gp: Arc<Gp>,
     tasks: Weak<Tasks>,
@@ -137,6 +141,10 @@ pub struct Bridge {
     /// Who waits for a child's reports, by its session in Claude Code or task in Codex.
     waiting: Mutex<HashMap<String, mpsc::UnboundedSender<ChildEvent>>>,
     codex: Mutex<HashMap<String, Mounted>>,
+    /// The workers' servers of Codex and AGY orchestrators, by task.
+    workers: Mutex<HashMap<String, Mounted>>,
+    /// Each orchestrator's worker calls for its current request, by task.
+    requests: Mutex<HashMap<String, Arc<custom::Request>>>,
     /// How many children run.
     running: watch::Sender<usize>,
     closing: CancellationToken,
@@ -190,6 +198,7 @@ impl Bridge {
         });
         let bridge = Arc::new(Bridge {
             agy: options.agy,
+            agy_tasks: options.agy_tasks,
             backend: options.backend,
             gp: options.gp,
             tasks: options.tasks,
@@ -199,6 +208,8 @@ impl Bridge {
             snapshots: Checkpoints::new(options.home.join("custom-models").join("snapshots")),
             waiting: Mutex::default(),
             codex: Mutex::default(),
+            workers: Mutex::default(),
+            requests: Mutex::default(),
             running: watch::Sender::new(0),
             closing: CancellationToken::new(),
         });
@@ -270,11 +281,14 @@ impl Bridge {
         self.panel.list(task)
     }
 
-    /// A task was removed: its panel goes, and a Codex task's server with the calls on it.
+    /// A task was removed: its panel goes, and its servers with the calls on them.
     pub fn forget(&self, task: &str) {
         self.panel.forget(task);
-        if let Some(mounted) = lock(&self.codex).remove(task) {
-            self.builtin_mcp.http.revoke(&mounted.grant);
+        lock(&self.requests).remove(task);
+        for servers in [&self.codex, &self.workers] {
+            if let Some(mounted) = lock(servers).remove(task) {
+                self.builtin_mcp.http.revoke(&mounted.grant);
+            }
         }
     }
 
@@ -470,8 +484,9 @@ impl Bridge {
         Ok(Some((grant.id, spec.with_tool_timeout(TOOL_TIMEOUT))))
     }
 
-    /// Puts the server into a Codex task's configuration, or takes it out, as the settings
-    /// now say. A running turn keeps what it started with. Called before a message is sent.
+    /// Puts the subagent server into a Codex task's configuration, or takes it out, as the
+    /// settings now say; a custom model's orchestrator gets its worker's server instead. A
+    /// running turn keeps what it started with. Called before a message is sent.
     pub async fn mount_codex(self: &Arc<Self>, task: &str) -> anyhow::Result<()> {
         let runner = &self.gp.runner;
         let Some(meta) = runner.meta(task) else {
@@ -480,10 +495,16 @@ impl Bridge {
         if runner.running(task) {
             return Ok(());
         }
-        let bridged = matches!(
-            route::plan(Kind::Codex, &self.backend.settings.get()),
-            Plan::Bridge(_)
-        );
+        let settings = self.backend.settings.get();
+        // A custom model delegates to its worker and nothing else.
+        let pair = match &meta.custom {
+            Some(custom) => {
+                Some(orchestrator(&settings, Kind::Codex, custom).context(custom::NOT_THIS_KIND)?)
+            }
+            None => None,
+        };
+        let bridged =
+            pair.is_none() && matches!(route::plan(Kind::Codex, &settings), Plan::Bridge(_));
         let entry = if bridged {
             let spec = self.codex_server(task)?;
             Some(gp::codex_mcp_entry(&spec))
@@ -495,10 +516,23 @@ impl Bridge {
             Some(entry) => servers.insert(SERVER.into(), entry),
             None => servers.remove(SERVER),
         };
-        if servers == meta.mcp_servers {
+        let model = match &pair {
+            Some((model, _)) => {
+                let spec = self.codex_worker(task)?;
+                servers.insert(WORKER_SERVER.into(), gp::codex_mcp_entry(&spec));
+                Some(model.clone()).filter(|model| meta.model.as_ref() != Some(model))
+            }
+            None => {
+                servers.remove(WORKER_SERVER);
+                None
+            }
+        };
+        self.new_request(task);
+        if servers == meta.mcp_servers && model.is_none() {
             return Ok(());
         }
         let patch = Patch {
+            model,
             mcp_servers: Some(servers),
             ..Patch::default()
         };

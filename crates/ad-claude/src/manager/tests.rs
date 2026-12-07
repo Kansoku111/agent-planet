@@ -758,7 +758,7 @@ async fn background_agents_keep_the_task_busy_and_its_model_fixed() {
     assert!(t.manager.busy());
     let refused = t
         .manager
-        .configure(&id, None, Some(Some("opus".into())), None)
+        .configure(&id, None, Some(Some("opus".into())), None, None)
         .await;
     assert!(error(refused).contains("裏でサブエージェント"));
     t.hook(
@@ -849,6 +849,7 @@ async fn a_new_model_restarts_an_idle_claude_on_the_same_conversation() {
             Some(1),
             Some(Some("opus".into())),
             Some(Some("max".into())),
+            None,
         )
         .await
         .unwrap();
@@ -876,7 +877,7 @@ async fn a_new_model_restarts_an_idle_claude_on_the_same_conversation() {
     let (other, process, _) = t.task();
     assert_eq!(process.arg_after("--model"), Some("opus"));
     t.manager
-        .configure(&other, None, Some(None), None)
+        .configure(&other, None, Some(None), None, None)
         .await
         .unwrap();
     assert!(t.process(3).arg_after("--model").is_none());
@@ -891,12 +892,12 @@ async fn a_new_model_restarts_an_idle_claude_on_the_same_conversation() {
     );
     let refused = t
         .manager
-        .configure(&id, None, Some(Some("sonnet".into())), None)
+        .configure(&id, None, Some(Some("sonnet".into())), None, None)
         .await;
     assert!(error(refused).contains("作業中です"));
     let refused = t
         .manager
-        .configure(&id, None, Some(Some("so net".into())), None)
+        .configure(&id, None, Some(Some("so net".into())), None, None)
         .await;
     assert!(error(refused).contains("このモデルは指定できません"));
 }
@@ -910,7 +911,7 @@ async fn a_claude_that_will_not_end_keeps_running_and_the_choice_waits() {
     process.stubborn.store(true, Ordering::SeqCst);
     let refused = t
         .manager
-        .configure(&id, None, Some(Some("haiku".into())), None)
+        .configure(&id, None, Some(Some("haiku".into())), None, None)
         .await;
     assert!(error(refused).contains("終了できませんでした"));
     assert_eq!(t.count(), 1);
@@ -1522,7 +1523,7 @@ async fn what_a_start_was_granted_lasts_as_long_as_its_process() {
             process.exit(0);
         });
         manager
-            .configure(&id, None, Some(Some("haiku".into())), None)
+            .configure(&id, None, Some(Some("haiku".into())), None, None)
             .await
     };
     configured.unwrap();
@@ -1816,11 +1817,20 @@ async fn a_team_leader_starts_only_after_the_check_and_with_its_own_flags() {
     t.host.cleared.store(false, Ordering::SeqCst);
     let refused = t
         .manager
-        .configure(&id, None, Some(Some("haiku".into())), None)
+        .configure(&id, None, Some(Some("haiku".into())), None, None)
         .await;
     assert_eq!(error(refused), "確認が必要です");
     assert_eq!(t.manager.status(&id).unwrap().state, RunState::Running);
     assert_eq!(t.manager.summary(&id).unwrap().model, None);
+    // Nor does it take a custom model, whose worker its team's tools would leave out.
+    t.host.cleared.store(true, Ordering::SeqCst);
+    let custom = Some(Some("custom:pair".into()));
+    let refused = t.manager.configure(&id, None, None, None, custom).await;
+    assert_eq!(
+        error(refused),
+        "チームのタスクではカスタムモデルを使えません"
+    );
+    assert_eq!(t.manager.status(&id).unwrap().state, RunState::Running);
 
     // A task of its own needs no check.
     assert!(t.manager.clear_start(&t.task().0).await.unwrap().is_none());

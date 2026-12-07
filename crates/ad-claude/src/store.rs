@@ -32,6 +32,9 @@ pub struct Record {
     /// Chosen in Agent Planet; `None` leaves Claude Code's default.
     pub model: Option<String>,
     pub effort: Option<String>,
+    /// The custom model (`custom:<id>`) it runs as; `model` is its orchestrator.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub custom: Option<String>,
     /// Decided when the task is made: Claude Code resumes a Code Mode session
     /// only with Code Mode on.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -88,6 +91,8 @@ fn read_book<'de, D: Deserializer<'de>>(deserializer: D) -> Result<ScoreBook, D:
 pub struct Defaults {
     pub model: Option<String>,
     pub effort: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub custom: Option<String>,
 }
 
 #[derive(Debug, Default)]

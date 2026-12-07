@@ -42,13 +42,27 @@ pub fn open(
         // The instructions meant for AGY, but for a leader whose team keeps them from it.
         instructions: Arc::new(move |task| {
             let app = teams.get().and_then(Weak::upgrade);
-            if app.is_some_and(|app| !app.teams.personalizes_agy(task)) {
+            if app
+                .as_ref()
+                .is_some_and(|app| !app.teams.personalizes_agy(task))
+            {
                 return String::new();
             }
-            settings.settings.get().agy_instructions()
+            let own = settings.settings.get().agy_instructions();
+            // A custom model's orchestrator is also told how to work with its worker.
+            let told = app.map(|app| app.bridge.agy_guidance(task));
+            [own, told.unwrap_or_default()]
+                .into_iter()
+                .filter(|text| !text.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n\n")
         }),
-        // A leader's own team tools, which the user chose by starting the team.
-        trusted_mcp: vec![ad_builtin_mcp::team::SERVER_NAME.to_string()],
+        // A leader's own team tools and a custom model's worker, which the user chose by
+        // starting the team or picking the model.
+        trusted_mcp: vec![
+            ad_builtin_mcp::team::SERVER_NAME.to_string(),
+            crate::bridge::WORKER_SERVER.to_string(),
+        ],
         sink: Arc::new(move |event| {
             if let Some(app) = app.get().and_then(Weak::upgrade) {
                 forward(&app, event);

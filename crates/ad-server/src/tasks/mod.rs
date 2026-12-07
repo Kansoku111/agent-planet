@@ -339,6 +339,11 @@ impl Tasks {
         bridge.tools(context)
     }
 
+    /// What runs a command for this app's own tools, sandboxed as the mode says.
+    pub(crate) fn command_runner(&self) -> Arc<dyn ad_core::CommandRunner> {
+        self.sandbox.clone()
+    }
+
     fn custom_worker(
         &self,
         context: subagents::WorkerContext,

@@ -1,6 +1,6 @@
 import { memo, useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react'
 import { ArrowUp, Clock3, CornerDownRight, Loader2, Paperclip, Square, X } from 'lucide-react'
-import { act, isTouch, removeQueued, retryQueued, sendMessage, setState, startThread, steerQueued, uploadAttachment, useStore } from '../store'
+import { act, isTouch, removeQueued, retryQueued, sendMessage, setState, startCustomTask, startThread, steerQueued, uploadAttachment, useStore } from '../store'
 import type { Attachment, PermissionMode, ThreadSummary } from '../types'
 import { formatTokens } from '../util'
 import { effortModel, isRetiredModel } from '../model-selection'
@@ -232,7 +232,7 @@ export const Composer = memo(function Composer({ thread, autoFocus }: { thread?:
             }} />
           )}
           {!thread?.fallbackTo && <>
-          <ModelPicker custom value={model} onChange={setModel} />
+          <ModelPicker custom value={model} onChange={setModel} onHarness={thread ? undefined : startCustomTask} />
           <EffortPicker model={model} value={effort} onChange={setEffort} />
           <PermissionPicker value={permissionMode} onChange={setMode} existing={Boolean(thread?.sessionId)} disabled={running} />
           {ptcSwitchable && (
