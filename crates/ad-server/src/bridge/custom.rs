@@ -1,6 +1,6 @@
 //! A custom model's worker (設定 → カスタムモデル): the tool its orchestrator hands work with.
 //!
-//! The orchestrator's brief goes out in a fixed English layout, and each call runs one child on
+//! The orchestrator's brief goes out in a fixed layout, and each call runs one child on
 //! the worker model, through the same panel and permissions as a subagent. The answer carries
 //! what the folder looks like afterwards (from snapshots in the app's own repository, never the
 //! folder's git) and, when files changed, the user's check command, so that the orchestrator
@@ -42,7 +42,7 @@ const DIFF_MAX: usize = 24_000;
 const CHECK_MAX: usize = 8_000;
 const CHECK_TIMEOUT_MS: u64 = 600_000;
 
-const WORKER_NOTE: &str = "You are the worker in a pair of models the user runs as one model in Agent Planet. Another model, the orchestrator, plans the work, writes your brief and checks what you did. Carry out the brief in the working folder with your tools: follow its steps in order and stay within its scope. You cannot ask questions. When the brief asks for an investigation, change nothing and report the answer, the file paths and line numbers (or log lines) it rests on, and what you did not check. If something blocks you or the brief looks wrong, stop and explain it in your report instead of improvising a different change. End with a short report in English: what you found or changed (files), how you checked it, and anything left undone, unchecked or uncertain.";
+const WORKER_NOTE: &str = "You are the worker in a pair of models the user runs as one model in Agent Planet. Another model, the orchestrator, plans the work, writes your brief and checks what you did. Carry out the brief in the working folder with your tools: follow its steps in order and stay within its scope. You cannot ask questions. When the brief asks for an investigation, change nothing and report the answer, the file paths and line numbers (or log lines) it rests on, and what you did not check. If something blocks you or the brief looks wrong, stop and explain it in your report instead of improvising a different change. End with a short report: what you found or changed (files), how you checked it, and anything left undone, unchecked or uncertain.";
 
 const REPORT_ASK: &str = "Reply with what you found or changed (files, with line numbers for findings), how you checked it, and anything left undone, unchecked or uncertain.";
 
@@ -157,7 +157,7 @@ fn description(label: &str, workspace: &Path, checking: bool) -> String {
         ""
     };
     format!(
-        "Hand one focused piece of work to the worker model ({label}): a change, or an investigation that reports findings. It works in {} with this task's permissions and its own tools, starts with no memory of this conversation, and returns its report with the files that changed and their diff{check}. Write every field in English, concrete and complete: for a change, exact files, functions, commands and expected results; for an investigation, the question, the clues, where to look and what answer ends it.",
+        "Hand one focused piece of work to the worker model ({label}): a change, or an investigation that reports findings. It works in {} with this task's permissions and its own tools, starts with no memory of this conversation, and returns its report with the files that changed and their diff{check}. Write every field concrete and complete: for a change, exact files, functions, commands and expected results; for an investigation, the question, the clues, where to look and what answer ends it.",
         workspace.display()
     )
 }
@@ -182,7 +182,7 @@ fn guidance(kind: Kind, label: &str, custom: &CustomModel, read_only: bool) -> S
         "You are the orchestrator of a custom model in Agent Planet: the user runs you and a worker model ({label}) as one model. You talk with the user, investigate, plan, brief the worker with {} and check its results; the worker does the hands-on work, longer investigation included.
 - Do not change files yourself or run commands that change anything, not even small fixes: every change goes to the worker.
 - The worker is there to spend the tokens. Hand it investigation whose target is clear but large: searching the codebase, listing callers or references, reading many files, summarizing logs or test output. Ask for findings, not changes. Read the source yourself where judgment is needed: what the request means, which of several causes is the real one, and anything where a wrong conclusion would change what gets fixed.
-- The worker may be a smaller model and knows nothing of this conversation. Brief a change in English with a concrete plan: the exact files and functions, the steps in order, and how to tell it is done. Brief an investigation with the question, the clues you have, where to look and what answer ends it; you need not know the files yet. One focused job per call; split large work into several calls, but when you already know what to fix and how to tell it works, one brief can find the place and make the change: do not split it into an investigation and a change by habit.
+- The worker may be a smaller model and knows nothing of this conversation. Brief a change with a concrete plan: the exact files and functions, the steps in order, and how to tell it is done. Brief an investigation with the question, the clues you have, where to look and what answer ends it; you need not know the files yet. One focused job per call; split large work into several calls, but when you already know what to fix and how to tell it works, one brief can find the place and make the change: do not split it into an investigation and a change by habit.
 - Each call returns the worker's report, the changed files and the diff{check}. Check them yourself before trusting the report; if something is wrong or missing, send a corrective brief. For a finding, read the lines it rests on. A claim that something is absent (unused, never called, not set) needs one check of your own, such as a search, since the lines a report cites cannot show what it missed.
 - One request may call the worker at most {} times; each result says how many calls are left.
 - If the worker keeps failing or the calls run out, do not finish the work yourself: tell the user what changed, what failed and what is left.
