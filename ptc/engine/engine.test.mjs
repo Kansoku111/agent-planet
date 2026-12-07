@@ -155,7 +155,8 @@ test('grep returns matches that print as file:line: text and can be computed wit
   assert.equal(shown.output, "nav/src/b.js:1: const x = 'CONDEMN_WILL'\nnav/src/deep/a.ts:1: export const CONDEMN = 1\nnav/src/deep/a.ts:3: function condemn() {}\n(3 matches in 2 files)")
   assert.equal((await run("(await grep(/CONDEMN/, {path: 'nav'})).map((m) => m.file + '#' + m.line).join(' ')")).output, 'nav/src/b.js#1 nav/src/deep/a.ts#1')
   assert.match((await run("await grep('condemn', {path: 'nav/src/deep/a.ts', context: 1})")).output, /^nav\/src\/deep\/a\.ts-2- \/\/ two\nnav\/src\/deep\/a\.ts:3: function condemn\(\) \{\}/)
-  assert.match((await run("await grep('C', {path: 'nav', max: 1})")).output, /\[\+1 more matches; narrow the pattern or raise max\]/)
+  assert.match((await run("await grep('C', {path: 'nav', max: 1})")).output, /\[\+1 more matches not listed; per file: nav\/src\/b\.js 1, nav\/src\/deep\/a\.ts 1\]/)
+  assert.match((await run("(await grep('C', {path: 'nav', max: 1})).map(String).length + ' ' + (await grep('C', {path: 'nav', max: 1})).join('|')")).output, /^1 nav\/src\/b\.js:1: const x = 'CONDEMN_WILL'\n\[\+1 more matches not listed/)
 })
 test('view numbers lines and editLines replaces, inserts and refuses lines out of range', async () => {
   fs.writeFileSync(path.join(dir, 'v.txt'), 'one\r\ntwo\r\nthree\r\n')
@@ -166,4 +167,27 @@ test('view numbers lines and editLines replaces, inserts and refuses lines out o
   const bad = await run("await editLines('v.txt', 9, 12, 'x')")
   assert.equal(bad.ok, false)
   assert.match(bad.output, /lines 9-12 are not in v\.txt/)
+})
+test('a shell search or file dump gets a short note about find, grep and view, a few times', async () => {
+  const first = await run("await sh('Get-ChildItem -Recurse . | Select-String foo')")
+  assert.match(first.output, /\[note: find\(glob\) and grep\(pattern\)/)
+  assert.doesNotMatch((await run("await sh('npm test')")).output, /\[note:/)
+  await run("await sh('Get-Content a.txt')"); await run("await sh('Get-Content a.txt')")
+  assert.doesNotMatch((await run("await sh('Get-Content a.txt')")).output, /\[note:/)
+})
+test('past max, find lists the first files and counts the rest per folder, also when joined', async () => {
+  for (let i = 0; i < 5; i++) { fs.mkdirSync(path.join(dir, 'big/f' + (i % 2)), { recursive: true }); fs.writeFileSync(path.join(dir, 'big/f' + (i % 2), i + '.txt'), 'x') }
+  const shown = await run("await find('*', {path: 'big', max: 2})")
+  assert.match(shown.output, /^big\/f0\/0\.txt\nbig\/f0\/2\.txt\n\[\+3 more files not listed; by folder: f0\/ 3, f1\/ 2\]\n\(5 files\)$/)
+  assert.match((await run("const fl = await find('*', {path: 'big', max: 2}); fl.length + ' ' + fl.total + ' ' + fl.join(' ')")).output, /^2 5 big\/f0\/0\.txt big\/f0\/2\.txt\n\[\+3 more files/)
+})
+test('reading an unchanged file whole again notes it; a changed file or a line range does not', async () => {
+  fs.writeFileSync(path.join(dir, 'r.txt'), 'one\ntwo\n')
+  assert.doesNotMatch((await run("(await read('r.txt')).length")).output, /note/)
+  await run('1')
+  assert.match((await run("(await read('r.txt')).length")).output, /\[note: r\.txt has not changed since you read it 2 calls ago\]$/)
+  assert.doesNotMatch((await run("(await read('r.txt', 1, 1)).length")).output, /note/)
+  await run("await edit('r.txt', 'two', 'TWO')")
+  assert.doesNotMatch((await run("(await read('r.txt')).length")).output, /note/)
+  assert.match((await run("(await read('r.txt')).length")).output, /1 call ago/)
 })

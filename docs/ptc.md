@@ -126,3 +126,7 @@ Finish the whole task the user asked for before you answer: implement, run the r
   - `view(file, fromLine?, lineCount?)`: 行番号付きの本文。`read` は加工しない本文のまま（コードで JSON.parse などに使うため）。
   - `editLines(file, fromLine, toLine, newText)`: 行番号で置き換える。`toLine = fromLine - 1` で前に挿入する。範囲外は投げる。CRLF は保つ。
 - 方針: 手順は指示しない。説明文は何ができるかだけを書き、使い方はモデルに任せる。結果は配列なので、セルの中で絞り込みや集計にも使える。
+- 追加（同日、Q6・Q7 の観察から）:
+  - 説明文に書いただけでは使われなかった（Q6: 8分で PowerShell の検索・表示 37回、新しい道具 0回）。`sh` で再帰の一覧・Select-String・Get-Content などを実行したとき、その出力の末尾に道具の一言を添える（エンジン1つにつき3回まで）。Q7 では PowerShell 0回、`grep`・`find` 31回に変わった。
+  - `find` は既定 150 件、`grep` は既定 100 件まで返す。超えた分は、フォルダー別またはファイル別の件数を末尾に出す。モデルが自分で `join` しても付く。`grep` の一致は文字列にすると `file:line: text` になる。`find('*')` が作業コピー全体を並べて3万字を出したため。
+  - 変わっていないファイルを丸ごと読み直したときは、そのセルの出力の末尾に「N 回前に読んでから変わっていない」と書く。拒まない。行範囲の読み込みは数えない。Q7 では12分で同じファイルを3〜4回、1回1〜1.8万字読み直していた。

@@ -11,6 +11,7 @@ import path from 'node:path'
 import readline from 'node:readline'
 import { createRequire } from 'node:module'
 import util from 'node:util'
+import { createHash } from 'node:crypto'
 import { transform } from './transform.js'
 import { sh as localSh, read, write, edit, find, grep, view, editLines } from './files.js'
 
@@ -53,7 +54,21 @@ const hostSh = (command, { timeout = 300, cwd, sandbox_permissions, justificatio
   }
   send({ call: 'sh', callId, command: String(command), timeout, cwd: path.resolve(cwd ?? process.cwd()), ...escalation })
 })
-const sh = process.env.PTC_ENGINE_SHELL_HOST === '1' ? hostSh : localSh
+const rawSh = process.env.PTC_ENGINE_SHELL_HOST === '1' ? hostSh : localSh
+// A local 35B model given find/grep/view in the description still searched and read through
+// PowerShell (Get-ChildItem -Recurse | Select-String, Get-Content): 37 of 96 calls, and the padded
+// tables filled 186k tokens in 8 minutes (2026-12-07). Saying so beside the output of such a command,
+// where the model is looking, informs without prescribing; a few times per engine is enough.
+const SEARCHING = /\b(Get-ChildItem|gci)\b[^|;]*-Recurse|\bSelect-String\b|\bfindstr\b|\bgrep\s+-\w*r|\b(ls|dir)\b[^|;]*(-R\b|\/s\b)|\bfind\s+\.|\bGet-Content\b|\b(cat|type)\s+\S/i
+let hintsLeft = 3
+const sh = async (command, options) => {
+  const out = await rawSh(command, options)
+  if (hintsLeft > 0 && SEARCHING.test(String(command))) {
+    hintsLeft--
+    return out + '\n[note: find(glob) and grep(pattern) search the task folder from JavaScript and return arrays; view(file, from, count) shows numbered lines that editLines can replace]'
+  }
+  return out
+}
 
 // Names a cell declares at top level become properties of globalThis (transform.js). Some globals are
 // getters (crypto, navigator), where `crypto = require('node:crypto')` was silently ignored, so they
@@ -71,9 +86,24 @@ let cellWrites = null
 const noteWrite = (file) => { if (cellWrites && typeof file === 'string') cellWrites.add(file) }
 const trackedWrite = async (file, text) => { const r = await write(file, text); noteWrite(file); return r }
 const trackedEdit = async (file, oldText, newText, opts) => { const r = await edit(file, oldText, newText, opts); noteWrite(file); return r }
+// The same unchanged file was read whole three or four times in twelve minutes, each print adding
+// 10-18k characters, while the REPL could have kept it (2026-12-07). A whole read of a file that has
+// not changed since the last whole read says so in the call's output; it does not refuse.
+const lastReads = new Map()
+let cellNotes = null
+const trackedRead = async (file, from, count) => {
+  const text = await read(file, from, count)
+  const whole = Array.isArray(count) || !(Number.isInteger(from) && from >= 1)
+  if (whole && typeof file === 'string') {
+    const key = path.resolve(file), hash = createHash('sha1').update(text).digest('hex'), prev = lastReads.get(key)
+    if (prev && prev.hash === hash && prev.cell < cell && cellNotes) cellNotes.add(file + ' has not changed since you read it ' + (cell - prev.cell) + (cell - prev.cell === 1 ? ' call ago' : ' calls ago'))
+    lastReads.set(key, { hash, cell })
+  }
+  return text
+}
 const trackedEditLines = async (file, from, to, newText) => { const r = await editLines(file, from, to, newText); noteWrite(file); return r }
 
-Object.assign(globalThis, { sh, read, write: trackedWrite, edit: trackedEdit, find, grep, view, editLines: trackedEditLines, fs, fsp, path, require: createRequire(path.join(process.cwd(), 'repl.js')) })
+Object.assign(globalThis, { sh, read: trackedRead, write: trackedWrite, edit: trackedEdit, find, grep, view, editLines: trackedEditLines, fs, fsp, path, require: createRequire(path.join(process.cwd(), 'repl.js')) })
 
 let cell = 0
 async function run({ id, code, data }) {
@@ -84,6 +114,8 @@ async function run({ id, code, data }) {
   globalThis.data = data
   const written = new Set()
   cellWrites = written
+  const notes = new Set()
+  cellNotes = notes
   let value, error
   try {
     const wrapped = transform(code)
@@ -94,6 +126,7 @@ async function run({ id, code, data }) {
     error = e instanceof Error ? (e.name || 'Error') + ': ' + e.message + '\n' + String(e.stack ?? '').split('\n').filter((l) => /^\s+at .*cell\d+\.js/.test(l)).join('\n') : 'Error: thrown ' + show(e)
   } finally {
     cellWrites = null
+    cellNotes = null
   }
   const parts = [...logs]
   if (value !== undefined) parts.push(show(value))
@@ -105,6 +138,7 @@ async function run({ id, code, data }) {
       parts.push(`[files already modified in this call: ${shown}]`)
     }
   }
+  for (const note of notes) parts.push('[note: ' + note + ']')
   logs = []
   send({ id, ok: !error, output: clip(parts.join('\n') || '(no output)') })
 }

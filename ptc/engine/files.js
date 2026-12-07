@@ -159,18 +159,37 @@ async function filesUnder(where, glob, all) {
   return [...new Set(found)].sort()
 }
 
-export async function find(glob, { path: where, all = false, max = 2000 } = {}) {
-  if (glob && typeof glob === 'object' && !Array.isArray(glob)) ({ glob, path: where = where, all = all, max = max } = glob)
-  const files = await filesUnder(where, glob, all)
-  const shown = files.slice(0, max)
-  if (files.length > max) shown.more = files.length - max
-  return printable(shown, (l) => l.join('\n') + (l.more ? '\n[+' + l.more + ' more files; narrow the glob or raise max]' : '') + '\n(' + files.length + (files.length === 1 ? ' file)' : ' files)'))
+// A model listed a whole work copy with find('*') and printed 30k characters (2026-12-07). Past max the
+// list stops and the rest is counted per folder, both when shown and when the model joins it itself.
+function folderCounts(files, depth = 1) {
+  const counts = new Map()
+  for (const f of files) { const parts = f.split('/'); const key = parts.length > depth ? parts.slice(0, depth).join('/') + '/' : '(files here)'; counts.set(key, (counts.get(key) ?? 0) + 1) }
+  return [...counts].sort((a, b) => b[1] - a[1]).map(([k, n]) => k + ' ' + n).join(', ')
+}
+function capped(all, max, noun, summary) {
+  const shown = all.slice(0, max)
+  const rest = all.length - shown.length
+  const tail = rest > 0 ? '\n[+' + rest + ' more ' + noun + ' not listed; ' + summary(all) + ']' : ''
+  // Arrays keep working as arrays; only their printed forms carry the note.
+  Object.defineProperty(shown, 'join', { value: (sep = ',') => Array.prototype.join.call(shown, sep) + tail })
+  return { shown, tail }
 }
 
-export async function grep(pattern, { path: where, glob, ignoreCase = false, context = 0, max = 200, all = false } = {}) {
+export async function find(glob, { path: where, all = false, max = 150 } = {}) {
+  if (glob && typeof glob === 'object' && !Array.isArray(glob)) ({ glob, path: where = where, all = all, max = max } = glob)
+  const files = await filesUnder(where, glob, all)
+  const base = where && !Array.isArray(where) ? posix(path.relative(process.cwd(), path.resolve(where))) : ''
+  const rel = (f) => base && f.startsWith(base + '/') ? f.slice(base.length + 1) : f
+  const { shown, tail } = capped(files, max, 'files', (l) => 'by folder: ' + folderCounts(l.map(rel)))
+  shown.total = files.length
+  return printable(shown, (l) => Array.prototype.join.call(l, '\n') + tail + '\n(' + files.length + (files.length === 1 ? ' file)' : ' files)'))
+}
+
+export async function grep(pattern, { path: where, glob, ignoreCase = false, context = 0, max = 100, all = false } = {}) {
   const re = pattern instanceof RegExp ? new RegExp(pattern.source, pattern.flags.replace('g', '') + (ignoreCase && !pattern.flags.includes('i') ? 'i' : '')) : new RegExp(String(pattern), ignoreCase ? 'i' : '')
   const matches = []
   let total = 0, filesHit = 0
+  const perFile = new Map()
   for (const file of await filesUnder(where, glob, all)) {
     const stat = await fsp.stat(file)
     if (stat.size > 4_000_000) continue
@@ -180,15 +199,19 @@ export async function grep(pattern, { path: where, glob, ignoreCase = false, con
     let hit = false
     lines.forEach((l, i) => {
       if (!re.test(l)) return
-      total++; hit = true
+      total++; hit = true; perFile.set(file, (perFile.get(file) ?? 0) + 1)
       if (matches.length >= max) return
       const m = { file, line: i + 1, text: l.length > 400 ? l.slice(0, 400) + ' …' : l }
+      // Joined or concatenated, a match reads as it prints.
+      Object.defineProperty(m, 'toString', { value: () => m.file + ':' + m.line + ': ' + m.text })
       if (context > 0) { m.before = lines.slice(Math.max(0, i - context), i); m.after = lines.slice(i + 1, i + 1 + context) }
       matches.push(m)
     })
     if (hit) filesHit++
   }
   matches.total = total
+  const perFileText = () => [...perFile].sort((a, b) => b[1] - a[1]).slice(0, 15).map(([f, n]) => f + ' ' + n).join(', ') + (perFile.size > 15 ? ', ...' : '')
+  if (total > matches.length) Object.defineProperty(matches, 'join', { value: (sep = ',') => Array.prototype.join.call(matches, sep) + '\n[+' + (total - matches.length) + ' more matches not listed; per file: ' + perFileText() + ']' })
   return printable(matches, (l) => {
     const rows = []
     for (const m of l) {
@@ -197,7 +220,7 @@ export async function grep(pattern, { path: where, glob, ignoreCase = false, con
       rows.push(m.file + ':' + m.line + ': ' + m.text)
       ;(m.after ?? []).forEach((t, k) => rows.push(m.file + '-' + (m.line + 1 + k) + '- ' + t))
     }
-    const more = total > l.length ? '\n[+' + (total - l.length) + ' more matches; narrow the pattern or raise max]' : ''
+    const more = total > l.length ? '\n[+' + (total - l.length) + ' more matches not listed; per file: ' + perFileText() + ']' : ''
     return (rows.join('\n') || '(no matches)') + more + '\n(' + total + (total === 1 ? ' match' : ' matches') + ' in ' + filesHit + (filesHit === 1 ? ' file)' : ' files)')
   })
 }
