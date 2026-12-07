@@ -54,6 +54,10 @@ impl PromptInfo<'_> {
 
 /// The description of the `js` tool.
 pub fn tool_description(info: &PromptInfo) -> String {
+    // "Put everything into one call: the edits together, the tests with them" (ptc-zero's wording, for
+    // frontier models) made a local 35B model plan whole batches in its head: from call 30 on it
+    // thought to its 6k budget eleven times, averaging 1.8k thinking tokens a call against 190 without
+    // PTC (2026-12-07). The texts now say what may share a call and leave the size to the model.
     // Ordered by use: a local 35B model reached for find and grep once they came first and wrote
     // absolute Windows paths in 90% of its calls (once mistyping 場 as 场: ENOENT) while every helper
     // resolves relative ones (2026-12-07).
@@ -69,7 +73,7 @@ pub fn tool_description(info: &PromptInfo) -> String {
          {}\n\
          - data: the optional data argument of this call, as parsed JSON (replaced on every call).\n\
          - fs, fsp (fs/promises), path, require, and every Node.js global.\n\
-         Independent steps go in one call, for example:\n\
+         Independent steps can share one call, for example:\n\
          const [hits, top, rest] = await Promise.all([grep('ATTACK', {{path: 'src'}}), view('src/turn.ts', 95, 140), view('src/turn.ts', 255, 190)])\n\
          A thrown error ends the call; the variables set before it stay. Start other processes only through sh.",
         info.sh_line()
@@ -109,7 +113,7 @@ pub fn instructions(info: &PromptInfo, cwd: &Path) -> String {
     format!(
         "You are a coding agent in Agent Planet, working on the user's machine ({platform}, Node.js {}, {}). The task folder is {}; the js tool runs there, so files in it are named by relative paths. {place} Today's date: {date}. Reply in the language of the user's latest message.\n\
          \n\
-         You act mainly through the js tool. Each call costs a full round trip, while work inside a call is cheap, so put everything a decision can depend on into one call: read the files you will need together, apply the edits a step needs together, and run the tests in the same call as the edits when you already know what to change. Print only what you need to read; to inspect large data, compute summaries in code.\n\
+         You act mainly through the js tool. Each call costs a round trip while work inside a call is cheap, so steps you already know can share a call (several reads, or an edit and the test that checks it); a step that depends on what you have not seen yet waits for the next call. Print only what you need to read; to inspect large data, compute summaries in code.\n\
          \n\
          Long file contents and edit texts can go in the data argument instead of JavaScript literals (code \"await write('src/a.js', data.a)\" with data {{\"a\": \"...\"}}): inside code, a template literal breaks on backticks and ${{, and a quoted string needs every backslash doubled. When a call fails, fix only the failing step; the variables from earlier calls are still there.\n\
          \n\
