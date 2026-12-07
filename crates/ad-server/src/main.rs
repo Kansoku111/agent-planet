@@ -163,6 +163,7 @@ async fn serve(
     };
     // A restart or an update leaves its port and token; good once.
     let handoff = apply::take_handoff(&paths.home);
+    let cut = update::resume::take(&paths.home, handoff.is_some());
     let takeover = takeover.or(handoff);
 
     let listener = match &takeover {
@@ -228,6 +229,7 @@ async fn serve(
 
     tokio::spawn(server::keep_lists_current(running.app.clone()));
     start_background(&running);
+    tokio::spawn(update::resume::continue_all(running.app.clone(), cut));
     if !options.keep_alive {
         tokio::spawn(server::exit_when_idle(running.app.clone(), IDLE_EXIT_AFTER));
     }

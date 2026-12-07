@@ -197,7 +197,7 @@ export function App() {
       {restartConfirm && (
         <ConfirmDialog
           title="ビルドして再起動"
-          body={<p>実行中のタスクは停止します。</p>}
+          body={<p>実行中のタスクはいったん停止し、再起動後に自動で続きを送ります。</p>}
           confirmLabel="再起動"
           danger
           onClose={() => setState({ restartConfirm: false })}

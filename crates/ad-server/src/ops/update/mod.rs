@@ -15,6 +15,7 @@ mod packages;
 mod process;
 pub mod release;
 mod restart;
+pub mod resume;
 pub mod version;
 
 use std::path::{Path, PathBuf};
@@ -605,8 +606,8 @@ impl Updates {
     }
 
     /// `app.restart`: rebuilds a source checkout's program and UI, then starts again on the
-    /// same port and token, in the new program. Running tasks stop. A failed build leaves this
-    /// server running and says why.
+    /// same port and token, in the new program. Running tasks stop, and the user's own continue
+    /// once it runs ([`resume`]). A failed build leaves this server running and says why.
     pub async fn restart(&self, app: &Arc<App>) -> anyhow::Result<()> {
         if self.options.args.iter().any(|arg| arg == "--dev") {
             bail!("開発サーバー（--dev）では使えません");
@@ -699,9 +700,11 @@ async fn start_applier(plan: apply::Plan, program: PathBuf) -> anyhow::Result<()
 
 /// After a moment for the reply, and for the windows to hear what is under way.
 fn shut_down_soon(app: &Arc<App>) {
-    let shutdown = app.shutdown.clone();
+    let app = app.clone();
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(300)).await;
-        shutdown.cancel();
+        // Noted as the work stops, so that a turn that started during the build counts too.
+        resume::record(&app);
+        app.shutdown.cancel();
     });
 }

@@ -156,6 +156,43 @@ async fn an_agy_task_runs_asks_and_comes_back() {
     running.stop().await.unwrap();
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agy_task_the_restart_cut_off_continues_by_itself() {
+    use ad_server::ops::update::resume::{self, Cut, Kind};
+
+    let folder = Folder::new();
+    let work = folder.0.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let (running, mut window) = start(&folder).await;
+    models_loaded(&running).await;
+    let task = create(&mut window, &work, json!({ "model": "gemini-test-low" })).await;
+    let task = task["id"].as_str().unwrap().to_string();
+    window
+        .ok("agy.task.send", json!({ "taskId": task, "text": "slow" }))
+        .await;
+    turn(&mut window, &task, |turn| turn["status"] == "running").await;
+    assert_eq!(
+        resume::working(&running.app),
+        vec![Cut {
+            kind: Kind::Agy,
+            id: task.clone()
+        }]
+    );
+    resume::record(&running.app);
+    running.stop().await.unwrap();
+
+    let cut = resume::take(&folder.paths().home, true);
+    let (running, mut window) = start(&folder).await;
+    models_loaded(&running).await;
+    resume::continue_all(running.app.clone(), cut).await;
+    let done = turn(&mut window, &task, |turn| {
+        turn["status"] == "done" && turn["user"]["text"] == resume::TEXT
+    })
+    .await;
+    assert_eq!(done["items"][0]["text"], format!("echo: {}", resume::TEXT));
+    running.stop().await.unwrap();
+}
+
 /// `agy.task.create` in `work` with `extra`'s choices; the task it made.
 async fn create(window: &mut Window, work: &Path, extra: Value) -> Value {
     let mut params = json!({ "workspace": work });

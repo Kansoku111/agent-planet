@@ -860,6 +860,67 @@ async fn a_turn_stopped_by_the_shutdown_is_reported_as_cut_off() {
 }
 
 #[tokio::test]
+async fn a_task_the_restart_cut_off_continues_by_itself() {
+    use ad_server::ops::update::resume::{self, Cut, Kind};
+
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let script = Script::new([
+        Step::Text("終わりました"),
+        Step::Hang,
+        Step::Text("続きです"),
+    ]);
+    let (running, mut window) = start(&folder, &script).await;
+    // A task whose turn had ended stays as it is.
+    let done = create(&mut window, &work, "workspace-write", "短い作業").await;
+    window.turn_ended(&done).await;
+    let thread = create(&mut window, &work, "workspace-write", "長い作業").await;
+    window
+        .wait_for("the answer", |frame| {
+            frame["event"] == "turn"
+                && frame["threadId"] == thread
+                && frame["turn"]["items"]
+                    .as_array()
+                    .is_some_and(|items| items.iter().any(|item| item["text"] == "考え中"))
+        })
+        .await;
+    resume::record(&running.app);
+    drop(window);
+    running.stop().await.unwrap();
+
+    // Only a start that followed the restart takes the note up, and either start drops it.
+    let home = folder.paths().home;
+    let note = home.join("app-update").join("resume.json");
+    let noted = std::fs::read(&note).unwrap();
+    assert!(resume::take(&home, false).is_empty());
+    assert!(!note.exists());
+    std::fs::write(&note, noted).unwrap();
+    let cut = resume::take(&home, true);
+    assert_eq!(
+        cut,
+        vec![Cut {
+            kind: Kind::Thread,
+            id: thread.clone()
+        }]
+    );
+    assert!(!note.exists());
+
+    let (running, mut window) = start(&folder, &script).await;
+    tokio::spawn(resume::continue_all(running.app.clone(), cut));
+    let turn = window.turn_ended(&thread).await;
+    assert_eq!(turn["status"], "done", "{turn}");
+    assert_eq!(turn["user"]["text"], resume::TEXT);
+    let got = window.ok("thread.get", json!({ "threadId": thread })).await;
+    assert_eq!(got["turns"][0]["status"], "error");
+    assert_eq!(got["turns"][1]["items"][0]["text"], "続きです");
+    // The model reads the cut-off turn before the message to go on.
+    let last = script.texts(script.requests() - 1);
+    assert!(last.iter().any(|text| text == "長い作業"), "{last:?}");
+    assert_eq!(last.last().map(String::as_str), Some(resume::TEXT));
+    running.stop().await.unwrap();
+}
+
+#[tokio::test]
 async fn a_missing_model_fails_instead_of_switching() {
     let folder = Folder::new();
     let work = workspace(&folder);

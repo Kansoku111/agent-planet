@@ -167,8 +167,17 @@ async fn create(app: &App, request: Create) -> Reply {
     Ok(json!({ "task": decorated(app, task) }))
 }
 
-async fn send(ctx: Ctx, message: Message) -> Reply {
-    let app = &ctx.app;
+/// `agy.task.send` of `text` without a window: for a task the app's restart cut off.
+pub(crate) async fn continue_with(app: &App, id: &str, text: &str) -> anyhow::Result<()> {
+    let message = Message {
+        task_id: id.to_string(),
+        text: text.to_string(),
+        images: Value::Null,
+    };
+    send(app, message).await.map(drop)
+}
+
+async fn send(app: &App, message: Message) -> Reply {
     let (meta, _) = task(app, &message.task_id)?;
     app.presets.guard_agy(&meta)?;
     check_model(app, meta.model.as_deref())?;
@@ -260,7 +269,7 @@ pub fn register(router: &mut Router) {
         }))
     });
     router.add("agy.task.send", |ctx: Ctx, params| async move {
-        send(ctx.clone(), parse(params)?).await
+        send(&ctx.app, parse(params)?).await
     });
     router.add("agy.task.stop", |ctx: Ctx, params| async move {
         let TaskId { task_id } = parse(params)?;

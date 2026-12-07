@@ -37,6 +37,11 @@ use serde_json::Value;
 use crate::app::App;
 use crate::hub::Client;
 
+// A message the app sends on its own passes the same checks as one from a window.
+pub(crate) use agy::continue_with as continue_agy;
+pub(crate) use codex::continue_with as continue_codex;
+pub(crate) use terminals::continue_with as continue_terminal;
+
 #[derive(Clone)]
 pub struct Ctx {
     pub app: Arc<App>,

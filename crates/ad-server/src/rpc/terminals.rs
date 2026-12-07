@@ -15,6 +15,7 @@ use anyhow::{anyhow, bail};
 use serde_json::{Value, json};
 
 use super::{AfterReply, Ctx, Reply, Router};
+use crate::app::App;
 use crate::attachments;
 use crate::claude::fallback;
 use crate::hub::Client;
@@ -38,13 +39,12 @@ fn claude(ctx: &Ctx) -> &Manager {
 }
 
 /// A preset run may hold the folder of the task something is being sent into.
-fn preset_guard(ctx: &Ctx, id: &str) -> anyhow::Result<()> {
+fn preset_guard(app: &App, id: &str) -> anyhow::Result<()> {
     // An unknown task is refused by what comes after.
-    let Ok(task) = claude(ctx).summary(id) else {
+    let Ok(task) = app.claude.summary(id) else {
         return Ok(());
     };
-    ctx.app
-        .presets
+    app.presets
         .guard_terminal(id, &task.workspace, !task.team.is_null())
 }
 
@@ -123,16 +123,31 @@ fn respond(ctx: &Ctx, params: &Value) -> Reply {
 /// so each start of it needs their consent to how Claude Code is paid (the old
 /// fallbackPreflight). `starts`: whether this request would start it in that state.
 async fn consented(
-    ctx: &Ctx,
+    app: &App,
     id: &str,
     starts: impl FnOnce(RunState) -> bool,
 ) -> anyhow::Result<()> {
-    let Ok(task) = claude(ctx).summary(id) else {
+    let Ok(task) = app.claude.summary(id) else {
         return Ok(());
     };
     if task.usage_fallback_from.is_some() && starts(task.state) {
-        fallback::check_consent(&ctx.app, &task.workspace).await?;
+        fallback::check_consent(app, &task.workspace).await?;
     }
+    Ok(())
+}
+
+/// Sends `prompt` to a task the app's restart cut off: Claude Code starts again with it, as
+/// `terminal.restart` and `terminal.send` would one after the other.
+pub(crate) async fn continue_with(app: &App, id: &str, prompt: &str) -> anyhow::Result<()> {
+    consented(app, id, |_| true).await?;
+    preset_guard(app, id)?;
+    // A reconnected window showing the task starts it (`terminal.attach`) without a prompt.
+    if app.claude.summary(id)?.state == RunState::Running {
+        return app.claude.send_message(id, prompt.to_string()).await;
+    }
+    let cleared = app.claude.clear_start(id).await?;
+    app.claude
+        .restart_cleared(id, None, None, Some(prompt), cleared)?;
     Ok(())
 }
 
@@ -157,7 +172,7 @@ pub fn register(router: &mut Router) {
     });
     router.add("terminal.attach", |ctx, params| async move {
         // Only a task not started since the app started is started by showing it.
-        consented(&ctx, id(&params), |state| state == RunState::Stopped).await?;
+        consented(&ctx.app, id(&params), |state| state == RunState::Stopped).await?;
         // A team's leader passes its own check before such a start.
         let status = claude(&ctx).status(id(&params));
         let cleared = match status.is_some_and(|status| status.state == RunState::Stopped) {
@@ -177,7 +192,7 @@ pub fn register(router: &mut Router) {
         let data = text(&params, "data");
         // The terminal's own answers and the keys that stop it always go through.
         if !reply && data != "" && data != "" {
-            preset_guard(&ctx, id(&params))?;
+            preset_guard(&ctx.app, id(&params))?;
         }
         claude(&ctx).input(id(&params), ctx.client.id, data, reply);
         Ok(Value::Null)
@@ -236,7 +251,7 @@ pub fn register(router: &mut Router) {
         let Some(message) = params["text"].as_str() else {
             bail!("送る文章がありません");
         };
-        preset_guard(&ctx, id(&params))?;
+        preset_guard(&ctx.app, id(&params))?;
         claude(&ctx)
             .send_message(id(&params), message.to_string())
             .await?;
@@ -255,7 +270,7 @@ pub fn register(router: &mut Router) {
             .get("size")
             .filter(|size| !size.is_null())
             .map(|size| clamp_size(Some(size)));
-        consented(&ctx, id(&params), |_| true).await?;
+        consented(&ctx.app, id(&params), |_| true).await?;
         let cleared = claude(&ctx).clear_start(id(&params)).await?;
         let viewer = Some(ctx.client.id);
         task(claude(&ctx).restart_cleared(id(&params), viewer, size, None, cleared)?)
@@ -264,7 +279,7 @@ pub fn register(router: &mut Router) {
         let model = choice(&params, "model", "このモデルは指定できません")?;
         let effort = choice(&params, "effort", "この推論レベルは指定できません")?;
         let custom = choice(&params, "custom", "このカスタムモデルは指定できません")?;
-        consented(&ctx, id(&params), |_| true).await?;
+        consented(&ctx.app, id(&params), |_| true).await?;
         task(
             claude(&ctx)
                 .configure(id(&params), Some(ctx.client.id), model, effort, custom)

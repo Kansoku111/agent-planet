@@ -920,6 +920,11 @@ impl Teams {
         }
     }
 
+    /// Whether a team leads with the task or has it as a child, whatever its kind.
+    pub fn owns_task(&self, task_id: &str) -> bool {
+        self.lock().by_task(task_id).is_some()
+    }
+
     pub fn is_codex_child(&self, task_id: &str) -> bool {
         self.codex_team(task_id)
             .is_some_and(|team| team["childId"].is_string())

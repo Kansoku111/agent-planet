@@ -177,6 +177,46 @@ async fn gp_prices_gpt_6_2_without_a_chatgpt_connection() {
 }
 
 #[tokio::test]
+async fn a_gp_task_the_restart_cut_off_continues_by_itself() {
+    use ad_server::ops::update::resume::{self, Cut, Kind};
+
+    let folder = Folder::new();
+    let fake = Fake::new(&folder);
+    let (running, mut window) = start(&folder, &fake, None).await;
+    let created = window
+        .ok(
+            "codex.task.create",
+            json!({ "workspace": workspace(&folder) }),
+        )
+        .await;
+    let task = created["task"]["id"].as_str().unwrap().to_string();
+    send(&mut window, &task, "wait").await;
+    event(&mut window, "codexTurn", |frame| {
+        frame["taskId"] == task.as_str() && said(&frame["turn"]) == "waiting"
+    })
+    .await;
+    assert_eq!(
+        resume::working(&running.app),
+        vec![Cut {
+            kind: Kind::Codex,
+            id: task.clone()
+        }]
+    );
+    resume::record(&running.app);
+    running.stop().await.unwrap();
+
+    let cut = resume::take(&folder.paths().home, true);
+    let (running, mut window) = start(&folder, &fake, None).await;
+    window.events.clear();
+    resume::continue_all(running.app.clone(), cut).await;
+    let turn = ended(&mut window, &task).await;
+    assert_eq!(turn["status"], "done", "{turn}");
+    assert_eq!(turn["user"]["text"], resume::TEXT);
+    assert_eq!(said(&turn), "Hello from the fake.");
+    running.stop().await.unwrap();
+}
+
+#[tokio::test]
 async fn gp_tasks_run_over_the_socket() {
     let folder = Folder::new();
     let fake = Fake::new(&folder);

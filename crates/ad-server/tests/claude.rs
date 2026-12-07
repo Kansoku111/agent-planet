@@ -529,6 +529,45 @@ async fn a_waiting_question_does_not_hold_up_quitting_and_the_task_resumes() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_the_restart_cut_off_starts_again_with_a_message_to_go_on() {
+    use ad_server::ops::update::resume::{self, Cut, Kind};
+
+    let folder = Folder::new();
+    let work = folder.0.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let running = serve(&folder).await;
+    let mut window = Window::open(&running).await;
+    let idle = create(&mut window, &work).await;
+    let id = create(&mut window, &work).await;
+    send(&mut window, &id, "work").await;
+    terminal_where(&mut window, "working", &id, |t| t["activity"] == "running").await;
+    // Only the task in the middle of a turn.
+    assert_eq!(
+        resume::working(&running.app),
+        vec![Cut {
+            kind: Kind::Terminal,
+            id: id.clone()
+        }]
+    );
+    resume::record(&running.app);
+    running.stop().await.unwrap();
+
+    let cut = resume::take(&folder.paths().home, true);
+    let running = serve(&folder).await;
+    let mut window = Window::open(&running).await;
+    resume::continue_all(running.app.clone(), cut).await;
+    started(&folder, 3).await;
+    let start = starts(&folder).pop().unwrap();
+    let args = start["args"].as_array().unwrap();
+    assert!(args.iter().any(|arg| arg == "--resume"), "{start}");
+    assert_eq!(args.last().and_then(Value::as_str), Some(resume::TEXT));
+    shows(&mut window, &id, "mode: resumed").await;
+    let summary = running.app.claude.summary(&idle).unwrap();
+    assert_eq!(summary.state, ad_claude::manager::RunState::Stopped);
+    running.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_claude_code_task_draws_pictures_for_as_long_as_it_runs() {
     let folder = Folder::new();
     let work = folder.0.join("work");

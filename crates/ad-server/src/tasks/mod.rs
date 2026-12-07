@@ -379,6 +379,25 @@ impl Tasks {
         !lock(&self.live).is_empty() || !lock(&self.switching).is_empty()
     }
 
+    /// The tasks of the user's own with a turn running. A side chat, a team's task and a
+    /// preset's worker are left to what started them.
+    pub fn working(&self) -> Vec<String> {
+        let running: Vec<String> = lock(&self.live)
+            .values()
+            .filter(|live| live.side_chat.is_none())
+            .map(|live| live.thread_id.clone())
+            .collect();
+        running
+            .into_iter()
+            .filter(|id| {
+                self.thread(id).is_some_and(|thread| {
+                    owner::team_of(&thread).is_none()
+                        && thread.extra.get("preset").is_none_or(Value::is_null)
+                })
+            })
+            .collect()
+    }
+
     fn thread(&self, id: &str) -> Option<Thread> {
         lock(&self.index)
             .threads

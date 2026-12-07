@@ -24,7 +24,7 @@
 - 読めない（壊れた）JSON は `<名前>.corrupt-<時刻>` に退避して既定値を使う。退避できなければ上書きしない。`task-presets/state.json` と `threads/<id>.live.json` は退避せず失敗にする。
 - よく書くファイルは 250ms まとめて書く（`debouncedWriter`）。
 - 同じデータフォルダを使うプロセスは 1 つだけ。Windows は名前付きパイプ `\\.\pipe\agent-desk-data-<sha256(小文字にした realpath)>`、Linux は abstract socket、ほかは `.agent-desk-owner.sock`。
-- `server.json`（`{port,token,pid}`）で起動中のサーバーを見つけ、`successor.json`（`{pid,codeStamp}`）と `app-update/handoff.json` で新しいプロセスへ引き継ぐ。
+- `server.json`（`{port,token,pid}`）で起動中のサーバーを見つけ、`successor.json`（`{pid,codeStamp}`）と `app-update/handoff.json` で新しいプロセスへ引き継ぐ。再起動・更新のときは、続きを送るタスクを `app-update/resume.json`（`[{kind: "thread"|"terminal"|"codex"|"agy", id}]`）で渡す。
 
 **取り込み時の注意:** 旧版が起動中だと書きかけがあり得る。取り込みは旧版を止めて行うよう案内するか、上の名前付きパイプが取れないことを確かめて知らせる。読むだけでも旧フォルダに `.corrupt-*` を作らないよう、取り込み側では退避の処理を使わない。
 

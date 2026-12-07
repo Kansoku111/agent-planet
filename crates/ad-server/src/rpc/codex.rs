@@ -124,6 +124,38 @@ fn belongs_to_others(app: &App, meta: &Meta) -> bool {
         || app.teams.is_codex_child(&meta.id)
 }
 
+async fn send(app: &App, message: Message) -> anyhow::Result<()> {
+    let (meta, _) = task(app, &message.task_id)?;
+    if belongs_to_others(app, &meta) {
+        bail!(USE_TEAM_VIEW);
+    }
+    let images = check_images(&app.paths.attachments, &message.images)?;
+    // A preset run may hold the task's folder.
+    let member = meta.team.is_some() || app.teams.codex_team(&message.task_id).is_some();
+    app.presets.guard_codex(&meta, member)?;
+    // A leader needs its team's tools before the turn starts.
+    app.teams.prepare_codex(&message.task_id).await?;
+    // The turn it starts gets the subagent tool as the settings say now. A team's task
+    // gets none, as in the old app: a leader hands work to its children.
+    if meta.team.is_none() && app.teams.codex_team(&message.task_id).is_none() {
+        app.bridge.mount_codex(&message.task_id).await?;
+    }
+    let runner = &app.gp.runner;
+    runner.send(&message.task_id, &message.text, images).await?;
+    app.teams.user_wrote(&message.task_id).await;
+    Ok(())
+}
+
+/// `codex.task.send` of `text` without a window: for a task the app's restart cut off.
+pub(crate) async fn continue_with(app: &App, id: &str, text: &str) -> anyhow::Result<()> {
+    let message = Message {
+        task_id: id.to_string(),
+        text: text.to_string(),
+        images: Value::Null,
+    };
+    send(app, message).await
+}
+
 /// A task summary with the team that owns it.
 fn decorated(app: &App, mut task: Value) -> Value {
     app.teams.decorate_codex(&mut task);
@@ -315,25 +347,7 @@ fn register_tasks(router: &mut Router) {
         }))
     });
     router.add("codex.task.send", |ctx: Ctx, params| async move {
-        let message: Message = parse(params)?;
-        let (meta, _) = task(&ctx.app, &message.task_id)?;
-        if belongs_to_others(&ctx.app, &meta) {
-            bail!(USE_TEAM_VIEW);
-        }
-        let images = check_images(&ctx.app.paths.attachments, &message.images)?;
-        // A preset run may hold the task's folder.
-        let member = meta.team.is_some() || ctx.app.teams.codex_team(&message.task_id).is_some();
-        ctx.app.presets.guard_codex(&meta, member)?;
-        // A leader needs its team's tools before the turn starts.
-        ctx.app.teams.prepare_codex(&message.task_id).await?;
-        // The turn it starts gets the subagent tool as the settings say now. A team's task
-        // gets none, as in the old app: a leader hands work to its children.
-        if meta.team.is_none() && ctx.app.teams.codex_team(&message.task_id).is_none() {
-            ctx.app.bridge.mount_codex(&message.task_id).await?;
-        }
-        let runner = &ctx.app.gp.runner;
-        runner.send(&message.task_id, &message.text, images).await?;
-        ctx.app.teams.user_wrote(&message.task_id).await;
+        send(&ctx.app, parse(params)?).await?;
         Ok(json!({ "sent": true }))
     });
     router.add("codex.task.stop", |ctx: Ctx, params| async move {
