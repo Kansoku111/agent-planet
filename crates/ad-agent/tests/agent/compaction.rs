@@ -622,3 +622,28 @@ async fn a_failing_context_transform_sends_nothing() {
     );
     assert!(provider.requests().is_empty());
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_checkpoint_cut_at_the_cap_is_asked_for_again_shorter() {
+    let history = long_history(1000);
+    let provider = FakeProvider::new([
+        done(reply(
+            vec![ContentBlock::text("## Primary")],
+            StopReason::Length,
+        )),
+        text(SUMMARY),
+    ]);
+    let agent = builder(&provider)
+        .settings(small_settings())
+        .messages(history.clone())
+        .build();
+    let mut events = agent.subscribe();
+
+    agent.compact(None).await.unwrap().unwrap();
+
+    let requests = provider.requests();
+    assert_eq!(requests.len(), 2);
+    assert!(instruction_of(&requests[0]).contains("fit in about 37 tokens"));
+    assert!(instruction_of(&requests[1]).contains("fit in about 16 tokens"));
+    assert_eq!(replay(history, &drain(&mut events)), agent.messages());
+}

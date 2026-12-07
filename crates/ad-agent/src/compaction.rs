@@ -400,12 +400,25 @@ pub(crate) async fn summarize(
         instruction.push_str("\n\nAdditional instructions from the user:\n");
         instruction.push_str(extra.trim());
     }
+    // The summarizer is told how long the checkpoint may be. A local 35B model summarizing 217k
+    // tokens of a coding session wrote past the 8,192-token default cap of a local model every
+    // time; each failure stopped compaction and the task ended on a context overflow (2026-12-07).
+    // A cut checkpoint is asked for again once, at a third of the cap.
+    let cap = options.max_tokens.unwrap_or(0);
+    let with_budget = |tokens: u64| {
+        if tokens == 0 {
+            return instruction.clone();
+        }
+        format!(
+            "{instruction}\n- The checkpoint must fit in about {tokens} tokens: when that is not enough room, keep what the next step needs and shorten the rest."
+        )
+    };
     let mut messages = request.prefix;
     messages.push(Message::User(UserMessage {
-        content: vec![ContentBlock::text(instruction)],
+        content: vec![ContentBlock::text(with_budget(cap * 3 / 4))],
         timestamp: now_ms(),
     }));
-    let context = Context {
+    let mut context = Context {
         system_prompt: request.system_prompt,
         messages,
         tools: request.tools,
@@ -413,6 +426,7 @@ pub(crate) async fn summarize(
 
     let mut usage = Usage::default();
     let mut attempt = 0;
+    let mut shortened = false;
     loop {
         let reply = collect(
             request.provider,
@@ -443,6 +457,12 @@ pub(crate) async fn summarize(
                         return Err(failure("summarization was aborted".into(), true));
                     }
                     _ = tokio::time::sleep(retry.delay(attempt)) => {}
+                }
+            }
+            StopReason::Length if !shortened && cap > 0 => {
+                shortened = true;
+                if let Some(Message::User(last)) = context.messages.last_mut() {
+                    last.content = vec![ContentBlock::text(with_budget(cap / 3))];
                 }
             }
             StopReason::Length => {
