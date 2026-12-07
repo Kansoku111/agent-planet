@@ -2,6 +2,7 @@
 import fsp from 'node:fs/promises'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
+import util from 'node:util'
 import { killTree } from './proctree.js'
 
 const SHELL = process.env.PTC_ZERO_SHELL ?? (process.platform === 'win32' ? 'C:/Program Files/Git/bin/bash.exe' : '/bin/bash')
@@ -30,7 +31,27 @@ export async function read(file, from, count) {
   if (Array.isArray(count) || !(Number.isInteger(from) && from >= 1)) return text
   return text.split('\n').slice(from - 1, Number.isInteger(count) ? from - 1 + count : undefined).join('\n')
 }
-export async function write(file, text) { await fsp.mkdir(path.dirname(path.resolve(file)), { recursive: true }); await fsp.writeFile(file, text); return 'wrote ' + file + ' (' + text.split('\n').length + ' lines)' }
+function dataHint(...values) {
+  if (!values.some((v) => v === undefined)) return ''
+  const d = globalThis.data
+  if (d === undefined) return '; data is undefined'
+  if (Array.isArray(d)) return `; data is an array of length ${d.length}`
+  if (d && typeof d === 'object') {
+    const keys = Object.keys(d)
+    if (!keys.length) return '; data is an empty object'
+    const shown = keys.slice(0, 30).join(', ') + (keys.length > 30 ? `, ... (${keys.length} total)` : '')
+    return `; data keys: ${shown}`
+  }
+  return `; data is ${d === null ? 'null' : typeof d}`
+}
+
+export async function write(file, text) {
+  if (typeof file !== 'string') throw new Error(`write: file must be a string (got ${typeof file}${dataHint(file)})`)
+  if (typeof text !== 'string') throw new Error(`write: text must be a string (got ${typeof text}${dataHint(text)})`)
+  await fsp.mkdir(path.dirname(path.resolve(file)), { recursive: true })
+  await fsp.writeFile(file, text)
+  return 'wrote ' + file + ' (' + text.split('\n').length + ' lines)'
+}
 
 // Exact match first. Failing that, a unique match of whole lines that differ only in surrounding
 // whitespace, as Codex's apply_patch also allows; a miss returns the closest lines with numbers,
@@ -51,7 +72,8 @@ function closest(lines, want) {
   return lines.slice(from, to).map((l, k) => (from + k + 1) + ': ' + l).join('\n')
 }
 export async function edit(file, oldText, newText, { all = false } = {}) {
-  if (typeof oldText !== 'string' || typeof newText !== 'string') throw new Error('edit: oldText and newText must be strings')
+  if (typeof file !== 'string') throw new Error(`edit: file must be a string (got ${typeof file}${dataHint(file)})`)
+  if (typeof oldText !== 'string' || typeof newText !== 'string') throw new Error(`edit: oldText and newText must be strings (got ${typeof oldText}, ${typeof newText}${dataHint(oldText, newText)})`)
   // An empty oldText matched blank lines in the whitespace-tolerant pass below and rewrote them.
   if (!oldText) throw new Error('edit: oldText is empty; to add text, include the lines next to where it goes, or use write')
   const text = await fsp.readFile(file, 'utf8')
@@ -87,3 +109,118 @@ export async function edit(file, oldText, newText, { all = false } = {}) {
   throw new Error('edit: text not found in ' + file + (near ? '; closest lines:\n' + near : ''))
 }
 
+// Searching and line-numbered reading. Without them a model navigated with shell listings (PowerShell
+// tables) and printed character slices of files, then edited from memory: in a 25-minute run of a
+// local 35B model, 139 of 190 calls read files by hand and 13 edits missed (2026-12-07). They return
+// arrays a cell can keep and compute with, and print compactly when shown.
+const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build', 'coverage', '.cache'])
+const posix = (p) => p.split(path.sep).join('/')
+function globRegex(glob) {
+  let re = '', i = 0
+  while (i < glob.length) {
+    const c = glob[i]
+    if (c === '*' && glob[i + 1] === '*') { i += 2; if (glob[i] === '/') { i++; re += '(?:.*/)?' } else re += '.*'; continue }
+    if (c === '*') re += '[^/]*'
+    else if (c === '?') re += '[^/]'
+    else if (c === '{') { const end = glob.indexOf('}', i); if (end > i) { re += '(?:' + glob.slice(i + 1, end).split(',').map((s) => s.replace(/[.+^$()|[\]\\]/g, '\\$&').replace(/\*/g, '[^/]*')).join('|') + ')'; i = end + 1; continue } re += '\\{' }
+    else re += c.replace(/[.+^$()|[\]\\]/g, '\\$&')
+    i++
+  }
+  return new RegExp('^' + re + '$', process.platform === 'win32' ? 'i' : '')
+}
+// A pattern without a slash matches the file name at any depth, as rg -g does.
+function globTest(glob) {
+  if (!glob) return () => true
+  const globs = Array.isArray(glob) ? glob : [glob]
+  const tests = globs.map((g) => { const re = globRegex(posix(g)); return g.includes('/') ? (rel) => re.test(rel) : (rel) => re.test(rel.slice(rel.lastIndexOf('/') + 1)) })
+  return (rel) => tests.some((t) => t(rel))
+}
+async function walk(start, all, out) {
+  let entries
+  try { entries = await fsp.readdir(start, { withFileTypes: true }) } catch { return }
+  for (const e of entries) {
+    // Junctions and symlinks are not followed (a work copy's node_modules is a junction).
+    if (e.isSymbolicLink()) continue
+    const full = path.join(start, e.name)
+    if (e.isDirectory()) { if (all || !SKIP_DIRS.has(e.name)) await walk(full, all, out) } else if (e.isFile()) out.push(full)
+  }
+}
+const printable = (list, render) => Object.defineProperty(list, util.inspect.custom, { value: () => render(list) })
+async function filesUnder(where, glob, all) {
+  const roots = Array.isArray(where) ? where : [where ?? '.']
+  const test = globTest(glob), found = []
+  for (const root of roots) {
+    const stat = await fsp.stat(root).catch(() => null)
+    if (!stat) throw new Error('no such file or folder: ' + root)
+    const files = []
+    if (stat.isFile()) files.push(root); else await walk(root, all, files)
+    for (const f of files) { const rel = posix(path.relative(process.cwd(), f)) || posix(f); if (stat.isFile() || test(posix(path.relative(root, f)))) found.push(rel) }
+  }
+  return [...new Set(found)].sort()
+}
+
+export async function find(glob, { path: where, all = false, max = 2000 } = {}) {
+  if (glob && typeof glob === 'object' && !Array.isArray(glob)) ({ glob, path: where = where, all = all, max = max } = glob)
+  const files = await filesUnder(where, glob, all)
+  const shown = files.slice(0, max)
+  if (files.length > max) shown.more = files.length - max
+  return printable(shown, (l) => l.join('\n') + (l.more ? '\n[+' + l.more + ' more files; narrow the glob or raise max]' : '') + '\n(' + files.length + (files.length === 1 ? ' file)' : ' files)'))
+}
+
+export async function grep(pattern, { path: where, glob, ignoreCase = false, context = 0, max = 200, all = false } = {}) {
+  const re = pattern instanceof RegExp ? new RegExp(pattern.source, pattern.flags.replace('g', '') + (ignoreCase && !pattern.flags.includes('i') ? 'i' : '')) : new RegExp(String(pattern), ignoreCase ? 'i' : '')
+  const matches = []
+  let total = 0, filesHit = 0
+  for (const file of await filesUnder(where, glob, all)) {
+    const stat = await fsp.stat(file)
+    if (stat.size > 4_000_000) continue
+    const text = await fsp.readFile(file, 'utf8')
+    if (text.includes('\u0000')) continue
+    const lines = text.replace(/\r\n/g, '\n').split('\n')
+    let hit = false
+    lines.forEach((l, i) => {
+      if (!re.test(l)) return
+      total++; hit = true
+      if (matches.length >= max) return
+      const m = { file, line: i + 1, text: l.length > 400 ? l.slice(0, 400) + ' …' : l }
+      if (context > 0) { m.before = lines.slice(Math.max(0, i - context), i); m.after = lines.slice(i + 1, i + 1 + context) }
+      matches.push(m)
+    })
+    if (hit) filesHit++
+  }
+  matches.total = total
+  return printable(matches, (l) => {
+    const rows = []
+    for (const m of l) {
+      if (context > 0 && rows.length) rows.push('--')
+      ;(m.before ?? []).forEach((t, k) => rows.push(m.file + '-' + (m.line - m.before.length + k) + '- ' + t))
+      rows.push(m.file + ':' + m.line + ': ' + m.text)
+      ;(m.after ?? []).forEach((t, k) => rows.push(m.file + '-' + (m.line + 1 + k) + '- ' + t))
+    }
+    const more = total > l.length ? '\n[+' + (total - l.length) + ' more matches; narrow the pattern or raise max]' : ''
+    return (rows.join('\n') || '(no matches)') + more + '\n(' + total + (total === 1 ? ' match' : ' matches') + ' in ' + filesHit + (filesHit === 1 ? ' file)' : ' files)')
+  })
+}
+
+export async function view(file, from = 1, count) {
+  const lines = (await fsp.readFile(file, 'utf8')).replace(/\r\n/g, '\n').split('\n')
+  const start = Math.max(1, Number.isInteger(from) ? from : 1)
+  const end = Math.min(lines.length, Number.isInteger(count) ? start + count - 1 : lines.length)
+  const body = lines.slice(start - 1, end).map((l, k) => (start + k) + ': ' + l).join('\n')
+  return file + ' (lines ' + start + '-' + end + ' of ' + lines.length + ')\n' + body
+}
+
+export async function editLines(file, from, to, newText) {
+  if (typeof file !== 'string') throw new Error(`editLines: file must be a string (got ${typeof file}${dataHint(file)})`)
+  if (typeof newText !== 'string') throw new Error(`editLines: newText must be a string (got ${typeof newText}${dataHint(newText)})`)
+  const text = await fsp.readFile(file, 'utf8')
+  const crlf = text.includes('\r\n')
+  const lines = (crlf ? text.replace(/\r\n/g, '\n') : text).split('\n')
+  if (!Number.isInteger(from) || !Number.isInteger(to) || from < 1 || to < from - 1 || to > lines.length) throw new Error('editLines: lines ' + from + '-' + to + ' are not in ' + file + ' (' + lines.length + ' lines; toLine = fromLine - 1 inserts before fromLine)')
+  const removed = to - from + 1
+  const added = newText === '' ? [] : newText.replace(/\r\n/g, '\n').replace(/\n$/, '').split('\n')
+  lines.splice(from - 1, removed, ...added)
+  const next = lines.join('\n')
+  await fsp.writeFile(file, crlf ? next.replace(/\n/g, '\r\n') : next)
+  return 'edited ' + file + ': ' + (removed ? 'lines ' + from + '-' + to + ' replaced by ' : 'inserted before line ' + from + ': ') + added.length + ' lines; the file now has ' + lines.length + ' lines'
+}

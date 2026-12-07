@@ -12,7 +12,7 @@ import readline from 'node:readline'
 import { createRequire } from 'node:module'
 import util from 'node:util'
 import { transform } from './transform.js'
-import { sh as localSh, read, write, edit } from './files.js'
+import { sh as localSh, read, write, edit, find, grep, view, editLines } from './files.js'
 
 // The import() loader option prints an experimental warning into the first cell's output.
 process.removeAllListeners('warning')
@@ -67,7 +67,13 @@ function declare(names, value) {
 }
 Object.defineProperty(globalThis, '__ptcDeclare', { value: declare })
 
-Object.assign(globalThis, { sh, read, write, edit, fs, fsp, path, require: createRequire(path.join(process.cwd(), 'repl.js')) })
+let cellWrites = null
+const noteWrite = (file) => { if (cellWrites && typeof file === 'string') cellWrites.add(file) }
+const trackedWrite = async (file, text) => { const r = await write(file, text); noteWrite(file); return r }
+const trackedEdit = async (file, oldText, newText, opts) => { const r = await edit(file, oldText, newText, opts); noteWrite(file); return r }
+const trackedEditLines = async (file, from, to, newText) => { const r = await editLines(file, from, to, newText); noteWrite(file); return r }
+
+Object.assign(globalThis, { sh, read, write: trackedWrite, edit: trackedEdit, find, grep, view, editLines: trackedEditLines, fs, fsp, path, require: createRequire(path.join(process.cwd(), 'repl.js')) })
 
 let cell = 0
 async function run({ id, code, data }) {
@@ -76,6 +82,8 @@ async function run({ id, code, data }) {
   logs = late.length ? ['[printed after the previous call returned:]', ...late, '[this call:]'] : []
   // Text passed beside the code reaches the cell without any JavaScript quoting.
   globalThis.data = data
+  const written = new Set()
+  cellWrites = written
   let value, error
   try {
     const wrapped = transform(code)
@@ -84,10 +92,19 @@ async function run({ id, code, data }) {
   } catch (e) {
     // The whole message (it can span lines), then only the model's own frames; worker internals are noise.
     error = e instanceof Error ? (e.name || 'Error') + ': ' + e.message + '\n' + String(e.stack ?? '').split('\n').filter((l) => /^\s+at .*cell\d+\.js/.test(l)).join('\n') : 'Error: thrown ' + show(e)
+  } finally {
+    cellWrites = null
   }
   const parts = [...logs]
   if (value !== undefined) parts.push(show(value))
-  if (error) parts.push(error)
+  if (error) {
+    parts.push(error)
+    if (written.size) {
+      const files = [...written]
+      const shown = files.slice(0, 50).join(', ') + (files.length > 50 ? `, ... (${files.length} total)` : '')
+      parts.push(`[files already modified in this call: ${shown}]`)
+    }
+  }
   logs = []
   send({ id, ok: !error, output: clip(parts.join('\n') || '(no output)') })
 }

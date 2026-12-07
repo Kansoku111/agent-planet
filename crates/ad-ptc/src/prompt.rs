@@ -63,6 +63,9 @@ pub fn tool_description(info: &PromptInfo) -> String {
          - await read(file, fromLine?, lineCount?) returns the file's text (lines from fromLine, 1-based).\n\
          - await write(file, text) creates or replaces a file (folders are created).\n\
          - await edit(file, oldText, newText, {{all?}}) replaces exactly one occurrence of oldText (or every one with all: true); it throws if oldText is missing or ambiguous.\n\
+         - await find(glob?, {{path?, all?}}) lists files as paths relative to the task folder (node_modules, .git, dist and build are skipped unless all: true).\n\
+         - await grep(pattern, {{path?, glob?, ignoreCase?, context?, max?}}) searches file contents (a regex string or a RegExp) and returns the matches as {{file, line, text}}, shown as file:line: text.\n\
+         - await view(file, fromLine?, lineCount?) returns the lines with their numbers (read returns the plain text); await editLines(file, fromLine, toLine, newText) replaces those lines (toLine = fromLine - 1 inserts before fromLine).\n\
          - data: the optional data argument of this call, as parsed JSON (undefined when not given; replaced on every call, so keep your own values under other names).\n\
          - fs, fsp (fs/promises), path, require, and every Node.js global.\n\
          Several independent steps belong in one call (Promise.all for parallel work). A thrown error ends the call; the variables set before it stay. Start other processes only through sh.",
@@ -146,6 +149,15 @@ mod tests {
         assert!(!full.contains("EPERM"));
         let quiet = tool_description(&info(PermissionMode::ReadOnly, "PowerShell 7", false));
         assert!(quiet.contains("read-only"));
+        // The navigation helpers are part of every description (2026-12-07).
+        for name in [
+            "await find(",
+            "await grep(",
+            "await view(",
+            "await editLines(",
+        ] {
+            assert!(full.contains(name), "{name}");
+        }
         assert!(!quiet.contains("sandbox_permissions"));
 
         let text = instructions(

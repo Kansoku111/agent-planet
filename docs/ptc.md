@@ -116,3 +116,13 @@ Put file contents and edit texts in the data argument rather than in JavaScript 
 
 Finish the whole task the user asked for before you answer: implement, run the relevant tests or checks, fix what fails. Do not stop to ask for confirmation. Your final answer is a short plain-text summary of what you did and how you verified it.
 ```
+
+## 探す・行番号で直す道具（2026-12-07）
+
+- 経緯: ローカルの Qwen4-35B-A3B（Strata、xhigh）に PTC で新カードベンチを解かせた。25分・190回の呼び出しのうち、139回はファイルを自前の `fs.readFile` で読み、文字位置で切り出して表示していた。ファイルの一覧は PowerShell の表で見ていた。13回は記憶で書いた oldText が見つからず、`edit` に失敗した。並列実行（`Promise.all`）は0回。PTC は組み込みの grep・glob も外すので、探す手段が `sh` か手書きのコードしかなかった。
+- 足したもの（`ptc/engine/files.js`。説明文は `prompt.rs`）:
+  - `find(glob?, {path?, all?, max?})`: 作業フォルダーからの相対パスの配列。node_modules・.git・dist・build・coverage・.cache と、ジャンクション・シンボリックリンクはたどらない（`all: true` で前者も含める）。スラッシュの無いパターンは、rg -g と同じくファイル名に当てる。
+  - `grep(pattern, {path?, glob?, ignoreCase?, context?, max?})`: `{file, line, text}` の配列。表示は `file:line: text` で、件数と、max を超えた数を末尾に出す。4MB を超えるファイルと NUL を含むファイルは飛ばす。
+  - `view(file, fromLine?, lineCount?)`: 行番号付きの本文。`read` は加工しない本文のまま（コードで JSON.parse などに使うため）。
+  - `editLines(file, fromLine, toLine, newText)`: 行番号で置き換える。`toLine = fromLine - 1` で前に挿入する。範囲外は投げる。CRLF は保つ。
+- 方針: 手順は指示しない。説明文は何ができるかだけを書き、使い方はモデルに任せる。結果は配列なので、セルの中で絞り込みや集計にも使える。
