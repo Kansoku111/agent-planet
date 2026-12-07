@@ -13,7 +13,7 @@ import { createRequire } from 'node:module'
 import util from 'node:util'
 import { createHash } from 'node:crypto'
 import { transform } from './transform.js'
-import { sh as localSh, read, write, edit, find, grep, view, editLines } from './files.js'
+import { sh as localSh, read, write, edit, find, grep, view, editLines, setNoteSink } from './files.js'
 
 // The import() loader option prints an experimental warning into the first cell's output.
 process.removeAllListeners('warning')
@@ -59,13 +59,16 @@ const rawSh = process.env.PTC_ENGINE_SHELL_HOST === '1' ? hostSh : localSh
 // PowerShell (Get-ChildItem -Recurse | Select-String, Get-Content): 37 of 96 calls, and the padded
 // tables filled 186k tokens in 8 minutes (2026-12-07). Saying so beside the output of such a command,
 // where the model is looking, informs without prescribing; a few times per engine is enough.
-const SEARCHING = /\b(Get-ChildItem|gci)\b[^|;]*-Recurse|\bSelect-String\b|\bfindstr\b|\bgrep\s+-\w*r|\b(ls|dir)\b[^|;]*(-R\b|\/s\b)|\bfind\s+\.|\bGet-Content\b|\b(cat|type)\s+\S/i
+// Only commands that search or dump files; cat/type count only as the command itself (rg --type,
+// git commit -m "type ..." are not searches). The note goes to the call's output, not into the value sh
+// returns, so JSON.parse(await sh(...)) and line splitting see only the command's output.
+const SEARCHING = /\b(Get-ChildItem|gci)\b[^|;]*-Recurse|\bSelect-String\b|\bfindstr\b|\bgrep\s+-\w*r|\b(ls|dir)\b[^|;]*(-R\b|\/s\b)|(^|[;|&(]\s*)find\s+\.|\bGet-Content\b|(^|[;|&(]\s*)(cat|type)\s+[^-\s]/i
 let hintsLeft = 3
 const sh = async (command, options) => {
   const out = await rawSh(command, options)
-  if (hintsLeft > 0 && SEARCHING.test(String(command))) {
+  if (hintsLeft > 0 && cellNotes && SEARCHING.test(String(command))) {
     hintsLeft--
-    return out + '\n[note: find(glob) and grep(pattern) search the task folder from JavaScript and return arrays; view(file, from, count) shows numbered lines that editLines can replace]'
+    cellNotes.add('find(glob, {path}) and grep(pattern, {path, glob}) search files from JavaScript and return arrays; view(file, from, count) shows numbered lines that editLines can replace')
   }
   return out
 }
@@ -91,19 +94,29 @@ const trackedEdit = async (file, oldText, newText, opts) => { const r = await ed
 // not changed since the last whole read says so in the call's output; it does not refuse.
 const lastReads = new Map()
 let cellNotes = null
+setNoteSink((text) => cellNotes?.add(text))
+const readKey = (file) => { const key = path.resolve(file); return process.platform === 'win32' ? key.toLowerCase() : key }
+function noteReread(file, text) {
+  if (typeof file !== 'string' || !cellNotes) return
+  const key = readKey(file), hash = createHash('sha1').update(text).digest('hex'), prev = lastReads.get(key)
+  if (prev && prev.hash === hash && prev.cell < cell) cellNotes.add(file + ' has not changed since you read it ' + (cell - prev.cell) + (cell - prev.cell === 1 ? ' call ago' : ' calls ago'))
+  lastReads.set(key, { hash, cell })
+}
+// A read from line 1 with no count is the whole file too; Array.map passes (file, index, array).
+const wholeRead = (from, count) => Array.isArray(count) || (count === undefined && !(Number.isInteger(from) && from > 1))
 const trackedRead = async (file, from, count) => {
   const text = await read(file, from, count)
-  const whole = Array.isArray(count) || !(Number.isInteger(from) && from >= 1)
-  if (whole && typeof file === 'string') {
-    const key = path.resolve(file), hash = createHash('sha1').update(text).digest('hex'), prev = lastReads.get(key)
-    if (prev && prev.hash === hash && prev.cell < cell && cellNotes) cellNotes.add(file + ' has not changed since you read it ' + (cell - prev.cell) + (cell - prev.cell === 1 ? ' call ago' : ' calls ago'))
-    lastReads.set(key, { hash, cell })
-  }
+  if (wholeRead(from, count)) noteReread(file, text)
   return text
+}
+const trackedView = async (file, from, count) => {
+  const shown = await view(file, from, count)
+  if (wholeRead(from, count)) noteReread(file, await read(file))
+  return shown
 }
 const trackedEditLines = async (file, from, to, newText) => { const r = await editLines(file, from, to, newText); noteWrite(file); return r }
 
-Object.assign(globalThis, { sh, read: trackedRead, write: trackedWrite, edit: trackedEdit, find, grep, view, editLines: trackedEditLines, fs, fsp, path, require: createRequire(path.join(process.cwd(), 'repl.js')) })
+Object.assign(globalThis, { sh, read: trackedRead, write: trackedWrite, edit: trackedEdit, find, grep, view: trackedView, editLines: trackedEditLines, fs, fsp, path, require: createRequire(path.join(process.cwd(), 'repl.js')) })
 
 let cell = 0
 async function run({ id, code, data }) {

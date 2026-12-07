@@ -112,144 +112,170 @@ export async function edit(file, oldText, newText, { all = false } = {}) {
 // Searching and line-numbered reading. Without them a model navigated with shell listings (PowerShell
 // tables) and printed character slices of files, then edited from memory: in a 25-minute run of a
 // local 35B model, 139 of 190 calls read files by hand and 13 edits missed (2026-12-07). They return
-// arrays a cell can keep and compute with, and print compactly when shown.
-const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build', 'coverage', '.cache'])
-const posix = (p) => p.split(path.sep).join('/')
-function globRegex(glob) {
+// plain arrays a cell can keep and compute with; what did not fit (more results, a search cut short)
+// is said in the call's output through the note sink, not mixed into the values.
+let noteSink = null
+export function setNoteSink(fn) { noteSink = fn }
+const note = (text) => { noteSink?.(text) }
+
+const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build', 'coverage', '.cache', 'target', '.venv', '__pycache__', '.next', '.turbo'])
+// Not read by grep when walking a folder (a file named outright is always read).
+const SKIP_EXT = /\.(gguf|safetensors|bin|pt|onnx|zip|7z|tar|gz|exe|dll|pdb|so|dylib|png|jpe?g|gif|webp|ico|mp3|mp4|wav|woff2?|ttf|pdf)$/i
+const posix = (p) => p.split(path.sep).join('/').replace(/\\/g, '/')
+function globSource(glob) {
   let re = '', i = 0
   while (i < glob.length) {
     const c = glob[i]
     if (c === '*' && glob[i + 1] === '*') { i += 2; if (glob[i] === '/') { i++; re += '(?:.*/)?' } else re += '.*'; continue }
     if (c === '*') re += '[^/]*'
     else if (c === '?') re += '[^/]'
-    else if (c === '{') { const end = glob.indexOf('}', i); if (end > i) { re += '(?:' + glob.slice(i + 1, end).split(',').map((s) => s.replace(/[.+^$()|[\]\\]/g, '\\$&').replace(/\*/g, '[^/]*')).join('|') + ')'; i = end + 1; continue } re += '\\{' }
-    else re += c.replace(/[.+^$()|[\]\\]/g, '\\$&')
+    else if (c === '{') {
+      const end = glob.indexOf('}', i)
+      if (end > i) { re += '(?:' + glob.slice(i + 1, end).split(',').map(globSource).join('|') + ')'; i = end + 1; continue }
+      re += '\\{'
+    } else re += c.replace(/[.+^$()|[\]\\]/g, '\\$&')
     i++
   }
-  return new RegExp('^' + re + '$', process.platform === 'win32' ? 'i' : '')
+  return re
 }
-// A pattern without a slash matches the file name at any depth, as rg -g does.
+const globRegex = (glob) => new RegExp('^' + globSource(glob) + '$', process.platform === 'win32' ? 'i' : '')
+// A glob without a slash matches the file name at any depth, as rg -g does; a RegExp is tried on the
+// relative path.
 function globTest(glob) {
   if (!glob) return () => true
   const globs = Array.isArray(glob) ? glob : [glob]
-  const tests = globs.map((g) => { const re = globRegex(posix(g)); return g.includes('/') ? (rel) => re.test(rel) : (rel) => re.test(rel.slice(rel.lastIndexOf('/') + 1)) })
+  const tests = globs.map((g) => {
+    if (g instanceof RegExp) return (rel) => g.test(rel)
+    const p = posix(String(g)), re = globRegex(p)
+    return p.includes('/') ? (rel) => re.test(rel) : (rel) => re.test(rel.slice(rel.lastIndexOf('/') + 1))
+  })
   return (rel) => tests.some((t) => t(rel))
 }
 // grep('x') with no path walked a team folder of frozen work copies and model files for 600 s, and the
-// timeout restarted the REPL with every variable lost (2026-12-07). A search now stops at a budget and
-// returns what it found with a note, so the call ends and the names stay.
-const BUDGET_MS = Number(process.env.PTC_ENGINE_SEARCH_MS ?? 20_000), BUDGET_FILES = 50_000
-const SKIP_EXT = /\.(gguf|safetensors|bin|pt|onnx|zip|7z|tar|gz|exe|dll|pdb|so|dylib|png|jpe?g|gif|webp|ico|mp3|mp4|wav|woff2?|ttf|pdf|lock)$/i
-async function walk(start, all, out, budget) {
-  if (budget.stopped || Date.now() > budget.deadline || out.length >= BUDGET_FILES) { budget.stopped = true; return }
-  let entries
-  try { entries = await fsp.readdir(start, { withFileTypes: true }) } catch { return }
-  for (const e of entries) {
-    // Junctions and symlinks are not followed (a work copy's node_modules is a junction).
-    if (e.isSymbolicLink()) continue
-    const full = path.join(start, e.name)
-    if (e.isDirectory()) { if (all || !SKIP_DIRS.has(e.name)) await walk(full, all, out, budget) } else if (e.isFile()) out.push(full)
+// cell timeout restarted the REPL with every name lost; later a depth-first walk spent its whole budget
+// inside target/ before reaching the sources (2026-12-07). The walk is breadth-first, checks the
+// budget at every entry, and yields files as it goes so that grep searches while it walks.
+const BUDGET_MS = Number(process.env.PTC_ENGINE_SEARCH_MS ?? 20_000), BUDGET_ENTRIES = 200_000
+async function* walkFiles(root, all, budget) {
+  const queue = [root]
+  while (queue.length) {
+    const dir = queue.shift()
+    let entries
+    try { entries = await fsp.readdir(dir, { withFileTypes: true }) } catch { continue }
+    for (const e of entries) {
+      if (++budget.entries > BUDGET_ENTRIES || Date.now() > budget.deadline) { budget.stopped = posix(path.relative(process.cwd(), dir)) || '.'; budget.reason = budget.entries > BUDGET_ENTRIES ? BUDGET_ENTRIES + ' entries' : Math.round(BUDGET_MS / 1000) + ' s'; return }
+      // Junctions and symlinks are not followed (a work copy's node_modules is a junction).
+      if (e.isSymbolicLink()) continue
+      const full = path.join(dir, e.name)
+      if (e.isDirectory()) { if (all || !SKIP_DIRS.has(e.name)) queue.push(full) } else if (e.isFile()) yield full
+    }
+  }
+}
+const newBudget = () => ({ started: Date.now(), deadline: Date.now() + BUDGET_MS, entries: 0, stopped: null, reason: '' })
+const rel = (f) => posix(path.relative(process.cwd(), f)) || posix(f)
+// path may come as the second argument itself: grep('x', 'src') and find('*.ts', ['a', 'b']).
+function options(second) {
+  return typeof second === 'string' || Array.isArray(second) ? { path: second } : (second ?? {})
+}
+async function* candidates(where, glob, all, budget) {
+  const roots = Array.isArray(where) ? where : [where ?? '.']
+  const test = globTest(glob)
+  for (const root of roots) {
+    const stat = await fsp.stat(root).catch(() => null)
+    if (!stat) throw new Error('no such file or folder: ' + root + ' (paths are relative to ' + process.cwd() + ')')
+    if (stat.isFile()) { yield { file: rel(root), named: true }; continue }
+    for await (const f of walkFiles(root, all, budget)) if (test(posix(path.relative(root, f)))) yield { file: rel(f), named: false }
     if (budget.stopped) return
   }
 }
-const printable = (list, render) => Object.defineProperty(list, util.inspect.custom, { value: () => render(list) })
-async function filesUnder(where, glob, all, budget = { deadline: Date.now() + BUDGET_MS }) {
-  const roots = Array.isArray(where) ? where : [where ?? '.']
-  const test = globTest(glob), found = []
-  for (const root of roots) {
-    const stat = await fsp.stat(root).catch(() => null)
-    if (!stat) throw new Error('no such file or folder: ' + root)
-    const files = []
-    if (stat.isFile()) files.push(root); else await walk(root, all, files, budget)
-    for (const f of files) { const rel = posix(path.relative(process.cwd(), f)) || posix(f); if (stat.isFile() || test(posix(path.relative(root, f)))) found.push(rel) }
-  }
-  const list = [...new Set(found)].sort()
-  list.stopped = budget.stopped
-  return list
+function stoppedNote(budget, what) {
+  if (!budget.stopped) return
+  note('the search stopped after ' + budget.reason + ' inside ' + budget.stopped + '/ with ' + what + ' so far; pass path (a narrower folder) or glob to search less')
 }
-
-// A model listed a whole work copy with find('*') and printed 30k characters (2026-12-07). Past max the
-// list stops and the rest is counted per folder, both when shown and when the model joins it itself.
-function folderCounts(files, depth = 1) {
+function folderCounts(files) {
   const counts = new Map()
-  for (const f of files) { const parts = f.split('/'); const key = parts.length > depth ? parts.slice(0, depth).join('/') + '/' : '(files here)'; counts.set(key, (counts.get(key) ?? 0) + 1) }
-  return [...counts].sort((a, b) => b[1] - a[1]).map(([k, n]) => k + ' ' + n).join(', ')
+  for (const f of files) { const i = f.indexOf('/'); const key = i < 0 ? '(top level)' : f.slice(0, i + 1); counts.set(key, (counts.get(key) ?? 0) + 1) }
+  const sorted = [...counts].sort((a, b) => b[1] - a[1])
+  return sorted.slice(0, 15).map(([k, n]) => k + ' ' + n).join(', ') + (sorted.length > 15 ? ', ...' : '')
 }
-const stoppedNote = (budget, what, where) => budget.stopped ? '\n[stopped after ' + Math.round((Date.now() - budget.started) / 1000) + ' s with ' + what + ' so far: ' + path.resolve(Array.isArray(where) ? '.' : where ?? '.') + ' holds too much to search whole; pass path or glob to narrow it]' : ''
-function capped(all, max, noun, summary) {
-  const shown = all.slice(0, max)
-  const rest = all.length - shown.length
-  const tail = rest > 0 ? '\n[+' + rest + ' more ' + noun + ' not listed; ' + summary(all) + ']' : ''
-  // Arrays keep working as arrays; only their printed forms carry the note.
-  Object.defineProperty(shown, 'join', { value: (sep = ',') => Array.prototype.join.call(shown, sep) + tail, configurable: true })
-  return { shown, tail }
+const printable = (list, render) => Object.defineProperty(list, util.inspect.custom, { value: () => render(list) })
+const hidden = (obj, key, value) => Object.defineProperty(obj, key, { value, enumerable: false })
+
+export async function find(glob, second) {
+  let opts = options(second)
+  if (glob && typeof glob === 'object' && !Array.isArray(glob) && !(glob instanceof RegExp)) { opts = glob; glob = glob.glob }
+  const { path: where, all = false, max = 150 } = opts
+  // find('src') with no glob: a folder name given where the glob goes.
+  if (typeof glob === 'string' && !/[*?{]/.test(glob) && where === undefined) {
+    const stat = await fsp.stat(glob).catch(() => null)
+    if (stat?.isDirectory()) { note(glob + ' is a folder, so it was listed; find(glob, {path}) lists files matching a glob under a folder'); return find(undefined, { ...opts, path: glob }) }
+  }
+  const budget = newBudget(), files = []
+  for await (const c of candidates(where, glob, all, budget)) files.push(c.file)
+  files.sort()
+  const shown = files.slice(0, max)
+  hidden(shown, 'total', files.length)
+  if (files.length > max) note((files.length - max) + ' more files matched than the ' + max + ' returned (.total is ' + files.length + '); by folder: ' + folderCounts(files))
+  stoppedNote(budget, files.length + ' files listed')
+  return printable(shown, (l) => [...l, '(' + files.length + (files.length === 1 ? ' file)' : ' files)')].join('\n'))
 }
 
-export async function find(glob, { path: where, all = false, max = 150 } = {}) {
-  if (glob && typeof glob === 'object' && !Array.isArray(glob)) ({ glob, path: where = where, all = all, max = max } = glob)
-  const budget = { started: Date.now(), deadline: Date.now() + BUDGET_MS }
-  const files = await filesUnder(where, glob, all, budget)
-  const base = where && !Array.isArray(where) ? posix(path.relative(process.cwd(), path.resolve(where))) : ''
-  const rel = (f) => base && f.startsWith(base + '/') ? f.slice(base.length + 1) : f
-  const { shown, tail } = capped(files, max, 'files', (l) => 'by folder: ' + folderCounts(l.map(rel)))
-  shown.total = files.length
-  const stop = stoppedNote(budget, files.length + ' files listed', where)
-  if (stop) { const j = shown.join; Object.defineProperty(shown, 'join', { value: (sep) => j(sep) + stop }) }
-  return printable(shown, (l) => Array.prototype.join.call(l, '\n') + tail + stop + '\n(' + files.length + (files.length === 1 ? ' file)' : ' files)'))
-}
-
-export async function grep(pattern, { path: where, glob, ignoreCase = false, context = 0, max = 100, all = false } = {}) {
-  const re = pattern instanceof RegExp ? new RegExp(pattern.source, pattern.flags.replace('g', '') + (ignoreCase && !pattern.flags.includes('i') ? 'i' : '')) : new RegExp(String(pattern), ignoreCase ? 'i' : '')
-  const matches = []
-  let total = 0, filesHit = 0
-  const perFile = new Map()
-  const budget = { started: Date.now(), deadline: Date.now() + BUDGET_MS }
-  let scanned = 0
-  for (const file of await filesUnder(where, glob, all, budget)) {
-    if (Date.now() > budget.deadline) { budget.stopped = true; break }
-    if (SKIP_EXT.test(file)) continue
+export async function grep(pattern, second) {
+  const { path: where, glob, ignoreCase = false, context = 0, max = 100, all = false } = options(second)
+  const flags = (pattern instanceof RegExp ? pattern.flags.replace(/[gy]/g, '') : '') + (ignoreCase && !(pattern instanceof RegExp && pattern.flags.includes('i')) ? 'i' : '')
+  const re = new RegExp(pattern instanceof RegExp ? pattern.source : String(pattern), flags)
+  const cut = (l) => l.length > 400 ? l.slice(0, 400) + ' …' : l
+  const matches = [], perFile = new Map(), budget = newBudget()
+  let total = 0, scanned = 0
+  for await (const { file, named } of candidates(where, glob, all, budget)) {
+    if (!named && SKIP_EXT.test(file)) continue
     const stat = await fsp.stat(file).catch(() => null)
     if (!stat || stat.size > 4_000_000) continue
+    const text = await fsp.readFile(file, 'utf8').catch(() => null)
+    if (text === null || text.includes('\u0000')) continue
     scanned++
-    const text = await fsp.readFile(file, 'utf8')
-    if (text.includes('\u0000')) continue
     const lines = text.replace(/\r\n/g, '\n').split('\n')
-    let hit = false
     lines.forEach((l, i) => {
       if (!re.test(l)) return
-      total++; hit = true; perFile.set(file, (perFile.get(file) ?? 0) + 1)
+      total++; perFile.set(file, (perFile.get(file) ?? 0) + 1)
       if (matches.length >= max) return
-      const m = { file, line: i + 1, text: l.length > 400 ? l.slice(0, 400) + ' …' : l }
+      const m = { file, line: i + 1, text: cut(l) }
       // Joined or concatenated, a match reads as it prints.
-      Object.defineProperty(m, 'toString', { value: () => m.file + ':' + m.line + ': ' + m.text })
-      if (context > 0) { m.before = lines.slice(Math.max(0, i - context), i); m.after = lines.slice(i + 1, i + 1 + context) }
+      hidden(m, 'toString', () => m.file + ':' + m.line + ': ' + m.text)
+      if (context > 0) { m.before = lines.slice(Math.max(0, i - context), i).map(cut); m.after = lines.slice(i + 1, i + 1 + context).map(cut) }
       matches.push(m)
     })
-    if (hit) filesHit++
+    if (Date.now() > budget.deadline) { budget.stopped = budget.stopped ?? (posix(path.dirname(file)) || '.'); budget.reason = budget.reason || Math.round(BUDGET_MS / 1000) + ' s'; break }
   }
-  matches.total = total
-  const stop = stoppedNote(budget, scanned + ' files searched', where)
-  const perFileText = () => [...perFile].sort((a, b) => b[1] - a[1]).slice(0, 15).map(([f, n]) => f + ' ' + n).join(', ') + (perFile.size > 15 ? ', ...' : '')
-  if (total > matches.length || stop) Object.defineProperty(matches, 'join', { value: (sep = ',') => Array.prototype.join.call(matches, sep) + (total > matches.length ? '\n[+' + (total - matches.length) + ' more matches not listed; per file: ' + perFileText() + ']' : '') + stop })
+  hidden(matches, 'total', total)
+  if (total > matches.length) note((total - matches.length) + ' more matches than the ' + max + ' returned (.total is ' + total + '); per file: ' + [...perFile].sort((a, b) => b[1] - a[1]).slice(0, 15).map(([f, n]) => f + ' ' + n).join(', ') + (perFile.size > 15 ? ', ...' : ''))
+  stoppedNote(budget, scanned + ' files searched')
   return printable(matches, (l) => {
     const rows = []
     for (const m of l) {
       if (context > 0 && rows.length) rows.push('--')
       ;(m.before ?? []).forEach((t, k) => rows.push(m.file + '-' + (m.line - m.before.length + k) + '- ' + t))
-      rows.push(m.file + ':' + m.line + ': ' + m.text)
+      rows.push(String(m))
       ;(m.after ?? []).forEach((t, k) => rows.push(m.file + '-' + (m.line + 1 + k) + '- ' + t))
     }
-    const more = total > l.length ? '\n[+' + (total - l.length) + ' more matches not listed; per file: ' + perFileText() + ']' : ''
-    return (rows.join('\n') || '(no matches)') + more + stop + '\n(' + total + (total === 1 ? ' match' : ' matches') + ' in ' + filesHit + (filesHit === 1 ? ' file)' : ' files)')
+    return [...rows, '(' + total + (total === 1 ? ' match' : ' matches') + ' in ' + perFile.size + (perFile.size === 1 ? ' file)' : ' files)')].join('\n')
   })
 }
 
+// Lines as a person counts them: a final newline ends the last line rather than starting an empty one.
+function splitLines(text) {
+  const lines = text.replace(/\r\n/g, '\n').split('\n')
+  const endsWithNewline = lines.length > 1 && lines[lines.length - 1] === ''
+  if (endsWithNewline) lines.pop()
+  return { lines, endsWithNewline }
+}
+
 export async function view(file, from = 1, count) {
-  const lines = (await fsp.readFile(file, 'utf8')).replace(/\r\n/g, '\n').split('\n')
+  const { lines } = splitLines(await fsp.readFile(file, 'utf8'))
   const start = Math.max(1, Number.isInteger(from) ? from : 1)
-  const end = Math.min(lines.length, Number.isInteger(count) ? start + count - 1 : lines.length)
-  const body = lines.slice(start - 1, end).map((l, k) => (start + k) + ': ' + l).join('\n')
-  return file + ' (lines ' + start + '-' + end + ' of ' + lines.length + ')\n' + body
+  const end = Math.min(lines.length, Number.isInteger(count) ? start + Math.max(0, count) - 1 : lines.length)
+  if (start > end) return file + ' has ' + lines.length + ' lines; nothing in lines ' + start + (Number.isInteger(count) ? '-' + (start + count - 1) : '+')
+  return file + ' (lines ' + start + '-' + end + ' of ' + lines.length + ')\n' + lines.slice(start - 1, end).map((l, k) => (start + k) + ': ' + l).join('\n')
 }
 
 export async function editLines(file, from, to, newText) {
@@ -257,12 +283,12 @@ export async function editLines(file, from, to, newText) {
   if (typeof newText !== 'string') throw new Error(`editLines: newText must be a string (got ${typeof newText}${dataHint(newText)})`)
   const text = await fsp.readFile(file, 'utf8')
   const crlf = text.includes('\r\n')
-  const lines = (crlf ? text.replace(/\r\n/g, '\n') : text).split('\n')
-  if (!Number.isInteger(from) || !Number.isInteger(to) || from < 1 || to < from - 1 || to > lines.length) throw new Error('editLines: lines ' + from + '-' + to + ' are not in ' + file + ' (' + lines.length + ' lines; toLine = fromLine - 1 inserts before fromLine)')
+  const { lines, endsWithNewline } = splitLines(text)
+  if (!Number.isInteger(from) || !Number.isInteger(to) || from < 1 || to < from - 1 || to > lines.length) throw new Error('editLines: lines ' + from + '-' + to + ' are not in ' + file + ' (' + lines.length + ' lines; toLine = fromLine - 1 inserts before fromLine, so ' + (lines.length + 1) + ', ' + lines.length + ' appends)')
   const removed = to - from + 1
   const added = newText === '' ? [] : newText.replace(/\r\n/g, '\n').replace(/\n$/, '').split('\n')
   lines.splice(from - 1, removed, ...added)
-  const next = lines.join('\n')
+  const next = lines.join('\n') + (endsWithNewline && lines.length ? '\n' : '')
   await fsp.writeFile(file, crlf ? next.replace(/\n/g, '\r\n') : next)
   return 'edited ' + file + ': ' + (removed ? 'lines ' + from + '-' + to + ' replaced by ' : 'inserted before line ' + from + ': ') + added.length + ' lines; the file now has ' + lines.length + ' lines'
 }
