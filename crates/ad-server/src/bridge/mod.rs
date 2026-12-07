@@ -552,6 +552,7 @@ fn open_view(child: &Child, prompt: &str) -> View {
         ended_at: None,
         prompt: prompt.to_string(),
         items: Vec::new(),
+        background: serde_json::Value::Null,
         usage: usage_of(&Value::Null),
     }
 }

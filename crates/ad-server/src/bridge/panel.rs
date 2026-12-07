@@ -36,6 +36,9 @@ pub struct View {
     pub ended_at: Option<i64>,
     pub prompt: String,
     pub items: Vec<Value>,
+    /// A Claude child's turn that has answered: what it waits for (`Turn.background`).
+    #[serde(skip_serializing_if = "Value::is_null")]
+    pub background: Value,
     pub usage: Value,
 }
 

@@ -203,7 +203,7 @@ function Detail({ subagent, workspace }: { subagent: SubagentInfo; workspace: st
         </div>
         {active && (
           <div className="working">
-            <span className="shimmer">作業中</span>
+            <span className="shimmer">{subagent.background?.length ? `裏で作業中（${subagent.background.length}）` : '作業中'}</span>
           </div>
         )}
         {subagent.status === 'stopped' && <div className="turn-status">アプリか実行環境の終了で中断されました。</div>}

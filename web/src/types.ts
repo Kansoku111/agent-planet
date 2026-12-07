@@ -361,6 +361,8 @@ export interface SubagentInfo {
   /** The task it was given. */
   prompt: string
   items: TurnItem[]
+  /** A Claude Code child that has answered and still runs: what it waits for. */
+  background?: BackgroundWork[]
   usage: { requests: number; input: number; output: number; cacheRead: number; cacheWrite: number; cost: number | null }
 }
 

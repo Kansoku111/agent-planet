@@ -264,6 +264,7 @@ impl Bridge {
         let show = |turn: Value| {
             self.panel.change(&parent.id, view, |view| {
                 view.items = items_of(&turn);
+                view.background = turn["background"].clone();
                 if turn["usage"].is_object() {
                     view.usage = usage_of(&turn["usage"]);
                 }
