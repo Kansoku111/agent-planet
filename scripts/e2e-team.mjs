@@ -165,8 +165,9 @@ try {
   await until('the home screen', () => exists('.home .home-composer textarea'))
   await settle()
 
-  // Connect the fake server as the local LLM in 設定 → アカウント.
+  // Connect the fake server as the local LLM in 設定 → ローカル LLM.
   await press('.onboarding button')
+  await press('[role="dialog"] button', 'ローカル LLM')
   await type('input[aria-label="ローカル LLM の URL"]', `http://127.0.0.1:${model.address().port}/v1`)
   await press('.account-card button[type="submit"]', '接続')
   await see('ローカル LLM のモデルを 1 件読み込みました')
