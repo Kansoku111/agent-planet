@@ -1896,6 +1896,12 @@ select:focus {
   margin: 2px 0 8px 23px;
 }
 
+.tool-files {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
 .tool-output {
   position: relative;
   border: 1px solid var(--border);

@@ -260,6 +260,8 @@ export interface ToolItem {
   endedAt?: number
   permission?: { requestId: string; options: PermissionOption[] }
   decision?: 'allowed' | 'rejected' | 'cancelled'
+  /** The files a PTC `js` cell changed (ptc/engine/PROTOCOL.md): `{path, diff, added, removed, created?, truncated?}` each. */
+  changes?: unknown
 }
 
 export interface TextItem {

@@ -472,6 +472,12 @@ impl Session {
                         }
                         let mut output = ToolOutput::text(text);
                         output.is_error = message["ok"] != true;
+                        // The files the cell changed through write/edit/editLines, for the UI's
+                        // edit marks (PROTOCOL.md); never shown to the model.
+                        let changes = message.get("changes").filter(|list| list.is_array());
+                        if let Some(changes) = changes {
+                            output.details = Some(json!({ "changes": changes }));
+                        }
                         return output;
                     }
                     Some(other) => tracing::debug!("PTC engine said something unexpected: {other}"),

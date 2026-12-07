@@ -149,6 +149,17 @@ async fn names_persist_and_sh_goes_through_the_runner() {
         std::fs::read_to_string(fixture.ws.join("a.txt")).unwrap(),
         "a`${b}\\c"
     );
+    // The file it wrote, for the UI's edit marks.
+    let changes = &first.details.as_ref().expect("details")["changes"];
+    assert_eq!(
+        (&changes[0]["added"], &changes[0]["created"]),
+        (&json!(1), &json!(true)),
+        "{changes}"
+    );
+    assert!(
+        Path::new(changes[0]["path"].as_str().unwrap()).ends_with("ws/a.txt"),
+        "{changes}"
+    );
 
     // Two commands at once, each relayed and answered while the cell runs.
     let code =

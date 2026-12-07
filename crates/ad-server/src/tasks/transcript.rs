@@ -383,6 +383,14 @@ impl Recorder {
             }
             tool.output = Some(output_text(result));
             tool.ended_at = Some(now_ms());
+            // What a `js` cell changed (crates/ad-ptc): the UI shows its +N −M and diffs from it.
+            if let Some(changes) = result
+                .details
+                .as_ref()
+                .and_then(|details| details.get("changes"))
+            {
+                tool.extra.insert("changes".into(), changes.clone());
+            }
         }
         self.open.remove(call_id);
     }
@@ -452,6 +460,21 @@ mod tests {
             outputs,
             [("call_0", Some("one")), ("call_0#2", Some("two"))]
         );
+    }
+
+    #[test]
+    fn the_changes_of_a_js_cell_go_on_its_item() {
+        let (mut turn, mut recorder) = (turn(), Recorder::default());
+        let changes = json!([{ "path": "F:/w/a.txt", "diff": "@@ -1 +1 @@\n-a\n+b", "added": 1, "removed": 1 }]);
+        for (call, details) in [("c1", Some(json!({ "changes": changes }))), ("c2", None)] {
+            recorder.tool_start(&mut turn, call, "js", &json!({ "code": "1" }));
+            let mut output = ToolOutput::text("done");
+            output.details = details;
+            recorder.tool_end(&mut turn, call, &output);
+        }
+        let items = serde_json::to_value(&turn.items).unwrap();
+        assert_eq!(items[0]["changes"], changes);
+        assert!(items[1].get("changes").is_none(), "{items}");
     }
 
     #[test]

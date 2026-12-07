@@ -40,6 +40,16 @@ function DiffView({ lines }: { lines: DiffLine[] }) {
   )
 }
 
+/** One file's diff under its path, as the turn's change list shows it. */
+function FileDiff({ path, lines }: { path: string; lines: DiffLine[] }) {
+  return (
+    <div className="changes-diff">
+      <div className="changes-diff-path">{path}</div>
+      <DiffView lines={lines} />
+    </div>
+  )
+}
+
 function ApprovalCard({ item, workspace }: { item: ToolItem; workspace: string }) {
   const summary = summarizeTool(item, workspace)
   const input = (item.input ?? {}) as Record<string, unknown>
@@ -99,7 +109,7 @@ const ToolRow = memo(function ToolRow({ item, workspace }: { item: ToolItem; wor
   const Icon = ICONS[summary.icon]
   const running = item.status === 'in_progress' || item.status === 'pending'
   const failed = item.status === 'failed'
-  const expandable = Boolean(summary.detail)
+  const expandable = Boolean(summary.detail || summary.files?.length)
   return (
     <div className={`tool-row ${item.parentCallId ? 'ptc-child' : ''} ${failed ? 'failed' : ''}`} data-parent-call-id={item.parentCallId}>
       <div className="tool-head">
@@ -142,6 +152,11 @@ const ToolRow = memo(function ToolRow({ item, workspace }: { item: ToolItem; wor
               <img src={attachmentUrl(file)} alt="生成した画像" loading="lazy" />
             </FileRef>
           ))}
+        </div>
+      )}
+      {open && summary.files && summary.files.length > 0 && (
+        <div className="tool-detail tool-files">
+          {summary.files.map((file, index) => <FileDiff key={index} path={file.path} lines={file.lines} />)}
         </div>
       )}
       {open && summary.detail && (
@@ -267,7 +282,8 @@ function FileChanges({ turn, workspace }: { turn: Turn; workspace: string }) {
   const shown = collapsible && !showAll ? changes.slice(0, CHANGES_PREVIEW) : changes
   const added = changes.reduce((sum, change) => sum + change.added, 0)
   const removed = changes.reduce((sum, change) => sum + change.removed, 0)
-  const edits = turn.items.filter((item): item is ToolItem => item.type === 'tool' && item.status === 'completed')
+  // A js cell that threw after a write still changed the file (fileChanges counts it too).
+  const edits = turn.items.filter((item): item is ToolItem => item.type === 'tool' && (item.status === 'completed' || item.status === 'failed' && item.name === 'js'))
   return (
     <div className="changes-card">
       <button type="button" className="changes-head" onClick={() => setOpen(!open)} aria-expanded={open}>
@@ -294,13 +310,11 @@ function FileChanges({ turn, workspace }: { turn: Turn; workspace: string }) {
         <div className="changes-diffs">
           {edits.map((item) => {
             const summary = summarizeTool(item, workspace)
+            if (summary.files) {
+              return summary.files.map((file, index) => <FileDiff key={`${item.id}:${index}`} path={file.path} lines={file.lines} />)
+            }
             if ((summary.icon !== 'edit' && summary.icon !== 'create') || summary.detail?.kind !== 'diff') return null
-            return (
-              <div key={item.id} className="changes-diff">
-                <div className="changes-diff-path">{summary.target}</div>
-                <DiffView lines={summary.detail.lines} />
-              </div>
-            )
+            return <FileDiff key={item.id} path={summary.target} lines={summary.detail.lines} />
           })}
         </div>
       )}

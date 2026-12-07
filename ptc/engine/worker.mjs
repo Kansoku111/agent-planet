@@ -14,6 +14,7 @@ import util from 'node:util'
 import { createHash } from 'node:crypto'
 import { transform } from './transform.js'
 import { sh as localSh, read, write, edit, find, grep, view, editLines, setNoteSink } from './files.js'
+import { cellChanges } from './changes.js'
 
 // The import() loader option prints an experimental warning into the first cell's output.
 process.removeAllListeners('warning')
@@ -86,9 +87,12 @@ function declare(names, value) {
 Object.defineProperty(globalThis, '__ptcDeclare', { value: declare })
 
 let cellWrites = null
+// The text each file had before the cell's first write to it, for the changes in the reply.
+let changes = null
 const noteWrite = (file) => { if (cellWrites && typeof file === 'string') cellWrites.add(file) }
-const trackedWrite = async (file, text) => { const r = await write(file, text); noteWrite(file); return r }
-const trackedEdit = async (file, oldText, newText, opts) => { const r = await edit(file, oldText, newText, opts); noteWrite(file); return r }
+const keepBefore = async (file) => { await changes?.keep(file) }
+const trackedWrite = async (file, text) => { await keepBefore(file); const r = await write(file, text); noteWrite(file); return r }
+const trackedEdit = async (file, oldText, newText, opts) => { await keepBefore(file); const r = await edit(file, oldText, newText, opts); noteWrite(file); return r }
 // The same unchanged file was read whole three or four times in twelve minutes, each print adding
 // 10-18k characters, while the REPL could have kept it (2026-12-07). A whole read of a file that has
 // not changed since the last whole read says so in the call's output; it does not refuse.
@@ -114,7 +118,7 @@ const trackedView = async (file, from, count) => {
   if (wholeRead(from, count)) noteReread(file, await read(file))
   return shown
 }
-const trackedEditLines = async (file, from, to, newText) => { const r = await editLines(file, from, to, newText); noteWrite(file); return r }
+const trackedEditLines = async (file, from, to, newText) => { await keepBefore(file); const r = await editLines(file, from, to, newText); noteWrite(file); return r }
 
 Object.assign(globalThis, { sh, read: trackedRead, write: trackedWrite, edit: trackedEdit, find, grep, view: trackedView, editLines: trackedEditLines, fs, fsp, path, require: createRequire(path.join(process.cwd(), 'repl.js')) })
 
@@ -127,6 +131,8 @@ async function run({ id, code, data }) {
   globalThis.data = data
   const written = new Set()
   cellWrites = written
+  const changed = cellChanges()
+  changes = changed
   const notes = new Set()
   cellNotes = notes
   let value, error
@@ -139,6 +145,7 @@ async function run({ id, code, data }) {
     error = e instanceof Error ? (e.name || 'Error') + ': ' + e.message + '\n' + String(e.stack ?? '').split('\n').filter((l) => /^\s+at .*cell\d+\.js/.test(l)).join('\n') : 'Error: thrown ' + show(e)
   } finally {
     cellWrites = null
+    changes = null
     cellNotes = null
   }
   const parts = [...logs]
@@ -153,7 +160,10 @@ async function run({ id, code, data }) {
   }
   for (const note of notes) parts.push('[note: ' + note + ']')
   logs = []
-  send({ id, ok: !error, output: clip(parts.join('\n') || '(no output)') })
+  // Only for the UI (the host does not give it to the model); a host that does not know the field
+  // ignores it. A failure here must not cost the reply.
+  const files = await changed.collect().catch(() => [])
+  send({ id, ok: !error, output: clip(parts.join('\n') || '(no output)'), ...(files.length ? { changes: files } : {}) })
 }
 
 process.on('unhandledRejection', (e) => { logs.push('[unhandled rejection] ' + (e?.stack ?? e)) })

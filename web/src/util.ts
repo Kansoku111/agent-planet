@@ -161,6 +161,8 @@ interface ToolSummary {
   added?: number
   removed?: number
   detail?: { kind: 'diff'; lines: DiffLine[] } | { kind: 'code'; text: string } | null
+  /** One diff per file the call changed, shown above the detail (a PTC js cell). */
+  files?: { path: string; lines: DiffLine[] }[]
   /** Attachment files to show under the row (generated images). */
   images?: string[]
   /** Where the tool saved its file, relative to the workspace. */
@@ -214,22 +216,45 @@ function filePath(input: Record<string, unknown>) {
   return str(input.file_path ?? input.path ?? input.filePath ?? input.target_file ?? '')
 }
 
-/** Codex fileChange carries one unified diff per file in a single tool item. */
-function patchChanges(input: Record<string, unknown>) {
-  if (!Array.isArray(input.changes)) return null
-  return input.changes.flatMap((value: unknown) => {
+/**
+ * Codex fileChange carries one unified diff per file in a single tool item; a PTC js cell's
+ * `changes` has the same per-file diff with its counts, which stay exact when the diff was cut.
+ */
+function patchChanges(list: unknown) {
+  if (!Array.isArray(list)) return null
+  return list.flatMap((value: unknown) => {
     if (!value || typeof value !== 'object') return []
     const change = value as Record<string, unknown>
     if (typeof change.path !== 'string' || !change.path) return []
     const diff = typeof change.diff === 'string' ? change.diff : ''
     let added = 0, removed = 0
-    for (const line of diff.split('\n')) {
-      if (line.startsWith('+') && !line.startsWith('+++ ')) added++
-      else if (line.startsWith('-') && !line.startsWith('--- ')) removed++
+    if (typeof change.added === 'number' && typeof change.removed === 'number') {
+      added = change.added
+      removed = change.removed
+    } else {
+      for (const line of diff.split('\n')) {
+        if (line.startsWith('+') && !line.startsWith('+++ ')) added++
+        else if (line.startsWith('-') && !line.startsWith('--- ')) removed++
+      }
     }
     const kind = change.kind && typeof change.kind === 'object' ? (change.kind as Record<string, unknown>).type : null
-    return [{ path: change.path, diff, added, removed, created: kind === 'add' }]
+    return [{ path: change.path, diff, added, removed, created: kind === 'add' || change.created === true, truncated: change.truncated === true }]
   })
+}
+
+/** A unified diff as DiffView lines: the unchanged lines between hunks, and what was cut, show as a gap. */
+function unifiedLines(diff: string, truncated: boolean): DiffLine[] {
+  const lines: DiffLine[] = []
+  const gap = () => { if (lines.at(-1)?.type !== 'gap') lines.push({ type: 'gap', text: '' }) }
+  for (const row of diff.split('\n')) {
+    // A first hunk that starts at the top of the file has nothing above it.
+    if (row.startsWith('@@')) { if (lines.length || !/^@@ -[01](?:,|\s)/.test(row)) gap() }
+    else if (row.startsWith('+')) lines.push({ type: 'add', text: row.slice(1) })
+    else if (row.startsWith('-')) lines.push({ type: 'del', text: row.slice(1) })
+    else if (row.startsWith(' ')) lines.push({ type: 'ctx', text: row.slice(1) })
+  }
+  if (truncated) gap()
+  return lines
 }
 
 const BROWSER_VERBS: Record<string, string> = {
@@ -362,7 +387,19 @@ function computeSummary(item: ToolItem, workspace?: string | null): ToolSummary 
     const data = input.data === undefined || input.data === null ? '' : JSON.stringify(input.data, null, 2)
     const shownData = data.length > 20_000 ? `${data.slice(0, 20_000)}\n…` : data
     const parts = [code, shownData && `// data\n${shownData}`, output && `// 出力\n${output}`].filter(Boolean)
-    return { icon: 'terminal', verb: 'JavaScript', target: firstLine(code), detail: { kind: 'code', text: parts.join('\n\n') } }
+    const detail = { kind: 'code' as const, text: parts.join('\n\n') }
+    // The files it changed through write/edit/editLines, as the edit tools show theirs; also when it threw afterwards.
+    const changes = patchChanges(item.changes)
+    if (!changes?.length) return { icon: 'terminal', verb: 'JavaScript', target: firstLine(code), detail }
+    return {
+      icon: 'terminal',
+      verb: 'JavaScript',
+      target: firstLine(code),
+      added: changes.reduce((sum, change) => sum + change.added, 0),
+      removed: changes.reduce((sum, change) => sum + change.removed, 0),
+      files: changes.map((change) => ({ path: relativePath(change.path, workspace), lines: unifiedLines(change.diff, change.truncated) })),
+      detail,
+    }
   }
   if (['bash', 'pwsh', 'shell', 'powershell', 'terminal_send', 'terminal_open', 'run_code'].includes(name) || 'command' in input) {
     const command = str(input.command ?? input.code ?? input.input ?? input.text)
@@ -374,7 +411,7 @@ function computeSummary(item: ToolItem, workspace?: string | null): ToolSummary 
     }
   }
   if (name === 'edit' || name === 'str_replace_editor' || name === 'multi_edit') {
-    const changes = patchChanges(input)
+    const changes = patchChanges(input.changes)
     if (changes) {
       const target = changes.length === 1 ? relativePath(changes[0].path, workspace) : `${changes.length} ファイル`
       const text = output || changes.map((change) => `${change.path}\n${change.diff}`).join('\n\n')
@@ -451,12 +488,15 @@ interface FileChange {
   created: boolean
 }
 
-/** Files a turn changed, aggregated across write and edit tool calls. */
+/** Files a turn changed, aggregated across write and edit tool calls and PTC js cells. */
 export function fileChanges(turn: Turn, workspace?: string | null): FileChange[] {
   const byPath = new Map<string, FileChange>()
   for (const item of turn.items) {
-    if (item.type !== 'tool' || item.status !== 'completed') continue
-    const changes = item.name.toLowerCase() === 'edit' ? patchChanges((item.input ?? {}) as Record<string, unknown>) : null
+    if (item.type !== 'tool') continue
+    const name = item.name.toLowerCase()
+    const changes = name === 'js' ? patchChanges(item.changes) : name === 'edit' ? patchChanges(item.input?.changes) : null
+    // A js cell that threw after a write still changed the file.
+    if (item.status !== 'completed' && !(name === 'js' && changes?.length)) continue
     if (changes) {
       for (const change of changes) {
         const path = relativePath(change.path, workspace)

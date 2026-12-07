@@ -139,6 +139,41 @@ test('a failing cell lists files already modified in that call', async () => {
   assert.equal(cleanFail.ok, false)
   assert.doesNotMatch(cleanFail.output, /files already modified/)
 })
+test('the reply lists the files a cell changed through write, edit and editLines, with their diffs', async () => {
+  const body = Array.from({ length: 30 }, (_, i) => 'line ' + (i + 1))
+  fs.writeFileSync(path.join(dir, 'c1.txt'), body.join('\r\n') + '\r\n')
+  fs.writeFileSync(path.join(dir, 'c2.txt'), 'same\n')
+  const reply = await run([
+    "await edit('c1.txt', 'line 3\\n', 'three\\n')",
+    "await editLines('c1.txt', 25, 26, 'twenty-five')",
+    "await write('sub/c3.txt', 'new\\nfile\\n')",
+    "await write('c2.txt', 'same\\n')",
+    "'done'",
+  ].join('; '))
+  assert.equal(reply.output, 'done')
+  assert.deepEqual(reply.changes, [
+    {
+      path: path.join(dir, 'c1.txt'),
+      diff: [
+        '@@ -1,6 +1,6 @@', ' line 1', ' line 2', '-line 3', '+three', ' line 4', ' line 5', ' line 6',
+        '@@ -22,8 +22,7 @@', ' line 22', ' line 23', ' line 24', '-line 25', '-line 26', '+twenty-five', ' line 27', ' line 28', ' line 29',
+      ].join('\n'),
+      added: 2,
+      removed: 3,
+    },
+    { path: path.join(dir, 'sub', 'c3.txt'), diff: '@@ -0,0 +1,2 @@\n+new\n+file', added: 2, removed: 0, created: true },
+  ])
+  // c2.txt was written with the text it had, so it is not listed; a cell that writes nothing has no changes.
+  assert.equal((await run("await read('c1.txt', 1, 1)")).changes, undefined)
+})
+test('a cell that throws still lists what it changed, and a large diff is cut while its counts stay exact', async () => {
+  fs.writeFileSync(path.join(dir, 'big.txt'), '')
+  const failed = await run("await write('big.txt', data.join('\\n')); missing.x", Array.from({ length: 1000 }, (_, i) => 'row ' + i))
+  assert.equal(failed.ok, false)
+  const [change] = failed.changes
+  assert.deepEqual({ added: change.added, removed: change.removed, truncated: change.truncated, created: change.created }, { added: 1000, removed: 0, truncated: true, created: undefined })
+  assert.equal(change.diff.split('\n').length, 400)
+})
 test('find lists files as relative paths and skips node_modules, target, dist and junctions', async () => {
   fs.mkdirSync(path.join(dir, 'nav/src/deep'), { recursive: true }); fs.mkdirSync(path.join(dir, 'nav/node_modules/x'), { recursive: true }); fs.mkdirSync(path.join(dir, 'nav/dist'), { recursive: true }); fs.mkdirSync(path.join(dir, 'nav/target'), { recursive: true })
   fs.writeFileSync(path.join(dir, 'nav/src/deep/a.ts'), 'export const CONDEMN = 1\n// two\nfunction condemn() {}\n')
