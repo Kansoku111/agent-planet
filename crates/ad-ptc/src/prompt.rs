@@ -54,23 +54,23 @@ impl PromptInfo<'_> {
 
 /// The description of the `js` tool.
 pub fn tool_description(info: &PromptInfo) -> String {
+    // Ordered by use: a local 35B model reached for find and grep once they came first and wrote
+    // absolute Windows paths in 90% of its calls (once mistyping 場 as 场: ENOENT) while every helper
+    // resolves relative ones (2026-12-07).
     let mut text = format!(
-        "Run JavaScript in a persistent Node.js REPL whose working directory is the task folder.\n\
+        "Run JavaScript in a persistent Node.js REPL. Its working directory is the task folder: give paths relative to it ('src/app.ts'), as find and grep return them.\n\
          Top-level await works. Names you declare (const, let, function, class) stay defined for later calls, so keep file contents and results in variables instead of reading them again.\n\
-         What you get back: everything console.log printed, then the value of the last expression statement. Strings are shown raw, other values with util.inspect. Output over 30000 characters is cut in the middle.\n\
+         You get back what console.log printed, then the value of the last expression (strings raw, other values through util.inspect). Output over 30000 characters is cut in the middle.\n\
          Globals:\n\
+         - await find(glob?, {{path?, all?, max?}}) lists files (node_modules, .git, dist, build, target and similar folders are skipped unless all: true; at most max = 150, .total counts all).\n\
+         - await grep(pattern, {{path?, glob?, ignoreCase?, context?, max?}}) searches file contents (a regex string or a RegExp) and returns {{file, line, text}} matches, shown as file:line: text (at most max = 100, .total counts all).\n\
+         - await view(file, fromLine?, lineCount?) shows lines with their numbers; await editLines(file, fromLine, toLine, newText) replaces those lines (toLine = fromLine - 1 inserts before fromLine).\n\
+         - await read(file, fromLine?, lineCount?) returns the plain text. await write(file, text) creates or replaces a file. await edit(file, oldText, newText, {{all?}}) replaces exactly one occurrence of oldText (every one with all: true) and throws if it is missing or ambiguous.\n\
          {}\n\
-         - await read(file, fromLine?, lineCount?) returns the file's text (lines from fromLine, 1-based).\n\
-         - await write(file, text) creates or replaces a file (folders are created).\n\
-         - await edit(file, oldText, newText, {{all?}}) replaces exactly one occurrence of oldText (or every one with all: true); it throws if oldText is missing or ambiguous.\n\
-         - await find(glob?, {{path?, all?, max?}}) lists files as paths relative to the task folder (node_modules, .git, dist, build, target and similar folders are skipped unless all: true; at most max = 150 are returned, .total counts all).\n\
-         - await grep(pattern, {{path?, glob?, ignoreCase?, context?, max?}}) searches file contents (a regex string or a RegExp) and returns the matches as {{file, line, text}}, shown as file:line: text (at most max = 100; .total counts all).\n\
-         - await view(file, fromLine?, lineCount?) returns the lines with their numbers (read returns the plain text); await editLines(file, fromLine, toLine, newText) replaces those lines (toLine = fromLine - 1 inserts before fromLine).\n\
-         - data: the optional data argument of this call, as parsed JSON (undefined when not given; replaced on every call, so keep your own values under other names).\n\
+         - data: the optional data argument of this call, as parsed JSON (replaced on every call).\n\
          - fs, fsp (fs/promises), path, require, and every Node.js global.\n\
-         Several independent steps belong in one call (Promise.all for parallel work), for example:\n\
-         const [hits, cards, turn] = await Promise.all([grep('ATTACK', {{path: 'src'}}), view('src/cards.ts', 95, 140), view('src/turn.ts', 255, 190)])\n\
-         hits\n\
+         Independent steps go in one call, for example:\n\
+         const [hits, top, rest] = await Promise.all([grep('ATTACK', {{path: 'src'}}), view('src/turn.ts', 95, 140), view('src/turn.ts', 255, 190)])\n\
          A thrown error ends the call; the variables set before it stay. Start other processes only through sh.",
         info.sh_line()
     );
@@ -107,11 +107,11 @@ pub fn instructions(info: &PromptInfo, cwd: &Path) -> String {
         }
     };
     format!(
-        "You are a coding agent in Agent Planet, working on the user's machine ({platform}, Node.js {}, {}). The task folder is {}. {place} Today's date: {date}. Reply in the language of the user's latest message.\n\
+        "You are a coding agent in Agent Planet, working on the user's machine ({platform}, Node.js {}, {}). The task folder is {}; the js tool runs there, so files in it are named by relative paths. {place} Today's date: {date}. Reply in the language of the user's latest message.\n\
          \n\
-         You act mainly through the js tool, a persistent JavaScript REPL. Each call costs a full round trip, while work inside a call is cheap, so put everything a decision can depend on into one call: read every file you will need together, apply all the edits a step needs together, and run the tests in the same call as the edits when you already know what to change. Keep what you learn in variables and print only what you need to read; to inspect large data, compute summaries in code rather than printing it.\n\
+         You act mainly through the js tool. Each call costs a full round trip, while work inside a call is cheap, so put everything a decision can depend on into one call: read the files you will need together, apply the edits a step needs together, and run the tests in the same call as the edits when you already know what to change. Print only what you need to read; to inspect large data, compute summaries in code.\n\
          \n\
-         Put file contents and edit texts in the data argument rather than in JavaScript literals, e.g. code \"await write('src/a.js', data.a); await edit('src/b.js', data.old, data.new)\" with data {{\"a\": \"...\", \"old\": \"...\", \"new\": \"...\"}}: inside code, a template literal breaks on backticks and ${{, and a quoted string needs every backslash doubled. When a call fails, fix only the failing step; the variables from earlier calls are still there. Prefer edit for local changes and write for new files or full rewrites.\n\
+         Long file contents and edit texts can go in the data argument instead of JavaScript literals (code \"await write('src/a.js', data.a)\" with data {{\"a\": \"...\"}}): inside code, a template literal breaks on backticks and ${{, and a quoted string needs every backslash doubled. When a call fails, fix only the failing step; the variables from earlier calls are still there.\n\
          \n\
          Finish the whole task the user asked for before you answer: implement, run the relevant tests or checks, fix what fails. Do not stop to ask for confirmation, except before anything destructive or hard to undo. Your final answer is a short plain-text summary of what you did and how you verified it.",
         info.node_version,
@@ -168,7 +168,8 @@ mod tests {
             Path::new("C:/work"),
         );
         assert!(text.contains("Node.js 24.1.0, PowerShell 7"));
-        assert!(text.contains("The task folder is C:/work. Work only inside the task folder"));
+        assert!(text.contains("The task folder is C:/work; the js tool runs there"));
+        assert!(text.contains("Work only inside the task folder"));
         assert!(text.contains("${, and a quoted string"));
     }
 }
