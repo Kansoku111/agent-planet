@@ -8,7 +8,7 @@ use ad_core::{
     AssistantMessage, CancellationToken, ContentBlock, Context, Message, Provider, StopReason, StreamEvent,
     StreamOptions, ToolResultMessage, ToolSpec, Usage, UserMessage,
 };
-use ad_provider_chat::{ApiKey, ChatProvider, local, presets};
+use ad_provider_chat::{ApiKey, ChatProvider, ReasoningReplay, local, presets};
 use serde_json::{Value, json};
 use support::*;
 
@@ -716,4 +716,44 @@ async fn discovers_the_models_of_a_local_server() {
     );
     assert_eq!(requests[0].headers["authorization"], format!("Bearer {KEY}"));
     assert!(!requests[1].headers.contains_key("authorization"));
+}
+
+#[tokio::test]
+async fn earlier_reasoning_can_be_replayed_by_its_end() {
+    let server = Server::start(vec![hello()]).await;
+    let thinking = |text: &str| ContentBlock::Thinking {
+        text: text.into(),
+        signature: None,
+    };
+    let context = Context {
+        system_prompt: String::new(),
+        messages: vec![
+            user("start"),
+            assistant(
+                "local-llm",
+                "qwen",
+                StopReason::ToolUse,
+                vec![thinking("計画の前半。結論"), tool_call("call_1", json!({}))],
+            ),
+            tool_result("call_1", vec![ContentBlock::text("ok")]),
+            assistant(
+                "local-llm",
+                "qwen",
+                StopReason::Stop,
+                vec![thinking("短い"), ContentBlock::text("done")],
+            ),
+            user("next"),
+        ],
+        tools: Vec::new(),
+    };
+    let mut config = presets::local_llm(&server.url);
+    config.compat.reasoning_replay = ReasoningReplay::ReasoningContent;
+    config.compat.reasoning_replay_chars = Some(2);
+    let provider = provider_at(&server.url, config);
+    run_with(&provider, &model("local-llm", "qwen"), &context).await;
+
+    let requests = server.requests();
+    let messages = requests[0].body["messages"].as_array().unwrap();
+    assert_eq!(messages[1]["reasoning_content"], "…結論");
+    assert_eq!(messages[3]["reasoning_content"], "短い");
 }

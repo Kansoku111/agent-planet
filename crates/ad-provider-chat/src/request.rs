@@ -480,6 +480,21 @@ fn user_content(blocks: &[ContentBlock], images: bool) -> Option<Value> {
     }
 }
 
+/// The end of an earlier reasoning text, where its conclusion is, marked as cut.
+fn replayed_reasoning(text: &str, keep: Option<usize>) -> String {
+    match keep {
+        Some(keep) if text.chars().count() > keep => {
+            let start = text
+                .char_indices()
+                .rev()
+                .nth(keep.saturating_sub(1))
+                .map_or(0, |(i, _)| i);
+            format!("…{}", &text[start..])
+        }
+        _ => text.to_owned(),
+    }
+}
+
 fn assistant_message(
     provider_id: &str,
     compat: &Compat,
@@ -544,7 +559,11 @@ fn assistant_message(
             ReasoningReplay::ReasoningContent => Some("reasoning_content"),
         };
         if let Some(field) = field {
-            out.insert(field.into(), json!(reasoning.join("\n")));
+            let joined = reasoning.join("\n");
+            out.insert(
+                field.into(),
+                json!(replayed_reasoning(&joined, compat.reasoning_replay_chars)),
+            );
         }
     }
     if compat.require_reasoning_content && !out.contains_key("reasoning_content") {

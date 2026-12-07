@@ -65,6 +65,12 @@ pub struct Compat {
     /// that disables reasoning, for endpoints without a [`ThinkingParam`].
     pub effort_map: BTreeMap<String, Option<String>>,
     pub reasoning_replay: ReasoningReplay,
+    /// Replay only the last this many characters of each earlier reasoning text (`None`: all of it).
+    /// A local 35B model shown its own earlier plans of 20k+ characters wrote another one before
+    /// almost every call, reaching its thinking budget again and again; shown their last 400
+    /// characters it thought about 150 tokens a call, as without PTC (2026-12-08). The cut depends
+    /// only on each message, so a growing conversation keeps its prefix for the server's cache.
+    pub reasoning_replay_chars: Option<usize>,
     /// DeepSeek rejects a thinking-mode history whose assistant messages lack
     /// `reasoning_content`; an empty one is added where none is known.
     pub require_reasoning_content: bool,
@@ -100,6 +106,7 @@ impl Default for Compat {
             reasoning_effort: false,
             effort_map: BTreeMap::new(),
             reasoning_replay: ReasoningReplay::SameField,
+            reasoning_replay_chars: None,
             require_reasoning_content: false,
             stream_usage: true,
             store_false: false,
@@ -129,6 +136,8 @@ pub struct CompatOverride {
     pub effort_map: Option<BTreeMap<String, Option<String>>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning_replay: Option<ReasoningReplay>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_replay_chars: Option<Option<usize>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub require_reasoning_content: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -167,6 +176,7 @@ impl CompatOverride {
             reasoning_effort,
             effort_map,
             reasoning_replay,
+            reasoning_replay_chars,
             require_reasoning_content,
             stream_usage,
             store_false,

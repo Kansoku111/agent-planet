@@ -723,6 +723,18 @@ fn merge_local_llm(current: &LocalLlmSettings, value: &Value) -> Result<LocalLlm
     if let Some(thinking) = value.get("thinking") {
         next.thinking = choose::<LocalLlmThinking>(thinking, "localLlm.thinking")?;
     }
+    if let Some(chars) = value.get("thinkingReplayChars") {
+        next.thinking_replay_chars = match chars {
+            Value::Null => None,
+            other => Some(
+                other
+                    .as_u64()
+                    .filter(|n| *n <= 1_000_000)
+                    .ok_or("thinkingReplayChars は 0〜1000000 の整数で指定してください")?
+                    as usize,
+            ),
+        };
+    }
     if let Some(temperature) = value.get("temperature") {
         next.temperature = match temperature {
             Value::Null => None,

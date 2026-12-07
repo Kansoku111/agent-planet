@@ -60,6 +60,7 @@ async fn connecting_saves_the_listed_models_and_removing_forgets_them() {
                 "builtinMcp": true,
                 "customInstructions": "短く答えて",
                 "thinking": "qwen",
+                "thinkingReplayChars": 400,
                 "temperature": 0.4,
             }
         }))
@@ -79,6 +80,12 @@ async fn connecting_saves_the_listed_models_and_removing_forgets_them() {
         ad_config::settings::LocalLlmThinking::Qwen
     );
     assert_eq!(settings.get().local_llm.temperature, Some(0.4));
+    assert_eq!(settings.get().local_llm.thinking_replay_chars, Some(400));
+    assert!(
+        settings
+            .update(&json!({"localLlm": {"thinkingReplayChars": "all"}}))
+            .is_err()
+    );
 
     let removed = local_llm::remove(&settings, &credentials).unwrap();
     assert_eq!(removed.current.local_llm.base_url, None);

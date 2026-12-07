@@ -365,6 +365,7 @@ impl ProviderFactory {
                 }
                 let mut config = presets::local_llm(base_url);
                 config.compat.images = local.supports_images;
+                config.compat.reasoning_replay_chars = local.thinking_replay_chars;
                 match local.thinking {
                     LocalLlmThinking::None => {}
                     LocalLlmThinking::ReasoningEffort => {

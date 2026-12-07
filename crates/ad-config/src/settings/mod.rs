@@ -280,6 +280,8 @@ pub struct LocalLlmSettings {
     pub max_output: Option<u64>,
     /// Thinking / reasoning wire parameter dialect.
     pub thinking: LocalLlmThinking,
+    /// Send back only the last this many characters of each earlier thinking text (`None`: all).
+    pub thinking_replay_chars: Option<usize>,
     /// Whether to send images to local models.
     pub supports_images: bool,
     /// Sampling temperature override; `None` leaves the server default.
@@ -308,6 +310,7 @@ impl Default for LocalLlmSettings {
             context_window: None,
             max_output: None,
             thinking: LocalLlmThinking::None,
+            thinking_replay_chars: None,
             supports_images: true,
             temperature: None,
         }
