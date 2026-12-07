@@ -132,6 +132,13 @@ pub struct TurnError {
     pub message: String,
 }
 
+/// A command that goes on behind a turn that has answered.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct BackgroundWork {
+    pub label: String,
+    pub since: i64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Turn {
@@ -143,6 +150,9 @@ pub struct Turn {
     pub error: Option<TurnError>,
     pub user: Prompt,
     pub items: Vec<Item>,
+    /// While a turn run without a terminal has answered and waits for these.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub background: Vec<BackgroundWork>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<TurnUsage>,
     /// The task's score up to the end of this turn.
@@ -414,6 +424,7 @@ impl Conversation {
             items: Vec::new(),
             usage: None,
             total_score: None,
+            background: Vec::new(),
             output_speed: None,
             rev: 0,
         });

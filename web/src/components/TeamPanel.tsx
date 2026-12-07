@@ -30,6 +30,7 @@ const isStoppable = (child: TeamChild) => isActive(child) || child.state === 're
 
 /** An idle child whose last turn ended in a report is waiting for the leader's audit. */
 export function stateLabel(child: TeamChild) {
+  if (child.state === 'running' && child.backgroundWork?.length) return `裏で作業中（${child.backgroundWork.length}）`
   if (child.state === 'idle' && child.lastReport?.kind === 'report') return '報告済み'
   return STATE_LABEL[child.state]
 }

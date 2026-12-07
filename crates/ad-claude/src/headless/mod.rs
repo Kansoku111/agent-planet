@@ -37,7 +37,7 @@ use uuid::Uuid;
 use crate::launch::{self, Env};
 use crate::manager::{Environment, FindClaude};
 use crate::speed::Speed;
-use crate::transcript::{Prompt as TurnPrompt, Turn, TurnStatus};
+use crate::transcript::{BackgroundWork, Prompt as TurnPrompt, Turn, TurnStatus};
 use crate::usage::{Pricer, Score};
 
 pub use events::{ResultUsage, apply_event};
@@ -448,11 +448,13 @@ impl Runner {
             items: Vec::new(),
             usage: None,
             total_score: None,
+            background: Vec::new(),
             output_speed: None,
             rev: 0,
         };
         let before = session.score_so_far();
         session.score = Some(before);
+        session.unheard = None;
         // Room for this turn.
         let over = session.turns.len().saturating_sub(TURNS_KEPT - 1);
         session.turns.drain(..over);
@@ -525,6 +527,13 @@ impl Runner {
         live.commands.send(Command::Write(line)).is_ok()
     }
 
+    /// What the running turn waits for in the background, having answered.
+    pub fn waiting(&self, id: &str) -> Vec<BackgroundWork> {
+        let state = self.0.lock();
+        let live = state.live.get(id);
+        live.map_or_else(Vec::new, |live| live.run.turn.background.clone())
+    }
+
     /// Stops the running turn; its conversation stays, and the next run resumes it.
     pub fn stop(&self, id: &str) -> bool {
         let mut state = self.0.lock();
@@ -551,7 +560,28 @@ impl Runner {
         true
     }
 
-    /// Ends every running turn (the app is closing); each is saved as cut off.
+    /// The [`RunnerEvent::Finished`] of an answer that was in when the app closed, which
+    /// nobody heard then. Given once.
+    pub fn take_unheard(&self, id: &str) -> Option<RunnerEvent> {
+        let mut state = self.0.lock();
+        let session = state.sessions.get_mut(id)?;
+        let unheard = session.unheard.take()?;
+        self.0.save(session, None);
+        Some(RunnerEvent::Finished {
+            id: id.to_string(),
+            report: Report {
+                status: TurnStatus::Done,
+                text: unheard.text,
+                error: None,
+                denials: unheard.denials,
+                usage: None,
+            },
+            score: session.score_so_far(),
+        })
+    }
+
+    /// Ends every running turn (the app is closing); each is saved as cut off, unless it
+    /// had answered and only waited for the background.
     pub async fn shutdown(&self) {
         {
             let mut state = self.0.lock();
@@ -624,6 +654,7 @@ impl Inner {
         }
         let speed = live.run.speed_changed();
         let turn = effects.turn_changed.then(|| turn_json(&live.run.turn));
+        let waiting_changed = effects.waiting_changed;
         // A changed turn carries its speed.
         if turn.is_none()
             && let Some(speed) = speed
@@ -655,6 +686,10 @@ impl Inner {
                 id: id.to_string(),
                 turn,
             });
+        }
+        // Whoever lists sessions says what they wait for.
+        if waiting_changed && let Some(session) = state.sessions.get(id) {
+            self.send(RunnerEvent::Session(session.summary(true)));
         }
         effects.close_input
     }
@@ -714,6 +749,11 @@ impl Inner {
         let score = turn.total_score.unwrap_or(live.before);
         let turn = turn_json(&turn);
         let session = state.sessions.get_mut(id).map(|session| {
+            session.unheard =
+                (quiet && report.status == TurnStatus::Done).then(|| session::Unheard {
+                    text: report.text.clone(),
+                    denials: report.denials.clone(),
+                });
             session.turns.push(turn.clone());
             session.updated_at = now;
             session.score = Some(score);

@@ -17,7 +17,7 @@
 | `transcript.rs` / `watch.rs` / `usage.rs` | 会話ファイルの読み取り（読むだけ）と使用量・料金 |
 | `launch.rs` / `skills.rs` | `claude` の場所、環境変数、起動引数、スキルの一覧 |
 | `store.rs` | `terminals.json`（旧版と同じキー。会話履歴の検索 MCP もこれを読む） |
-| `headless/` | `claude -p`（stream-json）。ターンの順番待ち、追加指示、背景コマンドの待ち（2 時間。監視だけなら 5 分）、停止、旧版と同じ形のセッション保存 |
+| `headless/` | `claude -p`（stream-json）。ターンの順番待ち、追加指示、背景コマンドの待ち（2 時間。監視だけなら 5 分。返答済みなら停止やアプリの終了でも返答は `done` として残し、終了で伝えられなかった分は `take_unheard` で次の起動に渡す）、停止、旧版と同じ形のセッション保存 |
 | `auth.rs` | `claude auth status` で支払い方法を調べ、利用者の同意を記録する |
 | `usage_limit.rs` | エラーの文章が利用上限を使い切ったことを示すかを判定する（旧版 `leader-usage-limit.js`。単なる HTTP 429 は含めない） |
 | `speed.rs` | 画面なしの実行で、返答の文章が届く速さ（`Turn.outputSpeed`、`RunnerEvent::Speed`）。通常タスクの `ad-server` の `tasks/speed.rs` と同じ規則 |

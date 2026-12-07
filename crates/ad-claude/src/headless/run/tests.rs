@@ -44,6 +44,7 @@ impl Fed {
             items: Vec::new(),
             usage: None,
             total_score: None,
+            background: Vec::new(),
             output_speed: None,
             rev: 0,
         };
@@ -301,7 +302,8 @@ fn an_untaken_message_keeps_the_input_open_for_the_turn_it_starts() {
     assert!(fed.event(denied("Yes", "Write")).close_input);
     let (turn, report) = fed.exit(0);
     assert_eq!(kinds(&turn), ["agent", "steer", "agent"]);
-    assert_eq!(report.text, "Yes");
+    // What was answered before the message is not replaced by the answer to it.
+    assert_eq!(report.text, "はい\n\nYes");
     let tools: Vec<&str> = report
         .denials
         .iter()
@@ -429,6 +431,63 @@ fn a_turn_that_only_answers_a_notice_does_not_replace_the_report() {
     fed.at(10, result("監視が期限切れです"));
     let (_, report) = fed.exit(0);
     assert_eq!(report.text, "報告\n\n監視が期限切れです");
+}
+
+#[test]
+fn a_message_after_the_answer_adds_to_the_report() {
+    let mut fed = Fed::new();
+    fed.event(background(&[("b1", "bench")]));
+    fed.event(result("報告"));
+    let line = fed.run.steer("どのファイル？").unwrap();
+    fed.at(10, init());
+    fed.at(10, replay(&line));
+    fed.at(10, called("m2", "t2", "Read"));
+    fed.at(10, result("log.txt です"));
+    // Work that the background then wakes it for replaces neither, only its own like.
+    for (seconds, text) in [(20, "集計 1 回目"), (30, "集計 2 回目")] {
+        fed.at(seconds, init());
+        fed.at(seconds, called("m3", "t3", "Read"));
+        fed.at(seconds, result(text));
+    }
+    let (_, report) = fed.exit(0);
+    assert_eq!(report.text, "報告\n\nlog.txt です\n\n集計 2 回目");
+}
+
+#[test]
+fn a_stop_or_the_apps_end_after_the_answer_keeps_it() {
+    for ended in [Ended::Stopped, Ended::Closing] {
+        let mut fed = Fed::new();
+        fed.event(background(&[("b1", "bench")]));
+        fed.event(result("報告"));
+        let (turn, report) = fed.end(ended);
+        assert_eq!(turn.status, TurnStatus::Done);
+        assert!(turn.background.is_empty());
+        assert_eq!(
+            report.text,
+            "報告\n\n（終わっていないバックグラウンドの作業は止めました: bench）"
+        );
+    }
+    // A turn of its own under way is work cut short.
+    let mut fed = Fed::new();
+    fed.event(background(&[("b1", "bench")]));
+    fed.event(result("報告"));
+    fed.at(10, init());
+    assert_eq!(fed.end(Ended::Stopped).1.status, TurnStatus::Cancelled);
+}
+
+#[test]
+fn the_turn_says_what_it_waits_for_once_it_has_answered() {
+    let mut fed = Fed::new();
+    assert!(!fed.event(background(&[("b1", "bench")])).waiting_changed);
+    assert!(fed.event(result("報告")).waiting_changed);
+    let shown = serde_json::to_value(&fed.run.turn).unwrap();
+    assert_eq!(
+        shown["background"],
+        json!([{ "label": "bench", "since": 10 }])
+    );
+    // A turn of its own: it works again.
+    assert!(fed.event(init()).waiting_changed);
+    assert!(fed.run.turn.background.is_empty());
 }
 
 #[test]

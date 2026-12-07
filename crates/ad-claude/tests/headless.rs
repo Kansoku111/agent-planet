@@ -324,6 +324,34 @@ async fn work_in_the_background_is_waited_for() {
         text.starts_with("report") && text.ends_with("止まった作業: log watch）"),
         "{text}"
     );
+
+    let waiting = |event: &RunnerEvent| matches!(event, RunnerEvent::Turn { turn, .. } if turn["background"].is_array());
+    let left = "started\n\n（終わっていないバックグラウンドの作業は止めました: npm test）";
+
+    // A stop while it only waits keeps the answer.
+    let (runner, mut events) = Runner::load(setup.options(Waits::default())).unwrap();
+    runner.run(&id, "background 0", Extras::default()).unwrap();
+    wait_for(&mut events, waiting).await;
+    assert_eq!(runner.waiting(&id)[0].label, "npm test");
+    assert!(runner.stop(&id));
+    let (status, text, _) = finished(&mut events).await;
+    assert_eq!((status.as_str(), text.as_str()), ("done", left));
+
+    // So does the app's end, which nobody hears of: the next start tells it, once.
+    runner.run(&id, "background 0", Extras::default()).unwrap();
+    wait_for(&mut events, waiting).await;
+    runner.shutdown().await;
+    let (again, _events) = Runner::load(setup.options(Waits::default())).unwrap();
+    let turn = again.turns(&id).unwrap().pop().unwrap();
+    assert_eq!(
+        (turn["status"].as_str(), turn.get("background")),
+        (Some("done"), None)
+    );
+    let Some(RunnerEvent::Finished { report, .. }) = again.take_unheard(&id) else {
+        panic!("the answer is kept");
+    };
+    assert_eq!(report.text, left);
+    assert!(again.take_unheard(&id).is_none());
 }
 
 #[tokio::test]

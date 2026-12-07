@@ -7,6 +7,7 @@ import { StateIcon, stateLabel, TeamPanel, TeamToggle } from './TeamPanel'
 import { OpenInMenu } from './ThreadView'
 import { TurnView } from './TurnView'
 import { useConversationScroll } from './useConversationScroll'
+import { WorkChip } from './WorkChip'
 
 /**
  * A team's Claude child: Claude Code run headless (server/claude-runner.js),
@@ -30,6 +31,9 @@ export function AgentView({ taskId }: { taskId: string }) {
 
   if (!team || !child) return <div className="main-empty">この子は見つかりません</div>
   const working = child.state === 'running'
+  // It has answered and only what it started in the background goes on: a message goes at once.
+  const behind = working ? child.backgroundWork ?? [] : []
+  const busy = working && !behind.length
   // Antigravity takes a message only as a turn of its own.
   const steerable = child.provider !== 'agy'
   const followups = child.followups ?? []
@@ -60,10 +64,10 @@ export function AgentView({ taskId }: { taskId: string }) {
           <h1 className="thread-heading" title={child.title}>{child.name === child.title ? child.title : `${child.name}: ${child.title}`}</h1>
           <span className="header-chip" title={team.workspace}><FolderOpen size={13} />{workspaceLabel(team.workspace, myPc, names)}</span>
           <span className="header-chip" title={`${child.modelName}${child.effort ? ` · ${child.effort}` : ''}`}>{child.modelName}</span>
-          <span className={`header-chip terminal-status ${working ? 'running' : 'idle'}`}>
+          <WorkChip className={`header-chip terminal-status ${busy ? 'running' : 'idle'}`} work={behind}>
             <StateIcon state={child.state} size={12} />
-            {stateLabel(child)}
-          </span>
+            {behind.length ? <><span className="wide-label">{stateLabel(child)}</span><span className="narrow-label">裏作業</span></> : stateLabel(child)}
+          </WorkChip>
         </div>
         <div className="header-right">
           <TeamToggle team={team} />
@@ -135,7 +139,7 @@ export function AgentView({ taskId }: { taskId: string }) {
                 {...ime.fieldProps}
                 value={text}
                 rows={1}
-                placeholder={working ? 'フォローアップを入力（作業が終わったら送信します）' : `子「${child.name}」に送るメッセージ（返事はリーダーにも届きます）`}
+                placeholder={busy ? 'フォローアップを入力（作業が終わったら送信します）' : `子「${child.name}」に送るメッセージ（返事はリーダーにも届きます）`}
                 aria-label={`子「${child.name}」に送るメッセージ`}
                 onChange={(event) => setText(event.target.value)}
                 onKeyDown={(event) => {
@@ -150,7 +154,7 @@ export function AgentView({ taskId }: { taskId: string }) {
                   void submit()
                 }}
               />
-              <button type="button" className="terminal-send" aria-label="送信" title={working ? '送信待ちに追加' : '送信'} disabled={sending || !text.trim()}
+              <button type="button" className="terminal-send" aria-label="送信" title={busy ? '送信待ちに追加' : '送信'} disabled={sending || !text.trim()}
                 onPointerDown={(event) => {
                   event.preventDefault()
                   ime.confirm()

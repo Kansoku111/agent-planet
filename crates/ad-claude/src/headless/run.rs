@@ -16,7 +16,9 @@ use uuid::Uuid;
 use super::Cli;
 use super::events::{self, ResultUsage, clip};
 use crate::speed::{Speed, SpeedMeter};
-use crate::transcript::{Item, ToolStatus, Turn, TurnError, TurnStatus, spends_elsewhere};
+use crate::transcript::{
+    BackgroundWork, Item, ToolStatus, Turn, TurnError, TurnStatus, spends_elsewhere,
+};
 use crate::usage::{Pricer, SavedScore, Score, TurnUsage, response_usage};
 
 /// Saved with a turn the app's own end cut off.
@@ -78,6 +80,8 @@ pub(super) fn agy_line(content: &Value) -> String {
 #[derive(Debug, Default)]
 pub(super) struct Effects {
     pub turn_changed: bool,
+    /// What the turn waits for in the background is not what it was.
+    pub waiting_changed: bool,
     /// Claude Code started: its session exists from now on.
     pub started: bool,
     pub model_in_use: Option<String>,
@@ -145,8 +149,8 @@ pub(super) struct Run {
     denials: Vec<Value>,
     /// There is a result, and Claude Code has not started a turn of its own since.
     answered: bool,
-    /// Commands running in the background: task ID and description.
-    background: Vec<(String, String)>,
+    /// Commands running in the background, by task ID.
+    background: Vec<(String, BackgroundWork)>,
     cut_off_background: Vec<String>,
     /// Monitor calls, and the task IDs of the watches among the background tasks.
     monitor_calls: HashSet<String>,
@@ -157,8 +161,12 @@ pub(super) struct Run {
     stops: Vec<String>,
     /// What is reported: the replies since the last turn that did work.
     reply: String,
-    /// The turn now running did work, or took a message: its reply stands on its own.
+    /// The turn now running did work: its reply stands on its own.
     worked: bool,
+    /// The turn now running took a message, and how much of `reply` no later turn replaces:
+    /// what was answered before a message and the answer to it were each asked for.
+    asked: bool,
+    sealed: usize,
     responses: Vec<Response>,
     streaming: Option<String>,
     /// Calls whose own replies are not in this stream.
@@ -200,6 +208,8 @@ impl Run {
             stops: Vec::new(),
             reply: String::new(),
             worked: false,
+            asked: false,
+            sealed: 0,
             responses: Vec::new(),
             streaming: None,
             elsewhere: HashSet::new(),
@@ -256,11 +266,7 @@ impl Run {
         self.speed.tick(now);
         let due = |until: Option<Instant>| until.is_some_and(|until| until <= now);
         if due(self.background_until) {
-            self.cut_off_background = self
-                .background
-                .iter()
-                .map(|(_, what)| what.clone())
-                .collect();
+            self.cut_off_background = labels(&self.background);
             self.stops = self
                 .background
                 .iter()
@@ -328,8 +334,24 @@ impl Run {
         false
     }
 
+    /// Notes on the turn what it waits for behind its answer. True when that changed.
+    fn note_waiting(&mut self) -> bool {
+        let waiting: Vec<BackgroundWork> = if self.answered {
+            self.background
+                .iter()
+                .map(|(_, work)| work.clone())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let changed = waiting != self.turn.background;
+        self.turn.background = waiting;
+        changed
+    }
+
     /// `background_tasks_changed` lists everything that runs in the background.
-    fn on_background(&mut self, tasks: &Value, now: Instant) {
+    fn on_background(&mut self, tasks: &Value, now_ms: i64, now: Instant) {
+        let before = std::mem::take(&mut self.background);
         self.background = tasks
             .as_array()
             .into_iter()
@@ -345,11 +367,17 @@ impl Run {
             })
             .map(|task| {
                 let text = |name: &str| task[name].as_str();
-                let what = text("description").or_else(|| text("task_type"));
-                (
-                    text("task_id").unwrap_or("").to_string(),
-                    what.unwrap_or("").to_string(),
-                )
+                let id = text("task_id").unwrap_or("");
+                let label = text("description")
+                    .or_else(|| text("task_type"))
+                    .filter(|label| !label.is_empty())
+                    .unwrap_or("名前なし");
+                let known = before.iter().find(|(known, _)| known == id);
+                let work = BackgroundWork {
+                    label: label.to_string(),
+                    since: known.map_or(now_ms, |(_, work)| work.since),
+                };
+                (id.to_string(), work)
             })
             .collect();
         if !self.answered || !self.input_open {
@@ -486,15 +514,20 @@ impl Run {
     /// it instead of taking its place.
     fn keep_reply(&mut self, said: &str) {
         let worked = std::mem::take(&mut self.worked);
+        let asked = std::mem::take(&mut self.asked);
         if said.is_empty() {
             return;
         }
         if worked {
-            self.reply.clear();
-        } else if !self.reply.is_empty() {
+            self.reply.truncate(self.sealed);
+        }
+        if !self.reply.is_empty() {
             self.reply.push_str("\n\n");
         }
         self.reply.push_str(said);
+        if asked {
+            self.sealed = self.reply.len();
+        }
     }
 
     fn on_result(&mut self, event: &Value, now: Instant) -> bool {
@@ -534,6 +567,21 @@ impl Run {
         now_ms: i64,
         now: Instant,
     ) -> Effects {
+        let mut effects = self.read_event(event, pricer, now_ms, now);
+        if self.note_waiting() {
+            effects.turn_changed = true;
+            effects.waiting_changed = true;
+        }
+        effects
+    }
+
+    fn read_event(
+        &mut self,
+        event: &Value,
+        pricer: &dyn Pricer,
+        now_ms: i64,
+        now: Instant,
+    ) -> Effects {
         if self.cli == Cli::Agy {
             return self.on_agy_event(event, pricer, now_ms, now);
         }
@@ -567,7 +615,7 @@ impl Run {
                 return effects;
             }
             (Some("system"), Some("background_tasks_changed")) => {
-                self.on_background(&event["tasks"], now);
+                self.on_background(&event["tasks"], now_ms, now);
                 return effects;
             }
             (Some("result"), _) => {
@@ -615,7 +663,8 @@ impl Run {
         {
             if !steer.taken {
                 steer.taken = true;
-                self.worked = true;
+                self.asked = true;
+                self.sealed = self.reply.len();
                 self.turn.items.push(Item::Steer {
                     id: steer.uuid.clone(),
                     text: steer.text.clone(),
@@ -664,6 +713,7 @@ impl Run {
         }
         let speed = self.speed.finish();
         let mut turn = self.turn;
+        turn.background.clear();
         turn.output_speed = speed;
         turn.status = report.status;
         turn.ended_at = Some(now_ms);
@@ -688,6 +738,16 @@ impl Run {
         (turn, report)
     }
 
+    /// Claude Code answered, and only what runs behind it is left.
+    fn answer_stands(&self) -> bool {
+        self.cli == Cli::Claude
+            && self.answered
+            && self
+                .result
+                .as_ref()
+                .is_some_and(|result| result["is_error"] != true)
+    }
+
     fn report(&mut self, ended: Ended) -> Report {
         let failed = |message: String| Report {
             status: TurnStatus::Error,
@@ -701,8 +761,15 @@ impl Run {
                 "読み取り専用の Antigravity がツール「{tool}」を使ったため止めました。読み取り専用の制限が効いていない可能性があります。"
             ));
         }
+        // The wait for the background was ended from outside: said beside the answer.
+        let mut left_behind = Vec::new();
         let (code, stderr, not_started) = match ended {
             Ended::Refused(refusal) => return failed(refusal),
+            // A stop or the app's end then takes nothing from the answer.
+            Ended::Stopped | Ended::Closing if self.answer_stands() => {
+                left_behind = std::mem::take(&mut self.background);
+                (None, String::new(), None)
+            }
             // Nobody hears of it before the next start.
             Ended::Closing => return failed(CUT_OFF.to_string()),
             Ended::Stopped => {
@@ -728,20 +795,14 @@ impl Run {
             let mut text = std::mem::take(&mut self.reply);
             if !self.cut_off_background.is_empty() {
                 let minutes = (self.waited.as_secs() + 30) / 60;
-                let left: Vec<&str> = self
-                    .cut_off_background
-                    .iter()
-                    .map(|what| {
-                        if what.is_empty() {
-                            "名前なし"
-                        } else {
-                            what
-                        }
-                    })
-                    .collect();
                 text.push_str(&format!(
                     "\n\n（バックグラウンドの作業が {minutes} 分たっても終わらなかったため、待つのをやめました。止まった作業: {}）",
-                    left.join("、")
+                    self.cut_off_background.join("、")
+                ));
+            } else if !left_behind.is_empty() {
+                text.push_str(&format!(
+                    "\n\n（終わっていないバックグラウンドの作業は止めました: {}）",
+                    labels(&left_behind).join("、")
                 ));
             }
             return Report {
@@ -776,6 +837,13 @@ impl Run {
             ..failed(message)
         }
     }
+}
+
+fn labels(background: &[(String, BackgroundWork)]) -> Vec<String> {
+    background
+        .iter()
+        .map(|(_, work)| work.label.clone())
+        .collect()
 }
 
 mod agy;

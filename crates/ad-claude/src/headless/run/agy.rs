@@ -287,6 +287,7 @@ mod tests {
             items: Vec::new(),
             usage: None,
             total_score: None,
+            background: Vec::new(),
             output_speed: None,
             rev: 0,
         };

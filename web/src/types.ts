@@ -93,7 +93,7 @@ export interface TerminalSummary {
   /** Agents or commands that go on in the background after the turn ended; starting Claude Code again would end them. */
   background: number
   /** What each of them is (a command or its description, an agent type) and since when it runs. */
-  backgroundWork?: { label: string; since: number }[]
+  backgroundWork?: BackgroundWork[]
   exitCode: number | null
   workspaceTrustRequired?: boolean
   /** Chosen in Agent Planet and passed as `claude --model` / `--effort`; null leaves Claude Code's own default. */
@@ -141,6 +141,8 @@ export interface TeamChild {
   closed: boolean
   /** Working on something the leader sent; its report goes to the leader. */
   awaiting: boolean
+  /** A Claude child that has answered and still runs: what it waits for. */
+  backgroundWork?: BackgroundWork[]
   /** Messages from the leader waiting for the child to be free. */
   pending: number
   /** What the user wrote to a Claude child while it worked: sent when its turn ends, or at once with "割り込む". */
@@ -294,6 +296,9 @@ export interface OutputSpeed {
   basis?: 'usage'
 }
 
+/** A command or agent that goes on behind an answered turn. */
+export interface BackgroundWork { label: string; since: number }
+
 export interface Turn {
   id: string
   startedAt: number
@@ -303,6 +308,8 @@ export interface Turn {
   error: { message: string; detail?: string } | null
   user: { text: string; images: ImageRef[]; plan?: boolean }
   items: TurnItem[]
+  /** While a Claude Code turn without a terminal has answered and waits for these. */
+  background?: BackgroundWork[]
   usage?: TurnUsage
   totalScore?: UsageScore
   /** The cumulative GP estimate includes an unchanged, pre-fix GP turn. */

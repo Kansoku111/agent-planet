@@ -36,8 +36,18 @@ pub(super) struct Session {
     pub score: Option<Score>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fork_from: Option<String>,
+    /// An answer that the app's end kept from whoever waited for it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unheard: Option<Unheard>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub(super) struct Unheard {
+    pub text: String,
+    pub denials: Vec<Value>,
 }
 
 fn score_of(value: &Value) -> Option<Score> {

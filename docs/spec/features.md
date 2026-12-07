@@ -95,7 +95,7 @@ GP・CL・チームの子は外部のエージェントなので、Agent Desk �
 |---|---|---|---|---|---|
 | GP（Codex タスク）（約 1,500） | Codex app-server の会話・承認・質問・steer・`$skill`。別モデルへの付け替え通知が来たら停止。サンドボックスと承認方針は権限から決める | `codex-runner.js`、`codex-app-server.js`、`codex-work-server.js`、`codex-events.js`、`codex-models.js`、`codex-usage.js`、`rpc-handlers-codex.js` | `CodexView`、`CodexModelPicker`、`CodexPermissionPicker`、`CodexQuestionCard`、プロジェクト行の「GP」 | `@openai/codex` 0.169.0（同梱の実行ファイル） | L |
 | CL（Claude Code の端末）（約 2,300） | 利用者の `claude` を PTY で動かす。端末表示とチャット表示、hook で状態（実行中・承認待ち・裏の作業）、質問フォーム、承認画面の読み取り、再開、モデル切り替え | `terminals.js`(1268)、`terminal-helpers.js`、`claude-transcript.js`、`conversation-watch.js`、`claude-hook.js`、`claude-question-hook.js`、`claude-code-mode.js` | `TerminalView`、`TerminalChat`、`TerminalPickers` | Claude Code CLI、`node-pty`、`@xterm/headless`・`addon-serialize`・`addon-unicode11` | XL（端末の再現と画面の解析） |
-| 画面なしの Claude（約 800） | `claude -p` の stream-json、steer、背景コマンドの待ち（2 時間まで。Monitor だけなら 5 分）、認証方式の確認と課金の同意 | `claude-runner.js`(661)、`claude-auth.js`、`claude-worker-args.js` | `ClaudeAuthConsent`、`AgentView` | Claude Code CLI | M |
+| 画面なしの Claude（約 800） | `claude -p` の stream-json、steer、背景コマンドの待ち（2 時間まで。Monitor だけなら 5 分。返答済みで待つ間は「裏で作業中」と示し、止めても・アプリを終えても返答は届く）、認証方式の確認と課金の同意 | `claude-runner.js`(661)、`claude-auth.js`、`claude-worker-args.js` | `ClaudeAuthConsent`、`AgentView` | Claude Code CLI | M |
 
 CL の要点: hook は SessionStart、UserPromptSubmit、PostToolUse(Failure)、Notification、Stop(Failure)、PostModelSwitch、SubagentStart/Stop と、AskUserQuestion の PermissionRequest（待ち 7 日）。**Stop が届かないことがある**ので、会話ファイルと `~/.claude/sessions/<pid>.json` でも待機中を判定する。親から継いだ Claude のセッション用環境変数は除いて起動する。起動引数で `Agent`・`Task` を止める場合がある（サブエージェントの委託先の設定による）。Claude Code は版が上がると画面や記録が変わるので、旧版のテストの録画データを使い回せる。
 

@@ -910,6 +910,74 @@ async fn claude_children_report_and_take_the_users_messages() {
     script.lead_heard("作業が途中で止められました").await;
     settled(&running, &team).await;
 
+    // Answered and waiting on the background, the child says what for. The app's end then
+    // keeps the answer, which reaches the leader at the next start.
+    const LEFT: &str = "終わっていないバックグラウンドの作業は止めました: npm test";
+    let waiting = |running: &Running| {
+        let child = child_of(&summary(running, &team), "c1");
+        (child["backgroundWork"][0]["label"] == "npm test").then_some(())
+    };
+    window.ok("team.message", message("background 0")).await;
+    eventually("the child waiting", || waiting(&running)).await;
+    running.stop().await.unwrap();
+    let (running, mut window) = start_with(&folder, &script, &extras).await;
+    let heard = script.lead_heard(LEFT).await;
+    assert!(heard.last().contains("started"), "{}", heard.last());
+    settled(&running, &team).await;
+
+    // A message to a waiting child goes at once, and a stop keeps both answers.
+    window.ok("team.message", message("background 0")).await;
+    eventually("the child waiting", || waiting(&running)).await;
+    let sent = window.ok("team.message", message("途中の質問")).await;
+    assert_eq!(
+        child_of(&sent["team"], "c1")["followups"],
+        json!([]),
+        "{sent}"
+    );
+    let mut answered = false;
+    for _ in 0..200 {
+        let turns = window
+            .ok("team.childTurns", json!({ "taskId": task }))
+            .await;
+        let last = turns["turns"].as_array().unwrap().last().unwrap();
+        answered =
+            last["background"].is_array() && last["items"].to_string().contains("got: 途中の質問");
+        if answered {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(answered);
+    window
+        .ok(
+            "team.stopChild",
+            json!({ "teamId": team.id, "childId": child_id }),
+        )
+        .await;
+    let heard = script.lead_heard("got: 途中の質問").await;
+    assert!(
+        heard.last().contains("started") && heard.last().contains(LEFT),
+        "{}",
+        heard.last()
+    );
+    settled(&running, &team).await;
+
+    // 全停止 keeps the answer too, and still tells the leader to leave the child alone.
+    window.ok("team.message", message("background 0")).await;
+    eventually("the child waiting", || waiting(&running)).await;
+    window
+        .ok("team.stopAll", json!({ "teamId": team.id }))
+        .await;
+    let heard = script
+        .lead_heard("全停止の時点で返答は終わっていました")
+        .await;
+    assert!(
+        heard.last().contains(LEFT) && heard.last().contains("続きの指示を送らないでください"),
+        "{}",
+        heard.last()
+    );
+    settled(&running, &team).await;
+
     window
         .ok("thread.remove", json!({ "threadId": team.leader }))
         .await;

@@ -353,6 +353,14 @@ impl Teams {
                     }
                     continue;
                 }
+                // An answer that was in when the app ended goes to the leader after all.
+                if child.kind == ChildKind::Agent
+                    && let Some(task) = &child.task_id
+                    && let Some(event) = self.claude.take_unheard(task)
+                {
+                    self.on_claude(event).await;
+                    continue;
+                }
                 if !child.awaiting || child.closed || self.child_busy(child) {
                     continue;
                 }

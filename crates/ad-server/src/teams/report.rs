@@ -113,7 +113,15 @@ fn parts(
         .flatten()
         .collect::<Vec<_>>()
     };
+    const LEAVE_STOPPED: &str =
+        "ユーザーが止めた子には、ユーザーから指示があるまで続きの指示を送らないでください。";
     let (lines, next): (Vec<String>, Option<&'static str>) = match item.kind.as_str() {
+        "report" if item.by_user => (
+            framed(format!(
+                "{head} {who}から{added}報告が届きました（ユーザーの全停止の時点で返答は終わっていました）{rest}{unasked}"
+            )),
+            Some(LEAVE_STOPPED),
+        ),
         "report" => (
             framed(format!("{head} {who}から{added}報告が届きました{rest}{unasked}")),
             Some("合格なら close、直してほしい点や追加の作業は send で同じ子に送ってください。"),
@@ -135,7 +143,7 @@ fn parts(
             .into_iter()
             .flatten()
             .collect(),
-            Some("ユーザーが止めた子には、ユーザーから指示があるまで続きの指示を送らないでください。"),
+            Some(LEAVE_STOPPED),
         ),
         "cancelled" => (
             [

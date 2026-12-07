@@ -4306,6 +4306,10 @@ button.history-hit:hover { background: var(--bg-hover); }
   color: var(--text);
 }
 
+.narrow-label {
+  display: none;
+}
+
 .background-work {
   position: relative;
   flex: none;
@@ -4645,8 +4649,49 @@ button.terminal-status.active {
     display: inline-flex;
   }
 
+  /* A member's header has no room for the long label or wide gaps beside its buttons. */
+  .agent-view .main-header {
+    gap: 6px;
+    padding: 0 8px;
+  }
+
+  .agent-view .header-left {
+    gap: 4px;
+  }
+
+  .agent-view .header-right {
+    gap: 2px;
+  }
+
+  /* The title gives its room up first; the state only when there is none left. */
+  .agent-view .thread-heading {
+    flex: 1 1 0;
+  }
+
+  .agent-view .header-left .background-work,
+  .agent-view .header-chip.terminal-status {
+    flex-shrink: 1;
+    min-width: 0;
+    white-space: nowrap;
+  }
+
+  .agent-view .wide-label {
+    display: none;
+  }
+
+  .agent-view .narrow-label {
+    display: inline;
+  }
+
   .terminal-frame {
     padding: 4px 2px 2px 4px;
+  }
+}
+
+@media (max-width: 420px) {
+  /* Too narrow for even a few letters of the title. */
+  .agent-view .thread-heading {
+    display: none;
   }
 }
 

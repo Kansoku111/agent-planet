@@ -242,19 +242,33 @@ pub(super) fn run(flags: Flags) -> i32 {
                     Some(0) | None => FOREVER,
                     Some(ms) => Duration::from_millis(ms),
                 };
-                // A closed input ends the wait, as the real one does.
-                let received = receive(&inputs, wait);
-                if received == Err(RecvTimeoutError::Disconnected) {
-                    return 0;
-                }
-                run.background(json!([]));
-                if received.is_ok_and(|line| line["type"] == "control_request") {
-                    continue;
-                }
-                if first == "background" {
-                    run.init();
-                    run.say("finished");
-                    run.result("finished", json!({}));
+                loop {
+                    match receive(&inputs, wait) {
+                        // A closed input ends the wait, as the real one does.
+                        Err(RecvTimeoutError::Disconnected) => return 0,
+                        // A message added while it waits is a turn of its own.
+                        Ok(line) if line["type"] == "user" => {
+                            run.init();
+                            replay(&line);
+                            let reply = format!("got: {}", text_of(&line["message"]["content"]));
+                            run.say(&reply);
+                            run.result(&reply, json!({}));
+                        }
+                        // Asked to stop the command.
+                        Ok(_) => {
+                            run.background(json!([]));
+                            break;
+                        }
+                        Err(RecvTimeoutError::Timeout) => {
+                            run.background(json!([]));
+                            if first == "background" {
+                                run.init();
+                                run.say("finished");
+                                run.result("finished", json!({}));
+                            }
+                            break;
+                        }
+                    }
                 }
             }
             "watch" => {

@@ -230,6 +230,10 @@ impl Teams {
             "state": self.child_state(child),
             "closed": child.closed,
             "awaiting": child.awaiting,
+            "backgroundWork": match (child.kind, &child.task_id) {
+                (ChildKind::Agent, Some(task)) => self.claude.waiting(task),
+                _ => Vec::new(),
+            },
             "pending": child.pending.len(),
             "followups": child.followups.iter()
                 .map(|followup| json!({ "id": followup.id, "text": followup.text,
@@ -762,6 +766,34 @@ impl Teams {
         self.claude.set_args(task, args)?;
         self.claude.run(task, text, Extras::default())?;
         Ok(())
+    }
+
+    /// A Claude child that has answered and only waits for the background takes the user's
+    /// waiting messages now, as its terminal would. True when some went.
+    pub(super) fn give_followups(&self, team_id: &str, child_id: &str) -> bool {
+        let task = self
+            .lock()
+            .child_mut(team_id, child_id)
+            .filter(|child| !child.followups.is_empty())
+            .and_then(|child| child.task_id.clone());
+        let Some(task) = task.filter(|task| !self.claude.waiting(task).is_empty()) else {
+            return false;
+        };
+        let followups = self
+            .lock()
+            .child_mut(team_id, child_id)
+            .map(|child| std::mem::take(&mut child.followups))
+            .unwrap_or_default();
+        let count = followups.len();
+        let kept: Vec<_> = followups
+            .into_iter()
+            .filter(|followup| !self.claude.steer(&task, &followup.text))
+            .collect();
+        let given = kept.len() < count;
+        if let Some(child) = self.lock().child_mut(team_id, child_id) {
+            child.followups.splice(0..0, kept);
+        }
+        given
     }
 
     /// Messages for a child that was busy when they came: they go together once it is free.

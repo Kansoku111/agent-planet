@@ -23,9 +23,9 @@ import { SideChatPanel, SideChatToggle } from './SideChat'
 import { TaskPresetRuns, TaskPresetToggle } from './TaskPresets'
 import { TerminalChat, useConversation } from './TerminalChat'
 import { TerminalModelPicker } from './TerminalPickers'
-import { Elapsed } from './TurnView'
 import { insertSkill, SkillPicker } from './SkillPicker'
 import { RenameInput } from './RenameInput'
+import { WorkChip } from './WorkChip'
 
 type Size = { cols: number; rows: number }
 
@@ -80,38 +80,14 @@ function statusLabel(terminal: TerminalSummary) {
   return '待機中'
 }
 
-/** The task's state; while background work goes on, it opens a list of what runs and for how long. */
 function StatusChip({ terminal }: { terminal: TerminalSummary }) {
   const running = terminal.state === 'running'
-  const className = `header-chip terminal-status ${running ? terminal.activity : terminal.state}`
-  const content = (
-    <>
+  const work = running && terminal.activity === 'idle' ? terminal.backgroundWork ?? [] : []
+  return (
+    <WorkChip className={`header-chip terminal-status ${running ? terminal.activity : terminal.state}`} work={work}>
       {running && (terminal.activity === 'running' || terminal.background > 0) && <Loader2 size={12} className="spin" />}
       {statusLabel(terminal)}
-    </>
-  )
-  const work = terminal.backgroundWork ?? []
-  if (!running || terminal.activity !== 'idle' || !work.length) return <span className={className}>{content}</span>
-  return (
-    <Dropdown
-      placement="bottom"
-      width={320}
-      className="background-work"
-      trigger={({ toggle, open }) => (
-        <button type="button" className={`${className} ${open ? 'active' : ''}`} aria-expanded={open} onClick={toggle}>{content}</button>
-      )}
-    >
-      {() => (
-        <ul className="background-work-list">
-          {[...work].sort((a, b) => a.since - b.since).map((entry, index) => (
-            <li key={index}>
-              <span className="background-work-label" title={entry.label}>{entry.label}</span>
-              <span className="background-work-time"><Elapsed since={entry.since} /></span>
-            </li>
-          ))}
-        </ul>
-      )}
-    </Dropdown>
+    </WorkChip>
   )
 }
 

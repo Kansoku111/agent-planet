@@ -431,8 +431,8 @@ export const TurnView = memo(function TurnView({ turn, workspace, taskCost = nul
 
       {running && (
         <div className="working">
-          <span className="shimmer">{pending.length ? '承認を待っています' : '作業中'}</span>
-          <span className="working-time"><Elapsed since={turn.startedAt} /></span>
+          <span className="shimmer">{pending.length ? '承認を待っています' : turn.background?.length ? `裏で作業中（${turn.background.length}）` : '作業中'}</span>
+          <span className="working-time"><Elapsed since={turn.background?.length ? Math.min(...turn.background.map((work) => work.since)) : turn.startedAt} /></span>
           <OutputSpeed speed={turn.outputSpeed} />
         </div>
       )}

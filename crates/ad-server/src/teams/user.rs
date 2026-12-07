@@ -694,7 +694,8 @@ impl Teams {
 
     /// `team.message`: the user writes to a child. Its reply also goes to the leader, as a
     /// report it did not ask for, while the child is open. While a Claude child works the
-    /// message waits for its turn to end (or `steerFollowup` gives it at once).
+    /// message waits for its turn to end (or `steerFollowup` gives it at once); one that
+    /// only waits for the background takes it at once.
     pub async fn message_child(
         self: &Arc<Self>,
         team_id: &str,
@@ -730,6 +731,7 @@ impl Teams {
                     if let Some(child) = self.lock().child_mut(team_id, child_id) {
                         child.followups.push(followup);
                     }
+                    self.give_followups(team_id, child_id);
                     self.save().await;
                     self.emit(team_id);
                     // The turn may have ended, and looked for waiting messages, while this one

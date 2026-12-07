@@ -195,6 +195,8 @@ impl Teams {
                     self.report(team_id, child_id, "cancelled", answer, extra);
                 }
                 _ => {
+                    // 全停止 can find a child that had answered: its report still goes.
+                    extra.by_user = by_user;
                     let text = join(&[answer, note]);
                     self.report(team_id, child_id, "report", &text, extra);
                 }
@@ -438,8 +440,11 @@ impl Teams {
     pub(super) async fn on_claude(self: &Arc<Self>, event: RunnerEvent) {
         match event {
             RunnerEvent::Session(session) => {
-                let team = self.lock().by_task(&session.id).map(|(team, _)| team);
-                if let Some(team) = team {
+                let found = self.lock().by_task(&session.id);
+                if let Some((team, child)) = found {
+                    if child.is_some_and(|child| self.give_followups(&team, &child)) {
+                        self.save().await;
+                    }
                     self.capture_scores(&team);
                     self.emit(&team);
                 }
