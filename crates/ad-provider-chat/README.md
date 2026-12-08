@@ -34,8 +34,9 @@ OpenCode Go と Command Code には、Messages・Responses などの別の API �
 - ストリームは `Start` で始まり、`Done` か `Error` が 1 回で終わる。送信前の誤り（別プロバイダーのモデル、キーがない、未対応の推論レベル）は `stream()` が `Err` を返す。
 - 中断すると直ちに `stop_reason: Aborted` の `Error` が届き、届いた分の内容が入る。ストリームを drop しても接続は閉じる。
 - 読めない・途中で切れたツール引数は `Value::String` のままにする（途中までの引数でツールを動かさない）。出力上限で終わった応答（`Length`）にもツール呼び出しが残ることがある。
+- 本文が Qwen 形式の呼び出し（`<tool_call><function=名前>…</tool_call>`）で終わり、サーバーが呼び出しにしなかったときは、本文はそのままにして呼び出しを足す（`ToolUse`）。Strata は渡したツールにない名前の呼び出しを本文で返す。次の要求では、その部分を本文から外して呼び出しとして送る。
 - 次の要求を作るとき、失敗・中断した応答は送らない。結果のないツール呼び出しには `No result provided` を補う。**ツール結果は、呼び出した応答の直後に置く**（間にユーザーの指示が入ると、後ろの結果は対応なしとして捨てる）。
-- 別のモデルが書いた思考は、本文として送る。同じモデルの思考は、受け取ったフィールド名（`provider_state.reasoning_field`）で送り返す。
+- 別のモデルが書いた思考は、本文として送る。同じモデルの思考は、受け取ったフィールド名（`provider_state.reasoning_field`）で送り返す。`compat.reasoning_replay_chars` があるときは、末尾のその文字数を文の頭（なければ単語の頭）から送り、同じ要求の中で前と同じになった思考は送らない。
 - サーバーが要求と違うモデル名を返したときは `provider_state.response_model` に残す。
 - `StreamOptions::extra` は本文に上書きで足す。`model`・`messages`・`stream` は変えられない。
 - `max_tokens` は `options.max_tokens`（なければ `max_output`）を、会話の概算がコンテキストに収まる値まで下げる。下限は 1024（本当にあふれているときは、サーバーが超過エラーを返せるようにする）。

@@ -12,6 +12,7 @@ use serde_json::{Map, Value, json};
 
 use crate::error::CONTEXT_OVERFLOW_MARKER;
 use crate::failure::Failure;
+use crate::raw_calls::trailing_calls;
 use crate::request::{REASONING_FIELD_KEY, REASONING_FIELDS};
 
 #[derive(Default)]
@@ -321,6 +322,9 @@ impl Accumulator {
                 self.start_tool(at, out);
             }
         }
+        if self.tools.is_empty() {
+            self.recover_text_calls(out);
+        }
         let has_calls = self.content.iter().any(|b| matches!(b, ContentBlock::ToolCall { .. }));
         let stopped = if has_calls { Ending::ToolUse } else { Ending::Stop };
         let ending = match self.finish_reason.as_deref() {
@@ -357,6 +361,33 @@ impl Accumulator {
         open.sort_unstable();
         out.extend(open.into_iter().map(|index| StreamEvent::ToolCallEnd { index }));
         Ok(ending)
+    }
+
+    /// Adds the calls the reply's text ends in when the server left them as
+    /// text (see [`crate::raw_calls`]). The text stays as streamed; the next
+    /// request sends them as calls only.
+    fn recover_text_calls(&mut self, out: &mut Vec<StreamEvent>) {
+        let Some(ContentBlock::Text { text }) = self.text.and_then(|index| self.content.get(index)) else {
+            return;
+        };
+        let Some((_, calls)) = trailing_calls(text) else {
+            return;
+        };
+        for (name, arguments) in calls {
+            let index = self.content.len();
+            let id = new_call_id();
+            out.push(StreamEvent::ToolCallStart {
+                index,
+                id: id.clone(),
+                name: name.clone(),
+            });
+            out.push(StreamEvent::ToolCallDelta {
+                index,
+                delta: arguments.to_string(),
+            });
+            out.push(StreamEvent::ToolCallEnd { index });
+            self.content.push(ContentBlock::ToolCall { id, name, arguments });
+        }
     }
 
     /// State kept on the message for the next request.

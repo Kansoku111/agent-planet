@@ -68,8 +68,10 @@ pub struct Compat {
     /// Replay only the last this many characters of each earlier reasoning text (`None`: all of it).
     /// A local 35B model shown its own earlier plans of 20k+ characters wrote another one before
     /// almost every call, reaching its thinking budget again and again; shown their last 400
-    /// characters it thought about 150 tokens a call, as without PTC (2026-12-08). The cut depends
-    /// only on each message, so a growing conversation keeps its prefix for the server's cache.
+    /// characters it thought about 150 tokens a call, as without PTC (2026-12-08). The kept part
+    /// starts at a sentence (else a word) with no mark of the cut, and a thought already sent
+    /// earlier in the same request is left out. Both depend only on the messages before, so a
+    /// growing conversation keeps its prefix for the server's cache.
     pub reasoning_replay_chars: Option<usize>,
     /// DeepSeek rejects a thinking-mode history whose assistant messages lack
     /// `reasoning_content`; an empty one is added where none is known.

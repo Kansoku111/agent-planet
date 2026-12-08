@@ -275,7 +275,10 @@ async fn unknown_tools_bad_arguments_and_panics_become_error_results() {
 
     assert_eq!(outcome.status, RunStatus::Completed);
     let sent = provider.sent(1);
-    assert_eq!(sent[2], "error:1:Tool missing not found");
+    assert_eq!(
+        sent[2],
+        "error:1:Tool missing not found. Available tools: read, boom"
+    );
     assert!(
         sent[3].starts_with("error:2:Invalid arguments for read"),
         "{}",

@@ -18,6 +18,7 @@ use anyhow::bail;
 use serde_json::{Map, Value, json};
 
 use crate::config::{Compat, MaxTokensField, ReasoningReplay, ThinkingParam};
+use crate::raw_calls::trailing_calls;
 
 /// `AssistantMessage::provider_state` key naming the field reasoning came in.
 pub(crate) const REASONING_FIELD_KEY: &str = "reasoning_field";
@@ -363,6 +364,7 @@ fn convert_messages(provider_id: &str, compat: &Compat, model: &ModelRef, contex
         out.push(json!({ "role": role, "content": context.system_prompt }));
     }
     let mut after_tool_result = false;
+    let mut replayed = BTreeSet::new();
     for turn in pair_tool_calls(provider_id, model, &context.messages) {
         match turn {
             Turn::User(content) => {
@@ -376,7 +378,7 @@ fn convert_messages(provider_id: &str, compat: &Compat, model: &ModelRef, contex
                 after_tool_result = false;
             }
             Turn::Assistant(message) => {
-                if let Some(message) = assistant_message(provider_id, compat, model, message) {
+                if let Some(message) = assistant_message(provider_id, compat, model, message, &mut replayed) {
                     out.push(message);
                     after_tool_result = false;
                 }
@@ -480,19 +482,58 @@ fn user_content(blocks: &[ContentBlock], images: bool) -> Option<Value> {
     }
 }
 
-/// The end of an earlier reasoning text, where its conclusion is, marked as cut.
+/// The end of an earlier reasoning text, where its conclusion is: at most `keep` characters,
+/// starting where a sentence or line starts, else where a word starts.
+///
+/// No mark shows the cut. Shown tails that began "…" mid-sentence, a local 35B model wrote
+/// 30–95% of its own thoughts the same way, as bare fragments, and in the runs that got stuck
+/// repeated one fragment a few hundred times (2026-12-08).
 fn replayed_reasoning(text: &str, keep: Option<usize>) -> String {
-    match keep {
-        Some(keep) if text.chars().count() > keep => {
-            let start = text
-                .char_indices()
-                .rev()
-                .nth(keep.saturating_sub(1))
-                .map_or(0, |(i, _)| i);
-            format!("…{}", &text[start..])
-        }
-        _ => text.to_owned(),
+    let Some(keep) = keep.filter(|keep| text.chars().count() > *keep) else {
+        return text.to_owned();
+    };
+    let start = text
+        .char_indices()
+        .rev()
+        .nth(keep.saturating_sub(1))
+        .map_or(0, |(i, _)| i);
+    let at = sentence_start(text, start)
+        .or_else(|| word_start(text, start))
+        .unwrap_or(start);
+    text[at..].to_owned()
+}
+
+/// `from` when a word starts there, else the start of the next word, if any.
+fn word_start(text: &str, from: usize) -> Option<usize> {
+    if text[..from].chars().next_back().is_some_and(char::is_whitespace) {
+        return Some(from);
     }
+    let space = from + text[from..].find(char::is_whitespace)?;
+    let start = text.len() - text[space..].trim_start().len();
+    (start < text.len()).then_some(start)
+}
+
+/// The first place at or after `from` where a sentence or a line starts, if any text follows.
+fn sentence_start(text: &str, from: usize) -> Option<usize> {
+    let before = text[..from].chars().next_back().map_or(0, char::len_utf8);
+    let mut chars = text[from - before..].char_indices().peekable();
+    while let Some((at, c)) = chars.next() {
+        let next = chars.peek().map(|(_, n)| *n);
+        let ends = match c {
+            '\n' | '。' | '！' | '？' => true,
+            '.' | '!' | '?' => next.is_some_and(char::is_whitespace),
+            _ => false,
+        };
+        if !ends {
+            continue;
+        }
+        let rest = &text[from - before + at + c.len_utf8()..];
+        let start = text.len() - rest.trim_start().len();
+        if start >= from && start < text.len() {
+            return Some(start);
+        }
+    }
+    None
 }
 
 fn assistant_message(
@@ -500,6 +541,7 @@ fn assistant_message(
     compat: &Compat,
     model: &ModelRef,
     message: &AssistantMessage,
+    replayed: &mut BTreeSet<String>,
 ) -> Option<Value> {
     let same = is_same_model(provider_id, model, message);
     let mut text = String::new();
@@ -532,6 +574,12 @@ fn assistant_message(
             _ => {}
         }
     }
+    // Calls recovered from the reply's text go back as calls only.
+    if !calls.is_empty()
+        && let Some((prose, _)) = trailing_calls(&text)
+    {
+        text = prose.trim_end().to_owned();
+    }
     let mut out = Map::new();
     out.insert("role".into(), json!("assistant"));
     let has_text = !text.is_empty();
@@ -559,11 +607,14 @@ fn assistant_message(
             ReasoningReplay::ReasoningContent => Some("reasoning_content"),
         };
         if let Some(field) = field {
-            let joined = reasoning.join("\n");
-            out.insert(
-                field.into(),
-                json!(replayed_reasoning(&joined, compat.reasoning_replay_chars)),
-            );
+            let shown = replayed_reasoning(&reasoning.join("\n"), compat.reasoning_replay_chars);
+            // With tails cut, a thought already shown in this request is left out: a local
+            // model shown one fragment call after call took it as its own next thought and
+            // repeated it a few hundred times (2026-12-08).
+            let repeat = compat.reasoning_replay_chars.is_some() && !replayed.insert(shown.clone());
+            if !repeat {
+                out.insert(field.into(), json!(shown));
+            }
         }
     }
     if compat.require_reasoning_content && !out.contains_key("reasoning_content") {

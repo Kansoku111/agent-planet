@@ -162,7 +162,13 @@ async fn prepare(
         return Err(aborted());
     }
     let Some(tool) = tools.iter().find(|tool| tool.spec().name == call.name) else {
-        return Err(ToolOutput::error(format!("Tool {} not found", call.name)));
+        // The names let a model that guessed one (`powerShell` for `pwsh`) correct it.
+        let names: Vec<String> = tools.iter().map(|tool| tool.spec().name.clone()).collect();
+        return Err(ToolOutput::error(format!(
+            "Tool {} not found. Available tools: {}",
+            call.name,
+            names.join(", ")
+        )));
     };
     let arguments = match &call.arguments {
         Value::Object(_) => call.arguments.clone(),

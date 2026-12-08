@@ -754,6 +754,92 @@ async fn earlier_reasoning_can_be_replayed_by_its_end() {
 
     let requests = server.requests();
     let messages = requests[0].body["messages"].as_array().unwrap();
-    assert_eq!(messages[1]["reasoning_content"], "…結論");
+    assert_eq!(messages[1]["reasoning_content"], "結論");
     assert_eq!(messages[3]["reasoning_content"], "短い");
+}
+
+#[tokio::test]
+async fn a_cut_reasoning_starts_at_a_sentence_and_a_repeat_is_left_out() {
+    let server = Server::start(vec![hello()]).await;
+    let thinking = |text: &str| ContentBlock::Thinking {
+        text: text.into(),
+        signature: None,
+    };
+    let step = |id: &str, text: &str| {
+        assistant(
+            "local-llm",
+            "qwen",
+            StopReason::ToolUse,
+            vec![thinking(text), tool_call(id, json!({}))],
+        )
+    };
+    let context = Context {
+        system_prompt: String::new(),
+        messages: vec![
+            user("start"),
+            step("call_1", "First the plan. Then read a.ts next."),
+            tool_result("call_1", vec![ContentBlock::text("ok")]),
+            step("call_2", "Then read a.ts next."),
+            tool_result("call_2", vec![ContentBlock::text("ok")]),
+            step("call_3", "長い計画を立てて考えた。次に b.ts を読む"),
+            tool_result("call_3", vec![ContentBlock::text("ok")]),
+            step("call_4", "word1 word2 word3 word4 word5"),
+            tool_result("call_4", vec![ContentBlock::text("ok")]),
+        ],
+        tools: Vec::new(),
+    };
+    let mut config = presets::local_llm(&server.url);
+    config.compat.reasoning_replay = ReasoningReplay::ReasoningContent;
+    config.compat.reasoning_replay_chars = Some(22);
+    let provider = provider_at(&server.url, config);
+    run_with(&provider, &model("local-llm", "qwen"), &context).await;
+
+    let requests = server.requests();
+    let messages = requests[0].body["messages"].as_array().unwrap();
+    // The last 22 characters begin at ". Then"; what is sent begins at "Then".
+    assert_eq!(messages[1]["reasoning_content"], "Then read a.ts next.");
+    // The same thought again is not sent a second time.
+    assert!(messages[3].get("reasoning_content").is_none(), "{}", messages[3]);
+    assert_eq!(messages[5]["reasoning_content"], "次に b.ts を読む");
+    // With no sentence in the tail, it begins at a word.
+    assert_eq!(messages[7]["reasoning_content"], "word3 word4 word5");
+}
+
+#[tokio::test]
+async fn a_call_left_as_text_at_the_end_of_a_reply_is_read_as_a_call() {
+    let markup =
+        "<tool_call>\n<function=powerShell>\n<parameter=command>\ngit log\n</parameter>\n</function>\n</tool_call>";
+    let server = Server::start(vec![
+        Reply::sse(&[text("Checking.\n"), text(markup), finish("stop"), done()]),
+        hello(),
+    ])
+    .await;
+    let provider = provider_at(&server.url, presets::local_llm(&server.url));
+    let qwen = model("local-llm", "qwen");
+    let first = run(&provider, &qwen).await;
+
+    assert_eq!(first.message.stop_reason, StopReason::ToolUse);
+    let Some(ContentBlock::ToolCall { id, name, arguments }) = first.message.content.last() else {
+        panic!("{:?}", first.message.content);
+    };
+    assert_eq!(
+        (name.as_str(), arguments),
+        ("powerShell", &json!({ "command": "git log" }))
+    );
+
+    // The next request sends it as a call, not as text.
+    let context = Context {
+        system_prompt: String::new(),
+        messages: vec![
+            user("go"),
+            Message::Assistant(first.message.clone()),
+            tool_result(id, vec![ContentBlock::text("Tool powerShell not found")]),
+        ],
+        tools: Vec::new(),
+    };
+    run_with(&provider, &qwen, &context).await;
+    let requests = server.requests();
+    let messages = requests[1].body["messages"].as_array().unwrap();
+    assert_eq!(messages[1]["content"], "Checking.");
+    assert_eq!(messages[1]["tool_calls"][0]["function"]["name"], "powerShell");
 }

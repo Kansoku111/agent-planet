@@ -9,6 +9,7 @@ mod error;
 mod failure;
 pub mod local;
 pub mod presets;
+mod raw_calls;
 mod request;
 mod sse;
 mod transport;
