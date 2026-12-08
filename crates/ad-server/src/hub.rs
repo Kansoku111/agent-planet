@@ -414,6 +414,17 @@ impl Hub {
         }
     }
 
+    /// Whether a window or phone would receive the detailed frames of task `id` (`turn`,
+    /// `codexTurn`, `agyTurn`, `agentTurn`, `sideChatTurn`). A running turn is published many
+    /// times a second and can be megabytes: its publishers ask first, so a turn nobody views is
+    /// not copied and serialized only to be dropped by every client's watch.
+    pub fn watched(&self, id: &str) -> bool {
+        self.lock()
+            .by_id
+            .values()
+            .any(|client| client.wants(Some(id)))
+    }
+
     /// The windows on this PC.
     pub fn count(&self) -> usize {
         *self.count.borrow()
@@ -548,6 +559,8 @@ mod tests {
         hub.broadcast("agentTurn", json!({ "id": "g2", "turn": { "id": "u1" } }));
         hub.broadcast("thread", json!({ "thread": { "id": "t2" } }));
         hub.broadcast("turn", json!({ "threadId": "t1", "turn": { "id": "u2" } }));
+        assert!(hub.watched("t1"));
+        assert!(!hub.watched("t2"));
 
         let first: Value = serde_json::from_str(&queue.try_recv().unwrap()).unwrap();
         assert_eq!(first["event"], "thread");

@@ -461,7 +461,11 @@ impl Tasks {
 
     /// A turn of it did.
     pub fn side_copy_turn(&self, kind: &str, target: &str, turn: &Value) {
-        if let Some(entry) = self.side.of_target(kind, target) {
+        if let Some(entry) = self
+            .side
+            .of_target(kind, target)
+            .filter(|entry| self.hub.watched(&entry.id))
+        {
             let _order = lock(&self.publishing);
             self.hub.broadcast(
                 "sideChatTurn",
@@ -480,6 +484,9 @@ impl Tasks {
 
     /// Called under `publishing`.
     pub(super) fn broadcast_side_turn(&self, of: &SideChatOf, turn: &Turn) {
+        if !self.hub.watched(&of.id) {
+            return;
+        }
         self.hub.broadcast(
             "sideChatTurn",
             json!({ "kind": of.kind, "id": of.id, "turn": turn }),

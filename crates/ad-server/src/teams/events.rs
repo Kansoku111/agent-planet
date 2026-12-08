@@ -458,7 +458,7 @@ impl Teams {
                 }
             }
             RunnerEvent::Turn { id, turn } => {
-                if let Ok(app) = self.app() {
+                if let Some(app) = self.app().ok().filter(|app| app.hub.watched(&id)) {
                     app.hub
                         .broadcast("agentTurn", json!({ "id": id, "turn": turn }));
                 }

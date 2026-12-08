@@ -85,8 +85,10 @@ fn forward(app: &App, event: Event) {
             app.hub.broadcast("agyTask", json!({ "task": task }));
         }
         Event::Turn { task_id, turn } => {
-            app.hub
-                .broadcast("agyTurn", json!({ "taskId": task_id, "turn": turn }));
+            if app.hub.watched(&task_id) {
+                app.hub
+                    .broadcast("agyTurn", json!({ "taskId": task_id, "turn": turn }));
+            }
         }
         Event::Removed(id) => {
             app.hub.broadcast("agyTaskRemoved", json!({ "taskId": id }));

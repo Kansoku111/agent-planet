@@ -512,7 +512,11 @@ impl Tasks {
     }
 
     fn publish_turn(&self, live: &LiveTask) {
-        if self.is_pending(&live.thread_id) {
+        let viewed = match &live.side_chat {
+            Some(of) => &of.id,
+            None => &live.thread_id,
+        };
+        if self.is_pending(&live.thread_id) || !self.hub.watched(viewed) {
             return;
         }
         let _order = lock(&self.publishing);
@@ -527,7 +531,7 @@ impl Tasks {
 
     /// A turn of an ordinary task that is not the running one.
     fn publish_other_turn(&self, id: &str, turn: &Turn) {
-        if self.is_pending(id) {
+        if self.is_pending(id) || !self.hub.watched(id) {
             return;
         }
         let _order = lock(&self.publishing);

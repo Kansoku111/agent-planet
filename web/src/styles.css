@@ -5093,20 +5093,69 @@ button.terminal-status.active {
   stroke-width: 1.5;
 }
 
-.team-line.live {
-  stroke: var(--green);
-  stroke-width: 2;
-  stroke-dasharray: 6 5;
-  animation: team-flow 0.9s linear infinite;
+/* A live line (Flow in TeamPanel.tsx): 6px dashes with 5px gaps running along it. */
+.team-flow {
+  position: absolute;
+  overflow: hidden;
+  color: var(--green);
+  pointer-events: none;
 }
 
-.team-line.state-approval.live {
-  stroke: var(--amber);
+.team-flow.state-approval {
+  color: var(--amber);
 }
 
-@keyframes team-flow {
+.team-flow-dashes {
+  position: absolute;
+  inset: 0;
+  animation: 0.9s linear infinite;
+}
+
+.team-flow-dashes.down {
+  top: -11px;
+  background: repeating-linear-gradient(180deg, currentColor 0 6px, transparent 6px 11px);
+  animation-name: team-flow-down;
+}
+
+.team-flow-dashes.up {
+  bottom: -11px;
+  background: repeating-linear-gradient(0deg, currentColor 0 6px, transparent 6px 11px);
+  animation-name: team-flow-up;
+}
+
+.team-flow-dashes.right {
+  left: -11px;
+  background: repeating-linear-gradient(90deg, currentColor 0 6px, transparent 6px 11px);
+  animation-name: team-flow-right;
+}
+
+.team-flow-dashes.left {
+  right: -11px;
+  background: repeating-linear-gradient(270deg, currentColor 0 6px, transparent 6px 11px);
+  animation-name: team-flow-left;
+}
+
+@keyframes team-flow-down {
   to {
-    stroke-dashoffset: -11;
+    transform: translateY(11px);
+  }
+}
+
+@keyframes team-flow-up {
+  to {
+    transform: translateY(-11px);
+  }
+}
+
+@keyframes team-flow-right {
+  to {
+    transform: translateX(11px);
+  }
+}
+
+@keyframes team-flow-left {
+  to {
+    transform: translateX(-11px);
   }
 }
 
@@ -5150,8 +5199,20 @@ button.team-node:disabled {
   color: var(--focus);
 }
 
+/* The glow breathes by the opacity of a layer of its own: animating the box-shadow itself kept
+   the page painting every frame. */
 .team-node.state-running {
   border-color: var(--green);
+  box-shadow: 0 0 0 1px var(--green);
+}
+
+.team-node.state-running::after {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  box-shadow: 0 0 18px color-mix(in srgb, var(--green) 35%, transparent);
+  pointer-events: none;
   animation: team-glow 2.4s ease-in-out infinite;
 }
 
@@ -5165,13 +5226,8 @@ button.team-node:disabled {
 }
 
 @keyframes team-glow {
-  0%,
-  100% {
-    box-shadow: 0 0 0 1px var(--green), 0 0 18px color-mix(in srgb, var(--green) 35%, transparent);
-  }
-
   50% {
-    box-shadow: 0 0 0 1px var(--green), 0 0 6px color-mix(in srgb, var(--green) 15%, transparent);
+    opacity: 0.3;
   }
 }
 
@@ -5243,8 +5299,8 @@ button.team-node:disabled {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .team-line.live,
-  .team-node.state-running {
+  .team-flow-dashes,
+  .team-node.state-running::after {
     animation: none;
   }
 }

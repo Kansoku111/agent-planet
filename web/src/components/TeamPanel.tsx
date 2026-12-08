@@ -1,4 +1,4 @@
-import { memo, useState } from 'react'
+import { Fragment, memo, useState } from 'react'
 import {
   CheckCircle2, ChevronRight, CircleDot, CircleSlash, Crown, Gauge, Loader2, MessageCircleQuestion, Network, PanelRight, RefreshCw, ShieldAlert, SlidersHorizontal, Square, Trash2, Users, X, XCircle,
 } from 'lucide-react'
@@ -380,6 +380,22 @@ const PAD = 20
 /** Children per row. Even, so the trunk down to later rows runs in the gap between the middle boxes. */
 const COLUMNS = 4
 
+/**
+ * A live line: dashes that run from (x1, y1) to (x2, y2), one straight piece. They are a
+ * repeating background moved by transform inside a clipping box, so the browser only composites
+ * them: the SVG stroke-dashoffset they replace kept the page painting every frame (about a fifth
+ * of a core while the diagram was open, with the leader's whole conversation behind it).
+ */
+function Flow({ x1, y1, x2, y2, state }: { x1: number; y1: number; x2: number; y2: number; state: string }) {
+  if (x1 === x2 && y1 === y2) return null
+  const across = y1 === y2
+  const way = across ? (x2 > x1 ? 'right' : 'left') : (y2 > y1 ? 'down' : 'up')
+  const style = across
+    ? { left: Math.min(x1, x2), top: y1 - 1, width: Math.abs(x2 - x1), height: 2 }
+    : { left: x1 - 1, top: Math.min(y1, y2), width: 2, height: Math.abs(y2 - y1) }
+  return <div className={`team-flow ${state}`} style={style} aria-hidden="true"><div className={`team-flow-dashes ${way}`} /></div>
+}
+
 /** Where each box goes: the leader centered on top, its children in rows below, each row centered. */
 function layout(count: number) {
   const cols = Math.max(1, Math.min(COLUMNS, count))
@@ -410,23 +426,27 @@ function TeamDiagram({ team, onClose }: { team: TeamSummary; onClose: () => void
   const provider = leader && !('activity' in leader) && team.leaderKind !== 'agy' ? parseModel(leader.model)?.provider : null
   const providerName = provider ? server?.catalog.providers[provider] ?? provider : team.leaderKind === 'thread' ? 'Rpi' : team.leaderKind === 'codex' ? 'Codex' : team.leaderKind === 'agy' ? 'Antigravity' : 'Claude Code'
   const trunkEnd = children.length ? busY(rows - 1) : PAD + LEADER_H
-  // Lines to working children are drawn last, over the quiet ones they share a bus with.
+  const trunkLive = lead === 'running' || children.some((child) => isActive(child))
+  // Lines to working children (Flow) come after the SVG, over the quiet ones they share a bus with.
   const order = children.map((child, index) => ({ child, box: boxes[index] }))
-    .sort((a, b) => Number(isActive(a.child)) - Number(isActive(b.child)))
   return (
     <Modal title="チームの構成" onClose={onClose} width={Math.max(440, Math.min(width + 60, 980))} className="team-diagram-modal">
       <div className="team-diagram-scroll">
         <div className="team-diagram" style={{ width, height }}>
           <svg className="team-lines" width={width} height={height} aria-hidden="true">
-            {children.length > 0 && (
-              <path className={`team-line ${lead === 'running' || children.some((child) => isActive(child)) ? 'live' : ''}`}
-                d={`M ${cx} ${PAD + LEADER_H} V ${trunkEnd}`} />
-            )}
-            {order.map(({ child, box }) => (
-              <path key={child.id} className={`team-line state-${child.state} ${isActive(child) ? 'live' : ''}`}
+            {children.length > 0 && !trunkLive && <path className="team-line" d={`M ${cx} ${PAD + LEADER_H} V ${trunkEnd}`} />}
+            {order.filter(({ child }) => !isActive(child)).map(({ child, box }) => (
+              <path key={child.id} className={`team-line state-${child.state}`}
                 d={`M ${cx} ${busY(box.row)} H ${box.center} V ${box.y}`} />
             ))}
           </svg>
+          {children.length > 0 && trunkLive && <Flow x1={cx} y1={PAD + LEADER_H} x2={cx} y2={trunkEnd} state="" />}
+          {order.filter(({ child }) => isActive(child)).map(({ child, box }) => (
+            <Fragment key={child.id}>
+              <Flow x1={cx} y1={busY(box.row)} x2={box.center} y2={busY(box.row)} state={`state-${child.state}`} />
+              <Flow x1={box.center} y1={busY(box.row)} x2={box.center} y2={box.y} state={`state-${child.state}`} />
+            </Fragment>
+          ))}
           <div className={`team-node leader state-${lead}`}
             style={{ left: cx - LEADER_W / 2, top: PAD, width: LEADER_W, height: LEADER_H }}>
             <div className="team-node-head">

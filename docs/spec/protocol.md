@@ -47,7 +47,7 @@
 - 新版の送信キューは 3 層（`crates/ad-server/src/hub.rs`）:
   1. `hello`・RPC 応答・軽量な状態通知（`thread`・`team`・`sideChat`・`settings` 等）は同一 FIFO キューで順序を保つ。
   2. 端末出力（`termData`・`termReset`・`termSize`）は別キューに分離し、512KB を超えた場合は古い `termData` から破棄する。
-  3. 重い全体スナップショット通知（`turn`・`codexTurn`・`agyTurn`・`agentTurn`・`sideChatTurn`・`subagent`・`*Speed`）は後順位で送り、未送信の同一キーは最新で上書き集約する（フルターン到着時は対応する未送信 `*Speed` も破棄）。
+  3. 重い全体スナップショット通知（`turn`・`codexTurn`・`agyTurn`・`agentTurn`・`sideChatTurn`・`subagent`・`*Speed`）は後順位で送り、未送信の同一キーは最新で上書き集約する（フルターン到着時は対応する未送信 `*Speed` も破棄）。どの窓・スマホも見ていないタスクの turn 系（`turn`・`codexTurn`・`agyTurn`・`agentTurn`・`sideChatTurn`）は、サーバーが作る前に省く（`Hub::watched`。走っている turn は数 MB になり、60ms ごとに作り直していたため）。
 - 未知のメソッドは `unknown request: <type>`。画面はこの文字列を「サーバーが古いまま動いています…起動し直してください」に置き換える。
 - 終了処理中は `アプリを終了しています`。
 - 画面は **数値の `id` を持つフレームをすべて応答とみなす**。通知に数値の `id` を入れてはいけない。`agentTurn` などの `id` はタスク ID の文字列なので問題ない。

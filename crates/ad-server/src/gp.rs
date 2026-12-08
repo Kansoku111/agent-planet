@@ -169,7 +169,7 @@ fn forward_task(app: &App, event: TaskEvent) {
         TaskEvent::Turn { task_id, turn } => {
             if meta(&task_id).is_some_and(|meta| meta.is_side_chat()) {
                 app.tasks.side_copy_turn(CODEX, &task_id, &turn);
-            } else {
+            } else if app.hub.watched(&task_id) {
                 let fields = json!({ "taskId": task_id, "turn": turn });
                 app.hub.broadcast("codexTurn", fields);
             }

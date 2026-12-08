@@ -559,7 +559,7 @@ impl Presets {
     fn on_claude(self: &Arc<Self>, event: RunnerEvent) {
         match event {
             RunnerEvent::Turn { id, turn } => {
-                if let Ok(app) = self.app() {
+                if let Some(app) = self.app().ok().filter(|app| app.hub.watched(&id)) {
                     app.hub
                         .broadcast("agentTurn", json!({ "id": id, "turn": turn }));
                 }
