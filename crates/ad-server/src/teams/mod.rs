@@ -508,7 +508,18 @@ impl Teams {
             .iter()
             .map(|team| team.id.clone())
             .collect();
-        ids.iter().filter_map(|id| self.summary(id)).collect()
+        if ids.is_empty() {
+            return Vec::new();
+        }
+        // Build the model catalog once for the whole list instead of per team (hello builds this
+        // under the hub lock on every phone reconnect).
+        let catalog = self
+            .app()
+            .map(|app| app.team_catalog())
+            .unwrap_or(Value::Null);
+        ids.iter()
+            .filter_map(|id| self.summary_with_catalog(id, &catalog))
+            .collect()
     }
 
     /// The team's own tasks, which run with the team's `toolMode`: a leader that is a task,
@@ -541,6 +552,14 @@ impl Teams {
 
     /// `TeamSummary` in web/src/types.ts.
     pub fn summary(&self, id: &str) -> Option<Value> {
+        let catalog = self
+            .app()
+            .map(|app| app.team_catalog())
+            .unwrap_or(Value::Null);
+        self.summary_with_catalog(id, &catalog)
+    }
+
+    fn summary_with_catalog(&self, id: &str, catalog: &Value) -> Option<Value> {
         self.capture_scores(id);
         let (team, delivering, approvals) = {
             let state = self.lock();
@@ -571,14 +590,10 @@ impl Teams {
         } else {
             "idle"
         };
-        let catalog = self
-            .app()
-            .map(|app| app.team_catalog())
-            .unwrap_or(Value::Null);
         let children: Vec<Value> = team
             .children
             .iter()
-            .map(|child| self.child_summary(child, &catalog))
+            .map(|child| self.child_summary(child, catalog))
             .collect();
         let mut summary = json!({
             "id": team.id,

@@ -237,7 +237,71 @@ let socket: WebSocket | null = null
 let retry = 0
 let retryTimer: ReturnType<typeof setTimeout> | undefined
 let probing: WebSocket | null = null
+/** Last `state.watch` IDs sent on the current socket, so duplicate updates are skipped. */
+let watchedKey: string | null = null
 const rpc = new RpcClient()
+
+/** Most recently visited tasks kept in memory so mobile browsers do not reload the tab from memory pressure. */
+const MAX_CACHED_TASKS = 4
+const recentOrder: string[] = []
+
+function touchCachedTask(id: string) {
+  const index = recentOrder.indexOf(id)
+  if (index >= 0) recentOrder.splice(index, 1)
+  recentOrder.push(id)
+}
+
+function keepRecord<T>(record: Record<string, T>, keep: Set<string>): Record<string, T> {
+  const next: Record<string, T> = {}
+  for (const [key, value] of Object.entries(record)) {
+    if (keep.has(key)) next[key] = value
+  }
+  return next
+}
+
+function keepSideChats(record: State['sideChats'], keep: Set<string>): State['sideChats'] {
+  const next: State['sideChats'] = {}
+  for (const [key, value] of Object.entries(record)) {
+    const id = key.slice(key.indexOf(':') + 1)
+    if (keep.has(id)) next[key] = value
+  }
+  return next
+}
+
+/** Task IDs whose detailed turn/subagent frames the current screen needs. */
+function watchedIds(current: State): string[] {
+  const { route } = current
+  if (route.view === 'home') return []
+  if (route.view === 'preset') {
+    const workerId = current.server?.taskPresets?.find((entry) => entry.id === route.id)?.worker?.id
+    return workerId && workerId !== route.id ? [route.id, workerId] : [route.id]
+  }
+  return [route.id]
+}
+
+function syncWatch() {
+  if (!socket || socket.readyState !== WebSocket.OPEN) return
+  const ids = watchedIds(state)
+  const key = ids.join('\0')
+  if (watchedKey === key) return
+  watchedKey = key
+  // Older servers do not have state.watch and keep broadcasting everything; ignore that error.
+  rpc.request('state.watch', { ids }).catch(() => {})
+}
+
+function pruneCaches(current: State, pinned: string[]): Partial<State> {
+  for (const id of pinned) touchCachedTask(id)
+  const keep = new Set<string>([...pinned, ...recentOrder.slice(-MAX_CACHED_TASKS)])
+  return {
+    turns: keepRecord(current.turns, keep),
+    agentTurns: keepRecord(current.agentTurns, keep),
+    codexTurns: keepRecord(current.codexTurns, keep),
+    agyTurns: keepRecord(current.agyTurns, keep),
+    codexPermissions: keepRecord(current.codexPermissions, keep),
+    subagents: keepRecord(current.subagents, keep),
+    sideChats: keepSideChats(current.sideChats, keep),
+  }
+}
 
 /** Any name but those of RpcMethods, whose parameters and reply are checked instead of taken on trust. */
 type Unchecked<M extends string> = M extends TypedMethod ? never : M
@@ -250,11 +314,12 @@ export function request(type: string, params: object = {}): Promise<unknown> {
 
 /** Like `request`, but reports failures as a toast and resolves to null. */
 export function act<M extends TypedMethod>(type: M, params: RpcMethods[M]['params']): Promise<RpcMethods[M]['result'] | null>
-export function act<T = any, M extends string = string>(type: Unchecked<M>, params?: Record<string, unknown>): Promise<T | null>
-export async function act(type: string, params: object = {}): Promise<unknown> {
+export function act<T = any, M extends string = string>(type: Unchecked<M>, params?: Record<string, unknown>, timeoutMs?: number): Promise<T | null>
+export async function act(type: string, params: object = {}, timeoutMs = 0): Promise<unknown> {
   try {
-    return await rpc.request(type, params as Record<string, unknown>)
+    return await rpc.request(type, params as Record<string, unknown>, timeoutMs)
   } catch (error) {
+    if (error instanceof TransportError) void checkConnection()
     toast(requestErrorMessage(error), 'error')
     return null
   }
@@ -298,6 +363,7 @@ export function connect() {
   const protocol = location.protocol === 'https:' ? 'wss' : 'ws'
   const ws = new WebSocket(`${protocol}://${location.host}/ws?t=${encodeURIComponent(token)}`)
   socket = ws
+  watchedKey = null
   rpc.attach(ws)
   let opened = false
   setState({ connection: 'connecting' })
@@ -400,7 +466,23 @@ function handleFrame(frame: any) {
         || (state.route.view === 'preset' && !(server.taskPresets ?? []).some((run) => run.id === (state.route as { id: string }).id))
         ? { view: 'home' as const }
         : state.route
-      setState({ server, connection: 'open', draft, route, turns: {}, agentTurns: {}, codexTurns: {}, agyTurns: {}, codexPermissions: {}, subagents: {}, sideChats: {} })
+      // Keep the active screen's loaded turns visible while fresh data is fetched in the
+      // background so a brief phone reconnect does not flash "読み込み中…" like a restart.
+      const keep = new Set<string>(watchedIds({ ...state, server, route }))
+      setState((current) => ({
+        server,
+        connection: 'open',
+        draft,
+        route,
+        turns: keepRecord(current.turns, keep),
+        agentTurns: keepRecord(current.agentTurns, keep),
+        codexTurns: keepRecord(current.codexTurns, keep),
+        agyTurns: keepRecord(current.agyTurns, keep),
+        codexPermissions: keepRecord(current.codexPermissions, keep),
+        subagents: keepRecord(current.subagents, keep),
+        sideChats: keepSideChats(current.sideChats, keep),
+      }))
+      syncWatch()
       for (const threadId of Object.keys(state.queued)) {
         if (!server.threads.some((thread) => thread.id === threadId)) forgetQueued(threadId)
       }
@@ -468,6 +550,7 @@ function handleFrame(frame: any) {
     case 'taskPreset': {
       const runs = state.server?.taskPresets ?? []
       updateServer({ taskPresets: [...runs.filter((run) => run.id !== frame.run.id), frame.run] })
+      if (state.route.view === 'preset' && state.route.id === frame.run.id) syncWatch()
       break
     }
     case 'team':
@@ -673,13 +756,15 @@ export async function loadCodexTask(taskId: string) {
   )
 }
 
+const CREATE_TIMEOUT_MS = 30_000
+
 export async function startCodexTask(workspace: string, custom?: string) {
   if (!state.server?.accounts.codex?.signedIn) {
     toast('GPを使うには設定でCodexにサインインしてください')
     setState({ settingsOpen: 'accounts', ...(isNarrow() ? { sidebarOpen: false } : {}) })
     return false
   }
-  const result = await act<{ task: CodexTaskSummary }>('codex.task.create', { workspace, custom })
+  const result = await act<{ task: CodexTaskSummary }>('codex.task.create', { workspace, custom }, CREATE_TIMEOUT_MS)
   if (!result) return false
   upsertCodexTask(result.task)
   navigate({ view: 'codex', id: result.task.id })
@@ -713,7 +798,7 @@ export async function startAgyTask(workspace: string, custom?: string) {
     toast(status === 'loading' ? 'agy を確認しています' : 'Antigravity の agy が見つかりません', 'error')
     return false
   }
-  const result = await act<{ task: AgyTaskSummary }>('agy.task.create', { workspace, custom })
+  const result = await act<{ task: AgyTaskSummary }>('agy.task.create', { workspace, custom }, CREATE_TIMEOUT_MS)
   if (!result) return false
   upsertAgyTask(result.task)
   navigate({ view: 'agy', id: result.task.id })
@@ -782,7 +867,7 @@ export function startCustomTask(custom: string, harness: 'app' | 'claude' | 'cod
 
 /** Starts Claude Code in a project (or My PC) and shows it. */
 export async function startTerminal(workspace: string, custom?: string) {
-  const result = await act<{ terminal: TerminalSummary }>('terminal.create', { workspace, custom })
+  const result = await act<{ terminal: TerminalSummary }>('terminal.create', { workspace, custom }, CREATE_TIMEOUT_MS)
   if (!result) return false
   upsertTerminal(result.terminal)
   navigate({ view: 'terminal', id: result.terminal.id })
@@ -804,7 +889,7 @@ function upsertTeam(team: TeamSummary) {
 
 /** Starts a team in the folder with the choices of the start dialog; its leader (Claude Code or GPT) opens. */
 export async function startTeam(workspace: string, choices: TeamSettings, authConfirmation?: ClaudeAuthConfirmation) {
-  const result = await act<{ team: TeamSummary; terminal?: TerminalSummary; thread?: ThreadSummary; codex?: CodexTaskSummary; agy?: AgyTaskSummary }>('team.create', { workspace, choices, authConfirmation })
+  const result = await act<{ team: TeamSummary; terminal?: TerminalSummary; thread?: ThreadSummary; codex?: CodexTaskSummary; agy?: AgyTaskSummary }>('team.create', { workspace, choices, authConfirmation }, CREATE_TIMEOUT_MS)
   if (!result) return false
   upsertTeam(result.team)
   if (result.agy) {
@@ -860,14 +945,22 @@ export async function loadAgentTurns(taskId: string) {
 
 export function navigate(route: Route) {
   // On a phone the sidebar covers the page; choosing where to go closes it.
-  setState(isNarrow() ? { route, sidebarOpen: false } : { route })
+  const nextIds = watchedIds({ ...state, route })
+  setState((current) => ({
+    ...pruneCaches(current, nextIds),
+    route,
+    ...(isNarrow() ? { sidebarOpen: false } : {}),
+  }))
+  syncWatch()
   try {
     sessionStorage.setItem(ROUTE_KEY, JSON.stringify(route))
   } catch {}
+  // Always refresh the opened task (without clearing its cached view) because unwatched tasks do
+  // not stream live turn frames while closed.
   if (route.view === 'codex') void loadCodexTask(route.id)
   if (route.view === 'agy') void loadAgyTask(route.id)
-  if (route.view === 'thread' && !state.turns[route.id]) void loadThread(route.id)
-  else if ((route.view === 'thread' || route.view === 'codex' || route.view === 'terminal' || route.view === 'agy') && !state.subagents[route.id]) void loadSubagents(route.id)
+  if (route.view === 'thread') void loadThread(route.id)
+  if (route.view === 'codex' || route.view === 'terminal' || route.view === 'agy') void loadSubagents(route.id)
   else if (route.view === 'agent') void loadAgentTurns(route.id)
 }
 
@@ -927,7 +1020,7 @@ export async function startThread(text: string, images: Attachment[]) {
     toast(error instanceof Error ? error.message : String(error), 'error')
     return false
   }
-  const result = await act<{ thread: ThreadSummary; removed?: boolean }>('thread.create', { ...params, createId: intent.id })
+  const result = await act<{ thread: ThreadSummary; removed?: boolean }>('thread.create', { ...params, createId: intent.id }, CREATE_TIMEOUT_MS)
   if (!result) return false
   try { completeCreateIntent(intent.id) } catch (error) {
     // The server receipt still prevents a duplicate if storage cannot be cleared.
@@ -942,7 +1035,6 @@ export async function startThread(text: string, images: Attachment[]) {
   upsertThread(result.thread)
   setState((current) => ({ turns: { ...current.turns, [result.thread.id]: current.turns[result.thread.id] ?? [] } }))
   navigate({ view: 'thread', id: result.thread.id })
-  void loadThread(result.thread.id)
   return true
 }
 

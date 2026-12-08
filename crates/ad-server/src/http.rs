@@ -1,15 +1,17 @@
 //! HTTP on the loopback listener (the old server/http-routes.js): health and quit, attachments,
 //! local images, the built UI and Claude Code's hooks. The team endpoints come with teams.
 
+use std::io::Write as _;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use axum::body::Body;
 use axum::extract::{Path as Segment, Request, State};
-use axum::http::{HeaderValue, Method, StatusCode, Uri, header};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
+use flate2::{Compression, write::GzEncoder};
 use percent_encoding::percent_decode_str;
 use serde_json::json;
 
@@ -183,7 +185,7 @@ async fn handle(State(site): State<Arc<Site>>, request: Request) -> Response {
         _ if request.method() != Method::GET && request.method() != Method::HEAD => {
             text(StatusCode::METHOD_NOT_ALLOWED, "method not allowed")
         }
-        _ => static_file(&site.web_dist, path).await,
+        _ => static_file(&site.web_dist, path, accepts_gzip(request.headers())).await,
     }
 }
 
@@ -289,7 +291,70 @@ fn within(root: &Path, request_path: &str) -> Result<PathBuf, StatusCode> {
     }
 }
 
-async fn static_file(web_dist: &Path, path: &str) -> Response {
+/// Minimum body size worth gzip-compressing over Tailscale.
+const GZIP_MIN_BYTES: usize = 1024;
+
+fn accepts_gzip(headers: &HeaderMap) -> bool {
+    let Some(value) = headers
+        .get(header::ACCEPT_ENCODING)
+        .and_then(|value| value.to_str().ok())
+    else {
+        return false;
+    };
+    value.split(',').any(|entry| {
+        let mut parts = entry.split(';').map(str::trim);
+        let Some(coding) = parts.next() else {
+            return false;
+        };
+        if !coding.eq_ignore_ascii_case("gzip") {
+            return false;
+        }
+        !parts.any(|param| {
+            param
+                .strip_prefix("q=")
+                .or_else(|| param.strip_prefix("Q="))
+                .is_some_and(|q| q.trim().parse::<f32>().is_ok_and(|weight| weight <= 0.0))
+        })
+    })
+}
+
+fn compressible(content_type: &str) -> bool {
+    content_type.starts_with("text/")
+        || matches!(
+            content_type,
+            "application/json" | "application/manifest+json" | "image/svg+xml"
+        )
+}
+
+fn static_reply(
+    content_type: &'static str,
+    cache: &'static str,
+    bytes: Vec<u8>,
+    gzip: bool,
+) -> Response {
+    if gzip && bytes.len() >= GZIP_MIN_BYTES && compressible(content_type) {
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+        if encoder.write_all(&bytes).is_ok()
+            && let Ok(compressed) = encoder.finish()
+            && compressed.len() < bytes.len()
+        {
+            let mut response = reply(StatusCode::OK, content_type, Some(cache), compressed);
+            let headers = response.headers_mut();
+            headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+            headers.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+            return response;
+        }
+    }
+    let mut response = reply(StatusCode::OK, content_type, Some(cache), bytes);
+    if compressible(content_type) {
+        response
+            .headers_mut()
+            .insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+    }
+    response
+}
+
+async fn static_file(web_dist: &Path, path: &str, gzip: bool) -> Response {
     let file = match within(web_dist, path) {
         Ok(file) => file,
         Err(StatusCode::FORBIDDEN) => return text(StatusCode::FORBIDDEN, "forbidden"),
@@ -304,16 +369,11 @@ async fn static_file(web_dist: &Path, path: &str) -> Response {
         } else {
             "no-cache"
         };
-        return reply(StatusCode::OK, content_type(&file), Some(cache), bytes);
+        return static_reply(content_type(&file), cache, bytes, gzip);
     }
     // Single-page app: unknown paths get index.html.
     match tokio::fs::read(web_dist.join("index.html")).await {
-        Ok(bytes) => reply(
-            StatusCode::OK,
-            "text/html; charset=utf-8",
-            Some("no-cache"),
-            bytes,
-        ),
+        Ok(bytes) => static_reply("text/html; charset=utf-8", "no-cache", bytes, gzip),
         Err(_) => text(
             StatusCode::INTERNAL_SERVER_ERROR,
             "UI がビルドされていません。`npm run build` を実行してください。",

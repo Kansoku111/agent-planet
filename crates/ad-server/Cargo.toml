@@ -60,6 +60,8 @@ getrandom.workspace = true
 sha2.workspace = true
 # MIT OR Apache-2.0: decoding request paths.
 percent-encoding = "2"
+# MIT OR Apache-2.0: gzip compression for UI assets served over Tailscale to phones.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [target.'cfg(windows)'.dependencies]

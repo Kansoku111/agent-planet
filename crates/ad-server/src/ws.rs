@@ -4,7 +4,9 @@
 
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
+use std::time::Duration;
 
+use axum::body::Bytes;
 use axum::extract::State;
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
@@ -12,6 +14,7 @@ use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use futures::{FutureExt, SinkExt, StreamExt};
 use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
 
 use crate::hello;
 use crate::http::{authorized, host_ok};
@@ -21,6 +24,12 @@ use crate::server::Site;
 
 const MAX_MESSAGE: usize = 16 * 1024 * 1024;
 const DEV_HOSTS: [&str; 2] = ["127.0.0.1:5173", "localhost:5173"];
+/// Periodic WebSocket ping keeps NAT/Tailscale flows warm and detects half-open phone sockets.
+const PING_INTERVAL: Duration = Duration::from_secs(20);
+/// Upper bound on a single frame write so a wedged TCP peer closes instead of hanging forever.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Close a connection that yields neither frames nor pong replies for three ping cycles.
+const READ_IDLE_TIMEOUT: Duration = Duration::from_secs(65);
 
 /// Actions that happen on the PC (dialogs, windows, the PC's browser, sign-in) or change remote
 /// access or the installed app; a phone gets an explanation instead (docs/spec/protocol.md §1.4).
@@ -109,27 +118,56 @@ async fn connection(site: Arc<Site>, uri: Uri, socket: WebSocket) {
         }
         app.ops.remote.publish();
     }
+    // Split reading and writing across tasks so outbound traffic on a slow phone link cannot
+    // starve incoming requests (such as `state.ping` or `thread.create`).
+    let done = CancellationToken::new();
+    let writer = tokio::spawn({
+        let done = done.clone();
+        let kicked = client.kicked.clone();
+        let shutdown = site.app.shutdown.clone();
+        async move {
+            let mut ping = tokio::time::interval(PING_INTERVAL);
+            ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            // The first tick fires immediately; wait one full interval before the first ping.
+            ping.tick().await;
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = kicked.cancelled() => {
+                        let close = CloseFrame { code: 4001, reason: "remote access ended".into() };
+                        let _ = tokio::time::timeout(Duration::from_secs(3), sink.send(Message::Close(Some(close)))).await;
+                        break;
+                    }
+                    _ = shutdown.cancelled() => {
+                        let close = CloseFrame { code: 1001, reason: "shutting down".into() };
+                        let _ = tokio::time::timeout(Duration::from_secs(3), sink.send(Message::Close(Some(close)))).await;
+                        break;
+                    }
+                    _ = done.cancelled() => break,
+                    frame = frames.recv() => {
+                        let Some(frame) = frame else { break };
+                        if !matches!(tokio::time::timeout(WRITE_TIMEOUT, sink.send(Message::Text(frame.into()))).await, Ok(Ok(()))) {
+                            break;
+                        }
+                    }
+                    _ = ping.tick(), if remote => {
+                        if !matches!(tokio::time::timeout(WRITE_TIMEOUT, sink.send(Message::Ping(Bytes::new()))).await, Ok(Ok(()))) {
+                            break;
+                        }
+                    }
+                }
+            }
+            done.cancel();
+        }
+    });
     loop {
         tokio::select! {
             // First, so that a revoked phone's next message is never handled.
             biased;
-            _ = client.kicked.cancelled() => {
-                let close = CloseFrame { code: 4001, reason: "remote access ended".into() };
-                let _ = sink.send(Message::Close(Some(close))).await;
-                break;
-            }
-            _ = site.app.shutdown.cancelled() => {
-                let close = CloseFrame { code: 1001, reason: "shutting down".into() };
-                let _ = sink.send(Message::Close(Some(close))).await;
-                break;
-            }
-            frame = frames.recv() => {
-                let Some(frame) = frame else { break };
-                if sink.send(Message::Text(frame.into())).await.is_err() {
-                    break;
-                }
-            }
-            message = stream.next() => match message {
+            _ = client.kicked.cancelled() => break,
+            _ = site.app.shutdown.cancelled() => break,
+            _ = done.cancelled() => break,
+            received = next_message(&mut stream, remote) => match received {
                 Some(Ok(Message::Text(text))) => receive(&site, &client, text.as_bytes()).await,
                 Some(Ok(Message::Binary(bytes))) => receive(&site, &client, &bytes).await,
                 Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
@@ -137,11 +175,27 @@ async fn connection(site: Arc<Site>, uri: Uri, socket: WebSocket) {
             },
         }
     }
+    done.cancel();
+    let _ = writer.await;
     site.app.hub.disconnect(client.id);
     if remote {
         site.app.ops.remote.publish();
     }
     site.app.claude.drop_viewer(client.id);
+}
+
+/// Reads the next WebSocket frame, bounding idle time on remote (phone) links where half-open
+/// TCP sockets can otherwise linger indefinitely.
+async fn next_message(
+    stream: &mut futures::stream::SplitStream<WebSocket>,
+    remote: bool,
+) -> Option<Result<Message, axum::Error>> {
+    if !remote {
+        return stream.next().await;
+    }
+    tokio::time::timeout(READ_IDLE_TIMEOUT, stream.next())
+        .await
+        .ok()?
 }
 
 /// JavaScript's safe integers: the UI numbers its requests with them.

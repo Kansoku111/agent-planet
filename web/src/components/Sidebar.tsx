@@ -1,5 +1,5 @@
 import { createPortal } from 'react-dom'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import {
   Archive, ArchiveRestore, ArrowLeft, Folder, FolderOpen, FolderPlus, Loader2, Monitor, MoreHorizontal, PanelLeftClose, Palette, Pencil, Plus,
   CheckSquare, ChevronDown, ChevronUp, Copy, History, Pin, PinOff, Search, Settings, SquarePen, Trash2, X,
@@ -137,7 +137,7 @@ interface ThreadSelection {
   group: (ids: string[]) => void
 }
 
-function ThreadRow({ thread, active, selection }: { thread: ThreadSummary; active: boolean; selection: ThreadSelection }) {
+const ThreadRow = memo(function ThreadRow({ thread, active, selection }: { thread: ThreadSummary; active: boolean; selection: ThreadSelection }) {
   const leads = thread.team?.role === 'leader'
   const team = useLedTeam(thread.id)
   const [renaming, setRenaming] = useState(false)
@@ -242,10 +242,10 @@ function ThreadRow({ thread, active, selection }: { thread: ThreadSummary; activ
       )}
     </li>
   )
-}
+})
 
 /** A Claude Code task in the list, marked "CL" ("TM" for a team's leader). */
-function TerminalRow({ terminal, active, selection }: { terminal: TerminalSummary; active: boolean; selection: ThreadSelection }) {
+const TerminalRow = memo(function TerminalRow({ terminal, active, selection }: { terminal: TerminalSummary; active: boolean; selection: ThreadSelection }) {
   const leads = terminal.team?.role === 'leader'
   const team = useLedTeam(terminal.id)
   const [renaming, setRenaming] = useState(false)
@@ -354,9 +354,9 @@ function TerminalRow({ terminal, active, selection }: { terminal: TerminalSummar
       )}
     </li>
   )
-}
+})
 
-function CodexRow({ task, active, selection }: { task: CodexTaskSummary; active: boolean; selection: ThreadSelection }) {
+const CodexRow = memo(function CodexRow({ task, active, selection }: { task: CodexTaskSummary; active: boolean; selection: ThreadSelection }) {
   const team = useLedTeam(task.id)
   const leads = task.team?.role === 'leader'
   const [renaming, setRenaming] = useState(false)
@@ -382,9 +382,9 @@ function CodexRow({ task, active, selection }: { task: CodexTaskSummary; active:
     </>}</Dropdown>}
     {removing && <ConfirmDialog title={leads ? 'チームを削除' : 'GPタスクを削除'} body={<p>{leads ? `リーダーと子 ${team?.children.length ?? 0} 人のタスクと報告を削除します。` : '履歴を削除します。'}作業フォルダは削除しません。</p>} confirmLabel="削除" danger onClose={() => setRemoving(false)} onConfirm={() => void act('codex.task.remove', { taskId: task.id })} />}
   </li>
-}
+})
 
-function AgyRow({ task, active, selection }: { task: AgyTaskSummary; active: boolean; selection: ThreadSelection }) {
+const AgyRow = memo(function AgyRow({ task, active, selection }: { task: AgyTaskSummary; active: boolean; selection: ThreadSelection }) {
   const team = useLedTeam(task.id)
   const leads = task.team?.role === 'leader'
   const [renaming, setRenaming] = useState(false)
@@ -410,7 +410,7 @@ function AgyRow({ task, active, selection }: { task: AgyTaskSummary; active: boo
     </>}</Dropdown>}
     {removing && <ConfirmDialog title={leads ? 'チームを削除' : 'AGタスクを削除'} body={<p>{leads ? `リーダーと子 ${team?.children.length ?? 0} 人のタスクと報告を削除します。` : '履歴を削除します。'}作業フォルダは削除しません。</p>} confirmLabel="削除" danger onClose={() => setRemoving(false)} onConfirm={() => void act('agy.task.remove', { taskId: task.id })} />}
   </li>
-}
+})
 
 interface Group {
   path: string
@@ -423,12 +423,12 @@ interface Group {
   agy: AgyTaskSummary[]
 }
 
-function TaskGroup({ group, collapsed, onToggle, expanded, onExpand, draftHere, activeId, searching, selection }: {
+const TaskGroup = memo(function TaskGroup({ group, collapsed, onToggle, expanded, onExpand, draftHere, activeId, searching, selection }: {
   group: Group
   collapsed: boolean
-  onToggle: () => void
+  onToggle: (path: string) => void
   expanded: boolean
-  onExpand: () => void
+  onExpand: (path: string) => void
   draftHere: boolean
   activeId: string | null
   searching: boolean
@@ -468,7 +468,7 @@ function TaskGroup({ group, collapsed, onToggle, expanded, onExpand, draftHere, 
             <button
               type="button"
               className="task-group-toggle"
-              onClick={onToggle}
+              onClick={() => onToggle(group.path)}
               aria-expanded={open}
               title={group.pc ? `プロジェクトに属さないタスク（${group.path}）` : group.path}
             >
@@ -565,7 +565,7 @@ function TaskGroup({ group, collapsed, onToggle, expanded, onExpand, draftHere, 
         </ul>
       )}
       {open && more > 0 && !searching && (
-        <button type="button" className="task-more" aria-expanded={expanded} onClick={onExpand}>
+        <button type="button" className="task-more" aria-expanded={expanded} onClick={() => onExpand(group.path)}>
           {expanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
           <span>{expanded ? '折りたたむ' : `さらに表示 (${more})`}</span>
         </button>
@@ -573,7 +573,7 @@ function TaskGroup({ group, collapsed, onToggle, expanded, onExpand, draftHere, 
 
     </section>
   )
-}
+})
 
 export function Sidebar() {
   const threads = useStore((state) => state.server?.threads) ?? []
@@ -611,40 +611,64 @@ export function Sidebar() {
   const groups = useMemo(() => {
     const shown = (task: { archived: boolean; title: string; workspace: string }) => Boolean(task.archived) === archived
       && (!needle || task.title.toLowerCase().includes(needle) || task.workspace.toLowerCase().includes(needle))
+    const byWorkspace = <T extends { workspace: string }>(items: T[]) => {
+      const map = new Map<string, T[]>()
+      for (const item of items) {
+        const list = map.get(item.workspace)
+        if (list) list.push(item)
+        else map.set(item.workspace, [item])
+      }
+      return map
+    }
     // A team's children show in their leader's panel, not as tasks of their own.
-    const visible = threads.filter((thread) => !thread.team?.childId && !thread.ab && !thread.preset && shown(thread))
-    const visibleTerminals = terminals.filter((terminal) => shown(terminal))
+    const threadsByWs = byWorkspace(threads.filter((thread) => !thread.team?.childId && !thread.ab && !thread.preset && shown(thread)))
+    const terminalsByWs = byWorkspace(terminals.filter((terminal) => shown(terminal)))
+    const codexByWs = byWorkspace(codex.filter((task) => !task.ab && (!task.team || task.team.role === 'leader') && shown(task)))
+    const agyByWs = byWorkspace(agy.filter((task) => shown(task)))
     // My PC first, then projects in recent-use order, then any project only a task remembers.
     const order = [myPc, ...workspaces, ...threads.map((thread) => thread.workspace), ...terminals.map((terminal) => terminal.workspace), ...codex.map((task) => task.workspace), ...agy.map((task) => task.workspace)].filter(Boolean)
+    const hidden = new Set(hiddenProjects)
+    const savedWorkspaces = new Set(workspaces)
     const result: Group[] = []
     for (const path of new Set(order)) {
       const pc = path === myPc
-      if (!pc && hiddenProjects?.includes(path)) continue
+      if (!pc && hidden.has(path)) continue
       result.push({
         path,
         pc,
         label: workspaceLabel(path, myPc, names),
         color: projectColor(colors, path),
-        threads: visible.filter((thread) => thread.workspace === path),
-        terminals: visibleTerminals.filter((terminal) => terminal.workspace === path),
-        codex: codex.filter((task) => task.workspace === path && !task.ab && (!task.team || task.team.role === 'leader') && shown(task)),
-        agy: agy.filter((task) => task.workspace === path && shown(task)),
+        threads: threadsByWs.get(path) ?? [],
+        terminals: terminalsByWs.get(path) ?? [],
+        codex: codexByWs.get(path) ?? [],
+        agy: agyByWs.get(path) ?? [],
       })
     }
     const any = (group: Group) => group.threads.length > 0 || group.terminals.length > 0 || group.codex.length > 0 || group.agy.length > 0
     // Searching or browsing the archive shows only groups with matches; otherwise projects stay listed.
     return needle || archived
       ? result.filter(any)
-      : result.filter((group) => group.pc || any(group) || workspaces.includes(group.path))
+      : result.filter((group) => group.pc || any(group) || savedWorkspaces.has(group.path))
   }, [threads, terminals, codex, agy, workspaces, hiddenProjects, myPc, names, colors, needle, archived])
 
   // Search/archive changes cannot leave hidden tasks selected for deletion.
   const activeId = route.view === 'thread' || route.view === 'terminal' || route.view === 'codex' || route.view === 'agy' ? route.id : null
-  const rowsOf = (group: Group) => visibleRows(groupRows(group), expandedPaths.includes(group.path), Boolean(needle), activeId)
-  const availableIds = new Set(groups.flatMap((group) => rowsOf(group).map((row) => row.id)))
-  const selectedIds = selected.filter((id) => availableIds.has(id))
-  const visibleIds = groups.filter((group) => needle || !collapsed.includes(group.path))
-    .flatMap((group) => rowsOf(group).map((row) => row.id))
+  const { availableIds, visibleIds } = useMemo(() => {
+    const expandedSet = new Set(expandedPaths)
+    const collapsedSet = new Set(collapsed)
+    const available = new Set<string>()
+    const visible: string[] = []
+    for (const group of groups) {
+      const rows = visibleRows(groupRows(group), expandedSet.has(group.path), Boolean(needle), activeId)
+      const isVisible = Boolean(needle) || !collapsedSet.has(group.path)
+      for (const row of rows) {
+        available.add(row.id)
+        if (isVisible) visible.push(row.id)
+      }
+    }
+    return { availableIds: available, visibleIds: visible }
+  }, [groups, expandedPaths, collapsed, needle, activeId])
+  const selectedIds = useMemo(() => selected.filter((id) => availableIds.has(id)), [selected, availableIds])
   useEffect(() => {
     setSelected((current) => {
       const next = current.filter((id) => availableIds.has(id))
@@ -657,7 +681,9 @@ export function Sidebar() {
     setSelected([])
     anchor.current = null
   }
-  const selection: ThreadSelection = {
+  const visibleIdsRef = useRef(visibleIds)
+  visibleIdsRef.current = visibleIds
+  const selection = useMemo<ThreadSelection>(() => ({
     enabled: selecting,
     selected: new Set(selectedIds),
     busy: deleting,
@@ -665,7 +691,7 @@ export function Sidebar() {
       if (deleting) return
       setSelecting(true)
       const from = anchor.current
-      setSelected((current) => selectThreadRange(current, visibleIds, from, id, range))
+      setSelected((current) => selectThreadRange(current, visibleIdsRef.current, from, id, range))
       if (!range || from === null) anchor.current = id
     },
     group: (ids) => {
@@ -674,7 +700,7 @@ export function Sidebar() {
       setSelected((current) => [...new Set([...current, ...ids])])
       anchor.current = ids[0] ?? null
     },
-  }
+  }), [selecting, selectedIds, deleting])
   const removeSelected = async (ids: string[]) => {
     setDeleting(true)
     const failed: string[] = []
@@ -699,17 +725,19 @@ export function Sidebar() {
     else toast(`${ids.length}件のセッションを削除しました。Projectは保持されています。`, 'success')
   }
 
-  const expand = (path: string) => {
+  const expand = useCallback((path: string) => {
     if (expandedGroups.has(path)) expandedGroups.delete(path)
     else expandedGroups.add(path)
     setExpandedPaths([...expandedGroups])
-  }
+  }, [])
 
-  const toggle = (path: string) => {
-    const next = collapsed.includes(path) ? collapsed.filter((entry) => entry !== path) : [...collapsed, path]
-    setCollapsed(next)
-    writeCollapsed(next)
-  }
+  const toggle = useCallback((path: string) => {
+    setCollapsed((current) => {
+      const next = current.includes(path) ? current.filter((entry) => entry !== path) : [...current, path]
+      writeCollapsed(next)
+      return next
+    })
+  }, [])
 
   const connected = [
     accounts?.chatgpt.signedIn && 'ChatGPT',
@@ -813,9 +841,9 @@ export function Sidebar() {
             key={group.path}
             group={group}
             collapsed={collapsed.includes(group.path)}
-            onToggle={() => toggle(group.path)}
+            onToggle={toggle}
             expanded={expandedPaths.includes(group.path)}
-            onExpand={() => expand(group.path)}
+            onExpand={expand}
             draftHere={!archived && !needle && route.view === 'home' && draftWorkspace === group.path}
             activeId={activeId}
             searching={Boolean(needle)}

@@ -547,3 +547,75 @@ fn the_code_stamp_follows_the_built_ui() {
     assert_ne!(before, ad_server::code_stamp::code_stamp(&exe, &ui));
     assert_eq!(ad_server::code_stamp::ui_build(Path::new("missing")), "0");
 }
+
+#[tokio::test]
+async fn state_watch_filters_turn_events_over_websocket() {
+    let folder = Folder::new();
+    let running = serve(&folder, "stamp-watch", TOKEN).await;
+    let origin = format!("http://127.0.0.1:{}", running.port);
+    let mut socket = open(running.port, TOKEN, &origin).await.unwrap();
+    let _hello = next_frame(&mut socket).await;
+
+    send(
+        &mut socket,
+        &json!({ "id": 1, "type": "state.watch", "ids": ["t1"] }).to_string(),
+    )
+    .await;
+    assert_eq!(
+        next_frame(&mut socket).await,
+        json!({ "id": 1, "ok": true, "result": null })
+    );
+    running
+        .app
+        .hub
+        .broadcast("turn", json!({ "threadId": "t2", "turn": { "id": "u1" } }));
+    running.app.hub.broadcast(
+        "thread",
+        json!({ "thread": { "id": "t2", "title": "other" } }),
+    );
+    running
+        .app
+        .hub
+        .broadcast("turn", json!({ "threadId": "t1", "turn": { "id": "u2" } }));
+
+    let first = next_frame(&mut socket).await;
+    assert_eq!(first["event"], "thread");
+    assert_eq!(first["thread"]["id"], "t2");
+    let second = next_frame(&mut socket).await;
+    assert_eq!(second["event"], "turn");
+    assert_eq!(second["threadId"], "t1");
+    assert_eq!(second["turn"]["id"], "u2");
+
+    running.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn gzip_compresses_large_static_assets_when_accepted() {
+    let folder = Folder::new();
+    let running = serve(&folder, "stamp-gz", TOKEN).await;
+    let payload = "console.log('agent-planet');\n".repeat(120);
+    std::fs::write(folder.0.join("ui/assets/bundle.js"), &payload).unwrap();
+
+    let mut stream = TcpStream::connect(("127.0.0.1", running.port))
+        .await
+        .unwrap();
+    let request = format!(
+        "GET /assets/bundle.js HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAccept-Encoding: gzip\r\nConnection: close\r\n\r\n",
+        running.port
+    );
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).await.unwrap();
+    let split = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    let head = String::from_utf8_lossy(&raw[..split]).to_ascii_lowercase();
+    let body = &raw[split + 4..];
+
+    assert!(head.starts_with("http/1.1 200"));
+    assert!(head.contains("content-encoding: gzip"), "{head}");
+    assert!(head.contains("vary: accept-encoding"), "{head}");
+    // Gzip header magic bytes (0x1f, 0x8b) and significantly smaller than original.
+    assert!(body.starts_with(&[0x1f, 0x8b]));
+    assert!(body.len() < payload.len() / 2);
+
+    running.stop().await.unwrap();
+}

@@ -92,13 +92,14 @@ export function useFileInfos(refs: readonly string[], workspace: string | null) 
   const infos = refs.map((ref) => isUncPath(ref) ? null : known.get(keyOf(workspace, ref))?.info ?? null)
   // What the server said about a file never changes once it exists, so only references still
   // unresolved (and asked again later) follow the lookups that finish; the others stay put.
-  const unresolved = infos.some((info, index) => !info && !isUncPath(refs[index]))
+  const unresolvedRefs = refs.filter((ref, index) => !infos[index] && !isUncPath(ref))
+  const unresolved = unresolvedRefs.length > 0
+  const unresolvedKey = unresolved ? `${workspace ?? ''}\0${unresolvedRefs.join('\0')}` : ''
   useSyncExternalStore(subscribe, () => (unresolved ? version : -1))
   useEffect(() => {
-    refs.forEach((ref, index) => {
-      if (!infos[index] && !isUncPath(ref)) ask(workspace, ref)
-    })
-  })
+    if (!unresolvedKey) return
+    for (const ref of unresolvedRefs) ask(workspace, ref)
+  }, [unresolvedKey])
   return infos
 }
 

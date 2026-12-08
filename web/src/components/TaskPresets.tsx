@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import './TaskPresets.css'
 import { CheckCircle2, ChevronRight, CornerDownRight, FolderOpen, Loader2, PanelLeftOpen, PanelRight, Send, Square, X } from 'lucide-react'
-import { aboutAgentTurns, act, isNarrow, isTouch, loadThread, loadUnderFrames, navigate, request, setState, toast, useStore } from '../store'
+import { aboutAgentTurns, act, isNarrow, isTouch, loadThread, loadUnderFrames, navigate, onHello, request, setState, toast, useStore } from '../store'
 import { getDraft, useDraft, useImeField, imeComposing } from '../drafts'
 import { messageId } from '../outbox'
 import { PRESET_PROMPT_MARK } from '../../shared/task-preset-mark.js'
@@ -357,25 +357,27 @@ export function PresetView({ id }: { id: string }) {
   const [error, setError] = useState('')
   const [text, setText] = useDraft('preset:' + id)
   const ime = useImeField()
-  const loaded = turns !== undefined
   const { scroller, onScroll } = useConversationScroll('preset:' + id, !!run, turns)
   useEffect(() => {
     let alive = true
-    // Live frames only update turns already loaded; a reconnect clears them.
-    if (worker?.kind === 'thread' && !loaded) void loadThread(worker.id)
-    void loadUnderFrames(
-      () => request<{ run: TaskPresetRun; turns: Turn[] }>('preset.get', { runId: id }).catch(() => null),
-      worker?.kind === 'claude' ? aboutAgentTurns(worker.id) : () => false,
-      (value) => {
-        if (!alive) return
-        setBrief(value.run.brief ?? '')
-        setParentReport(value.run.parentReport ?? '')
-        if (worker?.kind === 'claude' && !loaded) setState((current) => ({ agentTurns: { ...current.agentTurns, [worker.id]: value.turns } }))
-      },
-    )
-    return () => { alive = false }
+    const refresh = () => {
+      if (worker?.kind === 'thread') void loadThread(worker.id)
+      void loadUnderFrames(
+        () => request<{ run: TaskPresetRun; turns: Turn[] }>('preset.get', { runId: id }).catch(() => null),
+        worker?.kind === 'claude' ? aboutAgentTurns(worker.id) : () => false,
+        (value) => {
+          if (!alive) return
+          setBrief(value.run.brief ?? '')
+          setParentReport(value.run.parentReport ?? '')
+          if (worker?.kind === 'claude') setState((current) => ({ agentTurns: { ...current.agentTurns, [worker.id]: value.turns } }))
+        },
+      )
+    }
+    refresh()
+    const stopHello = onHello(refresh)
+    return () => { alive = false; stopHello() }
     // The phase too: the parent's answer and the brief arrive with a phase change, not with a worker.
-  }, [id, worker?.kind, worker?.id, loaded, run?.phase])
+  }, [id, worker?.kind, worker?.id, run?.phase])
   if (!server || !run) return <div className="main-empty">委託が見つかりません</div>
   const working = active(run)
   const hasReport = !!(run.worker && (run.report?.trim() || run.result?.summary?.trim()))

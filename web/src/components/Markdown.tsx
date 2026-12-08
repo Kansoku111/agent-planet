@@ -1,5 +1,5 @@
-import { memo, useMemo, useState, type ReactNode } from 'react'
-import ReactMarkdown from 'react-markdown'
+import { memo, useDeferredValue, useMemo, useState, type ReactNode } from 'react'
+import ReactMarkdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { Check, Copy } from 'lucide-react'
 import { openExternal } from '../store'
@@ -67,9 +67,11 @@ function AnswerImage({ src, alt, workspace }: { src?: string; alt?: string; work
 }
 
 /** The images an answer names by path, shown under it; ones it already shows with ![]() are left out. */
-function MentionedImages({ text, workspace }: { text: string; workspace: string | null }) {
-  const refs = useMemo(() => imageRefs(text), [text])
-  const infos = useFileInfos([...refs.mentioned, ...refs.shown], workspace)
+const MentionedImages = memo(function MentionedImages({ text, workspace }: { text: string; workspace: string | null }) {
+  const deferredText = useDeferredValue(text)
+  const refs = useMemo(() => imageRefs(deferredText), [deferredText])
+  const allRefs = useMemo(() => [...refs.mentioned, ...refs.shown], [refs])
+  const infos = useFileInfos(allRefs, workspace)
   const shownFiles = new Set(infos.slice(refs.mentioned.length).map((info) => info?.file.toLowerCase()))
   const seen = new Set<string>()
   const images = refs.mentioned.flatMap((ref, index) => {
@@ -90,7 +92,9 @@ function MentionedImages({ text, workspace }: { text: string; workspace: string 
       ))}
     </div>
   )
-}
+})
+
+const REMARK_PLUGINS = [remarkGfm]
 
 /**
  * @param workspace - the task's folder; relative paths in the text resolve
@@ -98,43 +102,45 @@ function MentionedImages({ text, workspace }: { text: string; workspace: string 
  *   text names by path are also shown under it.
  */
 export const Markdown = memo(function Markdown({ text, workspace = null }: { text: string; workspace?: string | null }) {
+  const components = useMemo<Components>(() => ({
+    pre: ({ children }) => <>{children}</>,
+    code: ({ className, children }) => {
+      const content = String(textOf(children))
+      const inline = !className && !content.includes('\n')
+      if (!inline) return <CodeBlock className={className}>{children}</CodeBlock>
+      const code = <code className="inline-code">{children}</code>
+      return looksLikePath(content) ? <FileRef refText={content} workspace={workspace}>{code}</FileRef> : code
+    },
+    a: ({ href, children }) => {
+      if (href && !/^(https?:|mailto:|#|\/\/)/i.test(href)) {
+        return <FileRef refText={href} workspace={workspace}><span className="file-link">{children}</span></FileRef>
+      }
+      return (
+        <a
+          href={href}
+          onClick={(event) => {
+            event.preventDefault()
+            if (href && /^https?:/i.test(href)) openExternal(href)
+          }}
+        >
+          {children}
+        </a>
+      )
+    },
+    img: ({ src, alt }) => <AnswerImage src={typeof src === 'string' ? src : undefined} alt={alt} workspace={workspace} />,
+    table: ({ children }) => (
+      <div className="table-wrap">
+        <table>{children}</table>
+      </div>
+    ),
+  }), [workspace])
+
   return (
     <div className="markdown">
       <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
+        remarkPlugins={REMARK_PLUGINS}
         urlTransform={linkTransform}
-        components={{
-          pre: ({ children }) => <>{children}</>,
-          code: ({ className, children }) => {
-            const content = String(textOf(children))
-            const inline = !className && !content.includes('\n')
-            if (!inline) return <CodeBlock className={className}>{children}</CodeBlock>
-            const code = <code className="inline-code">{children}</code>
-            return looksLikePath(content) ? <FileRef refText={content} workspace={workspace}>{code}</FileRef> : code
-          },
-          a: ({ href, children }) => {
-            if (href && !/^(https?:|mailto:|#|\/\/)/i.test(href)) {
-              return <FileRef refText={href} workspace={workspace}><span className="file-link">{children}</span></FileRef>
-            }
-            return (
-              <a
-                href={href}
-                onClick={(event) => {
-                  event.preventDefault()
-                  if (href && /^https?:/i.test(href)) openExternal(href)
-                }}
-              >
-                {children}
-              </a>
-            )
-          },
-          img: ({ src, alt }) => <AnswerImage src={typeof src === 'string' ? src : undefined} alt={alt} workspace={workspace} />,
-          table: ({ children }) => (
-            <div className="table-wrap">
-              <table>{children}</table>
-            </div>
-          ),
-        }}
+        components={components}
       >
         {text}
       </ReactMarkdown>

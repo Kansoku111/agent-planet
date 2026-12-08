@@ -65,3 +65,34 @@ test('resuming keeps a live socket and its pending request, but replaces a silen
   assert.equal(sockets.length, 2)
   assert.deepEqual(sockets[1].sent, [], 'a write with unknown outcome must not be replayed')
 })
+
+test('reconnecting hello keeps the active thread visible, prunes others, and sends state.watch', async () => {
+  const socket = sockets.at(-1)
+  const sentBefore = socket.sent.length
+  const sampleTurn = { id: 'u1', status: 'done', startedAt: 1, user: { text: 'hi', images: [] }, items: [] }
+  store.setState({
+    route: { view: 'thread', id: 't1' },
+    turns: { t1: [sampleTurn], t2: [sampleTurn] },
+  })
+  const helloState = {
+    app: { version: '0.1.0', platform: 'win32', dataDir: '', myPc: '/pc', uiBuild: 'b1', remote: true, notices: [] },
+    settings: { lastWorkspace: '/pc', defaultModel: null, defaultEffort: 'medium', defaultPermissionMode: 'workspace-write', defaultToolMode: 'native', workspaces: [] },
+    accounts: { chatgpt: { signedIn: false }, claude: { configured: false }, deepseek: { configured: false } },
+    catalog: { providers: {}, models: [] },
+    threads: [{ id: 't1', workspace: '/pc', title: 'one', status: 'idle', updatedAt: 1, createdAt: 1, archived: false, model: null, effort: 'medium', permissionMode: 'workspace-write', pendingApproval: false }],
+    terminals: [],
+    codexTasks: [],
+    agyTasks: [],
+    teams: [],
+    taskPresets: [],
+  }
+  socket.onmessage({ data: JSON.stringify({ event: 'hello', state: helloState }) })
+
+  // Active thread stays rendered (no "読み込み中…" flash) while inactive threads are pruned.
+  assert.deepEqual(store.getState().turns.t1, [sampleTurn])
+  assert.equal(store.getState().turns.t2, undefined)
+  const sent = socket.sent.slice(sentBefore)
+  const watch = sent.find((frame) => frame.type === 'state.watch')
+  assert.deepEqual(watch?.ids, ['t1'])
+  assert.ok(sent.some((frame) => frame.type === 'thread.get' && frame.threadId === 't1'))
+})

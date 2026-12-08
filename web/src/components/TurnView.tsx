@@ -102,9 +102,25 @@ function startedSubagent(state: State, item: ToolItem): SubagentInfo | null {
   return null
 }
 
+/** Only mounted for `subagent*` calls so ordinary tool rows do not subscribe to the store. */
+const SubagentLink = memo(function SubagentLink({ item }: { item: ToolItem }) {
+  const subagent = useStore((state) => startedSubagent(state, item))
+  if (!subagent) return null
+  return (
+    <button
+      type="button"
+      className="subagent-link"
+      title="このサブエージェントの作業を右のパネルで表示"
+      onClick={() => setSubagentPanel(true, subagent.id)}
+    >
+      <Bot size={12} />
+      {subagent.modelName ?? subagent.model ?? 'サブエージェント'}
+    </button>
+  )
+})
+
 const ToolRow = memo(function ToolRow({ item, workspace }: { item: ToolItem; workspace: string }) {
   const [open, setOpen] = useState(false)
-  const subagent = useStore((state) => startedSubagent(state, item))
   const summary = summarizeTool(item, workspace)
   const Icon = ICONS[summary.icon]
   const running = item.status === 'in_progress' || item.status === 'pending'
@@ -133,17 +149,7 @@ const ToolRow = memo(function ToolRow({ item, workspace }: { item: ToolItem; wor
           {failed && item.decision !== 'rejected' && <span className="badge danger">失敗</span>}
           {expandable && <ChevronRight size={14} className={`chev ${open ? 'open' : ''}`} />}
         </button>
-        {subagent && (
-          <button
-            type="button"
-            className="subagent-link"
-            title="このサブエージェントの作業を右のパネルで表示"
-            onClick={() => setSubagentPanel(true, subagent.id)}
-          >
-            <Bot size={12} />
-            {subagent.modelName ?? subagent.model ?? 'サブエージェント'}
-          </button>
-        )}
+        {item.name.startsWith('subagent') && <SubagentLink item={item} />}
       </div>
       {summary.images && summary.images.length > 0 && (
         <div className="tool-images">

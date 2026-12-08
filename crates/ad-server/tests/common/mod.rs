@@ -240,12 +240,18 @@ pub async fn open(port: u16, token: &str, origin: &str) -> Result<Socket, u16> {
 }
 
 pub async fn next_frame(socket: &mut Socket) -> Value {
-    let message = tokio::time::timeout(Duration::from_secs(20), socket.next())
-        .await
-        .expect("no frame")
-        .unwrap()
-        .unwrap();
-    serde_json::from_str(message.to_text().unwrap()).unwrap()
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let message = tokio::time::timeout_at(deadline, socket.next())
+            .await
+            .expect("no frame")
+            .unwrap()
+            .unwrap();
+        if matches!(message, Message::Ping(_) | Message::Pong(_)) {
+            continue;
+        }
+        return serde_json::from_str(message.to_text().unwrap()).unwrap();
+    }
 }
 
 pub async fn send(socket: &mut Socket, frame: &str) {
