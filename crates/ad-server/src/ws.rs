@@ -26,10 +26,20 @@ const MAX_MESSAGE: usize = 16 * 1024 * 1024;
 const DEV_HOSTS: [&str; 2] = ["127.0.0.1:5173", "localhost:5173"];
 /// Periodic WebSocket ping keeps NAT/Tailscale flows warm and detects half-open phone sockets.
 const PING_INTERVAL: Duration = Duration::from_secs(20);
-/// Upper bound on a single frame write so a wedged TCP peer closes instead of hanging forever.
-const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Base write timeout for small frames; scaled up for large snapshots (`hello`, `thread.get`).
+const WRITE_TIMEOUT_BASE: Duration = Duration::from_secs(30);
+/// Upper bound on any single frame write so a wedged TCP peer still closes.
+const WRITE_TIMEOUT_MAX: Duration = Duration::from_secs(180);
 /// Close a connection that yields neither frames nor pong replies for three ping cycles.
 const READ_IDLE_TIMEOUT: Duration = Duration::from_secs(65);
+
+fn write_timeout(bytes: usize) -> Duration {
+    // Allow at least ~64 KiB/s on top of the base timeout so large snapshots finish on slow links.
+    let extra = Duration::from_secs((bytes / (64 * 1024)) as u64);
+    WRITE_TIMEOUT_BASE
+        .saturating_add(extra)
+        .min(WRITE_TIMEOUT_MAX)
+}
 
 /// Actions that happen on the PC (dialogs, windows, the PC's browser, sign-in) or change remote
 /// access or the installed app; a phone gets an explanation instead (docs/spec/protocol.md §1.4).
@@ -144,14 +154,17 @@ async fn connection(site: Arc<Site>, uri: Uri, socket: WebSocket) {
                         break;
                     }
                     _ = done.cancelled() => break,
-                    frame = frames.recv() => {
-                        let Some(frame) = frame else { break };
-                        if !matches!(tokio::time::timeout(WRITE_TIMEOUT, sink.send(Message::Text(frame.into()))).await, Ok(Ok(()))) {
+                    // Ping runs ahead of queued data so continuous outbound traffic cannot starve
+                    // keep-alive pings and trigger the read idle timeout.
+                    _ = ping.tick(), if remote => {
+                        if !matches!(tokio::time::timeout(WRITE_TIMEOUT_BASE, sink.send(Message::Ping(Bytes::new()))).await, Ok(Ok(()))) {
                             break;
                         }
                     }
-                    _ = ping.tick(), if remote => {
-                        if !matches!(tokio::time::timeout(WRITE_TIMEOUT, sink.send(Message::Ping(Bytes::new()))).await, Ok(Ok(()))) {
+                    frame = frames.recv() => {
+                        let Some(frame) = frame else { break };
+                        let limit = write_timeout(frame.len());
+                        if !matches!(tokio::time::timeout(limit, sink.send(Message::Text(frame.into()))).await, Ok(Ok(()))) {
                             break;
                         }
                     }

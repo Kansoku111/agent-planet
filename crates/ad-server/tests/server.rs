@@ -591,31 +591,53 @@ async fn state_watch_filters_turn_events_over_websocket() {
 
 #[tokio::test]
 async fn gzip_compresses_large_static_assets_when_accepted() {
+    use std::io::Read as _;
+
     let folder = Folder::new();
     let running = serve(&folder, "stamp-gz", TOKEN).await;
     let payload = "console.log('agent-planet');\n".repeat(120);
     std::fs::write(folder.0.join("ui/assets/bundle.js"), &payload).unwrap();
 
-    let mut stream = TcpStream::connect(("127.0.0.1", running.port))
-        .await
-        .unwrap();
-    let request = format!(
-        "GET /assets/bundle.js HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAccept-Encoding: gzip\r\nConnection: close\r\n\r\n",
-        running.port
-    );
-    stream.write_all(request.as_bytes()).await.unwrap();
-    let mut raw = Vec::new();
-    stream.read_to_end(&mut raw).await.unwrap();
-    let split = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
-    let head = String::from_utf8_lossy(&raw[..split]).to_ascii_lowercase();
-    let body = &raw[split + 4..];
+    let send_raw = |method: &str, extra_headers: &str| {
+        let port = running.port;
+        let request = format!(
+            "{method} /assets/bundle.js HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{extra_headers}Connection: close\r\n\r\n"
+        );
+        async move {
+            let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            stream.write_all(request.as_bytes()).await.unwrap();
+            let mut raw = Vec::new();
+            stream.read_to_end(&mut raw).await.unwrap();
+            let split = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+            let head = String::from_utf8_lossy(&raw[..split]).to_ascii_lowercase();
+            (head, raw[split + 4..].to_vec())
+        }
+    };
 
+    // GET with Accept-Encoding: gzip returns valid gzip that decompresses to the original body.
+    let (head, body) = send_raw("GET", "Accept-Encoding: gzip\r\n").await;
     assert!(head.starts_with("http/1.1 200"));
     assert!(head.contains("content-encoding: gzip"), "{head}");
     assert!(head.contains("vary: accept-encoding"), "{head}");
-    // Gzip header magic bytes (0x1f, 0x8b) and significantly smaller than original.
-    assert!(body.starts_with(&[0x1f, 0x8b]));
     assert!(body.len() < payload.len() / 2);
+    let mut decoded = String::new();
+    flate2::read::GzDecoder::new(body.as_slice())
+        .read_to_string(&mut decoded)
+        .unwrap();
+    assert_eq!(decoded, payload);
+
+    // GET without Accept-Encoding returns the uncompressed body with Vary: Accept-Encoding.
+    let (plain_head, plain_body) = send_raw("GET", "").await;
+    assert!(plain_head.starts_with("http/1.1 200"));
+    assert!(!plain_head.contains("content-encoding:"), "{plain_head}");
+    assert!(plain_head.contains("vary: accept-encoding"), "{plain_head}");
+    assert_eq!(plain_body, payload.as_bytes());
+
+    // HEAD with Accept-Encoding: gzip advertises gzip with an empty body.
+    let (head_only, head_body) = send_raw("HEAD", "Accept-Encoding: gzip\r\n").await;
+    assert!(head_only.starts_with("http/1.1 200"));
+    assert!(head_only.contains("content-encoding: gzip"), "{head_only}");
+    assert!(head_body.is_empty());
 
     running.stop().await.unwrap();
 }

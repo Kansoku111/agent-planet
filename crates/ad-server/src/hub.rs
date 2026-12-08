@@ -1,9 +1,17 @@
 //! The connected windows, and the phones of remote access: events go to all of them (or only to
 //! this PC's windows), replies and terminal data to one.
 //!
-//! Each client has a two-tier outbound queue: direct replies (`hello`, RPC replies, terminal data)
-//! are sent ahead of broadcasts, and repeated full-snapshot broadcasts for the same turn coalesce
-//! in place so a slow mobile link cannot accumulate stale frames behind Head-of-Line blocking.
+//! Each client has a three-tier outbound queue:
+//! 1. `ordered`: `hello`, RPC replies, and non-coalesced state events (`thread`, `team`,
+//!    `sideChat`, `settings`, etc.) stay in strict FIFO order relative to each other so replies
+//!    never overtake state transitions queued before them (e.g. `thread` before `thread.send`
+//!    reply, which the UI outbox depends on).
+//! 2. `terminal`: direct terminal output (`termData`, `termReset`, `termSize`) is kept separate so
+//!    a noisy terminal cannot block RPC replies or status events, with a byte cap that drops the
+//!    oldest `termData` chunks on a stalled link.
+//! 3. `coalesced`: heavy full-snapshot updates (`turn`, `codexTurn`, `agyTurn`, `agentTurn`,
+//!    `sideChatTurn`, `subagent`, `*Speed`) coalesce in place by key so a slow mobile link never
+//!    accumulates a backlog of stale snapshots.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -13,12 +21,24 @@ use serde_json::{Map, Value};
 use tokio::sync::{Notify, watch};
 use tokio_util::sync::CancellationToken;
 
+/// Cap on queued terminal frames per client so noisy PTY output cannot exhaust memory or wedge a
+/// slow phone link.
+const MAX_TERMINAL_QUEUE_BYTES: usize = 512 * 1024;
+
+struct TerminalEntry {
+    droppable: bool,
+    frame: String,
+}
+
 #[derive(Default)]
 struct QueueState {
-    /// Direct frames (`hello`, RPC replies, terminal output): sent before broadcast events.
-    high: VecDeque<String>,
-    /// Broadcast events, with an optional coalescing key for full-snapshot updates.
-    events: VecDeque<(Option<String>, String)>,
+    /// `hello`, RPC replies, and lightweight state broadcasts in strict FIFO order.
+    ordered: VecDeque<String>,
+    /// Direct terminal output (`termData` / `termReset` / `termSize`), bounded in bytes.
+    terminal: VecDeque<TerminalEntry>,
+    terminal_bytes: usize,
+    /// Full-snapshot broadcasts coalesced by key.
+    coalesced: VecDeque<(String, String)>,
     closed: bool,
 }
 
@@ -33,45 +53,72 @@ impl Outbound {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn push_high(&self, frame: String) {
+    fn push_ordered(&self, frame: String) {
         let mut queue = self.lock();
         if queue.closed {
             return;
         }
-        queue.high.push_back(frame);
+        queue.ordered.push_back(frame);
         drop(queue);
         self.notify.notify_one();
     }
 
-    fn push_event(&self, coalesce_key: Option<&str>, frame: String) {
+    fn push_terminal(&self, frame: String, droppable: bool) {
         let mut queue = self.lock();
         if queue.closed {
             return;
         }
-        if let Some(key) = coalesce_key {
-            if let Some((_, existing)) = queue
-                .events
-                .iter_mut()
-                .rev()
-                .find(|(slot_key, _)| slot_key.as_deref() == Some(key))
-            {
-                *existing = frame;
-                return;
+        let len = frame.len();
+        queue.terminal.push_back(TerminalEntry { droppable, frame });
+        queue.terminal_bytes += len;
+        while queue.terminal_bytes > MAX_TERMINAL_QUEUE_BYTES && queue.terminal.len() > 1 {
+            let Some(drop_at) = queue.terminal.iter().position(|entry| entry.droppable) else {
+                break;
+            };
+            if let Some(removed) = queue.terminal.remove(drop_at) {
+                queue.terminal_bytes = queue.terminal_bytes.saturating_sub(removed.frame.len());
             }
-            queue.events.push_back((Some(key.to_string()), frame));
-        } else {
-            queue.events.push_back((None, frame));
         }
+        drop(queue);
+        self.notify.notify_one();
+    }
+
+    fn push_coalesced(&self, key: &str, supersedes_speed: Option<&str>, frame: String) {
+        let mut queue = self.lock();
+        if queue.closed {
+            return;
+        }
+        // A full turn snapshot already carries the latest outputSpeed; drop any older speed frame
+        // for the same turn so it cannot arrive after a completed turn snapshot.
+        if let Some(speed_key) = supersedes_speed {
+            queue
+                .coalesced
+                .retain(|(slot_key, _)| slot_key != speed_key);
+        }
+        if let Some((_, existing)) = queue
+            .coalesced
+            .iter_mut()
+            .rev()
+            .find(|(slot_key, _)| slot_key == key)
+        {
+            *existing = frame;
+            return;
+        }
+        queue.coalesced.push_back((key.to_string(), frame));
         drop(queue);
         self.notify.notify_one();
     }
 
     fn pop(&self) -> Pop {
         let mut queue = self.lock();
-        if let Some(frame) = queue.high.pop_front() {
+        if let Some(frame) = queue.ordered.pop_front() {
             return Pop::Frame(frame);
         }
-        if let Some((_, frame)) = queue.events.pop_front() {
+        if let Some(entry) = queue.terminal.pop_front() {
+            queue.terminal_bytes = queue.terminal_bytes.saturating_sub(entry.frame.len());
+            return Pop::Frame(entry.frame);
+        }
+        if let Some((_, frame)) = queue.coalesced.pop_front() {
             return Pop::Frame(frame);
         }
         if queue.closed {
@@ -148,9 +195,17 @@ impl std::fmt::Debug for Outbound {
 }
 
 impl Client {
+    /// Sends a direct frame (`hello`, RPC reply) in FIFO order with lightweight state events.
     /// Silently dropped once the connection is gone.
     pub fn send(&self, frame: &Value) {
-        self.outbound.push_high(frame.to_string());
+        self.outbound.push_ordered(frame.to_string());
+    }
+
+    /// Sends a direct terminal frame (`termData`, `termReset`, `termSize`) on the bounded
+    /// terminal queue so PTY output cannot block RPC replies or status updates.
+    pub fn send_terminal(&self, frame: &Value) {
+        let droppable = frame.get("event").and_then(Value::as_str) == Some("termData");
+        self.outbound.push_terminal(frame.to_string(), droppable);
     }
 
     /// Limits heavy turn/subagent broadcasts to `ids`, or restores all broadcasts with `None`.
@@ -180,8 +235,9 @@ fn watch_target<'a>(event: &str, fields: &'a Map<String, Value>) -> Option<&'a s
     }
 }
 
-/// Key for full-snapshot events where a newer frame supersedes any unsent older one.
-fn coalesce_key(event: &str, fields: &Map<String, Value>) -> Option<String> {
+/// Key for full-snapshot events where a newer frame supersedes any unsent older one, plus an
+/// optional matching `*Speed` key superseded by a full turn snapshot.
+fn coalesce_keys(event: &str, fields: &Map<String, Value>) -> Option<(String, Option<String>)> {
     let field = |name: &str| fields.get(name).and_then(Value::as_str);
     let turn_id = || {
         fields
@@ -190,37 +246,58 @@ fn coalesce_key(event: &str, fields: &Map<String, Value>) -> Option<String> {
             .and_then(Value::as_str)
     };
     match event {
-        "turn" => Some(format!("turn:{}:{}", field("threadId")?, turn_id()?)),
-        "turnSpeed" => Some(format!(
-            "turnSpeed:{}:{}",
-            field("threadId")?,
-            field("turnId")?
+        "turn" => {
+            let (id, turn) = (field("threadId")?, turn_id()?);
+            Some((
+                format!("turn:{id}:{turn}"),
+                Some(format!("turnSpeed:{id}:{turn}")),
+            ))
+        }
+        "turnSpeed" => Some((
+            format!("turnSpeed:{}:{}", field("threadId")?, field("turnId")?),
+            None,
         )),
-        "codexTurn" => Some(format!("codexTurn:{}:{}", field("taskId")?, turn_id()?)),
-        "codexTurnSpeed" => Some(format!(
-            "codexTurnSpeed:{}:{}",
-            field("taskId")?,
-            field("turnId")?
+        "codexTurn" => {
+            let (id, turn) = (field("taskId")?, turn_id()?);
+            Some((
+                format!("codexTurn:{id}:{turn}"),
+                Some(format!("codexTurnSpeed:{id}:{turn}")),
+            ))
+        }
+        "codexTurnSpeed" => Some((
+            format!("codexTurnSpeed:{}:{}", field("taskId")?, field("turnId")?),
+            None,
         )),
-        "agyTurn" => Some(format!("agyTurn:{}:{}", field("taskId")?, turn_id()?)),
-        "agentTurn" => Some(format!("agentTurn:{}:{}", field("id")?, turn_id()?)),
-        "agentTurnSpeed" => Some(format!(
-            "agentTurnSpeed:{}:{}",
-            field("id")?,
-            field("turnId")?
+        "agyTurn" => Some((format!("agyTurn:{}:{}", field("taskId")?, turn_id()?), None)),
+        "agentTurn" => {
+            let (id, turn) = (field("id")?, turn_id()?);
+            Some((
+                format!("agentTurn:{id}:{turn}"),
+                Some(format!("agentTurnSpeed:{id}:{turn}")),
+            ))
+        }
+        "agentTurnSpeed" => Some((
+            format!("agentTurnSpeed:{}:{}", field("id")?, field("turnId")?),
+            None,
         )),
-        "sideChatTurn" => Some(format!(
-            "sideChatTurn:{}:{}:{}",
-            field("kind")?,
-            field("id")?,
-            turn_id()?
+        "sideChatTurn" => Some((
+            format!(
+                "sideChatTurn:{}:{}:{}",
+                field("kind")?,
+                field("id")?,
+                turn_id()?
+            ),
+            None,
         )),
         "subagent" => {
             let subagent_id = fields
                 .get("subagent")
                 .and_then(|sub| sub.get("id"))
                 .and_then(Value::as_str)?;
-            Some(format!("subagent:{}:{subagent_id}", field("threadId")?))
+            Some((
+                format!("subagent:{}:{subagent_id}", field("threadId")?),
+                None,
+            ))
         }
         _ => None,
     }
@@ -314,7 +391,7 @@ impl Hub {
             other => panic!("event fields must be an object: {other}"),
         };
         let target = watch_target(event, &frame).map(str::to_string);
-        let key = coalesce_key(event, &frame);
+        let keys = coalesce_keys(event, &frame);
         let clients = self.lock();
         let recipients: Vec<&Client> = clients
             .by_id
@@ -327,7 +404,13 @@ impl Hub {
         frame.insert("event".into(), event.into());
         let text = Value::Object(frame).to_string();
         for client in recipients {
-            client.outbound.push_event(key.as_deref(), text.clone());
+            if let Some((key, speed_key)) = &keys {
+                client
+                    .outbound
+                    .push_coalesced(key, speed_key.as_deref(), text.clone());
+            } else {
+                client.outbound.push_ordered(text.clone());
+            }
         }
     }
 
@@ -384,11 +467,15 @@ mod tests {
     }
 
     #[test]
-    fn replies_jump_ahead_and_stale_turn_snapshots_coalesce() {
+    fn status_events_keep_fifo_order_with_replies_while_turns_coalesce_behind() {
         let hub = Hub::default();
         let (client, mut queue) = hub.connect(true, || json!({ "event": "hello" }));
         assert_eq!(queue.try_recv().unwrap(), r#"{"event":"hello"}"#);
 
+        hub.broadcast(
+            "turnSpeed",
+            json!({ "threadId": "t1", "turnId": "u1", "speed": { "tokensPerSecond": 10 } }),
+        );
         hub.broadcast(
             "turn",
             json!({ "threadId": "t1", "turn": { "id": "u1", "text": "v1" } }),
@@ -397,20 +484,52 @@ mod tests {
             "turn",
             json!({ "threadId": "t1", "turn": { "id": "u1", "text": "v2" } }),
         );
+        // A state summary queued before an RPC reply must still arrive before that reply.
         hub.broadcast(
-            "turn",
-            json!({ "threadId": "t1", "turn": { "id": "u1", "text": "v3" } }),
+            "thread",
+            json!({ "thread": { "id": "t1", "status": "running" } }),
         );
         client.send(&json!({ "id": 7, "ok": true, "result": null }));
 
-        // Direct RPC reply arrives before queued broadcast turns.
         let first: Value = serde_json::from_str(&queue.try_recv().unwrap()).unwrap();
-        assert_eq!(first["id"], 7);
-        // Only the latest snapshot of turn u1 remains in the queue.
+        assert_eq!(first["event"], "thread");
         let second: Value = serde_json::from_str(&queue.try_recv().unwrap()).unwrap();
-        assert_eq!(second["event"], "turn");
-        assert_eq!(second["turn"]["text"], "v3");
+        assert_eq!(second["id"], 7);
+        // Only the latest snapshot of turn u1 remains; the superseded turnSpeed was dropped.
+        let third: Value = serde_json::from_str(&queue.try_recv().unwrap()).unwrap();
+        assert_eq!(third["event"], "turn");
+        assert_eq!(third["turn"]["text"], "v2");
         assert!(queue.try_recv().is_err());
+    }
+
+    #[test]
+    fn terminal_output_does_not_block_replies_and_respects_byte_cap() {
+        let hub = Hub::default();
+        let (client, mut queue) = hub.connect(true, || json!({ "event": "hello" }));
+        queue.try_recv().unwrap();
+
+        let big = "x".repeat(200 * 1024);
+        client.send_terminal(&json!({ "event": "termReset", "terminalId": "c1" }));
+        for seq in 0..4 {
+            client.send_terminal(
+                &json!({ "event": "termData", "terminalId": "c1", "data": format!("{seq}:{big}") }),
+            );
+        }
+        client.send(&json!({ "id": 9, "ok": true, "result": null }));
+
+        // Reply goes ahead of terminal output.
+        let reply: Value = serde_json::from_str(&queue.try_recv().unwrap()).unwrap();
+        assert_eq!(reply["id"], 9);
+        // Control frame (termReset) is never dropped when capping termData.
+        let reset: Value = serde_json::from_str(&queue.try_recv().unwrap()).unwrap();
+        assert_eq!(reset["event"], "termReset");
+        let mut data_frames = Vec::new();
+        while let Ok(raw) = queue.try_recv() {
+            let frame: Value = serde_json::from_str(&raw).unwrap();
+            data_frames.push(frame["data"].as_str().unwrap()[..2].to_string());
+        }
+        assert!(data_frames.len() < 4);
+        assert_eq!(data_frames.last().map(String::as_str), Some("3:"));
     }
 
     #[test]

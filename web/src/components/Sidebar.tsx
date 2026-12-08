@@ -20,6 +20,7 @@ import { RenameInput } from './RenameInput'
 import { HistorySearch } from './HistorySearch'
 
 const COLLAPSED_KEY = 'agentdesk.sidebar.collapsed'
+const EMPTY_SELECTED: ReadonlySet<string> = new Set()
 
 function readCollapsed(): string[] {
   try {
@@ -683,24 +684,30 @@ export function Sidebar() {
   }
   const visibleIdsRef = useRef(visibleIds)
   visibleIdsRef.current = visibleIds
+  const deletingRef = useRef(deleting)
+  deletingRef.current = deleting
+  const toggleSelect = useCallback((id: string, range: boolean) => {
+    if (deletingRef.current) return
+    setSelecting(true)
+    const from = anchor.current
+    setSelected((current) => selectThreadRange(current, visibleIdsRef.current, from, id, range))
+    if (!range || from === null) anchor.current = id
+  }, [])
+  const groupSelect = useCallback((ids: string[]) => {
+    if (deletingRef.current) return
+    setSelecting(true)
+    setSelected((current) => [...new Set([...current, ...ids])])
+    anchor.current = ids[0] ?? null
+  }, [])
+  // Keep selection identity stable while selection mode is off so memoized rows skip re-renders.
+  const activeSelected = selecting ? selectedIds : null
   const selection = useMemo<ThreadSelection>(() => ({
     enabled: selecting,
-    selected: new Set(selectedIds),
+    selected: activeSelected ? new Set(activeSelected) : EMPTY_SELECTED,
     busy: deleting,
-    toggle: (id, range) => {
-      if (deleting) return
-      setSelecting(true)
-      const from = anchor.current
-      setSelected((current) => selectThreadRange(current, visibleIdsRef.current, from, id, range))
-      if (!range || from === null) anchor.current = id
-    },
-    group: (ids) => {
-      if (deleting) return
-      setSelecting(true)
-      setSelected((current) => [...new Set([...current, ...ids])])
-      anchor.current = ids[0] ?? null
-    },
-  }), [selecting, selectedIds, deleting])
+    toggle: toggleSelect,
+    group: groupSelect,
+  }), [selecting, activeSelected, deleting, toggleSelect, groupSelect])
   const removeSelected = async (ids: string[]) => {
     setDeleting(true)
     const failed: string[] = []

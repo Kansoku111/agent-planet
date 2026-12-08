@@ -40,8 +40,26 @@ const waiting = new Map<string, Set<string>>()
 const listeners = new Set<() => void>()
 let version = 0
 let flushTimer: ReturnType<typeof setTimeout> | null = null
+let recheckTimer: ReturnType<typeof setTimeout> | null = null
+let recheckAt = Infinity
 
 const keyOf = (workspace: string | null, ref: string) => `${workspace ?? ''}\n${ref}`
+
+/** Re-notifies unresolved FileRefs once a miss/error TTL expires so newly created files become clickable. */
+function scheduleRecheck(ttl: number) {
+  if (!listeners.size) return
+  const due = Date.now() + ttl + 50
+  if (due >= recheckAt) return
+  if (recheckTimer !== null) clearTimeout(recheckTimer)
+  recheckAt = due
+  recheckTimer = setTimeout(() => {
+    recheckTimer = null
+    recheckAt = Infinity
+    if (!listeners.size) return
+    version += 1
+    for (const listener of listeners) listener()
+  }, Math.max(50, due - Date.now()))
+}
 
 function flush() {
   flushTimer = null
@@ -49,18 +67,26 @@ function flush() {
   waiting.clear()
   for (const [workspace, refs] of batches) {
     const list = [...refs]
+    let nextRecheck: number | null = null
     request<{ files: Record<string, FileInfo | null> }>('file.stat', { refs: list, workspace: workspace || null })
       .then(({ files }) => {
-        for (const ref of list) known.set(keyOf(workspace || null, ref), { info: files[ref] ?? null, at: Date.now() })
+        const at = Date.now()
+        for (const ref of list) {
+          const info = files[ref] ?? null
+          known.set(keyOf(workspace || null, ref), { info, at })
+          if (!info) nextRecheck = nextRecheck === null ? MISS_TTL : Math.min(nextRecheck, MISS_TTL)
+        }
       })
       .catch(() => {
         const at = Date.now()
         for (const ref of list) known.set(keyOf(workspace || null, ref), { info: null, at, ttl: ERROR_TTL })
+        nextRecheck = ERROR_TTL
       })
       .finally(() => {
         for (const ref of list) inflight.delete(keyOf(workspace || null, ref))
         version += 1
         for (const listener of listeners) listener()
+        if (nextRecheck !== null) scheduleRecheck(nextRecheck)
       })
   }
 }
@@ -69,7 +95,15 @@ function ask(workspace: string | null, ref: string) {
   if (isUncPath(ref)) return
   const key = keyOf(workspace, ref)
   const entry = known.get(key)
-  if (inflight.has(key) || (entry && (entry.info || Date.now() - entry.at < (entry.ttl ?? MISS_TTL)))) return
+  if (inflight.has(key)) return
+  if (entry) {
+    if (entry.info) return
+    const remaining = (entry.ttl ?? MISS_TTL) - (Date.now() - entry.at)
+    if (remaining > 0) {
+      scheduleRecheck(remaining)
+      return
+    }
+  }
   inflight.add(key)
   const set = waiting.get(workspace ?? '') ?? new Set<string>()
   set.add(ref)
@@ -95,11 +129,11 @@ export function useFileInfos(refs: readonly string[], workspace: string | null) 
   const unresolvedRefs = refs.filter((ref, index) => !infos[index] && !isUncPath(ref))
   const unresolved = unresolvedRefs.length > 0
   const unresolvedKey = unresolved ? `${workspace ?? ''}\0${unresolvedRefs.join('\0')}` : ''
-  useSyncExternalStore(subscribe, () => (unresolved ? version : -1))
+  const snap = useSyncExternalStore(subscribe, () => (unresolved ? version : -1))
   useEffect(() => {
     if (!unresolvedKey) return
     for (const ref of unresolvedRefs) ask(workspace, ref)
-  }, [unresolvedKey])
+  }, [unresolvedKey, snap])
   return infos
 }
 

@@ -26,11 +26,12 @@ export function shareTurn(previous: Turn | undefined, next: Turn): Turn {
   return shared
 }
 
-/** The turns with one turn's speed replaced; null when nothing changes. */
+/** The turns with one turn's speed replaced; null when nothing changes or the turn already ended. */
 export function withSpeed(turns: Turn[] | undefined, turnId: string, speed: Turn['outputSpeed'] | null): Turn[] | null {
   const index = turns?.findIndex((turn) => turn.id === turnId) ?? -1
   if (!turns || index < 0) return null
   const turn = turns[index]
+  if (turn.status !== 'running') return null
   if (sameJson(turn.outputSpeed ?? null, speed)) return null
   const { outputSpeed: _old, ...rest } = turn
   return turns.map((entry, i) => (i === index ? (speed ? { ...rest, outputSpeed: speed } : rest) : entry))

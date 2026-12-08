@@ -319,7 +319,8 @@ export async function act(type: string, params: object = {}, timeoutMs = 0): Pro
   try {
     return await rpc.request(type, params as Record<string, unknown>, timeoutMs)
   } catch (error) {
-    if (error instanceof TransportError) void checkConnection()
+    // Only probe an OPEN socket that may be half-open; do not reset backoff if already reconnecting.
+    if (error instanceof TransportError && socket?.readyState === WebSocket.OPEN) void checkConnection()
     toast(requestErrorMessage(error), 'error')
     return null
   }
@@ -764,7 +765,7 @@ export async function startCodexTask(workspace: string, custom?: string) {
     setState({ settingsOpen: 'accounts', ...(isNarrow() ? { sidebarOpen: false } : {}) })
     return false
   }
-  const result = await act<{ task: CodexTaskSummary }>('codex.task.create', { workspace, custom }, CREATE_TIMEOUT_MS)
+  const result = await act<{ task: CodexTaskSummary }>('codex.task.create', { workspace, custom })
   if (!result) return false
   upsertCodexTask(result.task)
   navigate({ view: 'codex', id: result.task.id })
@@ -798,7 +799,7 @@ export async function startAgyTask(workspace: string, custom?: string) {
     toast(status === 'loading' ? 'agy を確認しています' : 'Antigravity の agy が見つかりません', 'error')
     return false
   }
-  const result = await act<{ task: AgyTaskSummary }>('agy.task.create', { workspace, custom }, CREATE_TIMEOUT_MS)
+  const result = await act<{ task: AgyTaskSummary }>('agy.task.create', { workspace, custom })
   if (!result) return false
   upsertAgyTask(result.task)
   navigate({ view: 'agy', id: result.task.id })
@@ -867,7 +868,7 @@ export function startCustomTask(custom: string, harness: 'app' | 'claude' | 'cod
 
 /** Starts Claude Code in a project (or My PC) and shows it. */
 export async function startTerminal(workspace: string, custom?: string) {
-  const result = await act<{ terminal: TerminalSummary }>('terminal.create', { workspace, custom }, CREATE_TIMEOUT_MS)
+  const result = await act<{ terminal: TerminalSummary }>('terminal.create', { workspace, custom })
   if (!result) return false
   upsertTerminal(result.terminal)
   navigate({ view: 'terminal', id: result.terminal.id })
@@ -889,7 +890,7 @@ function upsertTeam(team: TeamSummary) {
 
 /** Starts a team in the folder with the choices of the start dialog; its leader (Claude Code or GPT) opens. */
 export async function startTeam(workspace: string, choices: TeamSettings, authConfirmation?: ClaudeAuthConfirmation) {
-  const result = await act<{ team: TeamSummary; terminal?: TerminalSummary; thread?: ThreadSummary; codex?: CodexTaskSummary; agy?: AgyTaskSummary }>('team.create', { workspace, choices, authConfirmation }, CREATE_TIMEOUT_MS)
+  const result = await act<{ team: TeamSummary; terminal?: TerminalSummary; thread?: ThreadSummary; codex?: CodexTaskSummary; agy?: AgyTaskSummary }>('team.create', { workspace, choices, authConfirmation })
   if (!result) return false
   upsertTeam(result.team)
   if (result.agy) {

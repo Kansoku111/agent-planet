@@ -96,3 +96,14 @@ test('reconnecting hello keeps the active thread visible, prunes others, and sen
   assert.deepEqual(watch?.ids, ['t1'])
   assert.ok(sent.some((frame) => frame.type === 'thread.get' && frame.threadId === 't1'))
 })
+
+test('withSpeed updates running turns but ignores late speed frames for finished turns', async () => {
+  const { withSpeed } = await import('../src/turn-updates.ts')
+  const speed = { tokensPerSecond: 42, basis: 'estimate', state: 'streaming' }
+  const doneTurn = { id: 'u1', status: 'done', startedAt: 1, user: { text: 'hi', images: [] }, items: [] }
+  assert.equal(withSpeed([doneTurn], 'u1', speed), null)
+
+  const runningTurn = { ...doneTurn, status: 'running' }
+  const updated = withSpeed([runningTurn], 'u1', speed)
+  assert.deepEqual(updated?.[0].outputSpeed, speed)
+})

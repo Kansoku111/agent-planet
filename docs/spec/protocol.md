@@ -30,7 +30,8 @@
   - ローカル: `http://127.0.0.1:<port>` か `http://localhost:<port>`（`--dev` では 5173 も可）で、Host も許可リストにあること。
   - リモート: Host が許可リストにあり、`origin === "http://" + host`。
   - 失敗は 403、URL が壊れていれば 400。
-- `maxPayload` は 16MB（添付を base64 で送るため）。permessage-deflate はリモートだけ。
+- `maxPayload` は 16MB（添付を base64 で送るため）。旧版の permessage-deflate（リモートのみ）は新版（axum）では未実装。
+- 新版のリモート接続では、送受信を別タスクに分離し、20 秒ごとの WebSocket Ping（送信キューより優先）、フレームサイズに応じた書き込みタイムアウト（基準 30 秒・上限 180 秒）、65 秒無通信での切断を行う（`crates/ad-server/src/ws.rs`）。
 - close コード: 1011 `initial state unavailable`（hello を作れない）、4001 `remote access ended`（リモートを切った。`index.js:1116-1118`）。
 
 ### 1.3 フレーム
@@ -43,6 +44,10 @@
 | サーバー→画面（通知） | `{"event": "<名前>", ...中身}`（中身は同じ階層に置く。`id` を付けない） |
 
 - ハンドラーは並行に実行するので、応答の順は要求の順と違ってよい。
+- 新版の送信キューは 3 層（`crates/ad-server/src/hub.rs`）:
+  1. `hello`・RPC 応答・軽量な状態通知（`thread`・`team`・`sideChat`・`settings` 等）は同一 FIFO キューで順序を保つ。
+  2. 端末出力（`termData`・`termReset`・`termSize`）は別キューに分離し、512KB を超えた場合は古い `termData` から破棄する。
+  3. 重い全体スナップショット通知（`turn`・`codexTurn`・`agyTurn`・`agentTurn`・`sideChatTurn`・`subagent`・`*Speed`）は後順位で送り、未送信の同一キーは最新で上書き集約する（フルターン到着時は対応する未送信 `*Speed` も破棄）。
 - 未知のメソッドは `unknown request: <type>`。画面はこの文字列を「サーバーが古いまま動いています…起動し直してください」に置き換える。
 - 終了処理中は `アプリを終了しています`。
 - 画面は **数値の `id` を持つフレームをすべて応答とみなす**。通知に数値の `id` を入れてはいけない。`agentTurn` などの `id` はタスク ID の文字列なので問題ない。
@@ -69,7 +74,8 @@
 
 - `?t=` の token は、ローカルでは sessionStorage `agent-desk-token` に入れて URL から消す。リモート（hostname が `127.0.0.1` / `localhost` / `[::1]` 以外）では localStorage `agent-desk-remote-token` に入れ、URL にも残す。
 - open する前に閉じたら `GET /api/auth?t=` を呼ぶ。403 なら状態を `revoked` にして token を捨てる。
-- それ以外は 400ms × 2^n（n は 6 まで）で再接続する。`visibilitychange` / `online` / `pageshow`（persisted）で画面が表示されているときは、接続がなければすぐにつなぐ。開いている接続は `state.ping` で確認し、応答（エラー応答も含む）があればそのまま使う。5 秒以内に応答がない接続はつなぎ直す。
+- それ以外は 400ms × 2^n（n は 6 まで）で再接続する。`visibilitychange` / `online` / `pageshow`（persisted）で画面が表示されているときは、接続がなければすぐにつなぐ。開いている接続は `state.ping` で確認し、応答（エラー応答も含む）があればそのまま使う。5 秒以内に応答がない接続はつなぎ直す。RPC が `TransportError` で失敗したときも、ソケットが `OPEN` のままなら疎通を確認する。
+- 画面のメモリ消費を抑えるため、非表示タスクの会話キャッシュは直近 4 件までに制限し、別タスクへ移動したときも表示を保ったまま裏で再取得する。`thread.create` は `createId` による冪等性があるため 30 秒のタイムアウトを付ける。
 
 ### 2.3 hello を受けたとき
 
@@ -428,7 +434,7 @@ eco（削除済み）のチームは、操作系がすべて `RETIRED_ECO` の�
 | `GET /attachments/<name>?t=` | 両方 | `<name>` は `^[a-f0-9-]+\.(png\|jpg\|gif\|webp)$` だけ。`private, max-age=86400` | :191-202 |
 | `GET /local-image?t=&path=` | 両方 | 絶対パスの画像だけ（`file-refs.js` の `IMAGE_TYPES`）。SVG には `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; sandbox`。`private, no-cache` | :204-217 |
 | WebSocket `/ws?t=` | 両方 | 1 章 | `websocket.js` |
-| それ以外 | 両方 | GET/HEAD 以外は 405。`web/dist` を配信。範囲外は 403、パスの decode 失敗は 400。`assets/` は immutable、ほかは `no-cache`。知らないパスは `index.html`（SPA）。未ビルドは 500。MIME は html/js/css/svg/png/ico/woff2/json/webmanifest | :51-75, :218-219 |
+| それ以外 | 両方 | GET/HEAD 以外は 405。`web/dist` を配信。範囲外は 403、パスの decode 失敗は 400。`assets/` は immutable、ほかは `no-cache`。知らないパスは `index.html`（SPA）。未ビルドは 500。MIME は html/js/css/svg/png/ico/woff2/json/webmanifest。新版では 1KB 以上のテキスト系アセットに対し `Accept-Encoding: gzip` で gzip 圧縮（`Content-Encoding: gzip`、`Vary: Accept-Encoding`）を返す | :51-75, :218-219 |
 
 開発時は Vite（5173）が `/ws`、`/attachments`、`/local-image`、`/api/auth` を 47130 へ中継する（`web/vite.config.ts`）。
 

@@ -61,7 +61,7 @@ fn choice(params: &Value, name: &str, wrong: &str) -> anyhow::Result<Option<Opti
 /// A window to send a terminal's output to.
 fn viewer(client: &Client) -> Viewer {
     let to = client.clone();
-    Viewer::new(client.id, move |frame| to.send(frame))
+    Viewer::new(client.id, move |frame| to.send_terminal(frame))
 }
 
 /// As [`viewer`], but output is held back until the request is answered: the window clears
@@ -74,14 +74,14 @@ fn viewer_after_reply(client: &Client, after_reply: &AfterReply) -> Viewer {
         let mut gate = gate.lock().unwrap_or_else(PoisonError::into_inner);
         match gate.as_mut() {
             Some(waiting) => waiting.push(frame.clone()),
-            None => to.send(frame),
+            None => to.send_terminal(frame),
         }
     });
     let to = client.clone();
     after_reply.add(move || {
         let mut gate = held.lock().unwrap_or_else(PoisonError::into_inner);
         for frame in gate.take().into_iter().flatten() {
-            to.send(&frame);
+            to.send_terminal(&frame);
         }
     });
     viewer
