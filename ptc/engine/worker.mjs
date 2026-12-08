@@ -10,10 +10,11 @@ import fsp from 'node:fs/promises'
 import path from 'node:path'
 import readline from 'node:readline'
 import { createRequire } from 'node:module'
+import { fileURLToPath } from 'node:url'
 import util from 'node:util'
 import { createHash } from 'node:crypto'
 import { transform } from './transform.js'
-import { sh as localSh, read, write, edit, find, grep, view, editLines, setNoteSink } from './files.js'
+import { sh as localSh, read, write, edit, find, grep, view, editLines, setNoteSink, nearestPaths } from './files.js'
 import { cellChanges } from './changes.js'
 
 // The import() loader option prints an experimental warning into the first cell's output.
@@ -120,7 +121,72 @@ const trackedView = async (file, from, count) => {
 }
 const trackedEditLines = async (file, from, to, newText) => { await keepBefore(file); const r = await editLines(file, from, to, newText); noteWrite(file); return r }
 
-Object.assign(globalThis, { sh, read: trackedRead, write: trackedWrite, edit: trackedEdit, find, grep, view: trackedView, editLines: trackedEditLines, fs, fsp, path, require: createRequire(path.join(process.cwd(), 'repl.js')) })
+// The fs and fs/promises a cell sees, also through require. qwen4 read and wrote files through
+// fsp.readFile and fsp.writeFile in 420 and 53 of 547 calls, numbering lines by hand and carrying \r\n
+// through replace functions of its own, while view, edit and editLines did both (Q24, 2026-12-08).
+// The calls work as before. A read of a source file says what the helpers give, a few times per
+// engine; a write that leaves lines ending in \n alone in a \r\n file says so; and the writes show in
+// the reply's changes like the helpers' own.
+const SOURCE_FILE = /\.(m?[jt]sx?|c[jt]s|md|txt|html?|css|scss|less|py|rs|go|java|kt|cs|cpp|cc|c|h|hpp|sh|ps1|vue|svelte)$/i
+let readNotesLeft = 3, endingNotesLeft = 5
+const fileArg = (file) => typeof file === 'string' ? file : file instanceof URL ? fileURLToPath(file) : null
+function noteFsRead(file, text) {
+  const name = fileArg(file)
+  if (!cellNotes || !name || !SOURCE_FILE.test(name) || readNotesLeft <= 0) return
+  readNotesLeft--
+  const crlf = String(text).includes('\r\n')
+  cellNotes.add((crlf ? name + ' has \\r\\n line endings: read(file) gives its text with \\n alone, ' : '') + 'view(file, fromLine, lineCount) gives numbered lines, and edit(file, oldText, newText) and editLines(file, fromLine, toLine, newText) change a file in place, keeping its line endings')
+}
+const hadCrlf = (name) => { try { return fs.readFileSync(name, 'utf8').includes('\r\n') } catch { return false } }
+function noteEndings(name, crlf, data) {
+  if (!crlf || !cellNotes || typeof data !== 'string') return
+  const bare = (data.match(/(?<!\r)\n/g) ?? []).length
+  if (!bare) return
+  endingNotesLeft--
+  cellNotes.add(name + ' had \\r\\n line endings; the text written ends ' + bare + (bare === 1 ? ' line' : ' lines') + ' with \\n alone (write, edit and editLines keep \\r\\n)')
+}
+// Before the write: whether the file had \r\n, while notes are left.
+const endingsBefore = (name) => name && cellNotes && endingNotesLeft > 0 && hadCrlf(name)
+const cellFsp = {
+  ...fsp,
+  async readFile(file, options) { const out = await fsp.readFile(file, options); noteFsRead(file, out); return out },
+  async writeFile(file, data, options) {
+    const name = fileArg(file), crlf = endingsBefore(name)
+    if (name) await keepBefore(name)
+    await fsp.writeFile(file, data, options)
+    if (name) { noteWrite(name); noteEndings(name, crlf, data) }
+  },
+}
+const cellFs = {
+  ...fs,
+  promises: cellFsp,
+  readFileSync(file, options) { const out = fs.readFileSync(file, options); noteFsRead(file, out); return out },
+  writeFileSync(file, data, options) {
+    const name = fileArg(file), crlf = endingsBefore(name)
+    if (name) changes?.keep(name, true)
+    fs.writeFileSync(file, data, options)
+    if (name) { noteWrite(name); noteEndings(name, crlf, data) }
+  },
+}
+const nodeRequire = createRequire(path.join(process.cwd(), 'repl.js'))
+const cellRequire = Object.assign((id) => id === 'fs' || id === 'node:fs' ? cellFs : id === 'fs/promises' || id === 'node:fs/promises' ? cellFsp : nodeRequire(id), { resolve: nodeRequire.resolve, cache: nodeRequire.cache, main: nodeRequire.main, extensions: nodeRequire.extensions })
+
+const helpers = { sh, read: trackedRead, write: trackedWrite, edit: trackedEdit, find, grep, view: trackedView, editLines: trackedEditLines, fs: cellFs, fsp: cellFsp, path, require: cellRequire }
+Object.assign(globalThis, helpers)
+// A cell that declared a helper's name (const view = await fsp.readFile(...), function read(p) {...})
+// replaced the helper for every later call: qwen4 did so with view in its 15th call of Q24 and had no
+// view after it (2026-12-08). The name is the helper again once the call ends; the cell's own value
+// lasted for that call. fs, path and require given again as the modules themselves are no news.
+function restoreHelpers(notes) {
+  const taken = []
+  for (const [name, value] of Object.entries(helpers)) {
+    const mine = globalThis[name]
+    if (mine === value) continue
+    Object.defineProperty(globalThis, name, { value, writable: true, enumerable: true, configurable: true })
+    if (typeof mine !== typeof value || (typeof value === 'function' && name !== 'require')) taken.push(name)
+  }
+  if (taken.length) notes.add(taken.join(', ') + (taken.length === 1 ? ' is a helper, so it is' : ' are helpers, so they are') + " the helper again from the next call; keep this call's value under another name")
+}
 
 let cell = 0
 async function run({ id, code, data }) {
@@ -143,7 +209,12 @@ async function run({ id, code, data }) {
   } catch (e) {
     // The whole message (it can span lines), then only the model's own frames; worker internals are noise.
     error = e instanceof Error ? (e.name || 'Error') + ': ' + e.message + '\n' + String(e.stack ?? '').split('\n').filter((l) => /^\s+at .*cell\d+\.js/.test(l)).join('\n') : 'Error: thrown ' + show(e)
+    if (e?.code === 'ENOENT' && typeof e.path === 'string') {
+      const near = await nearestPaths(e.path).catch(() => [])
+      if (near.length) notes.add('did you mean ' + near.join(' or ') + '?')
+    }
   } finally {
+    restoreHelpers(notes)
     cellWrites = null
     changes = null
     cellNotes = null

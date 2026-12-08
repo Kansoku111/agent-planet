@@ -1,7 +1,8 @@
-// What a cell changed through write, edit and editLines, for the host's UI (the +N −M of an edit
-// and its diff). A file's text is kept at the cell's first write to it and compared with the disk
-// when the cell ends; only the diff goes out, so a file of thousands of lines costs a read before
-// and after, not two copies over the pipe. fs.writeFile and sh are not followed.
+// What a cell changed through write, edit, editLines and the fs write calls, for the host's UI (the
+// +N −M of an edit and its diff). A file's text is kept at the cell's first write to it and compared
+// with the disk when the cell ends; only the diff goes out, so a file of thousands of lines costs a
+// read before and after, not two copies over the pipe. sh is not followed.
+import fs from 'node:fs'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
 
@@ -24,14 +25,15 @@ const keyOf = (full) => process.platform === 'win32' ? full.toLowerCase() : full
 export function cellChanges() {
   const kept = new Map()
   return {
-    // Awaited before the write, so that the text kept is the one the write replaces.
-    keep(file) {
+    // Awaited before the write, so that the text kept is the one the write replaces; sync, for
+    // fs.writeFileSync, reads it at once.
+    keep(file, sync = false) {
       if (typeof file !== 'string') return
       const full = path.resolve(file)
       const key = keyOf(full)
       if (!kept.has(key)) {
         if (kept.size >= MAX_FILES) return
-        kept.set(key, { path: full, before: readKept(full) })
+        kept.set(key, { path: full, before: sync ? Promise.resolve(readKeptSync(full)) : readKept(full) })
       }
       return kept.get(key).before
     },
@@ -59,6 +61,15 @@ async function readKept(full) {
     const stat = await fsp.stat(full)
     if (!stat.isFile() || stat.size > MAX_BYTES) return undefined
     return await fsp.readFile(full, 'utf8')
+  } catch (e) {
+    return e?.code === 'ENOENT' ? null : undefined
+  }
+}
+function readKeptSync(full) {
+  try {
+    const stat = fs.statSync(full)
+    if (!stat.isFile() || stat.size > MAX_BYTES) return undefined
+    return fs.readFileSync(full, 'utf8')
   } catch (e) {
     return e?.code === 'ENOENT' ? null : undefined
   }

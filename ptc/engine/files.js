@@ -49,8 +49,13 @@ export async function write(file, text) {
   if (typeof file !== 'string') throw new Error(`write: file must be a string (got ${typeof file}${dataHint(file)})`)
   if (typeof text !== 'string') throw new Error(`write: text must be a string (got ${typeof text}${dataHint(text)})`)
   await fsp.mkdir(path.dirname(path.resolve(file)), { recursive: true })
-  await fsp.writeFile(file, text)
-  return 'wrote ' + file + ' (' + text.split('\n').length + ' lines)'
+  // A file with \r\n line endings keeps them when the new text has \n alone, as read and view give
+  // it, the way edit and editLines keep them; a model that wrote read()'s text back turned every line
+  // of the file into a change.
+  const before = await fsp.readFile(file, 'utf8').catch(() => null)
+  const crlf = before?.includes('\r\n') && text.includes('\n') && !text.includes('\r\n')
+  await fsp.writeFile(file, crlf ? text.replace(/\n/g, '\r\n') : text)
+  return 'wrote ' + file + ' (' + text.split('\n').length + ' lines' + (crlf ? ', \\r\\n kept' : '') + ')'
 }
 
 // Exact match first. Failing that, a unique match of whole lines that differ only in surrounding
@@ -182,7 +187,8 @@ async function* candidates(where, glob, all, budget) {
   const test = globTest(glob)
   for (const root of roots) {
     const stat = await fsp.stat(root).catch(() => null)
-    if (!stat) throw new Error('no such file or folder: ' + root + ' (paths are relative to ' + process.cwd() + ')')
+    // code and path as fs gives them, so that the engine can name the path the model probably meant.
+    if (!stat) throw Object.assign(new Error('no such file or folder: ' + root + ' (paths are relative to ' + process.cwd() + ')'), { code: 'ENOENT', path: String(root) })
     if (stat.isFile()) { yield { file: rel(root), named: true }; continue }
     for await (const f of walkFiles(root, all, budget)) if (test(posix(path.relative(root, f)))) yield { file: rel(f), named: false }
     if (budget.stopped) return
@@ -291,4 +297,52 @@ export async function editLines(file, from, to, newText) {
   const next = lines.join('\n') + (endsWithNewline && lines.length ? '\n' : '')
   await fsp.writeFile(file, crlf ? next.replace(/\n/g, '\r\n') : next)
   return 'edited ' + file + ': ' + (removed ? 'lines ' + from + '-' + to + ' replaced by ' : 'inserted before line ' + from + ': ') + added.length + ' lines; the file now has ' + lines.length + ' lines'
+}
+
+// A path that does not exist: the same path with each missing part replaced by the closest name in
+// its folder, or else files of the same name near it. Of 22 missing paths in qwen4's PTC runs, 8 typed
+// 作業场 for 作業場 and most of the rest guessed a file's folder (2026-12-08).
+function distance(a, b) {
+  if (Math.abs(a.length - b.length) > 2) return 3
+  let row = Array.from({ length: b.length + 1 }, (_, j) => j)
+  for (let i = 1; i <= a.length; i++) {
+    const next = [i]
+    for (let j = 1; j <= b.length; j++) next[j] = Math.min(row[j] + 1, next[j - 1] + 1, row[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1))
+    row = next
+  }
+  return row[b.length]
+}
+const exists = (p) => fsp.stat(p).then(() => true, () => false)
+export async function nearestPaths(missing, limit = 3) {
+  const abs = path.resolve(String(missing))
+  const { root } = path.parse(abs)
+  const parts = abs.slice(root.length).split(/[\\/]+/).filter(Boolean)
+  let dir = root, at = 0, fixed = false
+  for (; at < parts.length; at++) {
+    const next = path.join(dir, parts[at])
+    if (await exists(next)) { dir = next; continue }
+    const names = await fsp.readdir(dir).catch(() => [])
+    const want = parts[at].toLowerCase(), allowed = want.length > 5 ? 2 : 1
+    let best = null, score = allowed + 1
+    for (const name of names) { const d = distance(name.toLowerCase(), want); if (d < score) { score = d; best = name } }
+    if (best === null) break
+    dir = path.join(dir, best); fixed = true
+  }
+  if (at === parts.length) return fixed ? [rel(dir)] : []
+  // A file name (with an extension) under the deepest folder that exists, then up to two folders
+  // above it, but not past the task folder, a project's root (package.json, .git) or a folder less
+  // than two levels deep, so that a guess comes from the same project.
+  const name = parts[parts.length - 1]
+  if (!/\.\w+$/.test(name)) return []
+  const depth = (p) => p.slice(path.parse(p).root.length).split(/[\\/]+/).filter(Boolean).length
+  const budget = { deadline: Date.now() + 3000, entries: 0, stopped: null, reason: '' }
+  const found = []
+  for (let up = 0, base = dir; up <= 2 && depth(base) >= 2; up++, base = path.dirname(base)) {
+    for await (const f of walkFiles(base, false, budget)) {
+      if (path.basename(f).toLowerCase() === name.toLowerCase()) { found.push(rel(f)); if (found.length >= limit) break }
+    }
+    if (found.length || budget.stopped) break
+    if (base === process.cwd() || await exists(path.join(base, 'package.json')) || await exists(path.join(base, '.git'))) break
+  }
+  return found
 }
