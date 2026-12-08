@@ -89,6 +89,10 @@ function answer(response, body) {
   response.end('data: [DONE]\n\n')
 }
 
+/** The worker waits here, so the sidebar can be checked while only the child works. */
+let releaseWorker
+const workerGate = new Promise((resolve) => { releaseWorker = resolve })
+
 const model = http.createServer((request, response) => {
   let raw = ''
   request.setEncoding('utf8')
@@ -105,7 +109,8 @@ const model = http.createServer((request, response) => {
     }
     const body = JSON.parse(raw)
     requests.push(body)
-    answer(response, body)
+    if (agentOf(body.messages) === 'worker') void workerGate.then(() => answer(response, body))
+    else answer(response, body)
   })
 })
 
@@ -206,6 +211,10 @@ try {
   await until('the start button', () => exists('.preset-form button.primary:not([disabled])'))
   await shot('2-delegate-dialog')
   await press('.preset-form button.primary')
+  await until('the worker to start', () => evaluate(`document.querySelector('.main-header .terminal-status')?.textContent === '作業中'`))
+  await until('the parent row to spin while its child works', () => exists('.thread-row:not(.draft-row) [aria-label="子が作業中"]'))
+  await shot('2b-child-working')
+  releaseWorker()
   await see('完了')
   await see('e2e-preset.txt を作りました。')
   await shot('3-delegate-done')

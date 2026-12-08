@@ -16,6 +16,7 @@ import { PROJECT_COLORS, projectColor } from '../projectColors'
 import { Dropdown, MenuItem } from './Popover'
 import { openProjectDialog } from './ProjectDialog'
 import { teamNeedsUser, useLedTeam } from './TeamPanel'
+import { usePresetWorking } from './TaskPresets'
 import { RenameInput } from './RenameInput'
 import { HistorySearch } from './HistorySearch'
 
@@ -104,13 +105,16 @@ function CopyHistoryDialog({ text, onClose }: { text: string; onClose: () => voi
   </Modal>
 }
 
+const childWorking = (team: ReturnType<typeof useLedTeam>) => Boolean(team?.children.some((child) => child.state === 'running' || child.state === 'approval'))
+
 function ThreadStatus({ thread }: { thread: ThreadSummary }) {
   // A GPT team leader also shows what its children are doing, as a Claude leader does.
   const team = useLedTeam(thread.id)
+  const delegating = usePresetWorking('thread', thread.id)
   if (thread.pendingApproval) return <span className="status-dot approval" title="承認待ち" />
   if (teamNeedsUser(team)) return <span className="status-dot approval" title="チームが確認を求めています" />
   if (thread.status === 'running') return <Loader2 size={13} className="spin muted" aria-label="作業中" />
-  if (team?.children.some((child) => child.state === 'running' || child.state === 'approval')) {
+  if (childWorking(team) || delegating) {
     return <Loader2 size={13} className="spin muted" aria-label="子が作業中" />
   }
   if (thread.status === 'error') return <span className="status-dot error" title="エラー" />
@@ -120,11 +124,12 @@ function ThreadStatus({ thread }: { thread: ThreadSummary }) {
 function TerminalStatus({ terminal }: { terminal: TerminalSummary }) {
   // A team's leader also shows what its children are doing: it may sleep while they work.
   const team = useLedTeam(terminal.id)
+  const delegating = usePresetWorking('terminal', terminal.id)
   if (terminal.state === 'running' && terminal.activity === 'approval') return <span className="status-dot approval" title="承認待ち" />
   if (teamNeedsUser(team)) return <span className="status-dot approval" title="チームが確認を求めています" />
   if (terminal.state === 'running' && terminal.activity === 'running') return <Loader2 size={13} className="spin muted" aria-label="作業中" />
   if (terminal.state === 'running' && terminal.background > 0) return <Loader2 size={13} className="spin muted" aria-label="裏で作業中" />
-  if (team?.children.some((child) => child.state === 'running' || child.state === 'approval')) {
+  if (childWorking(team) || delegating) {
     return <Loader2 size={13} className="spin muted" aria-label="子が作業中" />
   }
   return <span className="thread-time">{relativeTime(terminal.updatedAt)}</span>
@@ -359,6 +364,7 @@ const TerminalRow = memo(function TerminalRow({ terminal, active, selection }: {
 
 const CodexRow = memo(function CodexRow({ task, active, selection }: { task: CodexTaskSummary; active: boolean; selection: ThreadSelection }) {
   const team = useLedTeam(task.id)
+  const delegating = usePresetWorking('codex', task.id)
   const leads = task.team?.role === 'leader'
   const [renaming, setRenaming] = useState(false)
   const [removing, setRemoving] = useState(false)
@@ -372,7 +378,7 @@ const CodexRow = memo(function CodexRow({ task, active, selection }: { task: Cod
   return <li className={`thread-row ${active ? 'active' : ''} ${selection.enabled && selection.selected.has(task.id) ? 'selected' : ''}`}>
     {selection.enabled && <input type="checkbox" className="thread-checkbox" aria-label={`${task.title} を選択`} checked={selection.selected.has(task.id)} disabled={selection.busy} onChange={() => {}} onClick={(event) => selection.toggle(task.id, event.shiftKey)} />}
     {renaming ? <RenameInput className="rename-input" label="タスク名" value={title} saved={task.title} onChange={setTitle} onSave={save} onCancel={() => setRenaming(false)} /> : <button type="button" className="thread-button" title={task.title} disabled={selection.busy} onClick={(event) => selection.enabled || event.ctrlKey || event.metaKey || event.shiftKey ? selection.toggle(task.id, event.shiftKey) : navigate({ view: 'codex', id: task.id })}>
-      {leads ? <span className="cl-mark tm-mark small" aria-label="エージェントチーム">TM</span> : <span className="cl-mark small">GP</span>}{task.pinned && <Pin size={12} className="thread-pin" />}<span className="thread-title">{task.title}</span><span className="thread-meta">{task.pendingApproval || teamNeedsUser(team) ? <span className="status-dot approval" title="承認・確認待ち" /> : task.status === 'running' || team?.children.some((child) => child.state === 'running' || child.state === 'approval') ? <Loader2 size={13} className="spin" /> : task.status === 'error' ? <span className="status-dot error" title="エラー" /> : <span className="thread-time">{relativeTime(task.updatedAt)}</span>}</span>
+      {leads ? <span className="cl-mark tm-mark small" aria-label="エージェントチーム">TM</span> : <span className="cl-mark small">GP</span>}{task.pinned && <Pin size={12} className="thread-pin" />}<span className="thread-title">{task.title}</span><span className="thread-meta">{task.pendingApproval || teamNeedsUser(team) ? <span className="status-dot approval" title="承認・確認待ち" /> : task.status === 'running' || childWorking(team) || delegating ? <Loader2 size={13} className="spin" /> : task.status === 'error' ? <span className="status-dot error" title="エラー" /> : <span className="thread-time">{relativeTime(task.updatedAt)}</span>}</span>
     </button>}
     {!renaming && !selection.enabled && <Dropdown placement="bottom" align="right" width={180} className="thread-actions" trigger={({ toggle }) => <button type="button" className="icon-button small" aria-label="GPの操作" onClick={toggle}><MoreHorizontal size={14} /></button>}>{(close) => <>
       <MenuItem icon={<Pencil size={14} />} label="名前を変更" onSelect={() => { close(); setTitle(task.title); setRenaming(true) }} />
@@ -387,6 +393,7 @@ const CodexRow = memo(function CodexRow({ task, active, selection }: { task: Cod
 
 const AgyRow = memo(function AgyRow({ task, active, selection }: { task: AgyTaskSummary; active: boolean; selection: ThreadSelection }) {
   const team = useLedTeam(task.id)
+  const delegating = usePresetWorking('agy', task.id)
   const leads = task.team?.role === 'leader'
   const [renaming, setRenaming] = useState(false)
   const [removing, setRemoving] = useState(false)
@@ -400,7 +407,7 @@ const AgyRow = memo(function AgyRow({ task, active, selection }: { task: AgyTask
   return <li className={`thread-row ${active ? 'active' : ''} ${selection.enabled && selection.selected.has(task.id) ? 'selected' : ''}`}>
     {selection.enabled && <input type="checkbox" className="thread-checkbox" aria-label={`${task.title} を選択`} checked={selection.selected.has(task.id)} disabled={selection.busy} onChange={() => {}} onClick={(event) => selection.toggle(task.id, event.shiftKey)} />}
     {renaming ? <RenameInput className="rename-input" label="タスク名" value={title} saved={task.title} onChange={setTitle} onSave={save} onCancel={() => setRenaming(false)} /> : <button type="button" className="thread-button" title={task.title} disabled={selection.busy} onClick={(event) => selection.enabled || event.ctrlKey || event.metaKey || event.shiftKey ? selection.toggle(task.id, event.shiftKey) : navigate({ view: 'agy', id: task.id })}>
-      {leads ? <span className="cl-mark tm-mark small" aria-label="エージェントチーム">TM</span> : <span className="cl-mark ag-mark small">AG</span>}{task.pinned && <Pin size={12} className="thread-pin" />}<span className="thread-title">{task.title || '新しいタスク'}</span><span className="thread-meta">{task.pendingApproval || teamNeedsUser(team) ? <span className="status-dot approval" title="承認・確認待ち" /> : task.state === 'running' || team?.children.some((child) => child.state === 'running' || child.state === 'approval') ? <Loader2 size={13} className="spin" /> : task.status === 'error' ? <span className="status-dot error" title="エラー" /> : <span className="thread-time">{relativeTime(task.updatedAt)}</span>}</span>
+      {leads ? <span className="cl-mark tm-mark small" aria-label="エージェントチーム">TM</span> : <span className="cl-mark ag-mark small">AG</span>}{task.pinned && <Pin size={12} className="thread-pin" />}<span className="thread-title">{task.title || '新しいタスク'}</span><span className="thread-meta">{task.pendingApproval || teamNeedsUser(team) ? <span className="status-dot approval" title="承認・確認待ち" /> : task.state === 'running' || childWorking(team) || delegating ? <Loader2 size={13} className="spin" /> : task.status === 'error' ? <span className="status-dot error" title="エラー" /> : <span className="thread-time">{relativeTime(task.updatedAt)}</span>}</span>
     </button>}
     {!renaming && !selection.enabled && <Dropdown placement="bottom" align="right" width={180} className="thread-actions" trigger={({ toggle }) => <button type="button" className="icon-button small" aria-label="AGの操作" onClick={toggle}><MoreHorizontal size={14} /></button>}>{(close) => <>
       <MenuItem icon={<Pencil size={14} />} label="名前を変更" onSelect={() => { close(); setTitle(task.title); setRenaming(true) }} />

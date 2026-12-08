@@ -213,6 +213,11 @@ function StartDialog({ source, kind }: { source: TaskPresetSource; kind: TaskPre
   </Modal>
 }
 
+/** The parent's row in the sidebar shows its delegate or review still at work, as a team leader's shows its children. */
+export function usePresetWorking(kind: TaskPresetSource['kind'], id: string) {
+  return useStore((state) => Boolean(state.server?.taskPresets?.some((run) => run.source.kind === kind && run.source.id === id && active(run))))
+}
+
 function usePresetRuns(source: TaskPresetSource) {
   const runs = useStore((state) => state.server?.taskPresets)
   return runs?.filter((run) => run.source.kind === source.kind && run.source.id === source.id) ?? []
