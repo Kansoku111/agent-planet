@@ -237,7 +237,7 @@ test('reading an unchanged file whole again, with read or view, notes it; a chan
 })
 test('a search over a folder larger than its budget stops and says where', async () => {
   const { spawnSync } = await import('node:child_process')
-  const out = spawnSync(process.execPath, ['--input-type=module', '-e', "const F = await import(process.argv[1]); F.setNoteSink((t) => console.log('NOTE ' + t)); const g = await F.grep('zzz', {path: '.'}); console.log('total ' + g.total)", 'file:///' + path.join(import.meta.dirname, 'files.js').replace(/\\/g, '/')], { cwd: dir, env: { ...env, PTC_ENGINE_SEARCH_MS: '0' }, encoding: 'utf8' })
+  const out = spawnSync(process.execPath, ['--input-type=module', '-e', "const F = await import(process.argv[1]); F.setNoteSink((t) => console.log('NOTE ' + t)); const g = await F.grep('zzz', {path: '.'}); console.log('total ' + g.total)", 'file:///' + path.join(import.meta.dirname, 'files.js').replace(/\\/g, '/')], { cwd: dir, env: { ...env, PTC_ENGINE_SEARCH_MS: '-1' }, encoding: 'utf8' })
   assert.match(out.stdout, /NOTE the search stopped after 0 s inside \.\/ with 0 files searched so far; pass path/)
   assert.match(out.stdout, /total 0/)
 })
@@ -268,11 +268,19 @@ test('fs reads of a source file name the helpers a few times; fs writes show in 
 })
 test('a cell that declares a helper name keeps it for that call only, and says so', async () => {
   fs.writeFileSync(path.join(dir, 'h.txt'), 'a\nb\n')
-  assert.match((await run("const view = 'mine'; view.length")).output, /^4\n\[note: view is a helper, so it is the helper again from the next call; keep this call's value under another name\]$/)
+  assert.match((await run("const view = 'mine'; view.length")).output, /^4\n\[note: view is a helper, so it is the helper again from the next call, also inside functions this call defined; keep this call's value under another name\]$/)
   assert.equal((await run("await view('h.txt', 2, 1)")).output, 'h.txt (lines 2-2 of 2)\n2: b')
   assert.equal((await run("const fs = require('fs'); const fsp = require('node:fs/promises'); const path = require('node:path'); typeof fs.readFileSync")).output, 'function')
   assert.match((await run("function read() { return 1 } const path = 'x'; read()")).output, /^1\n\[note: read, path are helpers, so they are the helper again/)
   assert.equal((await run("[typeof path.join, (await read('h.txt')).length].join()")).output, 'function,4')
+  // Another object under a module's name is news; the module itself again is not.
+  assert.match((await run("const path = require('path').posix; path.sep")).output, /^\/\n\[note: path is a helper/)
+  assert.equal((await run('path.sep')).output, path.sep)
+})
+test('a helper name that cannot be set back is said, and the engine keeps answering', async () => {
+  const stuck = await run("Object.defineProperty(globalThis, 'editLines', { value: 1, configurable: false }); 'set'")
+  assert.match(stuck.output, /^set\n\[note: editLines could not be set back to the helper\]$/)
+  assert.equal((await run('1 + 1')).output, '2')
 })
 test('a missing path gets the nearest one that exists', async () => {
   fs.mkdirSync(path.join(dir, 'near/作業場/game/logic'), { recursive: true })
@@ -283,4 +291,19 @@ test('a missing path gets the nearest one that exists', async () => {
   assert.match((await run("await fsp.readFile('near/作業場/game/hand.ts', 'utf8')")).output, /\[note: did you mean near\/作業場\/game\/logic\/hand\.ts\?\]$/)
   assert.match((await run("await grep('x', {path: 'near/作業场'})")).output, /\[note: did you mean near\/作業場\?\]$/)
   assert.doesNotMatch((await run("await read('near/nothing-like-it.ts')")).output, /did you mean/)
+  // Another version is not a typo, and a program that did not start is not a path.
+  fs.writeFileSync(path.join(dir, 'near/v1.md'), 'x\n')
+  assert.doesNotMatch((await run("await read('near/v2.md')")).output, /did you mean/)
+  assert.doesNotMatch((await run("require('child_process').execFileSync('neaar')")).output, /did you mean/)
+})
+test('a mostly \\n file keeps \\n through write and edit, and a binary write is not in the changes', async () => {
+  fs.writeFileSync(path.join(dir, 'mix.ts'), 'line1\nline2\nconst s = "a\r\nb"\nline4\n')
+  await run("await write('mix.ts', 'line1\\nline2\\nline3\\n')")
+  assert.equal(fs.readFileSync(path.join(dir, 'mix.ts'), 'utf8'), 'line1\nline2\nline3\n')
+  fs.writeFileSync(path.join(dir, 'mix2.ts'), 'a\nb\nc = "x\r\ny"\nd\n')
+  await run("await edit('mix2.ts', 'b\\n', 'B\\n')")
+  assert.equal(fs.readFileSync(path.join(dir, 'mix2.ts'), 'utf8'), 'a\nB\nc = "x\r\ny"\nd\n')
+  const bin = await run("fs.writeFileSync('img.png', Buffer.from([137, 80, 0, 1])); 'ok'")
+  assert.equal(bin.output, 'ok')
+  assert.equal(bin.changes, undefined)
 })

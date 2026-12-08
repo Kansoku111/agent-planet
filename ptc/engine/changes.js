@@ -55,12 +55,14 @@ export function cellChanges() {
   }
 }
 
+// A NUL marks a binary file (an image written through fs.writeFileSync), which has no lines to show.
+const text = (content) => content.includes('\u0000') ? undefined : content
 /** The text, null when there is no file, undefined when it cannot be kept. */
 async function readKept(full) {
   try {
     const stat = await fsp.stat(full)
     if (!stat.isFile() || stat.size > MAX_BYTES) return undefined
-    return await fsp.readFile(full, 'utf8')
+    return text(await fsp.readFile(full, 'utf8'))
   } catch (e) {
     return e?.code === 'ENOENT' ? null : undefined
   }
@@ -69,7 +71,7 @@ function readKeptSync(full) {
   try {
     const stat = fs.statSync(full)
     if (!stat.isFile() || stat.size > MAX_BYTES) return undefined
-    return fs.readFileSync(full, 'utf8')
+    return text(fs.readFileSync(full, 'utf8'))
   } catch (e) {
     return e?.code === 'ENOENT' ? null : undefined
   }

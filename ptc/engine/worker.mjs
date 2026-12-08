@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url'
 import util from 'node:util'
 import { createHash } from 'node:crypto'
 import { transform } from './transform.js'
-import { sh as localSh, read, write, edit, find, grep, view, editLines, setNoteSink, nearestPaths } from './files.js'
+import { sh as localSh, read, write, edit, find, grep, view, editLines, setNoteSink, nearestPaths, usesCrlf } from './files.js'
 import { cellChanges } from './changes.js'
 
 // The import() loader option prints an experimental warning into the first cell's output.
@@ -68,9 +68,10 @@ const SEARCHING = /\b(Get-ChildItem|gci)\b[^|;]*-Recurse|\bSelect-String\b|\bfin
 let hintsLeft = 3
 const sh = async (command, options) => {
   const out = await rawSh(command, options)
-  if (hintsLeft > 0 && cellNotes && SEARCHING.test(String(command))) {
+  const hint = 'find(glob, {path}) and grep(pattern, {path, glob}) search files from JavaScript and return arrays; view(file, from, count) shows numbered lines that editLines can replace'
+  if (hintsLeft > 0 && cellNotes && !cellNotes.has(hint) && SEARCHING.test(String(command))) {
     hintsLeft--
-    cellNotes.add('find(glob, {path}) and grep(pattern, {path, glob}) search files from JavaScript and return arrays; view(file, from, count) shows numbered lines that editLines can replace')
+    cellNotes.add(hint)
   }
   return out
 }
@@ -130,28 +131,40 @@ const trackedEditLines = async (file, from, to, newText) => { await keepBefore(f
 const SOURCE_FILE = /\.(m?[jt]sx?|c[jt]s|md|txt|html?|css|scss|less|py|rs|go|java|kt|cs|cpp|cc|c|h|hpp|sh|ps1|vue|svelte)$/i
 let readNotesLeft = 3, endingNotesLeft = 5
 const fileArg = (file) => typeof file === 'string' ? file : file instanceof URL ? fileURLToPath(file) : null
+// Notes count against their budget only when new to the call: three reads in one Promise.all show one.
+function addNote(text) {
+  if (!cellNotes || cellNotes.has(text)) return false
+  cellNotes.add(text)
+  return true
+}
 function noteFsRead(file, text) {
   const name = fileArg(file)
   if (!cellNotes || !name || !SOURCE_FILE.test(name) || readNotesLeft <= 0) return
-  readNotesLeft--
-  const crlf = String(text).includes('\r\n')
-  cellNotes.add((crlf ? name + ' has \\r\\n line endings: read(file) gives its text with \\n alone, ' : '') + 'view(file, fromLine, lineCount) gives numbered lines, and edit(file, oldText, newText) and editLines(file, fromLine, toLine, newText) change a file in place, keeping its line endings')
+  const crlf = usesCrlf(String(text))
+  if (addNote((crlf ? name + ' has \\r\\n line endings: read(file) gives its text with \\n alone, ' : '') + 'view(file, fromLine, lineCount) gives numbered lines, and edit(file, oldText, newText) and editLines(file, fromLine, toLine, newText) change a file in place, keeping its line endings')) readNotesLeft--
 }
-const hadCrlf = (name) => { try { return fs.readFileSync(name, 'utf8').includes('\r\n') } catch { return false } }
 function noteEndings(name, crlf, data) {
   if (!crlf || !cellNotes || typeof data !== 'string') return
   const bare = (data.match(/(?<!\r)\n/g) ?? []).length
-  if (!bare) return
-  endingNotesLeft--
-  cellNotes.add(name + ' had \\r\\n line endings; the text written ends ' + bare + (bare === 1 ? ' line' : ' lines') + ' with \\n alone (write, edit and editLines keep \\r\\n)')
+  if (bare && addNote(name + ' had \\r\\n line endings; the text written ends ' + bare + (bare === 1 ? ' line' : ' lines') + ' with \\n alone (write, edit and editLines keep \\r\\n)')) endingNotesLeft--
 }
-// Before the write: whether the file had \r\n, while notes are left.
-const endingsBefore = (name) => name && cellNotes && endingNotesLeft > 0 && hadCrlf(name)
+// Before a write of text: whether the file used \r\n, while notes are left. A large file is not read
+// (a 600 MB file made a small write take 3.5 s); Buffers are not looked at.
+const ENDINGS_MAX = 8_000_000
+const wantsEndings = (name, data) => name && cellNotes && endingNotesLeft > 0 && typeof data === 'string'
+async function endingsBefore(name, data) {
+  if (!wantsEndings(name, data)) return false
+  try { return (await fsp.stat(name)).size <= ENDINGS_MAX && usesCrlf(await fsp.readFile(name, 'utf8')) } catch { return false }
+}
+function endingsBeforeSync(name, data) {
+  if (!wantsEndings(name, data)) return false
+  try { return fs.statSync(name).size <= ENDINGS_MAX && usesCrlf(fs.readFileSync(name, 'utf8')) } catch { return false }
+}
 const cellFsp = {
   ...fsp,
   async readFile(file, options) { const out = await fsp.readFile(file, options); noteFsRead(file, out); return out },
   async writeFile(file, data, options) {
-    const name = fileArg(file), crlf = endingsBefore(name)
+    const name = fileArg(file), crlf = await endingsBefore(name, data)
     if (name) await keepBefore(name)
     await fsp.writeFile(file, data, options)
     if (name) { noteWrite(name); noteEndings(name, crlf, data) }
@@ -162,30 +175,37 @@ const cellFs = {
   promises: cellFsp,
   readFileSync(file, options) { const out = fs.readFileSync(file, options); noteFsRead(file, out); return out },
   writeFileSync(file, data, options) {
-    const name = fileArg(file), crlf = endingsBefore(name)
+    const name = fileArg(file), crlf = endingsBeforeSync(name, data)
     if (name) changes?.keep(name, true)
     fs.writeFileSync(file, data, options)
     if (name) { noteWrite(name); noteEndings(name, crlf, data) }
   },
 }
 const nodeRequire = createRequire(path.join(process.cwd(), 'repl.js'))
-const cellRequire = Object.assign((id) => id === 'fs' || id === 'node:fs' ? cellFs : id === 'fs/promises' || id === 'node:fs/promises' ? cellFsp : nodeRequire(id), { resolve: nodeRequire.resolve, cache: nodeRequire.cache, main: nodeRequire.main, extensions: nodeRequire.extensions })
+const cellRequire = Object.assign((id) => id === 'fs' || id === 'node:fs' ? cellFs : id === 'fs/promises' || id === 'node:fs/promises' ? cellFsp : nodeRequire(id), { resolve: nodeRequire.resolve, cache: nodeRequire.cache, main: nodeRequire.main })
 
 const helpers = { sh, read: trackedRead, write: trackedWrite, edit: trackedEdit, find, grep, view: trackedView, editLines: trackedEditLines, fs: cellFs, fsp: cellFsp, path, require: cellRequire }
 Object.assign(globalThis, helpers)
 // A cell that declared a helper's name (const view = await fsp.readFile(...), function read(p) {...})
 // replaced the helper for every later call: qwen4 did so with view in its 15th call of Q24 and had no
 // view after it (2026-12-08). The name is the helper again once the call ends; the cell's own value
-// lasted for that call. fs, path and require given again as the modules themselves are no news.
+// lasted for that call. fs, path and require given again as the modules themselves are no news; any
+// other value is (const path = require('path').posix, const fs = require('fs-extra')).
+const modules = new Set([fs, fsp, path, nodeRequire])
+const sameModule = (value) => modules.has(value) || (value && typeof value === 'object' && modules.has(value.default))
+const stuckSaid = new Set()
 function restoreHelpers(notes) {
-  const taken = []
+  const taken = [], stuck = []
   for (const [name, value] of Object.entries(helpers)) {
     const mine = globalThis[name]
     if (mine === value) continue
-    Object.defineProperty(globalThis, name, { value, writable: true, enumerable: true, configurable: true })
-    if (typeof mine !== typeof value || (typeof value === 'function' && name !== 'require')) taken.push(name)
+    // A cell can make a name impossible to set again (defineProperty with configurable: false).
+    // Said once: such a name stays as the cell left it.
+    try { Object.defineProperty(globalThis, name, { value, writable: true, enumerable: true, configurable: true }) } catch { if (!stuckSaid.has(name)) { stuckSaid.add(name); stuck.push(name) } continue }
+    if (!sameModule(mine)) taken.push(name)
   }
-  if (taken.length) notes.add(taken.join(', ') + (taken.length === 1 ? ' is a helper, so it is' : ' are helpers, so they are') + " the helper again from the next call; keep this call's value under another name")
+  if (taken.length) notes.add(taken.join(', ') + (taken.length === 1 ? ' is a helper, so it is' : ' are helpers, so they are') + " the helper again from the next call, also inside functions this call defined; keep this call's value under another name")
+  if (stuck.length) notes.add(stuck.join(', ') + ' could not be set back to the helper')
 }
 
 let cell = 0
@@ -209,7 +229,8 @@ async function run({ id, code, data }) {
   } catch (e) {
     // The whole message (it can span lines), then only the model's own frames; worker internals are noise.
     error = e instanceof Error ? (e.name || 'Error') + ': ' + e.message + '\n' + String(e.stack ?? '').split('\n').filter((l) => /^\s+at .*cell\d+\.js/.test(l)).join('\n') : 'Error: thrown ' + show(e)
-    if (e?.code === 'ENOENT' && typeof e.path === 'string') {
+    // Not for a program that could not start (spawn's ENOENT carries the program's name as path).
+    if (e?.code === 'ENOENT' && typeof e.path === 'string' && !/^spawn/.test(e.syscall ?? '')) {
       const near = await nearestPaths(e.path).catch(() => [])
       if (near.length) notes.add('did you mean ' + near.join(' or ') + '?')
     }
@@ -248,6 +269,7 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
   try { message = JSON.parse(line) } catch { return send({ error: 'not JSON' }) }
   // A shell reply arrives while its cell is still running, so it must not wait in the cell queue.
   if (message.callId !== undefined) { shellReplies.get(message.callId)?.(String(message.output)); shellReplies.delete(message.callId); return }
-  queue = queue.then(() => run(message))
+  // A cell whose run fails past its own catch still gets a reply, and the cells after it still run.
+  queue = queue.then(() => run(message)).catch((e) => send({ id: message.id, ok: false, output: 'engine error: ' + (e?.stack ?? e) }))
 }).on('close', () => process.exit(0))
 send({ ready: true, version: 2 })

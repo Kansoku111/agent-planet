@@ -75,9 +75,9 @@ pub fn tool_description(info: &PromptInfo) -> String {
          type Match = {{ file: string; line: number; text: string; before?: string[]; after?: string[] }} // before and after with context\n\
          /** Files matching glob, sorted; node_modules, .git, dist, build, target and similar folders are skipped unless all. At most max; .total counts all. */\n\
          declare function find(glob?: string, opts?: {{ path?: string; all?: boolean; max?: number /* 150 */ }}): Promise<string[] & {{ total: number }}>\n\
-         /** Lines matching pattern (a regex string or a RegExp), each printed as file:line: text. At most max; .total counts all. */\n\
-         declare function grep(pattern: string | RegExp, opts?: {{ path?: string; glob?: string; ignoreCase?: boolean; context?: number; max?: number /* 100 */ }}): Promise<Match[] & {{ total: number }}>\n\
-         /** Numbered lines: \"src/turn.ts (lines 95-140 of 300)\\n95: ...\\n96: ...\" */\n\
+         /** Lines matching pattern (a regex string or a RegExp), each printed as file:line: text. Skips the same folders as find unless all. At most max; .total counts all. */\n\
+         declare function grep(pattern: string | RegExp, opts?: {{ path?: string; glob?: string; ignoreCase?: boolean; context?: number; max?: number /* 100 */; all?: boolean }}): Promise<Match[] & {{ total: number }}>\n\
+         /** Numbered lines: view('src/turn.ts', 95, 40) gives \"src/turn.ts (lines 95-134 of 300)\\n95: ...\\n96: ...\" */\n\
          declare function view(file: string, fromLine?: number, lineCount?: number): Promise<string>\n\
          /** Replaces lines fromLine..toLine with newText; toLine = fromLine - 1 inserts before fromLine. */\n\
          declare function editLines(file: string, fromLine: number, toLine: number, newText: string): Promise<string>\n\
@@ -93,7 +93,7 @@ pub fn tool_description(info: &PromptInfo) -> String {
          read, view and grep give \\r\\n as \\n; write, edit and editLines keep a file's \\r\\n. path, require and the other Node.js globals are there too.\n\
          Steps you already know can share one call, for example:\n\
          const [hit] = await grep('function applyCondemn', {{path: 'src'}}); console.log(await view(hit.file, hit.line, 40))\n\
-         const [top, rest] = await Promise.all([view('src/turn.ts', 95, 140), view('src/rules.ts', 1, 60)])\n\
+         const [top, rest] = await Promise.all([view('src/turn.ts', 95, 40), view('src/rules.ts', 1, 60)])\n\
          A thrown error ends the call; the variables set before it stay. Start other processes only through sh.",
         info.sh_line()
     );

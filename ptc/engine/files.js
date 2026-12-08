@@ -25,6 +25,13 @@ function sh(command, { timeout = 300, cwd } = {}) {
   })
 }
 
+// A file counts as \r\n when at least half its line breaks are \r\n: a \n file with one \r\n inside a
+// string literal was rewritten whole as \r\n by write, edit and editLines (review of a5cb350).
+export function usesCrlf(text) {
+  const crlf = text.split('\r\n').length - 1
+  return crlf > 0 && crlf * 2 >= text.split('\n').length - 1
+}
+
 export async function read(file, from, count) {
   const text = (await fsp.readFile(file, 'utf8')).replace(/\r\n/g, '\n')
   // Array.map passes (file, index, array): its index is not a line number.
@@ -53,7 +60,7 @@ export async function write(file, text) {
   // it, the way edit and editLines keep them; a model that wrote read()'s text back turned every line
   // of the file into a change.
   const before = await fsp.readFile(file, 'utf8').catch(() => null)
-  const crlf = before?.includes('\r\n') && text.includes('\n') && !text.includes('\r\n')
+  const crlf = typeof before === 'string' && usesCrlf(before) && text.includes('\n') && !text.includes('\r\n')
   await fsp.writeFile(file, crlf ? text.replace(/\n/g, '\r\n') : text)
   return 'wrote ' + file + ' (' + text.split('\n').length + ' lines' + (crlf ? ', \\r\\n kept' : '') + ')'
 }
@@ -82,7 +89,7 @@ export async function edit(file, oldText, newText, { all = false } = {}) {
   // An empty oldText matched blank lines in the whitespace-tolerant pass below and rewrote them.
   if (!oldText) throw new Error('edit: oldText is empty; to add text, include the lines next to where it goes, or use write')
   const text = await fsp.readFile(file, 'utf8')
-  const crlf = text.includes('\r\n')
+  const crlf = usesCrlf(text)
   const body = crlf ? text.replace(/\r\n/g, '\n') : text
   oldText = oldText.replace(/\r\n/g, '\n'); newText = newText.replace(/\r\n/g, '\n')
   const save = (next) => fsp.writeFile(file, crlf ? next.replace(/\n/g, '\r\n') : next)
@@ -288,7 +295,7 @@ export async function editLines(file, from, to, newText) {
   if (typeof file !== 'string') throw new Error(`editLines: file must be a string (got ${typeof file}${dataHint(file)})`)
   if (typeof newText !== 'string') throw new Error(`editLines: newText must be a string (got ${typeof newText}${dataHint(newText)})`)
   const text = await fsp.readFile(file, 'utf8')
-  const crlf = text.includes('\r\n')
+  const crlf = usesCrlf(text)
   const { lines, endsWithNewline } = splitLines(text)
   if (!Number.isInteger(from) || !Number.isInteger(to) || from < 1 || to < from - 1 || to > lines.length) throw new Error('editLines: lines ' + from + '-' + to + ' are not in ' + file + ' (' + lines.length + ' lines; toLine = fromLine - 1 inserts before fromLine, so ' + (lines.length + 1) + ', ' + lines.length + ' appends)')
   const removed = to - from + 1
@@ -324,7 +331,14 @@ export async function nearestPaths(missing, limit = 3) {
     const names = await fsp.readdir(dir).catch(() => [])
     const want = parts[at].toLowerCase(), allowed = want.length > 5 ? 2 : 1
     let best = null, score = allowed + 1
-    for (const name of names) { const d = distance(name.toLowerCase(), want); if (d < score) { score = d; best = name } }
+    // v1.md is not a typo of v2.md: names that differ only in their numbers are other files.
+    const numbers = (s) => s.replace(/\d+/g, '#')
+    for (const name of names) {
+      const lower = name.toLowerCase()
+      if (/\d/.test(want) && numbers(lower) === numbers(want)) continue
+      const d = distance(lower, want)
+      if (d < score) { score = d; best = name }
+    }
     if (best === null) break
     dir = path.join(dir, best); fixed = true
   }
@@ -335,14 +349,17 @@ export async function nearestPaths(missing, limit = 3) {
   const name = parts[parts.length - 1]
   if (!/\.\w+$/.test(name)) return []
   const depth = (p) => p.slice(path.parse(p).root.length).split(/[\\/]+/).filter(Boolean).length
+  const key = (p) => process.platform === 'win32' ? p.toLowerCase() : p
+  const cwd = key(process.cwd())
+  const inTask = (p) => { const r = path.relative(cwd, key(p)); return !r.startsWith('..') && !path.isAbsolute(r) }
   const budget = { deadline: Date.now() + 3000, entries: 0, stopped: null, reason: '' }
   const found = []
-  for (let up = 0, base = dir; up <= 2 && depth(base) >= 2; up++, base = path.dirname(base)) {
+  for (let up = 0, base = dir; up <= 2 && (depth(base) >= 2 || inTask(base)); up++, base = path.dirname(base)) {
     for await (const f of walkFiles(base, false, budget)) {
       if (path.basename(f).toLowerCase() === name.toLowerCase()) { found.push(rel(f)); if (found.length >= limit) break }
     }
     if (found.length || budget.stopped) break
-    if (base === process.cwd() || await exists(path.join(base, 'package.json')) || await exists(path.join(base, '.git'))) break
+    if (key(base) === cwd || await exists(path.join(base, 'package.json')) || await exists(path.join(base, '.git'))) break
   }
   return found
 }
