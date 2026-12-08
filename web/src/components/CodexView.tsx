@@ -13,6 +13,7 @@ import { SideChatPanel, SideChatToggle } from './SideChat'
 import { TeamPanel, TeamToggle } from './TeamPanel'
 import { TaskPresetRuns, TaskPresetToggle } from './TaskPresets'
 import { useConversationScroll } from './useConversationScroll'
+import { UsageRing } from './UsageRing'
 import { AgentTaskHeader, StopButton } from './AgentTaskHeader'
 import { insertSkill, SkillPicker } from './SkillPicker'
 import { UNUSABLE_CUSTOM_NAME, customModelOf, harnessCustoms } from '../model-selection'
@@ -123,7 +124,7 @@ export function CodexView({ taskId }: { taskId: string }) {
           currentModelName={task.custom ? customModelOf(server?.settings, task.custom)?.name ?? UNUSABLE_CUSTOM_NAME : undefined}
           onChange={({ model, effort }) => update(model.startsWith('custom:') ? { custom: model, effort } : { model, effort })} />
         <CodexPermissionPicker value={task.permissionMode} disabled={working || owned} onChange={(permissionMode) => void update({ permissionMode })} />
-      </div><div className="composer-right">{working && !text && !images.length && !uploading
+      </div><div className="composer-right"><UsageRing usage={task.usage} />{working && !text && !images.length && !uploading
         ? <StopButton onStop={stop} />
         : <button type="button" className="send-button" title={working ? '追加指示を送信' : '送信'} aria-label={working ? '追加指示を送信' : '送信'} disabled={busy || uploading || (!text.trim() && !images.length)} onPointerDown={(event) => { event.preventDefault(); ime.confirm() }} onClick={() => void send()}><ArrowUp size={17} /></button>}</div></div>
     </div></div></div></div>{sideOpen && !owned ? <SideChatPanel kind="codex" id={taskId} workspace={task.workspace} /> : team && teamPanel ? <TeamPanel team={team} /> : subagentPanel && <SubagentPanel taskId={taskId} workspace={task.workspace} />}{presetOpen && <TaskPresetRuns source={{ kind: 'codex', id: taskId }} onClose={() => setPresetOpen(false)} />}</div>

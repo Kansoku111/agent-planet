@@ -11,6 +11,7 @@ import { AgyModelPicker } from './AgyModelPicker'
 import { SideChatPanel, SideChatToggle } from './SideChat'
 import { TaskPresetRuns, TaskPresetToggle } from './TaskPresets'
 import { useConversationScroll } from './useConversationScroll'
+import { UsageRing } from './UsageRing'
 import { insertSkill, SkillPicker } from './SkillPicker'
 import { SubagentToggle } from './ThreadView'
 import { SubagentPanel } from './SubagentPanel'
@@ -119,7 +120,7 @@ export function AgyView({ taskId }: { taskId: string }) {
         <AgyModelPicker value={task.model} disabled={working || owned} onChange={(model) => void update({ model: model ?? '' })}
           custom={task.custom} onCustom={(custom) => void update({ custom })} />
         <AgyModePicker value={task.mode} disabled={working || owned} onChange={(mode) => void update({ mode })} />
-      </div><div className="composer-right">{working
+      </div><div className="composer-right"><UsageRing usage={task.usage} />{working
         ? <StopButton onStop={stop} />
         : <button type="button" className="send-button" title="送信" aria-label="送信" disabled={busy || uploading || (!text.trim() && !images.length)} onPointerDown={(event) => { event.preventDefault(); ime.confirm() }} onClick={() => void send()}><ArrowUp size={17} /></button>}</div></div>
     </div></div></div></div>{sideOpen && !owned ? <SideChatPanel kind="agy" id={taskId} workspace={task.workspace} /> : team ? teamPanel && <TeamPanel team={team} /> : subagentPanel && <SubagentPanel taskId={taskId} workspace={task.workspace} />}

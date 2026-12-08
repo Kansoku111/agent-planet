@@ -27,6 +27,8 @@ export interface CodexTaskSummary {
   status: 'idle' | 'running' | 'done' | 'error' | 'stopped'; pendingApproval: boolean
   createdAt: number; updatedAt: number; archived: boolean; pinned: boolean
   score?: UsageScore; team?: { id: string; childId?: string; role?: string } | null
+  /** The context the last response used (Codex's `tokenUsage`). */
+  usage?: { used: number; size: number } | null
   /** A worker of AB (removed 2026-11-28): kept hidden. */
   ab?: { runId: string; jobId: string } | null
 }

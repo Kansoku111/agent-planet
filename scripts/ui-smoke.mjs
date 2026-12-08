@@ -282,6 +282,7 @@ try {
   await until('the priced AG model', async () => /Gemini 4 Neon/.test(await pickerText()))
   await send('check the API equivalent')
   await until('the AG API equivalent below the reply', () => evaluate(`document.querySelector('.agent-view .usage-cost')?.textContent.includes('$')`))
+  await until('the AG context ring', () => evaluate(`Boolean(document.querySelector('.agent-view .composer-right .usage svg'))`)).catch((error) => problems.push(error.message))
 
   await need('.gp-button')
   await until('the GP task', () => evaluate(`document.querySelector('.agent-view .main-header .cl-mark')?.textContent === 'GP' && !document.querySelector('.agent-view .turn')`))
@@ -290,6 +291,7 @@ try {
   await shot('gp-new')
   await send('hello')
   await until('the GP reply', () => evaluate(`document.querySelector('.agent-view')?.innerText.includes('Hello from the fake.')`)).catch((error) => problems.push(error.message))
+  await until('the GP context ring', () => evaluate(`Boolean(document.querySelector('.agent-view .composer-right .usage svg'))`)).catch((error) => problems.push(error.message))
   await settle()
   await expectLayout('a GP task after a turn', { fresh: false, docked: true, state: '待機中', mark: 'GP' })
   await shot('gp-turn')

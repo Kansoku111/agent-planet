@@ -2,7 +2,7 @@ import { memo, useEffect, useRef, useState, type ClipboardEvent, type DragEvent,
 import { ArrowUp, Clock3, CornerDownRight, Loader2, Paperclip, Square, X } from 'lucide-react'
 import { act, isTouch, removeQueued, retryQueued, sendMessage, setState, startCustomTask, startThread, steerQueued, uploadAttachment, useStore } from '../store'
 import type { Attachment, PermissionMode, ThreadSummary } from '../types'
-import { formatTokens } from '../util'
+import { UsageRing } from './UsageRing'
 import { effortModel, isRetiredModel } from '../model-selection'
 import { EffortPicker, ModelPicker, PermissionPicker } from './Pickers'
 import { PtcToggle } from './PtcToggle'
@@ -13,28 +13,6 @@ import { imeComposing } from '../drafts'
 
 // Unsent text survives switching between threads.
 const drafts = new Map<string, string>()
-
-function UsageRing({ used, size }: { used: number; size: number }) {
-  const ratio = Math.min(1, size ? used / size : 0)
-  const radius = 7
-  const circumference = 2 * Math.PI * radius
-  return (
-    <span className="usage" title={`コンテキスト ${used.toLocaleString()} / ${size.toLocaleString()} トークン`}>
-      <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
-        <circle cx="9" cy="9" r={radius} className="usage-track" />
-        <circle
-          cx="9"
-          cy="9"
-          r={radius}
-          className={`usage-fill ${ratio > 0.85 ? 'high' : ''}`}
-          strokeDasharray={circumference}
-          strokeDashoffset={circumference * (1 - ratio)}
-        />
-      </svg>
-      <span className="usage-text">{formatTokens(used)}</span>
-    </span>
-  )
-}
 
 export const Composer = memo(function Composer({ thread, autoFocus }: { thread?: ThreadSummary; autoFocus?: boolean }) {
   const key = thread?.id ?? 'new'
@@ -254,7 +232,7 @@ export const Composer = memo(function Composer({ thread, autoFocus }: { thread?:
         </div>
         <div className="composer-right">
           {routed?.includes('"openai-codex"') && <ChatGptLimitChip />}
-          {thread?.usage && <UsageRing used={thread.usage.used} size={thread.usage.size} />}
+          <UsageRing usage={thread?.usage} />
           {running && !canSend
             ? (
               <button type="button" className="send-button stop" title="停止 (Esc)" aria-label="停止" onClick={() => void act('thread.cancel', { threadId: thread!.id })}>
