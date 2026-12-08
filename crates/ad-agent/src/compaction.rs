@@ -7,8 +7,8 @@
 //! なるので、プロンプトキャッシュが効く。
 
 use ad_core::{
-    CancellationToken, ContentBlock, Context, Message, ModelRef, Provider, StopReason,
-    StreamOptions, Timestamp, ToolSpec, Usage, UserMessage, now_ms,
+    AssistantMessage, CancellationToken, ContentBlock, Context, Message, ModelRef, Provider,
+    StopReason, StreamOptions, Timestamp, ToolSpec, Usage, UserMessage, now_ms,
 };
 use serde::{Deserialize, Serialize};
 
@@ -466,21 +466,22 @@ pub(crate) async fn summarize(
                 }
             }
             StopReason::Length => {
-                return Err(failure(
-                    "summarization truncated at the token cap (incomplete checkpoint)".into(),
-                    false,
-                ));
+                // 2 度目も上限で切れたら、切れた要約を使う。要約できずに文脈が
+                // あふれると作業が止まる (qwen4 は長さの指示を守らず、上限で
+                // 2 度切れて止まった。2026-12-08)。
+                let text = summary_text(&reply);
+                if text.trim().is_empty() {
+                    return Err(failure(
+                        "summarization truncated at the token cap (incomplete checkpoint)".into(),
+                        false,
+                    ));
+                }
+                let text =
+                    format!("{text}\n\n[The checkpoint was cut off here at its length limit.]");
+                return Ok(Summary { text, usage });
             }
             StopReason::Stop | StopReason::ToolUse => {
-                // 本文だけを使う。推論や、指示に反したツール呼び出しは捨てる。
-                let text: String = reply
-                    .content
-                    .iter()
-                    .filter_map(|block| match block {
-                        ContentBlock::Text { text } => Some(text.as_str()),
-                        _ => None,
-                    })
-                    .collect();
+                let text = summary_text(&reply);
                 if text.trim().is_empty() {
                     return Err(failure(
                         "summarization produced no text summary".into(),
@@ -491,6 +492,18 @@ pub(crate) async fn summarize(
             }
         }
     }
+}
+
+/// 本文だけを使う。推論や、指示に反したツール呼び出しは捨てる。
+fn summary_text(reply: &AssistantMessage) -> String {
+    reply
+        .content
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::Text { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
 }
 
 #[cfg(test)]

@@ -647,3 +647,26 @@ async fn a_checkpoint_cut_at_the_cap_is_asked_for_again_shorter() {
     assert!(instruction_of(&requests[1]).contains("fit in about 16 tokens"));
     assert_eq!(replay(history, &drain(&mut events)), agent.messages());
 }
+
+#[tokio::test]
+async fn a_checkpoint_cut_twice_is_kept_as_far_as_it_goes() {
+    let history = long_history(1000);
+    let cut = || {
+        done(reply(
+            vec![ContentBlock::text("## Primary request\nkeep going")],
+            StopReason::Length,
+        ))
+    };
+    let provider = FakeProvider::new([cut(), cut()]);
+    let agent = builder(&provider)
+        .settings(small_settings())
+        .messages(history)
+        .build();
+
+    agent.compact(None).await.unwrap().unwrap();
+
+    assert_eq!(provider.requests().len(), 2);
+    let checkpoint = format!("{:?}", agent.messages()[0]);
+    assert!(checkpoint.contains("keep going"), "{checkpoint}");
+    assert!(checkpoint.contains("cut off here"), "{checkpoint}");
+}
