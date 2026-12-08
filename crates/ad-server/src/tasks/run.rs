@@ -226,6 +226,17 @@ pub(super) fn personal_instructions(
     }
 }
 
+/// The PTC system prompt with the local LLM's own PTC instructions after it. They sit in the system
+/// prompt, which compaction never summarizes, and reach team children too: a team's policy leaves out
+/// personalization, not these. A qwen4 told to batch the steps it already knows into one `js` call
+/// finished the lab's tasks about 30% faster (docs/ptc.md, 2026-12-09).
+pub(super) fn with_ptc_instructions(system: String, local: Option<&LocalLlmSettings>) -> String {
+    match local.map(|local| local.ptc_instructions.trim()) {
+        Some(text) if !text.is_empty() => format!("{system}\n\n{text}"),
+        _ => system,
+    }
+}
+
 /// How the agents of ordinary tasks run, whichever of them calls `provider`.
 pub(super) fn agent_settings(provider: &str, local: Option<&LocalLlmSettings>) -> AgentSettings {
     let mut settings = AgentSettings::default();
@@ -491,7 +502,7 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
         }
     }
     let mut system = match &ptc_turn {
-        Some(turn) => turn.instructions(&workspace),
+        Some(turn) => with_ptc_instructions(turn.instructions(&workspace), local.as_ref()),
         None if local
             .as_ref()
             .is_some_and(|local| local.compact_prompt || !local.basic_tools) =>
@@ -1233,5 +1244,22 @@ impl LiveTask {
     /// Between two runs of the same turn, steers wait for the next one.
     fn disconnect(&self) {
         self.lock().agent = AgentSlot::Preparing(Vec::new());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ptc_instructions_follow_the_ptc_prompt_only_when_set() {
+        let mut local = LocalLlmSettings::default();
+        assert_eq!(with_ptc_instructions("PTC".into(), Some(&local)), "PTC");
+        assert_eq!(with_ptc_instructions("PTC".into(), None), "PTC");
+        local.ptc_instructions = "  Batch what you know.\n".into();
+        assert_eq!(
+            with_ptc_instructions("PTC".into(), Some(&local)),
+            "PTC\n\nBatch what you know."
+        );
     }
 }

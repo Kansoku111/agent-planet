@@ -681,6 +681,18 @@ fn merge_local_llm(current: &LocalLlmSettings, value: &Value) -> Result<LocalLlm
         }
         next.custom_instructions = text.to_owned();
     }
+    if let Some(text) = value.get("ptcInstructions") {
+        let text = text
+            .as_str()
+            .ok_or("PTC のときの指示は文字列で指定してください")?;
+        if length(text) > INSTRUCTIONS_MAX {
+            return Err(format!(
+                "PTC のときの指示は {} 文字までです",
+                thousands(INSTRUCTIONS_MAX)
+            ));
+        }
+        next.ptc_instructions = text.to_owned();
+    }
     if let Some(window) = value.get("contextWindow") {
         next.context_window = match window {
             Value::Null => None,

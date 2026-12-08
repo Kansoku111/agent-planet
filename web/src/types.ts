@@ -549,6 +549,8 @@ export interface LocalLlmSettings {
   aggressivePrune?: boolean
   applyPersonalize?: boolean
   customInstructions?: string
+  /** Added after the js tool's instructions on PTC turns (team children too). */
+  ptcInstructions?: string
   contextWindow?: number | null
   maxOutput?: number | null
   thinking?: LocalLlmThinking

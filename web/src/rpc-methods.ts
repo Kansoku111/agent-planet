@@ -74,6 +74,7 @@ export type SettingsPatch = {
     aggressivePrune?: boolean
     applyPersonalize?: boolean
     customInstructions?: string
+    ptcInstructions?: string
     contextWindow?: number | null
     maxOutput?: number | null
     thinking?: LocalLlmThinking

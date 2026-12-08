@@ -113,6 +113,7 @@ function resolved(saved: SavedLocalLlm | undefined) {
     aggressivePrune: saved?.aggressivePrune ?? true,
     applyPersonalize: saved?.applyPersonalize ?? false,
     customInstructions: saved?.customInstructions ?? '',
+    ptcInstructions: saved?.ptcInstructions ?? '',
     contextWindow: saved?.contextWindow ?? null,
     maxOutput: saved?.maxOutput ?? null,
     thinking: saved?.thinking ?? 'none',
@@ -230,10 +231,50 @@ function ConnectionCard() {
   )
 }
 
-function LocalInstructionsCard({ saved, applyPersonalize, onTogglePersonalize }: {
+function LocalInstructionsCard({ saved, savedPtc, applyPersonalize, onTogglePersonalize }: {
   saved: string
+  savedPtc: string
   applyPersonalize: boolean
   onTogglePersonalize: (checked: boolean) => void
+}) {
+  return (
+    <section className="account-card">
+      <div className="account-head">
+        <div>
+          <h3>パーソナライズ</h3>
+          <p className="muted">ローカル LLM のターンだけに適用される指示を管理します。</p>
+        </div>
+      </div>
+      <ToggleRow
+        title="「パーソナライズ」のカスタム指示を適用する"
+        description="オフにすると、クラウド向けの長いカスタム指示をローカル LLM に渡しません。"
+        checked={applyPersonalize}
+        onChange={onTogglePersonalize}
+      />
+      <LocalInstructionsField
+        field="customInstructions"
+        title="ローカル LLM 専用の追加指示"
+        note="短く簡潔なルールを書くと、小規模モデルでもコンテキストを圧迫しません。"
+        placeholder="例: 簡潔に日本語で答えてください。"
+        saved={saved}
+      />
+      <LocalInstructionsField
+        field="ptcInstructions"
+        title="PTC のときの指示"
+        note="js ツールの説明のすぐ後に入ります。チームの子にも渡ります。"
+        placeholder="例: 次に読むファイルが分かっているときは、1回の js でまとめて読む。"
+        saved={savedPtc}
+      />
+    </section>
+  )
+}
+
+function LocalInstructionsField({ field, title, note, placeholder, saved }: {
+  field: 'customInstructions' | 'ptcInstructions'
+  title: string
+  note: string
+  placeholder: string
+  saved: string
 }) {
   const [draft, setDraft] = useState(saved)
   const [base, setBase] = useState(saved)
@@ -250,8 +291,8 @@ function LocalInstructionsCard({ saved, applyPersonalize, onTogglePersonalize }:
     setSaving(true)
     setError(null)
     try {
-      await request('settings.update', { patch: { localLlm: { customInstructions: draft } } })
-      toast(draft.trim() ? 'ローカル LLM 専用の指示を保存しました' : 'ローカル LLM 専用の指示を消去しました', 'success')
+      await request('settings.update', { patch: { localLlm: { [field]: draft } } })
+      toast(draft.trim() ? `${title}を保存しました` : `${title}を消去しました`, 'success')
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
     }
@@ -259,22 +300,10 @@ function LocalInstructionsCard({ saved, applyPersonalize, onTogglePersonalize }:
   }
 
   return (
-    <section className="account-card">
-      <div className="account-head">
-        <div>
-          <h3>パーソナライズ</h3>
-          <p className="muted">ローカル LLM のターンだけに適用される指示を管理します。</p>
-        </div>
-      </div>
-      <ToggleRow
-        title="「パーソナライズ」のカスタム指示を適用する"
-        description="オフにすると、クラウド向けの長いカスタム指示をローカル LLM に渡しません。"
-        checked={applyPersonalize}
-        onChange={onTogglePersonalize}
-      />
+    <>
       <div className="local-llm-field">
-        <h4>ローカル LLM 専用の追加指示</h4>
-        <p className="muted">短く簡潔なルールを書くと、小規模モデルでもコンテキストを圧迫しません。</p>
+        <h4>{title}</h4>
+        <p className="muted">{note}</p>
       </div>
       <textarea
         className="instructions-input local-llm-instructions"
@@ -286,8 +315,8 @@ function LocalInstructionsCard({ saved, applyPersonalize, onTogglePersonalize }:
             void save()
           }
         }}
-        placeholder="例: 簡潔に日本語で答えてください。"
-        aria-label="ローカル LLM 専用の追加指示"
+        placeholder={placeholder}
+        aria-label={title}
         rows={4}
         spellCheck={false}
       />
@@ -307,7 +336,7 @@ function LocalInstructionsCard({ saved, applyPersonalize, onTogglePersonalize }:
         </div>
       </div>
       {error && <p className="form-error">{error}</p>}
-    </section>
+    </>
   )
 }
 
@@ -426,6 +455,7 @@ export function LocalLlmSettings() {
 
       <LocalInstructionsCard
         saved={current.customInstructions}
+        savedPtc={current.ptcInstructions}
         applyPersonalize={current.applyPersonalize}
         onTogglePersonalize={(applyPersonalize) => update({ applyPersonalize })}
       />

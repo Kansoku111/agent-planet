@@ -274,6 +274,9 @@ pub struct LocalLlmSettings {
     pub apply_personalize: bool,
     /// Standing instructions applied only to local LLM turns.
     pub custom_instructions: String,
+    /// Added to the system prompt after the `js` tool's instructions on local LLM turns in PTC mode,
+    /// for every task including team children (not personalization, so a team policy keeps it).
+    pub ptc_instructions: String,
     /// Manual context window override (tokens); `None` uses the server's value or 32,768.
     pub context_window: Option<u64>,
     /// Manual max output tokens override; `None` derives from the context window.
@@ -307,6 +310,7 @@ impl Default for LocalLlmSettings {
             aggressive_prune: true,
             apply_personalize: false,
             custom_instructions: String::new(),
+            ptc_instructions: String::new(),
             context_window: None,
             max_output: None,
             thinking: LocalLlmThinking::None,

@@ -59,6 +59,7 @@ async fn connecting_saves_the_listed_models_and_removing_forgets_them() {
             "localLlm": {
                 "builtinMcp": true,
                 "customInstructions": "短く答えて",
+                "ptcInstructions": "まとめて呼ぶ",
                 "thinking": "qwen",
                 "thinkingReplayChars": 400,
                 "temperature": 0.4,
@@ -75,6 +76,12 @@ async fn connecting_saves_the_listed_models_and_removing_forgets_them() {
     );
     assert!(settings.get().local_llm.builtin_mcp);
     assert_eq!(settings.get().local_llm.custom_instructions, "短く答えて");
+    assert_eq!(settings.get().local_llm.ptc_instructions, "まとめて呼ぶ");
+    assert!(
+        settings
+            .update(&json!({"localLlm": {"ptcInstructions": 1}}))
+            .is_err()
+    );
     assert_eq!(
         settings.get().local_llm.thinking,
         ad_config::settings::LocalLlmThinking::Qwen
