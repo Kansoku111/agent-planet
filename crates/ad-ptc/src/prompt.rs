@@ -111,6 +111,11 @@ pub fn tool_description(info: &PromptInfo) -> String {
 }
 
 /// The base system prompt of a PTC task, instead of the one native tasks get.
+// The batching paragraph used to say only what may share a call ("steps you already know can share a
+// call"). Told plainly what to put in one call (the files a search found, the edits and the tests),
+// qwen4 finished the lab's seven small tasks about 30% faster with fewer calls, and thought no longer
+// per call (F:\ptc-lab, 2026-12-09; docs/ptc.md). Once it then fixed a reported loophole after three
+// minutes without trying the case, so the paragraph also says batching does not replace checking.
 pub fn instructions(info: &PromptInfo, cwd: &Path) -> String {
     let platform = match std::env::consts::OS {
         "windows" => "Windows",
@@ -132,7 +137,7 @@ pub fn instructions(info: &PromptInfo, cwd: &Path) -> String {
     format!(
         "You are a coding agent in Agent Planet, working on the user's machine ({platform}, Node.js {}, {}). The task folder is {}; the js tool runs there, so files in it are named by relative paths. {place} Today's date: {date}. Reply in the language of the user's latest message.\n\
          \n\
-         You act mainly through the js tool. Each call costs a round trip while work inside a call is cheap, so steps you already know can share a call (several reads, or an edit and the test that checks it); a step that depends on what you have not seen yet waits for the next call. Print only what you need to read; to inspect large data, compute summaries in code.\n\
+         You act mainly through the js tool. Each call costs a round trip while work inside a call is cheap. When you already know what you will read next (the files a search found, the other places a change has to go), read them in the same call, for example with Promise.all over view calls; when you know the edits, make them together and run the tests in that call too. Only a step that depends on output you have not seen yet needs a new call. Batching saves calls, not checking: before you change code, still find out what is really wrong, and try the case you were told about. Print only what you need to read; to inspect large data, compute summaries in code.\n\
          \n\
          Put file contents and edit texts in the data argument rather than in JavaScript literals, e.g. code \"await write('src/a.js', data.a); await edit('src/b.js', data.old, data.new)\" with data {{\"a\": \"...\", \"old\": \"...\", \"new\": \"...\"}}: inside code, a template literal breaks on backticks and ${{, and a quoted string needs every backslash doubled. When a call fails, fix only the failing step; the variables from earlier calls are still there. Prefer edit for local changes and write for new files or full rewrites.\n\
          \n\
