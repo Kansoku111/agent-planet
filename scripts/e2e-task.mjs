@@ -176,6 +176,22 @@ try {
   }
   const idle = () => until('the turn to end', async () => !await exists('button[aria-label="停止"]'))
   const turnCount = (selector) => evaluate(`document.querySelectorAll(${JSON.stringify(selector)}).length`)
+  /** A request of this script's own, over a socket of the page (the server checks its origin). */
+  let sequence = 900_000
+  const call = (method, params) => {
+    const frame = { id: ++sequence, type: method, ...params }
+    return evaluate(`new Promise((resolve, reject) => {
+      const socket = new WebSocket(location.origin.replace(/^http/, 'ws') + '/ws?t=' + ${JSON.stringify(server.info.token)})
+      socket.onmessage = ({ data }) => {
+        const reply = JSON.parse(data)
+        if (reply.event === 'hello') return socket.send(${JSON.stringify(JSON.stringify(frame))})
+        if (reply.id !== ${frame.id}) return
+        socket.close()
+        reply.ok ? resolve(reply.result) : reject(new Error(reply.error))
+      }
+      socket.onerror = () => reject(new Error('cannot connect'))
+    })`)
+  }
 
   await browser.open(server.url)
   await until('the home screen', () => exists('.home .home-composer textarea'))
@@ -286,6 +302,10 @@ try {
   check(!await exists('.queued'), 'a message stayed in the queue')
   const [slow, steered, followed] = ['ゆっくり返事', '割り込みの指示', '予約の依頼'].map(asksFor)
   check(slow >= 0 && steered === slow + 1 && followed === steered + 1, `unexpected order of requests: ${[slow, steered, followed]}`)
+
+  // A local LLM is offered the goal and subagent tools only when its settings tab turns them on
+  // (off by default, to keep its prompt short).
+  await call('settings.update', { patch: { localLlm: { goals: true, subagents: true } } })
 
   // A goal runs its own rounds until the model marks it complete.
   const before = requests.length

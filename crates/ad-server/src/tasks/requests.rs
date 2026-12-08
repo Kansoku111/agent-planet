@@ -181,8 +181,24 @@ impl Tasks {
             }
             None => None,
         };
-        if thread.model.is_none() {
+        let Some(model) = &thread.model else {
             bail!("モデルを選択してください");
+        };
+        // Without the goal tools the model could never mark the goal done, and the rounds would
+        // run to their cap: a local LLM offers them only when its settings tab says so.
+        if started.is_some() {
+            let provider = self
+                .setup
+                .select(model, &thread.effort)
+                .map(|s| s.model.provider);
+            let local = provider
+                .ok()
+                .and_then(|p| run::local_llm_for(self.setup.as_ref(), &p));
+            if local.is_some_and(|local| !local.goals) {
+                bail!(
+                    "このローカル LLM では /goal がオフです。設定の「ローカル LLM」で「目標（/goal）」をオンにしてください。"
+                );
+            }
         }
         // A command is not sent to the model.
         let mut content = match command {

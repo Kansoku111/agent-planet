@@ -199,6 +199,29 @@ async fn local_llm_settings_trim_context_and_apply_overrides() {
         user_text(&first).contains("SKILL-BODY-MARKER"),
         "explicit /skill still works when skillCatalog is off"
     );
+    // Without the goal tools the model could never finish a goal: /goal is refused up front
+    // instead of running empty rounds up to the cap.
+    let refused = window
+        .request(
+            "thread.send",
+            json!({ "threadId": thread, "text": "/goal テストを通す", "images": [] }),
+        )
+        .await
+        .unwrap_err();
+    assert!(refused.contains("/goal がオフ"), "{refused}");
+    let refused = window
+        .request(
+            "thread.create",
+            json!({ "workspace": dir, "model": model, "effort": "medium",
+                    "permissionMode": "read-only", "text": "/goal テストを通す", "images": [] }),
+        )
+        .await
+        .unwrap_err();
+    assert!(refused.contains("/goal がオフ"), "{refused}");
+    assert!(
+        bodies.lock().unwrap().is_empty(),
+        "the refused goal reached the model"
+    );
 
     // 2. Chat-only preset + local-only instructions + thinking + temperature + maxOutput.
     window

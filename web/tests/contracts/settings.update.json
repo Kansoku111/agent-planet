@@ -263,6 +263,7 @@
         "supportsImages": false,
         "temperature": 0.4000000059604645,
         "thinking": "qwen",
+        "thinkingReplayChars": null,
         "webSearch": false
       },
       "modelAutoUpdate": false,
