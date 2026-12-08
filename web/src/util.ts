@@ -336,17 +336,18 @@ const PINNED_SUBAGENTS: Record<string, string> = {
   subagent_command_code: 'Command Code', subagent_command_code_claude: 'Command Code', subagent_openscale: 'OpenScale', subagent_local: 'ローカル',
 }
 
-/** A tool call's arguments; none when the model's were not JSON (`ToolItem.input`). */
+const isArgs = (input: unknown): input is Record<string, unknown> => !!input && typeof input === 'object' && !Array.isArray(input)
+
+/** A tool call's arguments; none when the model's were not an object (`ToolItem.input`). */
 export function toolArgs(item: ToolItem): Record<string, unknown> {
-  const input = item.input
-  return input && typeof input === 'object' && !Array.isArray(input) ? input : {}
+  return isArgs(item.input) ? item.input : {}
 }
 
 function computeSummary(item: ToolItem, workspace?: string | null): ToolSummary {
   const name = item.name.toLowerCase()
   const output = item.output ?? ''
-  // Arguments that were not JSON: what the model sent is all there is to show.
-  if (item.input != null && typeof item.input !== 'object') {
+  // Arguments that are not an object (a call cut off mid-way): what the model sent is all there is to show.
+  if (item.input != null && !isArgs(item.input)) {
     const text = str(item.input)
     return { icon: 'tool', verb: item.name, target: firstLine(text), detail: { kind: 'code', text: [text, output].filter(Boolean).join('\n\n') } }
   }

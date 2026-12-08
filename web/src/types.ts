@@ -254,8 +254,11 @@ export interface ToolItem {
   name: string
   kind: string
   status: 'pending' | 'in_progress' | 'completed' | 'failed'
-  /** A string when the model's arguments were not JSON (cut off mid-call): the server keeps its text and the tool refuses it. Read it with `toolArgs`. */
-  input?: Record<string, unknown> | string
+  /**
+   * Usually an object; anything else when the model's arguments were not one (a call cut off
+   * mid-way arrives as its text: the server keeps it and the tool refuses it). Read it with `toolArgs`.
+   */
+  input?: unknown
   output?: string
   startedAt?: number
   endedAt?: number
