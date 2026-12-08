@@ -6,7 +6,7 @@ import {
 import { act, attachmentUrl, isImageAttachment, setSubagentPanel, useStore, type State } from '../store'
 import type { ImageRef, NoticeItem, PlanItem, SteerItem, SubagentInfo, TextItem, ToolItem, Turn, TurnItem, TurnUsage, UsageScore } from '../types'
 import { UsageCost } from './UsageCost'
-import { duration, fileChanges, formatTokens, formatTokensExact, formatUsd, summarizeTool, usageModelId, type DiffLine, type ToolIcon } from '../util'
+import { duration, fileChanges, formatTokens, formatTokensExact, formatUsd, summarizeTool, toolArgs, usageModelId, type DiffLine, type ToolIcon } from '../util'
 import { CopyButton, Markdown } from './Markdown'
 import { FileRef } from './FileRef'
 import { turnAnswer } from '../turn-answer'
@@ -52,7 +52,7 @@ function FileDiff({ path, lines }: { path: string; lines: DiffLine[] }) {
 
 function ApprovalCard({ item, workspace }: { item: ToolItem; workspace: string }) {
   const summary = summarizeTool(item, workspace)
-  const input = (item.input ?? {}) as Record<string, unknown>
+  const input = toolArgs(item)
   const justification = typeof input.justification === 'string' ? input.justification : null
   const options = item.permission?.options ?? []
   const [busy, setBusy] = useState(false)

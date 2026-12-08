@@ -336,10 +336,21 @@ const PINNED_SUBAGENTS: Record<string, string> = {
   subagent_command_code: 'Command Code', subagent_command_code_claude: 'Command Code', subagent_openscale: 'OpenScale', subagent_local: 'ローカル',
 }
 
+/** A tool call's arguments; none when the model's were not JSON (`ToolItem.input`). */
+export function toolArgs(item: ToolItem): Record<string, unknown> {
+  const input = item.input
+  return input && typeof input === 'object' && !Array.isArray(input) ? input : {}
+}
+
 function computeSummary(item: ToolItem, workspace?: string | null): ToolSummary {
-  const input = (item.input ?? {}) as Record<string, unknown>
   const name = item.name.toLowerCase()
   const output = item.output ?? ''
+  // Arguments that were not JSON: what the model sent is all there is to show.
+  if (item.input != null && typeof item.input !== 'object') {
+    const text = str(item.input)
+    return { icon: 'tool', verb: item.name, target: firstLine(text), detail: { kind: 'code', text: [text, output].filter(Boolean).join('\n\n') } }
+  }
+  const input = toolArgs(item)
 
   // The browser tool (chrome-devtools-mcp, mounted as the "chrome" MCP server).
   if (name.startsWith('mcp__chrome__')) {
@@ -494,7 +505,7 @@ export function fileChanges(turn: Turn, workspace?: string | null): FileChange[]
   for (const item of turn.items) {
     if (item.type !== 'tool') continue
     const name = item.name.toLowerCase()
-    const changes = name === 'js' ? patchChanges(item.changes) : name === 'edit' ? patchChanges(item.input?.changes) : null
+    const changes = name === 'js' ? patchChanges(item.changes) : name === 'edit' ? patchChanges(toolArgs(item).changes) : null
     // A js cell that threw after a write still changed the file.
     if (item.status !== 'completed' && !(name === 'js' && changes?.length)) continue
     if (changes) {

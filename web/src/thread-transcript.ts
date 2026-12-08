@@ -1,4 +1,5 @@
 import type { ThreadSummary, ToolItem, Turn } from './types'
+import { toolArgs } from './util'
 
 const TOOL_TARGET_KEYS = ['command', 'cmd', 'file_path', 'path', 'url', 'query', 'pattern', 'description', 'prompt']
 /** How much of a failed tool's output to keep: usually enough to see the error. */
@@ -15,7 +16,7 @@ function failedOutput(output: string) {
 }
 
 function toolLines(item: ToolItem) {
-  const input = item.input ?? {}
+  const input = toolArgs(item)
   const key = TOOL_TARGET_KEYS.find((name) => typeof input[name] === 'string' && (input[name] as string).trim())
   let target = key ? (input[key] as string).trim().split('\n')[0] : ''
   if (target.length > 200) target = `${target.slice(0, 200)}…`

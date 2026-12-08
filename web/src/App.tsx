@@ -1,4 +1,4 @@
-import { Suspense, useEffect, useState } from 'react'
+import { Component, Suspense, useEffect, useState, type ReactNode } from 'react'
 import { AlertTriangle, CheckCircle2, Info, Loader2, WifiOff, X } from 'lucide-react'
 import { Home } from './components/Home'
 import { ProjectDialog } from './components/ProjectDialog'
@@ -18,6 +18,34 @@ import { act, getState, navigate, remoteHost, setState, teamChildOf, toast, useS
 // Only used once opened: the terminal screen (xterm) and the settings dialog stay out of the first load.
 const TerminalView = lazyChunk(() => import('./components/TerminalView').then((module) => ({ default: module.TerminalView })))
 const SettingsDialog = lazyChunk(() => import('./components/Settings').then((module) => ({ default: module.SettingsDialog })))
+
+/**
+ * A screen that throws while drawing shows its error instead of emptying the whole window: the
+ * route is kept across reloads, so a blank window would stay blank, sidebar included.
+ */
+class ViewBoundary extends Component<{ route: string; children: ReactNode }, { error: Error | null; route: string }> {
+  state = { error: null as Error | null, route: this.props.route }
+
+  static getDerivedStateFromError(error: Error) {
+    return { error }
+  }
+
+  // Not a key: a key would remount the screens that stay mounted from one task to the next.
+  static getDerivedStateFromProps(props: { route: string }, state: { route: string }) {
+    return props.route === state.route ? null : { error: null, route: props.route }
+  }
+
+  render() {
+    const { error } = this.state
+    if (!error) return this.props.children
+    return (
+      <div className="main-empty">
+        <p>この画面を表示できませんでした: {error.message}</p>
+        <button type="button" className="button ghost" onClick={() => navigate({ view: 'home' })}>ホームへ</button>
+      </div>
+    )
+  }
+}
 
 function useTheme() {
   const theme = useStore((state) => state.server?.settings.theme ?? 'dark')
@@ -186,10 +214,12 @@ export function App() {
             </div>
           )}
         <DamagedFileNotices />
-        {route.view === 'codex' ? <CodexView key={route.id} taskId={route.id} /> : route.view === 'agy' ? <AgyView key={route.id} taskId={route.id} /> : route.view === 'thread' ? <ThreadView threadId={route.id} />
-          : route.view === 'terminal' ? <Suspense fallback={null}><TerminalView key={route.id} terminalId={route.id} /></Suspense>
-            : route.view === 'agent' ? <AgentView taskId={route.id} />
-              : route.view === 'preset' ? <PresetView key={route.id} id={route.id} /> : <Home />}
+        <ViewBoundary route={route.view === 'home' ? 'home' : `${route.view}:${route.id}`}>
+          {route.view === 'codex' ? <CodexView key={route.id} taskId={route.id} /> : route.view === 'agy' ? <AgyView key={route.id} taskId={route.id} /> : route.view === 'thread' ? <ThreadView threadId={route.id} />
+            : route.view === 'terminal' ? <Suspense fallback={null}><TerminalView key={route.id} terminalId={route.id} /></Suspense>
+              : route.view === 'agent' ? <AgentView taskId={route.id} />
+                : route.view === 'preset' ? <PresetView key={route.id} id={route.id} /> : <Home />}
+        </ViewBoundary>
       </main>
       {settingsOpen && <Suspense fallback={null}><SettingsDialog tab={settingsOpen} /></Suspense>}
       {projectDialog && <ProjectDialog />}
