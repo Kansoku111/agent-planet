@@ -267,6 +267,16 @@ export const Item = memo(function Item({ item, workspace }: { item: TurnItem; wo
   }
 })
 
+/**
+ * The 「作業中」 label with a light running across it. The light is a second copy of the text seen
+ * through a moving window, and both only move (transform), so the browser composites it without
+ * painting: the earlier background-position animation repainted the whole conversation every
+ * frame (30–45% of a CPU core on a long turn, and the GPU a local model was using).
+ */
+export function Shimmer({ text }: { text: string }) {
+  return <span className="shimmer">{text}<span className="shimmer-band" data-text={text} aria-hidden="true" /></span>
+}
+
 export function Elapsed({ since }: { since: number }) {
   const [now, setNow] = useState(Date.now())
   useEffect(() => {
@@ -451,7 +461,7 @@ export const TurnView = memo(function TurnView({ turn, workspace, taskCost = nul
 
       {running && (
         <div className="working">
-          <span className="shimmer">{pending.length ? '承認を待っています' : turn.background?.length ? `裏で作業中（${turn.background.length}）` : '作業中'}</span>
+          <Shimmer text={pending.length ? '承認を待っています' : turn.background?.length ? `裏で作業中（${turn.background.length}）` : '作業中'} />
           <span className="working-time"><Elapsed since={turn.background?.length ? Math.min(...turn.background.map((work) => work.since)) : turn.startedAt} /></span>
           <OutputSpeed speed={turn.outputSpeed} />
         </div>

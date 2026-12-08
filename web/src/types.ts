@@ -552,6 +552,8 @@ export interface LocalLlmSettings {
   contextWindow?: number | null
   maxOutput?: number | null
   thinking?: LocalLlmThinking
+  /** Send back only the end of each earlier thinking text, this many characters (null: all). */
+  thinkingReplayChars?: number | null
   supportsImages?: boolean
   temperature?: number | null
 }

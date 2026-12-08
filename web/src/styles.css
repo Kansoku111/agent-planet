@@ -1674,20 +1674,59 @@ select:focus {
 }
 
 .shimmer {
-  background: linear-gradient(90deg, var(--text-subtle) 0%, var(--text) 45%, var(--text-subtle) 90%);
-  background-size: 200% 100%;
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  animation: shimmer 2s linear infinite;
+  position: relative;
+  display: inline-block;
+  overflow: clip;
+  color: var(--text-subtle);
+  white-space: nowrap;
 }
 
-@keyframes shimmer {
+/* A window wider than the label sweeps left to right while the bright copy inside moves back by
+   the same amount, so its letters stay over the label's. Transforms only: see Shimmer. */
+.shimmer-band {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 180%;
+  overflow: hidden;
+  pointer-events: none;
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 50%, transparent);
+  mask-image: linear-gradient(90deg, transparent, #000 50%, transparent);
+  animation: shimmer-band 2s linear infinite;
+}
+
+.shimmer-band::after {
+  content: attr(data-text);
+  position: absolute;
+  top: 0;
+  left: 0;
+  color: var(--text);
+  white-space: nowrap;
+  animation: shimmer-glint 2s linear infinite;
+}
+
+@keyframes shimmer-band {
   from {
-    background-position: 100% 0;
+    transform: translateX(-55.556%);
   }
   to {
-    background-position: -100% 0;
+    transform: translateX(55.556%);
+  }
+}
+
+@keyframes shimmer-glint {
+  from {
+    transform: translateX(100%);
+  }
+  to {
+    transform: translateX(-100%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .shimmer-band {
+    display: none;
   }
 }
 

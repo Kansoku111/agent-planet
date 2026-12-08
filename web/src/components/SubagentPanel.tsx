@@ -4,7 +4,7 @@ import { setSubagentPanel, setState, useStore } from '../store'
 import type { SubagentInfo, SubagentStatus, TurnItem } from '../types'
 import { duration, formatTokens, formatUsd, summarizeTool } from '../util'
 import { Markdown } from './Markdown'
-import { Elapsed, Item } from './TurnView'
+import { Elapsed, Item, Shimmer } from './TurnView'
 
 const STATUS_LABEL: Record<SubagentStatus, string> = {
   starting: '準備中',
@@ -203,7 +203,7 @@ function Detail({ subagent, workspace }: { subagent: SubagentInfo; workspace: st
         </div>
         {active && (
           <div className="working">
-            <span className="shimmer">{subagent.background?.length ? `裏で作業中（${subagent.background.length}）` : '作業中'}</span>
+            <Shimmer text={subagent.background?.length ? `裏で作業中（${subagent.background.length}）` : '作業中'} />
           </div>
         )}
         {subagent.status === 'stopped' && <div className="turn-status">アプリか実行環境の終了で中断されました。</div>}
