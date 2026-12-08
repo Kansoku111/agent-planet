@@ -231,9 +231,8 @@ function ConnectionCard() {
   )
 }
 
-function LocalInstructionsCard({ saved, savedPtc, applyPersonalize, onTogglePersonalize }: {
+function LocalInstructionsCard({ saved, applyPersonalize, onTogglePersonalize }: {
   saved: string
-  savedPtc: string
   applyPersonalize: boolean
   onTogglePersonalize: (checked: boolean) => void
 }) {
@@ -258,12 +257,25 @@ function LocalInstructionsCard({ saved, savedPtc, applyPersonalize, onTogglePers
         placeholder="例: 簡潔に日本語で答えてください。"
         saved={saved}
       />
+    </section>
+  )
+}
+
+function PtcInstructionsCard({ saved }: { saved: string }) {
+  return (
+    <section className="account-card">
+      <div className="account-head">
+        <div>
+          <h3>PTC</h3>
+          <p className="muted">PTC（js ツール）を使うターンだけに入ります。チームの子にも渡ります。</p>
+        </div>
+      </div>
       <LocalInstructionsField
         field="ptcInstructions"
         title="PTC のときの指示"
-        note="js ツールの説明のすぐ後に入ります。チームの子にも渡ります。"
+        note="js ツールの説明のすぐ後に入ります。"
         placeholder="例: 次に読むファイルが分かっているときは、1回の js でまとめて読む。"
-        saved={savedPtc}
+        saved={saved}
       />
     </section>
   )
@@ -455,10 +467,11 @@ export function LocalLlmSettings() {
 
       <LocalInstructionsCard
         saved={current.customInstructions}
-        savedPtc={current.ptcInstructions}
         applyPersonalize={current.applyPersonalize}
         onTogglePersonalize={(applyPersonalize) => update({ applyPersonalize })}
       />
+
+      <PtcInstructionsCard saved={current.ptcInstructions} />
 
       <section className="account-card">
         <div className="account-head">
