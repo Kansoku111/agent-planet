@@ -1076,6 +1076,7 @@ impl Runner {
     }
 
     fn on_update(&self, id: &str, generation: u64, update: &Value) {
+        let mut context_moved = false;
         let schedule = {
             let mut state = self.state();
             let Some(entry) = state.entries.get_mut(id) else {
@@ -1093,7 +1094,9 @@ impl Runner {
                 session.model = Some(model.to_string());
             }
             if update["sessionUpdate"] == "usage_update" {
-                entry.meta.usage = Some(json!({ "used": update["used"], "size": update["size"] }));
+                let usage = json!({ "used": update["used"], "size": update["size"] });
+                context_moved = entry.meta.usage.as_ref() != Some(&usage);
+                entry.meta.usage = Some(usage);
             }
             let changed = entry
                 .turn_items()
@@ -1104,6 +1107,14 @@ impl Runner {
             }
             schedule
         };
+        // The ring is on the task, not the turn: it moves while the turn works.
+        if context_moved {
+            self.publish(|state, events| {
+                if let Some(entry) = state.entries.get(id) {
+                    Self::task_event(entry, events);
+                }
+            });
+        }
         if schedule {
             let (runner, task) = (self.arc(), id.to_string());
             tokio::spawn(async move {

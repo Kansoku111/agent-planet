@@ -288,6 +288,32 @@ async fn read_only_tasks_decline_and_stopping_dismisses_requests() {
 }
 
 #[tokio::test]
+async fn the_context_ring_moves_while_the_turn_runs() {
+    let folder = Folder::new();
+    let mut setup = open(&folder);
+    let task = setup.create(&folder).await;
+    setup.send(&task, "progress please").await;
+    let id = task.clone();
+    let summary = setup
+        .wait(
+            "the context of the first response",
+            move |event| match event {
+                Event::Runner(RunnerEvent::Task(summary))
+                    if summary["id"] == id.as_str() && !summary["usage"].is_null() =>
+                {
+                    Some(summary.clone())
+                }
+                _ => None,
+            },
+        )
+        .await;
+    assert_eq!(summary["state"], "running");
+    assert_eq!(summary["usage"], json!({ "used": 1100, "size": 272000 }));
+    setup.send(&task, "go on").await;
+    assert_eq!(setup.finished(&task).await, "done");
+}
+
+#[tokio::test]
 async fn steering_stopping_and_late_requests() {
     let folder = Folder::new();
     let mut setup = open(&folder);

@@ -55,6 +55,14 @@ impl Runner {
                 "thread/tokenUsage/updated" => {
                     if live.accounting.observe(&params["tokenUsage"]) {
                         live.usage = Some(params["tokenUsage"].clone());
+                        // Each response of the turn moves the ring; the end saves it.
+                        if let Some(context) = usage::context(&params["tokenUsage"])
+                            && let Some(entry) = state.entries.get_mut(&id)
+                            && entry.meta.usage.as_ref() != Some(&context)
+                        {
+                            entry.meta.usage = Some(context);
+                            state.task_event(&id, events);
+                        }
                     }
                     After::Nothing
                 }

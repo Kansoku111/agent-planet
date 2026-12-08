@@ -400,6 +400,36 @@ async fn busy(running: &Running) -> bool {
 }
 
 #[tokio::test]
+async fn the_context_ring_moves_while_the_turn_runs() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let gate = Arc::new(Notify::new());
+    let read = Step::Tool(
+        "read",
+        json!({ "file_path": work.join("none.txt").to_string_lossy() }),
+    );
+    let last = Step::After(gate.clone(), Box::new(Step::Text("終わり")));
+    let script = Script::new([read, last]);
+    let (_running, mut window) = start(&folder, &script).await;
+    let thread = create(&mut window, &work, "workspace-write", "調べて").await;
+    // The first response is in; the second waits for the gate.
+    let frame = window
+        .wait_for("the context of the first response", |frame| {
+            frame["event"] == "thread"
+                && frame["thread"]["id"] == thread.as_str()
+                && !frame["thread"]["usage"].is_null()
+        })
+        .await;
+    assert_eq!(frame["thread"]["status"], "running");
+    assert_eq!(
+        frame["thread"]["usage"],
+        json!({ "used": 110, "size": 100000 })
+    );
+    gate.notify_one();
+    assert_eq!(window.turn_ended(&thread).await["status"], "done");
+}
+
+#[tokio::test]
 async fn a_task_runs_is_saved_and_continues_after_a_restart() {
     let folder = Folder::new();
     let work = workspace(&folder);

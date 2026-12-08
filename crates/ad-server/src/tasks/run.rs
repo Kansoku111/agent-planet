@@ -833,6 +833,7 @@ impl Turnkeeper {
                         ),
                     ));
                 }
+                self.show_context();
                 self.forget_instructions();
                 let (store, id) = (self.tasks.store.clone(), self.session.id.clone());
                 let result = save_compacted(store, id, record.replaced, record.summary).await;
@@ -910,8 +911,17 @@ impl Turnkeeper {
             }
             _ => None,
         };
+        let replied = matches!(
+            &event,
+            AgentEvent::MessageEnd {
+                message: Message::Assistant(_)
+            }
+        );
         // The lock is not held while the history is written.
         let message = self.record(event);
+        if replied {
+            self.show_context();
+        }
         if let Some(team) = &self.team {
             if let Some(call_id) = delegating {
                 // The child is linked to the item of the call that started it.
@@ -932,6 +942,23 @@ impl Turnkeeper {
         }
         if let Some(message) = message {
             self.append(message).await;
+        }
+    }
+
+    /// Tells the windows the context each response or summary leaves, so the ring grows
+    /// while a long turn works instead of only at its end. Only memory: the end saves it.
+    fn show_context(&self) {
+        let Some(context) = self.live.lock().recorder.context else {
+            return;
+        };
+        let id = &self.live.thread_id;
+        let changed = self.tasks.edit(id, |thread| {
+            let changed = thread.usage != Some(context);
+            thread.usage = Some(context);
+            changed
+        });
+        if changed == Some(true) {
+            self.tasks.publish_thread(id);
         }
     }
 

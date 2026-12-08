@@ -242,6 +242,18 @@ impl Accumulator {
     }
 }
 
+/// The context the last response used, `{used, size}`, from a `tokenUsage`; None without a
+/// last response.
+pub fn context(token_usage: &Value) -> Option<Value> {
+    let last = &token_usage["last"];
+    last.is_object().then(|| {
+        json!({
+            "used": last["totalTokens"].as_u64().unwrap_or(0),
+            "size": token_usage["modelContextWindow"].as_u64().unwrap_or(0),
+        })
+    })
+}
+
 /// A turn priced by the old app before it counted responses: totals that include it are
 /// marked.
 pub fn is_legacy(usage: &Value) -> bool {

@@ -158,6 +158,13 @@ const scripts = {
     say(turn, `steered: ${input.find((item) => item.type === 'text')?.text}`)
     finish(turn)
   },
+  /** A response's usage arrives, then the turn works on until steered. */
+  async progress(turn) {
+    usage(turn)
+    say(turn, 'working')
+    await new Promise((resolve) => { turn.onSteer = resolve })
+    finish(turn)
+  },
   async wait(turn) {
     say(turn, 'waiting')
     turn.onInterrupt = () => { usage(turn); complete(turn, 'interrupted') }

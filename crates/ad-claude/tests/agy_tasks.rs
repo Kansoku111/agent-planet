@@ -141,6 +141,34 @@ fn create(runner: &Runner, setup: &Setup, model: Option<&str>) -> String {
 }
 
 #[tokio::test]
+async fn the_context_ring_moves_while_the_turn_runs() {
+    let setup = Setup::new();
+    let (runner, mut events) = setup.runner(|_| {});
+    let id = create(&runner, &setup, Some("gemini-test-high"));
+    runner.send(&id, "hello", Vec::new(), "").unwrap();
+    let wait = async {
+        while let Some(event) = events.recv().await {
+            match event {
+                Event::Task(summary)
+                    if summary["id"] == id.as_str() && !summary["usage"].is_null() =>
+                {
+                    return summary;
+                }
+                Event::Finished { .. } => panic!("the turn ended before its context was shown"),
+                _ => {}
+            }
+        }
+        panic!("the events ended");
+    };
+    let summary = tokio::time::timeout(Duration::from_secs(30), wait)
+        .await
+        .expect("the context was shown");
+    assert_eq!(summary["state"], "running");
+    assert_eq!(summary["usage"], json!({ "used": 120, "size": 1000 }));
+    assert_eq!(finished(&mut events, &id).await, "done");
+}
+
+#[tokio::test]
 async fn a_turn_is_echoed_and_the_next_one_reuses_the_session() {
     let setup = Setup::new();
     let (runner, mut events) = setup.runner(|_| {});

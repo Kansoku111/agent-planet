@@ -83,13 +83,8 @@ impl Runner {
             Some(usage) if !rejected => usage["total"].clone(),
             _ => Value::Null,
         };
-        if let Some(last) = usage.as_ref().map(|usage| &usage["last"])
-            && last.is_object()
-        {
-            entry.meta.usage = Some(json!({
-                "used": last["totalTokens"].as_u64().unwrap_or(0),
-                "size": usage.as_ref().and_then(|usage| usage["modelContextWindow"].as_u64()).unwrap_or(0),
-            }));
+        if let Some(context) = usage.as_ref().and_then(usage::context) {
+            entry.meta.usage = Some(context);
         }
         let total = entry.meta.score.unwrap_or_default().plus(score);
         entry.meta.score = Some(total);
