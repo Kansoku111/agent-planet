@@ -217,6 +217,7 @@ test('a shell search or file dump gets a short note about find, grep and view, a
   assert.match(first.output, /\n\[note: find\(glob, \{path\}\) and grep\(pattern, \{path, glob\}\)/)
   assert.equal((await run('shOut.includes("[note")')).output, 'false')
   assert.doesNotMatch((await run("await sh('rg --type ts foo; git commit -m \"fix type error\"')")).output, /\[note:/)
+  assert.doesNotMatch((await run("await sh('echo fail | Select-String fail')")).output, /\[note:/)
   await run("await sh('Get-Content a.txt')"); await run("await sh('cat a.txt')")
   assert.doesNotMatch((await run("await sh('Get-Content a.txt')")).output, /\[note:/)
 })

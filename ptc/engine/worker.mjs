@@ -64,7 +64,9 @@ const rawSh = process.env.PTC_ENGINE_SHELL_HOST === '1' ? hostSh : localSh
 // Only commands that search or dump files; cat/type count only as the command itself (rg --type,
 // git commit -m "type ..." are not searches). The note goes to the call's output, not into the value sh
 // returns, so JSON.parse(await sh(...)) and line splitting see only the command's output.
-const SEARCHING = /\b(Get-ChildItem|gci)\b[^|;]*-Recurse|\bSelect-String\b|\bfindstr\b|\bgrep\s+-\w*r|\b(ls|dir)\b[^|;]*(-R\b|\/s\b)|(^|[;|&(]\s*)find\s+\.|\bGet-Content\b|(^|[;|&(]\s*)(cat|type)\s+[^-\s]/i
+// Select-String or findstr after a pipe filters the output of another command (npm test | Select-String fail),
+// so only a command that starts with one counts as a search.
+const SEARCHING = /\b(Get-ChildItem|gci)\b[^|;]*-Recurse|(^|[;&(]\s*)(Select-String|sls|findstr)\b|\bgrep\s+-\w*r|\b(ls|dir)\b[^|;]*(-R\b|\/s\b)|(^|[;|&(]\s*)find\s+\.|\bGet-Content\b|(^|[;|&(]\s*)(cat|type)\s+[^-\s]/i
 let hintsLeft = 3
 const sh = async (command, options) => {
   const out = await rawSh(command, options)
