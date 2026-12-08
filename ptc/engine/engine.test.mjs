@@ -212,6 +212,17 @@ test('view numbers lines and editLines replaces, inserts, appends and refuses li
   assert.equal(bad.ok, false)
   assert.match(bad.output, /lines 9-12 are not in v\.txt/)
 })
+test('static imports and export in a cell run as await import() and plain declarations, keeping line numbers', async () => {
+  fs.writeFileSync(path.join(dir, 'm.mjs'), 'export const a = 1\nexport default 2\n')
+  assert.equal((await run("import d, { a as b } from './m.mjs'\nimport * as ns from './m.mjs'\nimport './m.mjs'\nd + b + ns.a")).output, '4')
+  assert.equal((await run('b + d')).output, '3')
+  assert.equal((await run("import { readFileSync } from 'node:fs'\nexport function twice(x) { return 2 * x }\ntwice(readFileSync('m.mjs', 'utf8').length)")).output, '72')
+  assert.equal((await run('twice(3)')).output, '6')
+  const bad = await run("import {\n  a\n} from './m.mjs'\nnull.x")
+  assert.equal(bad.ok, false)
+  assert.match(bad.output, /4:/)
+  assert.match((await run('import x from')).output, /SyntaxError/)
+})
 test('a shell search or file dump gets a short note about find, grep and view, a few times, outside the value', async () => {
   const first = await run("const shOut = await sh('Get-ChildItem -Recurse . | Select-String foo'); shOut")
   assert.match(first.output, /\n\[note: find\(glob, \{path\}\) and grep\(pattern, \{path, glob\}\)/)

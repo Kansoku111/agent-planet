@@ -178,3 +178,10 @@ OSS の同種の実装との比較（`F:\エージェントテスト\PTC-OSS調�
   - 「did you mean」は、数字だけが違う名前（v1.md と v2.md）と、プログラムの起動の失敗（spawn の ENOENT）には出さない。作業フォルダーがドライブ直下の1段目にあっても探す。
   - NUL を含むファイル（バイナリ）は変更一覧に出さない。注記の回数は、その呼び出しで新しく加わったときだけ数える。
 - エンジン（`ptc/engine`）はソースのフォルダーから読むので、新しく起動したエンジンにはすぐ効く。説明文（`prompt.rs`）の変更は、作り直して再起動してから効く。
+
+## 実験用の環境での比較と、静的な import（2026-12-09）
+
+本番と切り離した実験用の Agent Planet（`F:\ptc-lab`）で、qwen4-35b-a3b に小さな課題（`F:\ptc-probe`）を解かせて比べた。結果の表は `F:\ptc-lab\night-report.md`。
+
+- `npm test | Select-String fail` のように、パイプの後ろで出力を絞る `Select-String`・`findstr` を、ファイルの検索とみなしていた。`find`・`grep`・`view` の一言が、テストを走らせただけで使い切られていた。コマンドの先頭にあるときだけ検索とみなす。
+- セルに `import { quote } from './src/orders/checkout.js'` と書く失敗が、40回のうち4回あった（どの条件でも）。セルは script として読むので、毎回 SyntaxError で1回むだになっていた。script として読めず、その理由が import・export のときだけ、module として読み直して、静的な import を `const { ... } = await import('...')` に、宣言の前の `export` を消して実行する。文の改行の数は保つので、エラーの行番号は書いたコードと合う。それ以外の export（`export { a }` など）は、元の SyntaxError のまま。

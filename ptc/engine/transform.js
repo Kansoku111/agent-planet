@@ -15,8 +15,62 @@ function names(pattern, out = []) {
   return out
 }
 
+const OPTIONS = { ecmaVersion: 'latest', allowAwaitOutsideFunction: true, allowReturnOutsideFunction: true, allowHashBang: true }
+
+// A local model wrote module code in cells, `import { quote } from './src/orders/checkout.js'`, in 4 of
+// 40 lab runs (2026-12-09), and each time spent a call on the SyntaxError. Static imports become
+// `const ... = await import(...)` (resolved like the import() a cell can call), and `export` before a
+// declaration is dropped. The newlines of the statement are kept, so error line numbers still match.
+function moduleToScript(code) {
+  let ast
+  try {
+    ast = acorn.parse(code, { ...OPTIONS, sourceType: 'module', allowReturnOutsideFunction: false })
+  } catch {
+    return null
+  }
+  const edits = []
+  const keepLines = (node, text) => text + '\n'.repeat((code.slice(node.start, node.end).match(/\n/g) ?? []).length)
+  for (const node of ast.body) {
+    if (node.type === 'ImportDeclaration') {
+      const from = 'await import(' + JSON.stringify(node.source.value) + ')'
+      const named = []
+      let star = null
+      for (const s of node.specifiers) {
+        if (s.type === 'ImportNamespaceSpecifier') star = s.local.name
+        else if (s.type === 'ImportDefaultSpecifier') named.push('default: ' + s.local.name)
+        else {
+          const imported = s.imported.type === 'Literal' ? JSON.stringify(s.imported.value) : s.imported.name
+          named.push(imported === s.local.name ? imported : imported + ': ' + s.local.name)
+        }
+      }
+      let text
+      if (star) text = 'const ' + star + ' = ' + from + (named.length ? ', { ' + named.join(', ') + ' } = ' + star : '') + ';'
+      else if (named.length) text = 'const { ' + named.join(', ') + ' } = ' + from + ';'
+      else text = from + ';'
+      edits.push([node.start, node.end, keepLines(node, text)])
+    } else if (node.type === 'ExportNamedDeclaration' && node.declaration) {
+      edits.push([node.start, node.declaration.start, ''])
+    } else if (node.type === 'ExportDefaultDeclaration' && /Declaration$/.test(node.declaration.type) && node.declaration.id) {
+      edits.push([node.start, node.declaration.start, ''])
+    } else if (node.type === 'ExportNamedDeclaration' || node.type === 'ExportDefaultDeclaration' || node.type === 'ExportAllDeclaration') {
+      return null
+    }
+  }
+  if (!edits.length) return null
+  let out = code
+  for (const [start, end, text] of edits.sort((a, b) => b[0] - a[0])) out = out.slice(0, start) + text + out.slice(end)
+  return out
+}
+
 export function transform(code) {
-  const ast = acorn.parse(code, { ecmaVersion: 'latest', sourceType: 'script', allowAwaitOutsideFunction: true, allowReturnOutsideFunction: true, allowHashBang: true })
+  let ast
+  try {
+    ast = acorn.parse(code, { ...OPTIONS, sourceType: 'script' })
+  } catch (e) {
+    const script = /'import' and 'export' may appear only with 'sourceType: module'/.test(e.message) ? moduleToScript(code) : null
+    if (script === null) throw e
+    return transform(script)
+  }
   const edits = [] // [start, end, text], applied back to front
   const declared = []
   const src = (node) => code.slice(node.start, node.end)
