@@ -1681,18 +1681,22 @@ select:focus {
   white-space: nowrap;
 }
 
-/* A window wider than the label sweeps left to right while the bright copy inside moves back by
-   the same amount, so its letters stay over the label's. Transforms only: see Shimmer. */
+/* A window four labels wide sweeps left to right while the bright copy inside moves back by the
+   same amount, so its letters stay over the label's. Its mask repeats every two labels, as the
+   gradient this replaced did: the next glint is already coming in when the loop starts over.
+   Transforms only: see Shimmer. */
 .shimmer-band {
   position: absolute;
   top: 0;
   bottom: 0;
   left: 0;
-  width: 180%;
+  width: 400%;
   overflow: hidden;
   pointer-events: none;
-  -webkit-mask-image: linear-gradient(90deg, transparent, #000 50%, transparent);
-  mask-image: linear-gradient(90deg, transparent, #000 50%, transparent);
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 45%, transparent 90%);
+  mask-image: linear-gradient(90deg, transparent, #000 45%, transparent 90%);
+  -webkit-mask-size: 50% 100%;
+  mask-size: 50% 100%;
   animation: shimmer-band 2s linear infinite;
 }
 
@@ -1708,19 +1712,19 @@ select:focus {
 
 @keyframes shimmer-band {
   from {
-    transform: translateX(-55.556%);
+    transform: translateX(-75%);
   }
   to {
-    transform: translateX(55.556%);
+    transform: translateX(-25%);
   }
 }
 
 @keyframes shimmer-glint {
   from {
-    transform: translateX(100%);
+    transform: translateX(300%);
   }
   to {
-    transform: translateX(-100%);
+    transform: translateX(100%);
   }
 }
 

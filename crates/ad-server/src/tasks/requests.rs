@@ -184,20 +184,19 @@ impl Tasks {
         let Some(model) = &thread.model else {
             bail!("モデルを選択してください");
         };
-        // Without the goal tools the model could never mark the goal done, and the rounds would
-        // run to their cap: a local LLM offers them only when its settings tab says so.
+        // Without the goal tools the model could never mark the goal done (run::goals_offered).
+        // A model that cannot be chosen fails with its own reason when the turn starts.
         if started.is_some() {
-            let provider = self
-                .setup
-                .select(model, &thread.effort)
-                .map(|s| s.model.provider);
-            let local = provider
-                .ok()
-                .and_then(|p| run::local_llm_for(self.setup.as_ref(), &p));
-            if local.is_some_and(|local| !local.goals) {
-                bail!(
-                    "このローカル LLM では /goal がオフです。設定の「ローカル LLM」で「目標（/goal）」をオンにしてください。"
-                );
+            let selected = self.setup.select(model, &thread.effort);
+            if let Ok(provider) = selected.map(|selected| selected.model.provider)
+                && !run::goals_offered(self, &thread, &provider)
+            {
+                if run::local_llm_for(self.setup.as_ref(), &provider).is_some() {
+                    bail!(
+                        "このローカル LLM では /goal がオフです。設定の「ローカル LLM」で「目標（/goal）」をオンにしてください。"
+                    );
+                }
+                bail!("このタスクでは /goal を使えません。");
             }
         }
         // A command is not sent to the model.

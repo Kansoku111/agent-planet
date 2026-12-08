@@ -279,15 +279,50 @@ function watchedIds(current: State): string[] {
   return [route.id]
 }
 
-function syncWatch() {
-  if (!socket || socket.readyState !== WebSocket.OPEN) return
-  const ids = watchedIds(state)
+/** True while the window has been hidden (minimized, covered, a phone's app in the background)
+ * for a while: it then watches nothing, so the server stops building and sending the running
+ * turn, megabytes many times a second, for a screen nobody sees. */
+let away = false
+let awayTimer: ReturnType<typeof setTimeout> | undefined
+/** Long enough that switching windows for a moment does not reload the conversation. */
+const AWAY_AFTER_MS = 5_000
+
+/** Tells the server what the screen watches. True when that changed and was sent. */
+function syncWatch(): boolean {
+  if (!socket || socket.readyState !== WebSocket.OPEN) return false
+  const ids = away ? [] : watchedIds(state)
   const key = ids.join('\0')
-  if (watchedKey === key) return
+  if (watchedKey === key) return false
   watchedKey = key
   // Older servers do not have state.watch and keep broadcasting everything; ignore that error.
   rpc.request('state.watch', { ids }).catch(() => {})
+  return true
 }
+
+/** Loads the screen's tasks again: their live frames were not sent while unwatched. */
+function loadRoute(route: Route) {
+  if (route.view === 'codex') void loadCodexTask(route.id)
+  if (route.view === 'agy') void loadAgyTask(route.id)
+  if (route.view === 'thread') void loadThread(route.id)
+  if (route.view === 'codex' || route.view === 'terminal' || route.view === 'agy') void loadSubagents(route.id)
+  else if (route.view === 'agent') void loadAgentTurns(route.id)
+}
+
+document.addEventListener('visibilitychange', () => {
+  clearTimeout(awayTimer)
+  if (document.hidden) {
+    awayTimer = setTimeout(() => {
+      away = true
+      syncWatch()
+    }, AWAY_AFTER_MS)
+    return
+  }
+  if (!away) return
+  away = false
+  if (!syncWatch()) return
+  loadRoute(state.route)
+  for (const listener of reloadListeners) listener()
+})
 
 function pruneCaches(current: State, pinned: string[]): Partial<State> {
   for (const id of pinned) touchCachedTask(id)
@@ -489,12 +524,9 @@ function handleFrame(frame: any) {
       }
       // A turn may have ended while the connection was down, so its `thread` event was missed.
       flushQueues()
-      if (route.view === 'codex') void loadCodexTask(route.id)
-      if (route.view === 'agy') void loadAgyTask(route.id)
-      if (route.view === 'thread') void loadThread(route.id)
-      if (route.view === 'codex' || route.view === 'terminal' || route.view === 'agy') void loadSubagents(route.id)
-      if (route.view === 'agent') void loadAgentTurns(route.id)
+      loadRoute(route)
       announceNewModels(server.modelUpdate)
+      for (const listener of reloadListeners) listener()
       for (const listener of helloListeners) listener()
       break
     }
@@ -820,6 +852,7 @@ type TerminalFrame =
 const terminalSinks = new Map<string, (frame: TerminalFrame) => void>()
 const conversationListeners = new Map<string, Set<() => void>>()
 const helloListeners = new Set<() => void>()
+const reloadListeners = new Set<() => void>()
 
 /** Receives one task's terminal output until the returned function is called. */
 export function onTerminalData(id: string, sink: (frame: TerminalFrame) => void) {
@@ -837,6 +870,15 @@ export function onTerminalConversation(id: string, listener: () => void) {
   return () => {
     set.delete(listener)
     if (!set.size && conversationListeners.get(id) === set) conversationListeners.delete(id)
+  }
+}
+
+/** Runs when the screen may have missed live frames: after every (re)connection, and when the
+ * window comes back after being hidden for a while (it watched nothing meanwhile). */
+export function onReload(listener: () => void) {
+  reloadListeners.add(listener)
+  return () => {
+    reloadListeners.delete(listener)
   }
 }
 
@@ -958,11 +1000,7 @@ export function navigate(route: Route) {
   } catch {}
   // Always refresh the opened task (without clearing its cached view) because unwatched tasks do
   // not stream live turn frames while closed.
-  if (route.view === 'codex') void loadCodexTask(route.id)
-  if (route.view === 'agy') void loadAgyTask(route.id)
-  if (route.view === 'thread') void loadThread(route.id)
-  if (route.view === 'codex' || route.view === 'terminal' || route.view === 'agy') void loadSubagents(route.id)
-  else if (route.view === 'agent') void loadAgentTurns(route.id)
+  loadRoute(route)
 }
 
 export async function loadThread(id: string) {

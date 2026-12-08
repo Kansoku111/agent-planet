@@ -1,6 +1,6 @@
 import { memo, useEffect, useState } from 'react'
 import { ArrowDown, ArrowUp, MessageCircle, RotateCcw, Square, X } from 'lucide-react'
-import { act, isTouch, loadSideChat, onHello, pickSideChatModel, setSideChatPanel, sideChatPickSent, useStore } from '../store'
+import { act, isTouch, loadSideChat, onReload, pickSideChatModel, setSideChatPanel, sideChatPickSent, useStore } from '../store'
 import type { SideChatChoice, SideChatKind } from '../types'
 import { getDraft, useDraft, useImeField, imeComposing } from '../drafts'
 import { TurnView } from './TurnView'
@@ -18,7 +18,7 @@ export function SideChatToggle({ kind, id }: { kind: SideChatKind; id: string })
   const running = useStore((state) => Boolean(state.sideChats[`${kind}:${id}`]?.chat?.running))
   // A reconnect drops every side chat that was loaded. Read here, not by the panel: this
   // button stays while the panel is closed, and its dot needs the side chat too.
-  useEffect(() => onHello(() => void loadSideChat(kind, id)), [kind, id])
+  useEffect(() => onReload(() => void loadSideChat(kind, id)), [kind, id])
   return (
     <button
       type="button"

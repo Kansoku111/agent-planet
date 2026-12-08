@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import './TaskPresets.css'
 import { CheckCircle2, ChevronRight, CornerDownRight, FolderOpen, Loader2, PanelLeftOpen, PanelRight, Send, Square, X } from 'lucide-react'
-import { aboutAgentTurns, act, isNarrow, isTouch, loadThread, loadUnderFrames, navigate, onHello, request, setState, toast, useStore } from '../store'
+import { aboutAgentTurns, act, isNarrow, isTouch, loadThread, loadUnderFrames, navigate, onReload, request, setState, toast, useStore } from '../store'
 import { getDraft, useDraft, useImeField, imeComposing } from '../drafts'
 import { messageId } from '../outbox'
 import { PRESET_PROMPT_MARK } from '../../shared/task-preset-mark.js'
@@ -379,8 +379,8 @@ export function PresetView({ id }: { id: string }) {
       )
     }
     refresh()
-    const stopHello = onHello(refresh)
-    return () => { alive = false; stopHello() }
+    const stopReload = onReload(refresh)
+    return () => { alive = false; stopReload() }
     // The phase too: the parent's answer and the brief arrive with a phase change, not with a worker.
   }, [id, worker?.kind, worker?.id, run?.phase])
   if (!server || !run) return <div className="main-empty">委託が見つかりません</div>

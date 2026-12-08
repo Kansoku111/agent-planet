@@ -84,6 +84,8 @@
 3. いまの画面の対象 ID を `state.watch` でサーバーへ伝え、なくなったタスクの送信待ちを捨てて、残りを送り直す（`flushQueues`）。
 4. 開いている画面を取り直し、端末は attach し直す。
 
+窓が 5 秒以上隠れている間（最小化、ほかの窓に覆われた、スマホでアプリが裏に回った）は `state.watch` を空にし、詳細通知を受け取らない。表示に戻ったら対象 ID を送り直し、4 と同じく開いている画面を取り直す（`web/src/store.ts` の `away`）。
+
 その後の更新の当て方:
 
 - `turn` / `agentTurn` / `codexTurn` / `agyTurn` は、**読み込み済みの一覧がある場合だけ** turn の `id` で upsert する。turn は毎回まるごと届く（`web/src/turn-updates.ts` の `shareTurn` が変わらない項目の参照を保つ）。item の `type`+`id` が安定していること。

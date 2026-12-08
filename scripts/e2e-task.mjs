@@ -1,9 +1,9 @@
 // An ordinary task through the built UI in a headless browser, against a fake OpenAI-compatible
 // server on 127.0.0.1: connect it as the local LLM in the settings → create → send → streamed
 // reply → approve a tool call → stop → restart the server → continue the same conversation →
-// steer a running turn and queue a follow-up → run a /goal → load a /skill → delegate to a
-// subagent and watch it in the panel → ask about the task in a side chat. No real model is
-// called.
+// hide the window and come back → steer a running turn and queue a follow-up → run a /goal →
+// load a /skill → delegate to a subagent and watch it in the panel → ask about the task in a
+// side chat. No real model is called.
 //
 //   npm run build && cargo build -p ad-server && node scripts/e2e-task.mjs
 //
@@ -14,7 +14,7 @@ import fs from 'node:fs'
 import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
-import { builds, isolatedEnv, openBrowser, option, removeScratch, startServer, stopServer, until } from './browser.mjs'
+import { builds, isolatedEnv, openBrowser, option, removeScratch, sleep, startServer, stopServer, until } from './browser.mjs'
 
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'ad-e2e-task-'))
 const out = option('--out', path.join(scratch, 'screenshots'))
@@ -70,6 +70,7 @@ function plan(messages) {
   }
   if (asked.includes('長い作業')) return { text: '作業を始めます。', hang: true }
   if (asked.includes('続きを')) return { text: '続きの返事です。' }
+  if (asked.includes('隠れている間に')) return { text: '隠れている間の返事です。' }
   return { text: FIRST_ANSWER }
 }
 
@@ -272,6 +273,20 @@ try {
   await see('続きの返事です。')
   await idle()
   await shot('8-continued')
+
+  // Hidden for a while, the window watches nothing (store.ts, away): the reply reaches the screen
+  // only once it is back and loads the task again.
+  const hide = (hidden) => evaluate(`Object.defineProperty(document, 'hidden', { configurable: true, get: () => ${hidden} });
+    document.dispatchEvent(new Event('visibilitychange'))`)
+  await hide(true)
+  await sleep(5_500)
+  await say('隠れている間に返事をください')
+  await until('the hidden reply to be asked', async () => requests.some((body) => textOf(body.messages.at(-1)).includes('隠れている間に')))
+  await sleep(1_500)
+  check(!await shows('隠れている間の返事です。'), 'a hidden window still got the running turn')
+  await hide(false)
+  await see('隠れている間の返事です。')
+  await idle()
   check(await turnCount('.approval-card') === 0, 'an old approval card came back')
 
   const sent = requests.at(-1).messages

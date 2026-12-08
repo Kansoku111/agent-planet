@@ -187,6 +187,18 @@ pub(super) fn local_llm_for(
     }
 }
 
+/// Whether a turn of `thread` on `provider` is offered the goal tools: not in a side chat, nor
+/// where the owner's policy or the local LLM's settings leave them out. Without them the model
+/// can never mark a goal done, so `/goal` is refused and no goal round runs.
+pub(super) fn goals_offered(tasks: &Tasks, thread: &Thread, provider: &str) -> bool {
+    thread.side_chat_of.is_none()
+        && tasks
+            .owner()
+            .and_then(|owner| owner.policy(thread))
+            .is_none_or(|policy| policy.goals)
+        && local_llm_for(tasks.setup.as_ref(), provider).is_none_or(|local| local.goals)
+}
+
 /// Byte budget per scope for `AGENTS.md` / `CLAUDE.md` files; `0` skips loading them.
 pub(super) fn instruction_budget(local: Option<&LocalLlmSettings>) -> usize {
     local.map_or_else(
@@ -291,9 +303,7 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
     let builtin_mcp_on = builtin_tools_on && local.as_ref().is_none_or(|local| local.builtin_mcp);
     let external_mcp_on = local.as_ref().is_none_or(|local| local.external_mcp);
     let skill_catalog_on = local.as_ref().is_none_or(|local| local.skill_catalog);
-    let goals_on = !side
-        && policy.as_ref().is_none_or(|policy| policy.goals)
-        && local.as_ref().is_none_or(|local| local.goals);
+    let goals_on = goals_offered(&tasks, &thread, &selection.model.provider);
     let subagents_on = local.as_ref().is_none_or(|local| local.subagents);
     let web_search_on = builtin_tools_on && local.as_ref().is_none_or(|local| local.web_search);
     let mcp_scope = policy.as_ref().map_or(McpScope::All, |policy| policy.mcp);
@@ -386,7 +396,7 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
     if skill_catalog_on {
         tools.push(Arc::new(tasks.skill_tool()));
     }
-    let goals = GoalRun::new(tasks.clone(), &thread.id);
+    let goals = GoalRun::new(tasks.clone(), &thread.id, goals_on);
     if goals_on {
         tools.extend(goals.tools());
     }

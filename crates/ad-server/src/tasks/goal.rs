@@ -250,14 +250,17 @@ pub struct GoalRun {
     tasks: Arc<Tasks>,
     thread_id: String,
     origin: Mutex<Origin>,
+    /// Whether this turn has the goal tools (`run::goals_offered`).
+    offered: bool,
 }
 
 impl GoalRun {
-    pub fn new(tasks: Arc<Tasks>, thread_id: &str) -> Arc<Self> {
+    pub fn new(tasks: Arc<Tasks>, thread_id: &str, offered: bool) -> Arc<Self> {
         Arc::new(GoalRun {
             tasks,
             thread_id: thread_id.to_string(),
             origin: Mutex::default(),
+            offered,
         })
     }
 
@@ -287,6 +290,12 @@ impl GoalRun {
         }
         if stop == StopReason::Length {
             self.tasks.disarm_goal(&self.thread_id);
+            return EndDecision::Finish;
+        }
+        // A model without the goal tools could never mark the goal done: every round would run
+        // until the cap (and on a cloud model, be paid for). The goal waits, armed, for a turn
+        // that has them.
+        if !self.offered {
             return EndDecision::Finish;
         }
         // A team's leader waiting for reports takes no round; the goal stays armed.
