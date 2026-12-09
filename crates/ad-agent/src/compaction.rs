@@ -403,7 +403,10 @@ pub(crate) async fn summarize(
     // The summarizer is told how long the checkpoint may be. A local 35B model summarizing 217k
     // tokens of a coding session wrote past the 8,192-token default cap of a local model every
     // time; each failure stopped compaction and the task ended on a context overflow (2026-12-07).
-    // A cut checkpoint is asked for again once, at a third of the cap.
+    // It is asked for at a third of the cap: asked for three quarters first, the same model ran
+    // into the cap in 3 of 5 compactions and each cut attempt was thrown away after 150-170 s,
+    // while every request at a third of the cap came back whole in 65-83 s (2026-12-09).
+    // A cut checkpoint is asked for again once, at a sixth of the cap.
     let cap = options.max_tokens.unwrap_or(0);
     let with_budget = |tokens: u64| {
         if tokens == 0 {
@@ -415,7 +418,7 @@ pub(crate) async fn summarize(
     };
     let mut messages = request.prefix;
     messages.push(Message::User(UserMessage {
-        content: vec![ContentBlock::text(with_budget(cap * 3 / 4))],
+        content: vec![ContentBlock::text(with_budget(cap / 3))],
         timestamp: now_ms(),
     }));
     let mut context = Context {
@@ -462,7 +465,7 @@ pub(crate) async fn summarize(
             StopReason::Length if !shortened && cap > 0 => {
                 shortened = true;
                 if let Some(Message::User(last)) = context.messages.last_mut() {
-                    last.content = vec![ContentBlock::text(with_budget(cap / 3))];
+                    last.content = vec![ContentBlock::text(with_budget(cap / 6))];
                 }
             }
             StopReason::Length => {

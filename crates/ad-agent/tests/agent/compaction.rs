@@ -643,8 +643,8 @@ async fn a_checkpoint_cut_at_the_cap_is_asked_for_again_shorter() {
 
     let requests = provider.requests();
     assert_eq!(requests.len(), 2);
-    assert!(instruction_of(&requests[0]).contains("fit in about 37 tokens"));
-    assert!(instruction_of(&requests[1]).contains("fit in about 16 tokens"));
+    assert!(instruction_of(&requests[0]).contains("fit in about 16 tokens"));
+    assert!(instruction_of(&requests[1]).contains("fit in about 8 tokens"));
     assert_eq!(replay(history, &drain(&mut events)), agent.messages());
 }
 
