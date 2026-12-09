@@ -85,6 +85,10 @@ pub struct Child {
     pub followups: Vec<Followup>,
     #[serde(default)]
     pub reports: Vec<Report>,
+    /// The folder the child works in, when the leader named one instead of the team's
+    /// (older saves have none: their children work in the team's folder).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
     /// Asked for the browser, desktop and image tools in a lean team.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tools: bool,
@@ -93,6 +97,14 @@ pub struct Child {
     pub resumed: bool,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+}
+
+impl Child {
+    /// The folder the child works in: its own when the leader gave it one, and the team's
+    /// when it did not.
+    pub fn work_folder<'a>(&'a self, team: &'a Team) -> &'a str {
+        self.folder.as_deref().unwrap_or(&team.workspace)
+    }
 }
 
 /// What waits for the leader.
@@ -365,5 +377,25 @@ mod tests {
         }));
         // What cannot be read is kept exactly as it was.
         assert_eq!(unread, [broken, json!("not a team")]);
+    }
+
+    #[test]
+    fn a_childs_folder_is_kept_and_an_old_child_works_in_the_teams() {
+        let saved = json!({ "teams": [{ "id": "t1", "secret": "s", "workspace": "C:/w",
+            "leaderId": "lead", "children": [
+                { "id": "c1", "name": "a", "provider": "gpt", "model": "m", "kind": "thread",
+                  "folder": "C:/w/task-1" },
+                { "id": "c2", "name": "b", "provider": "gpt", "model": "m", "kind": "thread" },
+            ] }] });
+        let (teams, unread) = restore(&saved);
+        assert!(unread.is_empty());
+        let team = &teams[0];
+        assert_eq!(team.child("c1").unwrap().work_folder(team), "C:/w/task-1");
+        // A child saved before children had folders.
+        assert_eq!(team.child("c2").unwrap().folder, None);
+        assert_eq!(team.child("c2").unwrap().work_folder(team), "C:/w");
+        let again = serde_json::to_value(team).unwrap();
+        assert_eq!(again["children"][0]["folder"], "C:/w/task-1");
+        assert!(again["children"][1].get("folder").is_none());
     }
 }

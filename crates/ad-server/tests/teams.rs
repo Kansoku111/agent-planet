@@ -2323,3 +2323,247 @@ async fn a_usage_limit_moves_the_leader_to_claude_code() {
     assert!(running.app.tasks.record(&first).unwrap().archived);
     running.stop().await.unwrap();
 }
+
+// ------------------------------------------------------------- a child's own folder
+
+/// A leader may give a child a folder of its own (spawn's folder): the child works there
+/// instead of the team's folder, and every conversation of it stays there, also after a
+/// restart of the app.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_child_works_in_the_folder_the_leader_gives_it() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let own = work.join("task-copy");
+    std::fs::create_dir_all(&own).unwrap();
+    let own_text = own.to_string_lossy().into_owned();
+    let nowhere = work.join("gone").to_string_lossy().into_owned();
+    let script = Script::new();
+    script.push(
+        LEAD,
+        [
+            // Neither a relative path nor one that is not there starts a child.
+            team_tool(
+                "spawn",
+                json!({ "name": "a1", "title": "相対", "task": "数を数えて",
+                    "provider": "local", "folder": "task-copy" }),
+            ),
+            team_tool(
+                "spawn",
+                json!({ "name": "a2", "title": "無い", "task": "数を数えて",
+                    "provider": "local", "folder": nowhere }),
+            ),
+            team_tool(
+                "spawn",
+                json!({ "name": "alpha", "title": "自分のフォルダ", "task": "数を数えて",
+                    "provider": "local", "folder": own_text }),
+            ),
+            team_tool("status", json!({})),
+            Step::Text("alpha を待ちます"),
+            Step::Text("受け取りました"),
+            // The user's next message brings the leader to send it more work.
+            team_tool(
+                "send",
+                json!({ "child": "alpha", "message": "もう一度数えてください" }),
+            ),
+            Step::Text("また待ちます"),
+            Step::Text("また受け取りました"),
+        ],
+    );
+    script.push(
+        "alpha",
+        [Step::Text("数えました"), Step::Text("もう一度数えました")],
+    );
+    let (running, mut window) = start(&folder, &script).await;
+    let team = create_team(
+        &mut window,
+        json!({ "workspace": work, "choices": choices(json!({})) }),
+    )
+    .await;
+    tell_leader(&mut window, &team, "数えて").await;
+
+    let refused = script.lead_heard("絶対パスで指定してください").await;
+    assert!(
+        refused
+            .last()
+            .contains("folder（作業フォルダー）は絶対パス"),
+        "{}",
+        refused.last()
+    );
+    let missing = script.lead_heard("フォルダが見つかりません").await;
+    assert!(missing.last().contains("gone"), "{}", missing.last());
+    // status names the folder of a child that has one of its own.
+    let listed = script.lead_heard(&format!("・フォルダー {own_text}")).await;
+    assert!(listed.last().contains("- alpha"), "{}", listed.last());
+
+    let now = settled(&running, &team).await;
+    assert_eq!(now["children"].as_array().unwrap().len(), 1, "{now}");
+    let first = child_of(&now, "alpha")["taskId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let thread = window.ok("thread.get", json!({ "threadId": first })).await;
+    assert_eq!(thread["thread"]["workspace"], own_text.as_str());
+
+    // send keeps the child's conversation, and its folder.
+    tell_leader(&mut window, &team, "もう一度").await;
+    script.lead_heard("もう一度数えました").await;
+    let again = child_of(&summary(&running, &team), "alpha")["taskId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(again, first);
+    settled(&running, &team).await;
+    running.stop().await.unwrap();
+
+    // After a restart, a new conversation of the child is made in its folder again.
+    let (running, mut window) = start(&folder, &script).await;
+    script.push(
+        LEAD,
+        [
+            team_tool(
+                "send",
+                json!({ "child": "alpha", "message": "再起動のあとで", "fresh": true }),
+            ),
+            Step::Text("三度待ちます"),
+        ],
+    );
+    script.push("alpha", [Step::Text("再起動のあとも数えました")]);
+    assert_eq!(
+        child_of(&summary(&running, &team), "alpha")["taskId"],
+        first.as_str()
+    );
+    tell_leader(&mut window, &team, "再起動のあとで").await;
+    let third = eventually("the conversation after the restart", || {
+        let child = child_of(&summary(&running, &team), "alpha");
+        child["taskId"]
+            .as_str()
+            .filter(|id| *id != first)
+            .map(str::to_string)
+    })
+    .await;
+    let thread = window.ok("thread.get", json!({ "threadId": third })).await;
+    assert_eq!(thread["thread"]["workspace"], own_text.as_str());
+    script.lead_heard("再起動のあとも数えました").await;
+    settled(&running, &team).await;
+    running.stop().await.unwrap();
+}
+
+/// A child the leader gave no folder works in the team's folder, as before, and status
+/// leaves the folder out for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_child_without_a_folder_works_in_the_teams_folder() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let script = Script::new();
+    script.push(
+        LEAD,
+        [
+            spawn("alpha", "local"),
+            team_tool("status", json!({})),
+            Step::Text("待ちます"),
+        ],
+    );
+    script.push("alpha", [Step::Text("数えました")]);
+    let (running, mut window) = start(&folder, &script).await;
+    let team = create_team(
+        &mut window,
+        json!({ "workspace": work, "choices": choices(json!({})) }),
+    )
+    .await;
+    tell_leader(&mut window, &team, "数えて").await;
+    let listed = script.lead_heard("- alpha ").await;
+    let line = listed
+        .last()
+        .lines()
+        .find(|line| line.starts_with("- alpha "))
+        .unwrap()
+        .to_string();
+    assert!(!line.contains("フォルダー"), "{line}");
+    let now = settled(&running, &team).await;
+    let task = child_of(&now, "alpha")["taskId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let thread = window.ok("thread.get", json!({ "threadId": task })).await;
+    assert_eq!(
+        thread["thread"]["workspace"],
+        work.to_string_lossy().as_ref()
+    );
+    running.stop().await.unwrap();
+}
+
+/// Claude Code and Codex children take the folder too: each kind runs in the folder it was
+/// given, not the team's.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn claude_and_codex_children_work_in_the_folder_they_are_given() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let claude_copy = work.join("claude-copy");
+    let codex_copy = work.join("codex-copy");
+    std::fs::create_dir_all(&claude_copy).unwrap();
+    std::fs::create_dir_all(&codex_copy).unwrap();
+    let script = Script::new();
+    script.push(
+        LEAD,
+        [
+            team_tool(
+                "spawn",
+                json!({ "name": "c1", "title": "Claude の仕事", "task": "数を数えて",
+                    "provider": "claude", "model": "haiku",
+                    "folder": claude_copy.to_string_lossy() }),
+            ),
+            team_tool(
+                "spawn",
+                json!({ "name": "x1", "title": "Codex の仕事", "task": "数を数えて",
+                    "provider": "codex", "model": "gpt-6-luna", "effort": "low",
+                    "folder": codex_copy.to_string_lossy() }),
+            ),
+            Step::Text("二人を待ちます"),
+        ],
+    );
+    let extras = Extras {
+        claude: Some(fake_claude()),
+        codex: Some(Fake::new(&folder)),
+    };
+    let (running, mut window) = start_with(&folder, &script, &extras).await;
+    let shown = window
+        .ok("team.claudeAuth", json!({ "workspace": work }))
+        .await;
+    let team = create_team(
+        &mut window,
+        json!({ "workspace": work, "choices": choices(json!({
+            "models": models(&[("claude", "haiku", None), ("codex", "gpt-6-luna", Some("low"))]),
+        })), "authConfirmation": { "challenge": shown["challenge"] } }),
+    )
+    .await;
+    tell_leader(&mut window, &team, "任せて").await;
+    let (claude_task, codex_task) = eventually("both children", || {
+        let now = summary(&running, &team);
+        let claude = child_of(&now, "c1")["taskId"].as_str().map(str::to_string);
+        let codex = child_of(&now, "x1")["taskId"].as_str().map(str::to_string);
+        Some((claude?, codex?))
+    })
+    .await;
+    // The Claude child's own record names the folder it runs in.
+    let session: Value = serde_json::from_str(
+        &std::fs::read_to_string(
+            folder
+                .0
+                .join("home/team-agents")
+                .join(format!("{claude_task}.json")),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(session["workspace"], claude_copy.to_string_lossy().as_ref());
+    let got = window
+        .ok("codex.task.get", json!({ "taskId": codex_task }))
+        .await;
+    assert_eq!(
+        got["task"]["workspace"],
+        codex_copy.to_string_lossy().as_ref(),
+        "{got}"
+    );
+    running.stop().await.unwrap();
+}

@@ -1,6 +1,7 @@
 //! The leader's team tools (`agent-team`, ad-builtin-mcp): what each does and answers (the
 //! old teams.js `#callTool` and below). The texts the leader reads are the old app's.
 
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 
 use ad_builtin_mcp::{CallContext, ToolServer};
@@ -163,6 +164,33 @@ fn text_of(args: &Value, key: &str) -> String {
         Value::String(text) => text.trim().to_string(),
         Value::Null => String::new(),
         other => other.to_string(),
+    }
+}
+
+/// The folder a spawn names for its child: absolute, there, and written the way the team's
+/// own folder is. None when the leader gave none.
+fn spawn_folder(args: &Value) -> anyhow::Result<Option<String>> {
+    let Some(value) = args.get("folder").filter(|value| !value.is_null()) else {
+        return Ok(None);
+    };
+    let text = match value {
+        Value::String(text) => text.trim(),
+        _ => bail!("folder（作業フォルダー）は文字列で指定してください"),
+    };
+    if text.is_empty() {
+        return Ok(None);
+    }
+    if !Path::new(text).is_absolute() {
+        bail!("folder（作業フォルダー）は絶対パスで指定してください: {text}");
+    }
+    let folder: PathBuf = std::path::absolute(text)
+        .with_context(|| format!("フォルダが見つかりません: {text}"))?
+        .components()
+        .collect();
+    match folder.metadata() {
+        Ok(meta) if meta.is_dir() => Ok(Some(folder.to_string_lossy().into_owned())),
+        Ok(_) => bail!("フォルダではありません: {}", folder.display()),
+        Err(_) => bail!("フォルダが見つかりません: {}", folder.display()),
     }
 }
 
@@ -456,6 +484,8 @@ impl Teams {
         if task.is_empty() {
             bail!("task（依頼の本文）を指定してください");
         }
+        // A folder the leader names is checked before the child takes any place.
+        let folder = spawn_folder(args)?;
         let app = self.app()?;
         if app.gp.runner.cached_models().is_empty()
             && team
@@ -528,6 +558,7 @@ impl Teams {
                 pending: Vec::new(),
                 followups: Vec::new(),
                 reports: Vec::new(),
+                folder,
                 tools: args["tools"] == json!(true),
                 resumed: false,
                 extra: Default::default(),
@@ -738,8 +769,13 @@ impl Teams {
                 0 => String::new(),
                 count => format!("・未送信の指示 {count} 件"),
             };
+            // Where it works, when that is not the team's own folder.
+            let elsewhere = match child.folder.as_deref() {
+                Some(folder) if folder != team.workspace => format!("・フォルダー {folder}"),
+                _ => String::new(),
+            };
             lines.push(format!(
-                "- {} [{}] {} — {}（報告 {} 件{unsent}）",
+                "- {} [{}] {} — {}（報告 {} 件{unsent}）{elsewhere}",
                 child.name,
                 state_label(self.child_state(child)),
                 self.label(child, &catalog),
@@ -1052,5 +1088,42 @@ mod tests {
         ] }));
         let choice = choose(&all_tagged, &[], &json!({})).unwrap();
         assert_eq!(choice.tag.as_deref(), Some("実装"));
+    }
+
+    #[test]
+    fn a_spawn_folder_is_an_existing_absolute_folder_or_none() {
+        let root = std::env::temp_dir().join(format!("ad-spawn-folder-{}", uuid::Uuid::new_v4()));
+        let folder = root.join("task-copy");
+        std::fs::create_dir_all(&folder).unwrap();
+        // Spelled with a trailing separator, as a leader may copy it.
+        let written = format!("{}{}", folder.display(), std::path::MAIN_SEPARATOR);
+        let expected: PathBuf = std::path::absolute(&folder).unwrap().components().collect();
+        assert_eq!(
+            spawn_folder(&json!({ "folder": written })).unwrap(),
+            Some(expected.to_string_lossy().into_owned())
+        );
+        // No folder given: the child works in the team's folder, as before.
+        assert_eq!(spawn_folder(&json!({})).unwrap(), None);
+        assert_eq!(spawn_folder(&json!({ "folder": "  " })).unwrap(), None);
+        assert_eq!(spawn_folder(&json!({ "folder": null })).unwrap(), None);
+        // Only an absolute path of a folder that is there.
+        let relative = spawn_folder(&json!({ "folder": "task-copy" })).unwrap_err();
+        assert!(relative.to_string().contains("絶対パス"), "{relative}");
+        let missing = spawn_folder(&json!({ "folder": root.join("gone").display().to_string() }))
+            .unwrap_err();
+        assert!(
+            missing.to_string().contains("フォルダが見つかりません"),
+            "{missing}"
+        );
+        let file = root.join("file.txt");
+        std::fs::write(&file, "x").unwrap();
+        let not_a_folder =
+            spawn_folder(&json!({ "folder": file.display().to_string() })).unwrap_err();
+        assert!(
+            not_a_folder.to_string().contains("フォルダではありません"),
+            "{not_a_folder}"
+        );
+        assert!(spawn_folder(&json!({ "folder": 3 })).is_err());
+        std::fs::remove_dir_all(&root).ok();
     }
 }

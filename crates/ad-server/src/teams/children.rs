@@ -418,7 +418,7 @@ impl Teams {
             return Ok(None);
         }
         let app = self.app()?;
-        let granted = match gp::grant_image_server(&app, PathBuf::from(&team.workspace)) {
+        let granted = match gp::grant_image_server(&app, PathBuf::from(child.work_folder(team))) {
             Ok(granted) => granted,
             Err(error) => {
                 tracing::warn!("a team child starts without image generation: {error:#}");
@@ -467,7 +467,7 @@ impl Teams {
         let app = self.app()?;
         let (model, told, grant, spec) =
             app.bridge
-                .claude_worker(task, &value, Path::new(&team.workspace))?;
+                .claude_worker(task, &value, Path::new(child.work_folder(team)))?;
         if let Some(old) = self.lock().worker_grants.insert(child.id.clone(), grant) {
             app.builtin_mcp.http.revoke(&old);
         }
@@ -597,7 +597,7 @@ impl Teams {
         if child.closed {
             bail!("子「{}」は作業開始前に終了されました", child.name);
         }
-        self.preset_guard(&team.workspace, child.task_id.as_deref())?;
+        self.preset_guard(child.work_folder(&team), child.task_id.as_deref())?;
         Ok((team, child))
     }
 
@@ -646,7 +646,7 @@ impl Teams {
                     .tasks
                     .create_owned(
                         OwnedTask {
-                            workspace: team.workspace.clone(),
+                            workspace: child.work_folder(&team).to_string(),
                             model,
                             effort: child.effort.clone().unwrap_or_default(),
                             mode: PermissionMode::FullAccess,
@@ -688,7 +688,7 @@ impl Teams {
                     .gp
                     .runner
                     .create(CodexTask {
-                        workspace: team.workspace.clone(),
+                        workspace: child.work_folder(&team).to_string(),
                         model,
                         custom,
                         effort: child.effort.clone(),
@@ -731,7 +731,7 @@ impl Teams {
                 let session = if child.provider == "agy" {
                     self.claude.create(NewSession {
                         cli: Cli::Agy,
-                        workspace: team.workspace.clone(),
+                        workspace: child.work_folder(&team).to_string(),
                         // Its model's ID carries the reasoning level.
                         model: Some(child.model.clone()),
                         instructions: self.agy_instructions(&team, &child)?,
@@ -739,7 +739,7 @@ impl Teams {
                     })
                 } else {
                     self.claude.create(NewSession {
-                        workspace: team.workspace.clone(),
+                        workspace: child.work_folder(&team).to_string(),
                         // A custom model's is its orchestrator's, set by `run_agent`.
                         model: custom_value(&child).is_none().then(|| child.model.clone()),
                         effort: child.effort.clone(),
@@ -809,7 +809,7 @@ impl Teams {
                     guard.check(self)?;
                     return Ok(if steered { STEERED } else { later(self) });
                 }
-                self.preset_guard(&team.workspace, Some(&task))?;
+                self.preset_guard(child.work_folder(&team), Some(&task))?;
                 self.send_codex(child, &task, body).await?;
             }
             ChildKind::Agent => {
@@ -831,7 +831,7 @@ impl Teams {
     pub(super) fn run_agent(&self, team: &Team, child_id: &str, text: &str) -> anyhow::Result<()> {
         let child = team.child(child_id).context("この子は見つかりません")?;
         let task = child.task_id.as_deref().context("この子は起動中です")?;
-        self.preset_guard(&team.workspace, Some(task))?;
+        self.preset_guard(child.work_folder(team), Some(task))?;
         // The grant of the image server ends with the app, so the flags (and the prompt file
         // they name) are written again.
         let (args, model) = self.agent_args(team, child, task)?;
@@ -941,10 +941,12 @@ impl Teams {
                 .send_from_app(&task, text, Vec::new())
                 .await
                 .map(|_| ()),
-            (ChildKind::Codex, Ok(_)) => match self.preset_guard(&team.workspace, Some(&task)) {
-                Ok(()) => self.send_codex(child, &task, &text).await,
-                Err(error) => Err(error),
-            },
+            (ChildKind::Codex, Ok(_)) => {
+                match self.preset_guard(child.work_folder(&team), Some(&task)) {
+                    Ok(()) => self.send_codex(child, &task, &text).await,
+                    Err(error) => Err(error),
+                }
+            }
             (ChildKind::Agent, Ok(_)) => self.run_agent(&team, child_id, &text),
         };
         if let Err(error) = sent {

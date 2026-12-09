@@ -872,10 +872,10 @@ impl Teams {
             .cloned()
             .collect();
         teams.iter().any(|team| {
-            crate::presets::workspaces_overlap(workspace, &team.workspace)
-                && team.children.iter().any(|child| {
-                    matches!(self.child_state(child), "running" | "approval" | "resuming")
-                })
+            team.children.iter().any(|child| {
+                crate::presets::workspaces_overlap(workspace, child.work_folder(team))
+                    && matches!(self.child_state(child), "running" | "approval" | "resuming")
+            })
         })
     }
 
