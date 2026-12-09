@@ -659,6 +659,39 @@ async fn the_reply_budget_fits_the_context_and_extras_cannot_switch_models() {
 }
 
 #[tokio::test]
+async fn thinking_left_out_of_the_request_does_not_shrink_the_reply_budget() {
+    let server = Server::start(vec![hello()]).await;
+    let mut small = model("local-llm", "qwen");
+    small.context_window = 16_000;
+    small.max_output = 8_000;
+    // 12 000 characters of thinking, of which 2 are sent.
+    let context = Context {
+        system_prompt: String::new(),
+        messages: vec![
+            user("start"),
+            assistant(
+                "local-llm",
+                "qwen",
+                StopReason::Stop,
+                vec![
+                    ContentBlock::Thinking { text: format!("{}。結論", "考".repeat(12_000)), signature: None },
+                    ContentBlock::text("done"),
+                ],
+            ),
+            user("next"),
+        ],
+        tools: Vec::new(),
+    };
+    let mut config = presets::local_llm(&server.url);
+    config.compat.reasoning_replay = ReasoningReplay::ReasoningContent;
+    config.compat.reasoning_replay_chars = Some(2);
+    let provider = provider_at(&server.url, config);
+    run_with(&provider, &small, &context).await;
+
+    assert_eq!(server.requests()[0].body["max_tokens"], 8_000);
+}
+
+#[tokio::test]
 async fn another_providers_model_and_a_missing_key_are_refused() {
     let server = Server::start(Vec::new()).await;
     let provider = provider_at(&server.url, presets::deepseek());

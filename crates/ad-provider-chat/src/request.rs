@@ -74,9 +74,6 @@ pub(crate) fn build_body(
         MaxTokensField::MaxCompletionTokens => Some("max_completion_tokens"),
         MaxTokensField::Omit => None,
     };
-    if let (Some(field), Some(max)) = (max_tokens_field, reply_budget(model, context, options)) {
-        body.insert(field.into(), json!(max));
-    }
     if let Some(temperature) = options.temperature {
         // f32 → shortest decimal, so 0.2 is not sent as 0.20000000298023224.
         let value: f64 = temperature.to_string().parse().unwrap_or(f64::from(temperature));
@@ -101,6 +98,9 @@ pub(crate) fn build_body(
         body.insert("tools".into(), Value::Array(tools));
     } else if compat.empty_tools_with_history && has_tool_history(&context.messages) {
         body.insert("tools".into(), json!([]));
+    }
+    if let (Some(field), Some(max)) = (max_tokens_field, reply_budget(model, &body, options)) {
+        body.insert(field.into(), json!(max));
     }
     apply_reasoning(&mut body, compat, model)?;
     if compat.prompt_cache_key
@@ -183,7 +183,7 @@ const IMAGE_TOKENS: u64 = 1200;
 
 /// The requested reply budget, lowered when it would not fit beside the
 /// conversation (some servers reject `prompt + max_tokens > context`).
-fn reply_budget(model: &ModelRef, context: &Context, options: &StreamOptions) -> Option<u64> {
+fn reply_budget(model: &ModelRef, body: &Map<String, Value>, options: &StreamOptions) -> Option<u64> {
     let wanted = options.max_tokens.unwrap_or(model.max_output);
     if wanted == 0 {
         return None;
@@ -193,14 +193,19 @@ fn reply_budget(model: &ModelRef, context: &Context, options: &StreamOptions) ->
     }
     let available = model
         .context_window
-        .saturating_sub(estimate_tokens(context) + CONTEXT_SAFETY_TOKENS);
+        .saturating_sub(estimate_tokens(body) + CONTEXT_SAFETY_TOKENS);
     Some(wanted.min(available.max(MIN_REPLY_TOKENS)))
 }
 
-/// A rough size of the prompt: 4 ASCII characters or 1 other character per
-/// token (Japanese text is far denser than the usual chars/4). Past usage is
-/// deliberately not used: after compaction it describes a longer history.
-fn estimate_tokens(context: &Context) -> u64 {
+/// A rough size of the prompt as it is sent: 4 ASCII characters or 1 other
+/// character per token (Japanese text is far denser than the usual chars/4).
+/// It reads the request's messages and tools, not the history: past thinking
+/// that is cut or left out of the request does not count. Counted from the
+/// history, a local model's thinking, of which 400 characters were sent, made
+/// the budget shrink to 2,500 tokens 11 requests before compaction
+/// (2026-12-09). Past usage is not used: after compaction it describes a
+/// longer history.
+fn estimate_tokens(body: &Map<String, Value>) -> u64 {
     #[derive(Default)]
     struct Count {
         ascii: u64,
@@ -208,36 +213,26 @@ fn estimate_tokens(context: &Context) -> u64 {
         images: u64,
     }
     impl Count {
-        fn text(&mut self, text: &str) {
-            for c in text.chars() {
-                if c.is_ascii() { self.ascii += 1 } else { self.other += 1 }
-            }
-        }
-        fn blocks(&mut self, blocks: &[ContentBlock]) {
-            for block in blocks {
-                match block {
-                    ContentBlock::Text { text } | ContentBlock::Thinking { text, .. } => self.text(text),
-                    ContentBlock::Image { .. } => self.images += 1,
-                    ContentBlock::ToolCall { name, arguments, .. } => {
-                        self.text(name);
-                        self.text(&arguments.to_string());
+        fn value(&mut self, value: &Value) {
+            match value {
+                Value::String(text) => {
+                    for c in text.chars() {
+                        if c.is_ascii() { self.ascii += 1 } else { self.other += 1 }
                     }
                 }
+                Value::Array(items) => items.iter().for_each(|item| self.value(item)),
+                Value::Object(map) if map.get("type").and_then(Value::as_str) == Some("image_url") => {
+                    self.images += 1;
+                }
+                Value::Object(map) => map.values().for_each(|item| self.value(item)),
+                _ => {}
             }
         }
     }
     let mut count = Count::default();
-    count.text(&context.system_prompt);
-    for tool in &context.tools {
-        count.text(&tool.name);
-        count.text(&tool.description);
-        count.text(&tool.parameters.to_string());
-    }
-    for message in &context.messages {
-        match message {
-            Message::User(m) => count.blocks(&m.content),
-            Message::Assistant(m) => count.blocks(&m.content),
-            Message::ToolResult(m) => count.blocks(&m.content),
+    for key in ["messages", "tools"] {
+        if let Some(value) = body.get(key) {
+            count.value(value);
         }
     }
     count.ascii.div_ceil(4) + count.other + count.images * IMAGE_TOKENS
