@@ -792,6 +792,36 @@ async fn earlier_reasoning_can_be_replayed_by_its_end() {
 }
 
 #[tokio::test]
+async fn a_replay_budget_of_zero_sends_no_past_thinking() {
+    let server = Server::start(vec![hello()]).await;
+    let context = Context {
+        system_prompt: String::new(),
+        messages: vec![
+            user("start"),
+            assistant(
+                "local-llm",
+                "qwen",
+                StopReason::Stop,
+                vec![
+                    ContentBlock::Thinking { text: "計画。結論".into(), signature: None },
+                    ContentBlock::text("done"),
+                ],
+            ),
+            user("next"),
+        ],
+        tools: Vec::new(),
+    };
+    let mut config = presets::local_llm(&server.url);
+    config.compat.reasoning_replay = ReasoningReplay::ReasoningContent;
+    config.compat.reasoning_replay_chars = Some(0);
+    let provider = provider_at(&server.url, config);
+    run_with(&provider, &model("local-llm", "qwen"), &context).await;
+
+    let messages = server.requests()[0].body["messages"].as_array().unwrap().clone();
+    assert_eq!(messages[1], json!({ "role": "assistant", "content": "done" }));
+}
+
+#[tokio::test]
 async fn a_cut_reasoning_starts_at_a_sentence_and_a_repeat_is_left_out() {
     let server = Server::start(vec![hello()]).await;
     let thinking = |text: &str| ContentBlock::Thinking {

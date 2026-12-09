@@ -595,7 +595,12 @@ fn assistant_message(
             .and_then(|name| REASONING_FIELDS.iter().find(|field| **field == name).copied());
         // DeepSeek reads only `reasoning_content`, also for history whose
         // field was not recorded.
+        // A budget of 0 characters sends no past thinking. Sent none, a local 35B model thought
+        // a sixth as much and ran a document task in 4-6 minutes instead of 13-20, at the same
+        // score; with the last 100 or 400 characters sent it thought as long as with all of it
+        // (2026-12-10).
         let field = match compat.reasoning_replay {
+            _ if compat.reasoning_replay_chars == Some(0) => None,
             ReasoningReplay::Never => None,
             _ if compat.require_reasoning_content => Some("reasoning_content"),
             ReasoningReplay::SameField => stored,
