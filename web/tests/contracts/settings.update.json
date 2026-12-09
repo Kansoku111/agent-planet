@@ -258,6 +258,7 @@
             "maxTokens": 8192
           }
         ],
+        "ptcInstructions": "",
         "skillCatalog": false,
         "subagents": false,
         "supportsImages": false,
