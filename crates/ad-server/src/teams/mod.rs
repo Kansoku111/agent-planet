@@ -872,9 +872,8 @@ impl Teams {
             .cloned()
             .collect();
         teams.iter().any(|team| {
-            team.children.iter().any(|child| {
-                crate::presets::workspaces_overlap(workspace, child.work_folder(team))
-                    && matches!(self.child_state(child), "running" | "approval" | "resuming")
+            held_by_working_child(team, workspace, |child| {
+                matches!(self.child_state(child), "running" | "approval" | "resuming")
             })
         })
     }
@@ -999,6 +998,15 @@ impl Teams {
     }
 }
 
+/// Whether a child of `team` that `working` calls working works in `workspace` (or a folder
+/// of it): a preset that writes there waits for that child. A child with a folder of its own
+/// holds only that folder, not the team's.
+fn held_by_working_child(team: &Team, workspace: &str, working: impl Fn(&Child) -> bool) -> bool {
+    team.children.iter().any(|child| {
+        working(child) && crate::presets::workspaces_overlap(workspace, child.work_folder(team))
+    })
+}
+
 impl owner::Owner for Teams {
     fn guard(&self, thread: &Thread) -> anyhow::Result<()> {
         let Some(mark) = owner::team_of(thread) else {
@@ -1107,4 +1115,49 @@ fn add_member_score(members: &mut Map<String, Value>, task: &str, score: Option<
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    fn team(children: Value) -> Team {
+        serde_json::from_value(json!({
+            "id": "t1", "secret": "s", "workspace": "C:/work/team", "leaderId": "lead",
+            "children": children,
+        }))
+        .unwrap()
+    }
+
+    fn child(id: &str, folder: &str) -> Value {
+        json!({ "id": id, "name": id, "provider": "gpt", "model": "m", "kind": "thread",
+            "taskId": "task", "folder": folder })
+    }
+
+    /// A preset that writes in a folder waits for the children working there, and only for
+    /// them: a child with a folder of its own does not hold the team's.
+    #[test]
+    fn a_preset_waits_only_for_the_children_working_where_it_writes() {
+        let other = team(json!([child("own", "C:/work/task-1")]));
+        // The preset writes in the team's folder (or anywhere else than the child's own).
+        assert!(!held_by_working_child(&other, "C:/work/team", |_| true));
+        assert!(!held_by_working_child(&other, "C:/work/task-2", |_| true));
+        // Writing in the child's folder, it waits for that child, also below it.
+        assert!(held_by_working_child(&other, "C:/work/task-1", |_| true));
+        assert!(held_by_working_child(&other, "C:/work/task-1/src", |_| {
+            true
+        }));
+        // A child that is not working holds nothing.
+        assert!(!held_by_working_child(&other, "C:/work/task-1", |_| false));
+        // A child without a folder of its own works in the team's.
+        let same = team(json!([{
+            "id": "alpha", "name": "alpha", "provider": "gpt", "model": "m",
+            "kind": "thread", "taskId": "task",
+        }]));
+        assert!(held_by_working_child(&same, "C:/work/team", |_| true));
+        assert!(held_by_working_child(&same, "C:/work/team/inner", |_| true));
+        assert!(!held_by_working_child(&same, "C:/work/team2", |_| true));
+    }
 }

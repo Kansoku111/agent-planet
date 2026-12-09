@@ -42,6 +42,12 @@ pub(crate) fn workspaces_overlap(a: &str, b: &str) -> bool {
     a.starts_with(&b) || b.starts_with(&a)
 }
 
+/// Whether two spellings name the same folder: `\\?\`, `/` and, on Windows, the case
+/// do not tell them apart.
+pub(crate) fn same_folder(a: &str, b: &str) -> bool {
+    workspace_key(a) == workspace_key(b)
+}
+
 /// A task, or only a folder, about to be used.
 pub(super) struct Target<'a> {
     pub id: Option<&'a str>,
@@ -295,6 +301,26 @@ mod tests {
         let error = check(&done, &worker, &none).unwrap_err().to_string();
         assert_eq!(error, USE_THE_RESULT);
         assert!(check(&done, &target("parent", &here, None), &none).is_ok());
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// The spellings of one folder that the app compares: the verbatim prefix a shell gives,
+    /// `/`, and on Windows the case.
+    #[cfg(windows)]
+    #[test]
+    fn one_folder_is_recognised_in_its_other_spellings() {
+        let folder = std::env::temp_dir().join(format!("ad-guard-same-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(folder.join("child")).unwrap();
+        let plain = folder.to_string_lossy().into_owned();
+        let verbatim = format!(r"\\?\{plain}");
+        let slashed = plain.replace('\\', "/");
+        assert!(same_folder(&plain, &verbatim), "{plain} / {verbatim}");
+        assert!(same_folder(&plain, &slashed), "{plain} / {slashed}");
+        assert!(same_folder(&plain, &plain.to_uppercase()), "{plain}");
+        assert!(!same_folder(
+            &plain,
+            &folder.join("child").to_string_lossy()
+        ));
         let _ = std::fs::remove_dir_all(&folder);
     }
 

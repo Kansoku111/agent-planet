@@ -1,7 +1,7 @@
 //! The leader's team tools (`agent-team`, ad-builtin-mcp): what each does and answers (the
 //! old teams.js `#callTool` and below). The texts the leader reads are the old app's.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Weak};
 
 use ad_builtin_mcp::{CallContext, ToolServer};
@@ -183,15 +183,9 @@ fn spawn_folder(args: &Value) -> anyhow::Result<Option<String>> {
     if !Path::new(text).is_absolute() {
         bail!("folder（作業フォルダー）は絶対パスで指定してください: {text}");
     }
-    let folder: PathBuf = std::path::absolute(text)
-        .with_context(|| format!("フォルダが見つかりません: {text}"))?
-        .components()
-        .collect();
-    match folder.metadata() {
-        Ok(meta) if meta.is_dir() => Ok(Some(folder.to_string_lossy().into_owned())),
-        Ok(_) => bail!("フォルダではありません: {}", folder.display()),
-        Err(_) => bail!("フォルダが見つかりません: {}", folder.display()),
-    }
+    // Written the way the team's own folder is.
+    let folder = crate::tasks::absolute_folder(text)?;
+    Ok(Some(folder.to_string_lossy().into_owned()))
 }
 
 fn provider_list(providers: &[&str]) -> String {
@@ -771,7 +765,9 @@ impl Teams {
             };
             // Where it works, when that is not the team's own folder.
             let elsewhere = match child.folder.as_deref() {
-                Some(folder) if folder != team.workspace => format!("・フォルダー {folder}"),
+                Some(folder) if !crate::presets::same_folder(folder, &team.workspace) => {
+                    format!("・フォルダー {folder}")
+                }
                 _ => String::new(),
             };
             lines.push(format!(
@@ -982,6 +978,8 @@ impl Teams {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
 
     fn child(choice: &TeamModel) -> Child {
@@ -1124,6 +1122,33 @@ mod tests {
             "{not_a_folder}"
         );
         assert!(spawn_folder(&json!({ "folder": 3 })).is_err());
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// The spellings a leader may copy from a shell: the verbatim prefix and `/`.
+    #[cfg(windows)]
+    #[test]
+    fn a_spawn_folder_loses_the_verbatim_prefix_and_takes_backslashes() {
+        let root = std::env::temp_dir().join(format!("ad-spawn-verbatim-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join("task-copy")).unwrap();
+        let expected = root.join("task-copy").to_string_lossy().into_owned();
+        let verbatim = format!(r"\\?\{expected}");
+        assert_eq!(
+            spawn_folder(&json!({ "folder": verbatim })).unwrap(),
+            Some(expected.clone()),
+            "{verbatim}"
+        );
+        let slashed = expected.replace('\\', "/");
+        assert_eq!(
+            spawn_folder(&json!({ "folder": slashed })).unwrap(),
+            Some(expected.clone())
+        );
+        // The case is kept as the leader wrote it; only the way it is spelled is normalized.
+        let upper = expected.to_uppercase();
+        assert_eq!(
+            spawn_folder(&json!({ "folder": upper })).unwrap(),
+            Some(upper.clone())
+        );
         std::fs::remove_dir_all(&root).ok();
     }
 }

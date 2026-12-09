@@ -85,8 +85,9 @@ pub struct Child {
     pub followups: Vec<Followup>,
     #[serde(default)]
     pub reports: Vec<Report>,
-    /// The folder the child works in, when the leader named one instead of the team's
-    /// (older saves have none: their children work in the team's folder).
+    /// The working folder (cwd) of the child, when the leader named one instead of the
+    /// team's. It isolates nothing: a child keeps the full access of its kind. Older saves
+    /// have none, and their children work in the team's folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
     /// Asked for the browser, desktop and image tools in a lean team.

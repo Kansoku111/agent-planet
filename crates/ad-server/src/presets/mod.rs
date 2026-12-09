@@ -40,7 +40,7 @@ use crate::gp::AppSlot;
 use crate::tasks::model::{Thread, TurnStatus};
 use crate::tasks::owner::{self, Heard, TurnEnded, TurnPolicy};
 
-pub(crate) use guard::workspaces_overlap;
+pub(crate) use guard::{same_folder, workspaces_overlap};
 pub use lifecycle::StartRequest;
 use lifecycle::WorkerEnd;
 pub(crate) use lifecycle::{validate_model, worker_levels};

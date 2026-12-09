@@ -281,7 +281,7 @@ Child = { id, name, title, provider, model, effort: string|null,   // 古い保�
 ```
 
 - 読み込みでは `queue` から `kind:"approval"` を落とす。
-- `folder` は、子の起動（どの種類でも、タスク・Codex・Claude/AGY のセッションの作業フォルダー）、`send`、閉じた子・再起動後の再開、利用上限のフォールバック、サンドボックスの範囲、画像サーバーの許可、プリセットの守り（そのフォルダーで走るプリセットと子が重ならないようにする）に使う。フィールドの無い古い記録はチームのフォルダーで動く。
+- `folder` は子の作業フォルダー（cwd）で、子の起動（どの種類でも、タスク・Codex・Claude/AGY のセッション）、`send`、閉じた子・再起動後の再開、利用上限のフォールバック、画像サーバーの許可、プリセットの守り（そのフォルダーで走るプリセットと子が重ならないようにする）に使う。子はどの種類も全権で動く（自前は full-access、Codex は danger-full-access、Claude は bypassPermissions）ので、このフォルダーで隔離はしない。フィールドの無い古い記録はチームのフォルダーで動く。
 - 保存では、リーダーに渡している途中の報告を `resent:true` を付けて `queue` の先頭に戻して書く。
 - 上は要点だけ。チームを移すときは `teams.js` の `create` / `spawn` 周辺と `teams-store.js` を読み直して項目を確定する。
 - `teams/<teamId>/`: `mcp.json`、`leader.md`、`<childId>.md`（子への指示）、`<childId>-image-mcp.json`、`report-<id>.md`（子の報告の全文）。履歴として価値があるのは `report-*.md`。

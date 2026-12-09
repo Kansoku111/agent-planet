@@ -989,23 +989,46 @@ fn title_of(payload: &Payload) -> String {
     format!("{cut}…")
 }
 
-pub(crate) async fn resolve_workspace(text: &str) -> anyhow::Result<PathBuf> {
-    if text.trim().is_empty() {
-        bail!("ワークスペースを選択してください");
-    }
+/// A folder as the app keeps it: absolute, without a trailing separator and without the
+/// `\\?\` of a verbatim path. Errors unless it is a folder that is there.
+pub(crate) fn absolute_folder(text: &str) -> anyhow::Result<PathBuf> {
     // As the old path.resolve: without a trailing separator.
     let path: PathBuf = std::path::absolute(text)
         .with_context(|| format!("フォルダが見つかりません: {text}"))?
         .components()
         .collect();
-    let check = path.clone();
-    blocking(move || match std::fs::metadata(&check) {
-        Ok(meta) if meta.is_dir() => Ok(()),
-        Ok(_) => Err(anyhow!("フォルダではありません: {}", check.display())),
-        Err(_) => Err(anyhow!("フォルダが見つかりません: {}", check.display())),
-    })
-    .await?;
-    Ok(path)
+    let path = without_verbatim(path);
+    match std::fs::metadata(&path) {
+        Ok(meta) if meta.is_dir() => Ok(path),
+        Ok(_) => Err(anyhow!("フォルダではありません: {}", path.display())),
+        Err(_) => Err(anyhow!("フォルダが見つかりません: {}", path.display())),
+    }
+}
+
+/// The path without the `\\?\` a verbatim path starts with, which the app never shows nor saves.
+#[cfg(windows)]
+fn without_verbatim(path: PathBuf) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) => PathBuf::from(rest),
+        None => path,
+    }
+}
+
+#[cfg(not(windows))]
+fn without_verbatim(path: PathBuf) -> PathBuf {
+    path
+}
+
+pub(crate) async fn resolve_workspace(text: &str) -> anyhow::Result<PathBuf> {
+    if text.trim().is_empty() {
+        bail!("ワークスペースを選択してください");
+    }
+    let text = text.to_string();
+    blocking(move || absolute_folder(&text)).await
 }
 
 /// The fingerprint of a creation request: SHA-256 of the same JSON the old app hashed.

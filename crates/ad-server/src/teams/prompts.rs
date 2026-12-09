@@ -157,7 +157,7 @@ pub fn leader_prompt(prompt: &LeaderPrompt<'_>) -> String {
     ]
     .map(String::from)
     .to_vec();
-    lines.push(format!("Children are separate agent sessions with the same kind of tools you have (files, shell, web search, image generation and so on), but no subagents: each child does its own work, so to run more in parallel, start more children. They work in this same folder, or in the existing folder you give `spawn` as `folder` (a task's own work copy, for example): {}", prompt.workspace));
+    lines.push(format!("Children are separate agent sessions with the same kind of tools you have (files, shell, web search, image generation and so on), but no subagents: each child does its own work, so to run more in parallel, start more children. They work in this same folder: {}, unless you give `spawn` a `folder` (the existing folder of a task's own work copy, for example).", prompt.workspace));
     if prompt.lean {
         lines.push("To keep each turn small, a child starts without the browser, desktop-control and image-generation tools (a Claude child without MCP servers). `spawn` with `tools: true` the children that need them.".into());
     }
