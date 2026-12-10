@@ -562,11 +562,9 @@ impl Teams {
         };
         self.emit(team_id);
         if let Err(error) = self.start_task(team_id, &child.id, &task, guard).await {
-            if let Some(team) = self.lock().team_mut(team_id) {
-                team.children.retain(|entry| entry.id != child.id);
-                team.queue
-                    .retain(|item| item.child_id.as_deref() != Some(&child.id));
-            }
+            // As for a removed child: the grants its start made (image generation, a custom
+            // model's worker) would otherwise stay valid with nothing to revoke them.
+            self.forget_child(team_id, &child.id);
             // Another call may have saved this unfinished child already.
             self.changed(team_id).await;
             return Err(error);
