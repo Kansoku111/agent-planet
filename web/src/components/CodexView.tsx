@@ -34,7 +34,7 @@ export function CodexView({ taskId }: { taskId: string }) {
   const [images, setImages] = useState<Attachment[]>([])
   const [busy, setBusy] = useState(false)
   const [presetOpen, setPresetOpen] = useState(() => !isNarrow())
-  const [uploading, setUploading] = useState(false)
+  const [uploading, setUploading] = useState(0)
   const input = useRef<HTMLInputElement>(null)
   const { scroller, stick, showJump, onScroll } = useConversationScroll(taskId, Boolean(task), turns)
   useEffect(() => { void request('codex.models').catch(() => {}) }, [])
@@ -61,7 +61,7 @@ export function CodexView({ taskId }: { taskId: string }) {
   }
   const send = async () => {
     const sentText = getDraft(draftKey), sentImages = images
-    if (busy || uploading || (!sentText.trim() && !sentImages.length)) return
+    if (busy || uploading > 0 || (!sentText.trim() && !sentImages.length)) return
     setBusy(true)
     const child = team?.children.find((entry) => entry.kind === 'codex' && entry.taskId === taskId)
     const result = child
@@ -72,13 +72,18 @@ export function CodexView({ taskId }: { taskId: string }) {
   }
   const addFiles = async (files: File[]) => {
     if (teamChild) return
-    setUploading(true)
-    for (const file of files) {
-      if (!['image/png', 'image/jpeg', 'image/gif', 'image/webp'].includes(file.type)) { toast('画像を選択してください', 'error'); continue }
-      const saved = await uploadAttachment(file)
-      if (saved && isImageAttachment(saved)) setImages((current) => [...current, saved])
+    // Counted, as in Composer: with two drops at once, the first to finish must not let the
+    // message go without the other's images.
+    setUploading((count) => count + 1)
+    try {
+      for (const file of files) {
+        if (!['image/png', 'image/jpeg', 'image/gif', 'image/webp'].includes(file.type)) { toast('画像を選択してください', 'error'); continue }
+        const saved = await uploadAttachment(file)
+        if (saved && isImageAttachment(saved)) setImages((current) => [...current, saved])
+      }
+    } finally {
+      setUploading((count) => count - 1)
     }
-    setUploading(false)
   }
   return <div className={`thread-view terminal-view agent-view${fresh ? ' fresh' : ''}`}>
     <AgentTaskHeader mark="GP" title={task.title} workspace={task.workspace} team={team} leads={team?.leaderId === taskId}
@@ -124,9 +129,9 @@ export function CodexView({ taskId }: { taskId: string }) {
           currentModelName={task.custom ? customModelOf(server?.settings, task.custom)?.name ?? UNUSABLE_CUSTOM_NAME : undefined}
           onChange={({ model, effort }) => update(model.startsWith('custom:') ? { custom: model, effort } : { model, effort })} />
         <CodexPermissionPicker value={task.permissionMode} disabled={working || owned} onChange={(permissionMode) => void update({ permissionMode })} />
-      </div><div className="composer-right"><UsageRing usage={task.usage} />{working && !text && !images.length && !uploading
+      </div><div className="composer-right"><UsageRing usage={task.usage} />{working && !text && !images.length && uploading === 0
         ? <StopButton onStop={stop} />
-        : <button type="button" className="send-button" title={working ? '追加指示を送信' : '送信'} aria-label={working ? '追加指示を送信' : '送信'} disabled={busy || uploading || (!text.trim() && !images.length)} onPointerDown={(event) => { event.preventDefault(); ime.confirm() }} onClick={() => void send()}><ArrowUp size={17} /></button>}</div></div>
+        : <button type="button" className="send-button" title={working ? '追加指示を送信' : '送信'} aria-label={working ? '追加指示を送信' : '送信'} disabled={busy || uploading > 0 || (!text.trim() && !images.length)} onPointerDown={(event) => { event.preventDefault(); ime.confirm() }} onClick={() => void send()}><ArrowUp size={17} /></button>}</div></div>
     </div></div></div></div>{sideOpen && !owned ? <SideChatPanel kind="codex" id={taskId} workspace={task.workspace} /> : team && teamPanel ? <TeamPanel team={team} /> : subagentPanel && <SubagentPanel taskId={taskId} workspace={task.workspace} />}{presetOpen && <TaskPresetRuns source={{ kind: 'codex', id: taskId }} onClose={() => setPresetOpen(false)} />}</div>
   </div>
 }

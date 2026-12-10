@@ -56,7 +56,7 @@ export function AgyView({ taskId }: { taskId: string }) {
   const ime = useImeField()
   const [images, setImages] = useState<Attachment[]>([])
   const [busy, setBusy] = useState(false)
-  const [uploading, setUploading] = useState(false)
+  const [uploading, setUploading] = useState(0)
   const input = useRef<HTMLInputElement>(null)
   const { scroller, stick, showJump, onScroll } = useConversationScroll(taskId, Boolean(task), turns)
   if (!task) return <div className="main-empty">タスクが見つかりません</div>
@@ -71,20 +71,25 @@ export function AgyView({ taskId }: { taskId: string }) {
   }
   const send = async () => {
     const sentText = getDraft(draftKey), sentImages = images
-    if (busy || uploading || working || (!sentText.trim() && !sentImages.length)) return
+    if (busy || uploading > 0 || working || (!sentText.trim() && !sentImages.length)) return
     setBusy(true)
     const result = await act('agy.task.send', { taskId, text: sentText.trim(), images: sentImages.map(({ file, mimeType, name }) => ({ file, mimeType, name })) })
     setBusy(false)
     if (result) { if (getDraft(draftKey) === sentText) setText(''); setImages((current) => current === sentImages ? [] : current); stick.current = true }
   }
   const addFiles = async (files: File[]) => {
-    setUploading(true)
-    for (const file of files) {
-      if (!['image/png', 'image/jpeg', 'image/gif', 'image/webp'].includes(file.type)) { toast('画像を選択してください', 'error'); continue }
-      const saved = await uploadAttachment(file)
-      if (saved && isImageAttachment(saved)) setImages((current) => [...current, saved])
+    // Counted, as in Composer: with two drops at once, the first to finish must not let the
+    // message go without the other's images.
+    setUploading((count) => count + 1)
+    try {
+      for (const file of files) {
+        if (!['image/png', 'image/jpeg', 'image/gif', 'image/webp'].includes(file.type)) { toast('画像を選択してください', 'error'); continue }
+        const saved = await uploadAttachment(file)
+        if (saved && isImageAttachment(saved)) setImages((current) => [...current, saved])
+      }
+    } finally {
+      setUploading((count) => count - 1)
     }
-    setUploading(false)
   }
   // Nothing said yet: the field sits mid-screen, as in a new CL task.
   const fresh = Boolean(turns) && turns!.length === 0 && !working
@@ -122,7 +127,7 @@ export function AgyView({ taskId }: { taskId: string }) {
         <AgyModePicker value={task.mode} disabled={working || owned} onChange={(mode) => void update({ mode })} />
       </div><div className="composer-right"><UsageRing usage={task.usage} />{working
         ? <StopButton onStop={stop} />
-        : <button type="button" className="send-button" title="送信" aria-label="送信" disabled={busy || uploading || (!text.trim() && !images.length)} onPointerDown={(event) => { event.preventDefault(); ime.confirm() }} onClick={() => void send()}><ArrowUp size={17} /></button>}</div></div>
+        : <button type="button" className="send-button" title="送信" aria-label="送信" disabled={busy || uploading > 0 || (!text.trim() && !images.length)} onPointerDown={(event) => { event.preventDefault(); ime.confirm() }} onClick={() => void send()}><ArrowUp size={17} /></button>}</div></div>
     </div></div></div></div>{sideOpen && !owned ? <SideChatPanel kind="agy" id={taskId} workspace={task.workspace} /> : team ? teamPanel && <TeamPanel team={team} /> : subagentPanel && <SubagentPanel taskId={taskId} workspace={task.workspace} />}
     {!owned && presetOpen && <TaskPresetRuns source={source} onClose={() => setPresetOpen(false)} />}</div>
   </div>
