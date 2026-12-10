@@ -598,11 +598,16 @@ impl Teams {
         if args["fresh"] == json!(true) {
             return self.send_fresh(team_id, &child, &text, guard).await;
         }
-        {
+        let was_closed = {
             let mut state = self.lock();
             let team = state.team_mut(team_id).context(super::NOT_FOUND)?;
-            // A closed child takes a place again.
-            if child.closed {
+            // A closed child takes a place again. Read under this lock, not from `child`: a
+            // close or a spawn in the same response may have run since.
+            let was_closed = team
+                .child_mut(&child.id)
+                .context("この子は見つかりません")?
+                .closed;
+            if was_closed {
                 check_room(team)?;
             }
             let entry = team
@@ -612,14 +617,15 @@ impl Teams {
             entry.awaiting = true;
             entry.resumed = false;
             entry.updated_at = now_ms();
-        }
+            was_closed
+        };
         let body = format!("[リーダーから]\n{text}");
         let how = match self.hand(team_id, &child.id, &body, guard).await {
             Ok(how) => how,
             Err(error) => {
                 if let Some(entry) = self.lock().child_mut(team_id, &child.id) {
                     entry.awaiting = false;
-                    entry.closed = child.closed;
+                    entry.closed = was_closed;
                 }
                 self.changed(team_id).await;
                 return Err(error);
@@ -656,10 +662,15 @@ impl Teams {
                 child.name
             );
         }
-        {
+        let (was_closed, was_awaiting) = {
             let mut state = self.lock();
             let team = state.team_mut(team_id).context(super::NOT_FOUND)?;
-            if child.closed {
+            // Read under this lock, as in `send_child`.
+            let entry = team
+                .child_mut(&child.id)
+                .context("この子は見つかりません")?;
+            let was = (entry.closed, entry.awaiting);
+            if was.0 {
                 check_room(team)?;
             }
             // Set before the new turn starts: it reports as the leader's work however soon
@@ -669,11 +680,12 @@ impl Teams {
                 .context("この子は見つかりません")?;
             entry.closed = false;
             entry.awaiting = true;
-        }
+            was
+        };
         if let Err(error) = self.start_task(team_id, &child.id, text, guard).await {
             if let Some(entry) = self.lock().child_mut(team_id, &child.id) {
-                entry.closed = child.closed;
-                entry.awaiting = child.awaiting;
+                entry.closed = was_closed;
+                entry.awaiting = was_awaiting;
             }
             self.changed(team_id).await;
             return Err(error);
