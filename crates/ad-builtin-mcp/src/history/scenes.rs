@@ -7,7 +7,7 @@
 //! and a file read once is kept until it changes: Claude Code's transcripts alone can be
 //! hundreds of megabytes.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -139,6 +139,23 @@ impl TurnCache {
             .unwrap_or_else(PoisonError::into_inner)
             .insert(file.to_path_buf(), (key.0, key.1, parsed.clone()));
         Some(parsed)
+    }
+
+    /// Drops the files a listing did not look at: removed tasks and ones older than its
+    /// window, whose turns would otherwise stay in memory until the app closes.
+    fn keep_only(&self, looked_at: &HashSet<PathBuf>) {
+        self.files
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|file, _| looked_at.contains(file));
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.files
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
     }
 }
 
@@ -277,6 +294,7 @@ impl HistoryStore {
     pub fn recent_turns(&self, since: i64, cache: &TurnCache) -> anyhow::Result<Vec<SessionTurns>> {
         let store = self.clone().with_agy();
         let mut found = Vec::new();
+        let mut looked_at = HashSet::new();
         for session in store.sessions()? {
             let (file, kind, record) = match &session.kind {
                 Kind::Thread(record) => {
@@ -304,6 +322,7 @@ impl HistoryStore {
             if !written_since(&file, since) {
                 continue;
             }
+            looked_at.insert(file.clone());
             let id = session
                 .id
                 .split_once(':')
@@ -362,6 +381,7 @@ impl HistoryStore {
                 turns: parsed.turns,
             });
         }
+        cache.keep_only(&looked_at);
         Ok(found)
     }
 }
@@ -408,6 +428,45 @@ mod tests {
         }
         assert_eq!(records[1].ending, Ending::Cancelled);
         assert!(records[1].reverted);
+    }
+
+    #[test]
+    fn the_cache_forgets_removed_tasks() {
+        let home = std::env::temp_dir().join(format!("ad-history-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(home.join("threads")).unwrap();
+        let task = |id: &str| json!({ "id": id, "title": id, "workspace": "C:/w" });
+        let write_index = |ids: &[&str]| {
+            let threads: Vec<Value> = ids.iter().map(|id| task(id)).collect();
+            std::fs::write(
+                home.join("threads.json"),
+                json!({ "threads": threads }).to_string(),
+            )
+            .unwrap();
+        };
+        for id in ["a", "b"] {
+            let turns = json!({ "id": id, "turns": [{ "id": "t", "startedAt": 1,
+                "status": "done", "user": { "text": "hi" }, "items": [] }] });
+            std::fs::write(
+                home.join("threads").join(format!("{id}.json")),
+                turns.to_string(),
+            )
+            .unwrap();
+        }
+        write_index(&["a", "b"]);
+        let store = HistoryStore::new(&home, "", None);
+        let cache = TurnCache::default();
+        assert_eq!(store.recent_turns(0, &cache).unwrap().len(), 2);
+        assert_eq!(cache.len(), 2);
+
+        write_index(&["a"]);
+        assert_eq!(store.recent_turns(0, &cache).unwrap().len(), 1);
+        assert_eq!(cache.len(), 1);
+        // Out of the window: nothing is read, and nothing kept.
+        let tomorrow = chrono::Utc::now().timestamp_millis() + 86_400_000;
+        assert!(store.recent_turns(tomorrow, &cache).unwrap().is_empty());
+        assert_eq!(cache.len(), 0);
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]
