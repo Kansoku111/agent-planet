@@ -641,6 +641,37 @@ async fn an_unfinished_turn_is_cancelled_at_the_next_start() {
 }
 
 #[tokio::test]
+async fn a_record_of_the_wrong_shape_is_set_aside_and_the_rest_still_opens() {
+    let folder = Folder::new();
+    let setup = open(&folder);
+    let kept = setup.create(&folder).await;
+    let broken = setup.create(&folder).await;
+    setup.gp.shutdown().await;
+    drop(setup);
+    // Valid JSON that is not a task: no list of turns.
+    let file = folder.home().join(format!("codex-tasks/{broken}.json"));
+    let mut record: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    record["turns"] = json!({ "not": "a list" });
+    std::fs::write(&file, record.to_string()).unwrap();
+
+    let again = open(&folder);
+    assert!(again.gp.runner.get(&kept).is_some());
+    assert!(again.gp.runner.get(&broken).is_none());
+    let damaged = again.gp.runner.damaged();
+    assert!(damaged[0].contains("退避しました"), "{damaged:?}");
+    assert!(!file.exists());
+    let aside = std::fs::read_dir(folder.home().join("codex-tasks"))
+        .unwrap()
+        .filter(|entry| {
+            let name = entry.as_ref().unwrap().file_name();
+            name.to_string_lossy()
+                .starts_with(&format!("{broken}.json.corrupt-"))
+        })
+        .count();
+    assert_eq!(aside, 1);
+}
+
+#[tokio::test]
 async fn an_unused_server_stops_and_starts_again() {
     let folder = Folder::new();
     let mut setup = open_with(
