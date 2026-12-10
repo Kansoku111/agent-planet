@@ -355,10 +355,11 @@ fn runnable_name(file: &Path) -> bool {
     if cfg!(windows) && name.contains(':') {
         return true;
     }
-    Path::new(name)
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| RUNNABLE.contains(&extension.to_ascii_lowercase().as_str()))
+    // What follows the last dot, even at the start of the name: Windows opens `.bat` as a
+    // batch file, where `Path::extension` sees no extension at all. Elsewhere too, so that a
+    // name like `.sh` is shown in its folder rather than opened.
+    name.rsplit_once('.')
+        .is_some_and(|(_, extension)| RUNNABLE.contains(&extension.to_ascii_lowercase().as_str()))
 }
 
 /// Whether opening `file` could start a program. The name the file system knows it by is checked
@@ -449,16 +450,26 @@ mod tests {
 
     #[test]
     fn programs_are_recognised() {
-        for name in ["a.exe", "b.PS1", "c.settingcontent-ms", "d.sh"] {
+        for name in [
+            "a.exe",
+            "b.PS1",
+            "c.settingcontent-ms",
+            "d.sh",
+            ".bat",
+            ".EXE",
+            ".sh",
+        ] {
             assert!(runnable_name(Path::new(name)), "{name}");
         }
-        for name in ["a.txt", ".sh", "exe", "report.pdf"] {
+        for name in ["a.txt", ".gitignore", "exe", "report.pdf", "a.exe.txt"] {
             assert!(!runnable_name(Path::new(name)), "{name}");
         }
         if cfg!(windows) {
             assert!(runnable_name(Path::new("a.exe.")));
             assert!(runnable_name(Path::new("a.exe ")));
             assert!(runnable_name(Path::new("dir\\a.txt:evil.exe")));
+            assert!(runnable_name(Path::new(".bat.")));
+            assert!(runnable_name(Path::new("dir\\.cmd ")));
         }
     }
 }
