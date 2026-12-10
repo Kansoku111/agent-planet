@@ -99,7 +99,9 @@ impl Setup {
 async fn finished(events: &mut UnboundedReceiver<Event>, task: &str) -> &'static str {
     let wait = async {
         while let Some(event) = events.recv().await {
-            if let Event::Finished { task_id, status } = event
+            if let Event::Finished {
+                task_id, status, ..
+            } = event
                 && task_id == task
             {
                 return status;

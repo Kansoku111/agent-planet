@@ -54,6 +54,9 @@ pub enum Event {
     Finished {
         task_id: String,
         status: &'static str,
+        /// What went wrong, for `error`: by the time the event is handled, another turn may
+        /// be the task's last.
+        error: Option<String>,
     },
 }
 
@@ -1359,6 +1362,7 @@ impl Runner {
             events.push(Event::Finished {
                 task_id: id.to_string(),
                 status: status.name(),
+                error: error.clone(),
             });
             Some(entry.generation)
         });

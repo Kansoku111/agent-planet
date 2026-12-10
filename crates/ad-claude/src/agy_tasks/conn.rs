@@ -21,6 +21,24 @@ fn last_words(said: &str) -> String {
     said[start..].to_string()
 }
 
+/// What a JSON-RPC error says: its message, and what `data` adds to it. agy's own reason (a
+/// used quota, say) may be in either: which one it uses has not been seen on a real agy.
+fn error_text(error: &Value) -> String {
+    let Some(message) = error["message"].as_str() else {
+        return error.to_string();
+    };
+    let data = match &error["data"] {
+        Value::Null => return message.to_string(),
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    };
+    let data = data.trim();
+    if data.is_empty() || message.contains(data) {
+        return message.to_string();
+    }
+    format!("{message}: {}", ad_core::clip(data, 1000))
+}
+
 /// Something `agy acp` sent that was not an answer.
 #[derive(Debug)]
 pub enum Incoming {
@@ -89,9 +107,7 @@ impl Conn {
                     (None, Some(id)) => {
                         let Some(id) = id.as_u64() else { continue };
                         let answer = match message.get("error") {
-                            Some(error) if !error.is_null() => Err(error["message"]
-                                .as_str()
-                                .map_or_else(|| error.to_string(), str::to_string)),
+                            Some(error) if !error.is_null() => Err(error_text(error)),
                             _ => Ok(message["result"].clone()),
                         };
                         let _ = incoming.send(Incoming::Answer { id, answer });
@@ -207,5 +223,24 @@ impl Conn {
     /// Ends the process and what it started.
     pub async fn kill(&self) {
         self.process.lock().await.kill_tree();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::error_text;
+    use serde_json::json;
+
+    #[test]
+    fn an_error_says_its_message_and_its_data() {
+        let plain = json!({ "code": -32603, "message": "You've reached your quota limit." });
+        assert_eq!(error_text(&plain), "You've reached your quota limit.");
+        let data = json!({ "code": -32603, "message": "Internal error",
+            "data": { "details": "You have exhausted your quota on this model." } });
+        assert!(error_text(&data).starts_with("Internal error: "));
+        assert!(error_text(&data).contains("exhausted your quota"));
+        let same = json!({ "message": "no such session", "data": "no such session" });
+        assert_eq!(error_text(&same), "no such session");
+        assert_eq!(error_text(&json!({ "code": 1 })), r#"{"code":1}"#);
     }
 }

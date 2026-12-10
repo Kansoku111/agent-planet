@@ -349,8 +349,10 @@ impl Presets {
 }
 
 /// A message to an AGY task as the user's own reaches it: a model the plan no longer offers is
-/// refused, as the task's own sends do. Fails before anything is taken, so nothing was sent.
+/// refused, as the task's own sends do, and so is a team's old or switching leader. Fails
+/// before anything is taken, so nothing was sent.
 fn send_to_agy(app: &App, id: &str, text: &str) -> anyhow::Result<()> {
+    app.teams.guard_agy_send(id)?;
     let model = app
         .agy_tasks
         .meta(id)

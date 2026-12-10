@@ -348,7 +348,11 @@ impl Teams {
     pub(super) async fn on_agy(self: &Arc<Self>, event: ad_claude::agy_tasks::Event) {
         use ad_claude::agy_tasks::Event as AgyEvent;
         match event {
-            AgyEvent::Finished { task_id, status } => {
+            AgyEvent::Finished {
+                task_id,
+                status,
+                error,
+            } => {
                 if status == "stopped" && self.closing() {
                     return;
                 }
@@ -362,15 +366,7 @@ impl Teams {
                     return;
                 }
                 if status == "error" {
-                    let error = self
-                        .app()
-                        .ok()
-                        .and_then(|app| app.agy_tasks.turns(&task_id).ok())
-                        .and_then(|turns| {
-                            let message = turns.last()?["error"]["message"].as_str()?;
-                            Some(message.to_string())
-                        })
-                        .unwrap_or_default();
+                    let error = error.unwrap_or_default();
                     if self.start_replacing_fallback(&team_id, &error) {
                         self.lock().working_leaders.remove(&team_id);
                         self.save().await;

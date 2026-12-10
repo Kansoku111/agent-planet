@@ -37,7 +37,7 @@ const CHANGED_MEANWHILE: &str = "リーダーの状態が変わったため切�
 const NO_HISTORY: &str = "会話を引き継げないため切り替えを中止しました";
 const STOPPED_MEANWHILE: &str = "切り替え中にチームが停止しました";
 const SWITCHED_TITLE: &str = "リーダー（切り替え後）";
-const SWITCHING: &str = "リーダーの切り替え中です";
+pub(super) const SWITCHING: &str = "リーダーの切り替え中です";
 /// How long the old terminal leader has to end.
 const STOP_LIMIT: Duration = Duration::from_secs(5);
 
@@ -45,7 +45,16 @@ const STOP_LIMIT: Duration = Duration::from_secs(5);
 const ORDER: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 pub(super) fn is_usage_limit(text: &str) -> bool {
-    crate::tasks::fallback::is_limit_text(text) || crate::agy::is_limit_text(text)
+    crate::tasks::fallback::is_limit_text(text)
+}
+
+/// Whether a leader of `kind` failed on a usage limit: AGY's own words for an AGY leader, the
+/// ordinary tasks' for the others (as a task of their own would read it).
+fn leader_limit(kind: LeaderKind, text: &str) -> bool {
+    match kind {
+        LeaderKind::Agy => crate::agy::is_limit_text(text),
+        _ => is_usage_limit(text),
+    }
 }
 
 /// A chosen level stays as it is; without one, medium or the nearest level the model has.
@@ -158,7 +167,7 @@ impl Teams {
         else {
             return;
         };
-        team.leader_fallback_error = Some(match is_usage_limit(error) {
+        team.leader_fallback_error = Some(match leader_limit(team.leader_kind, error) {
             true => "切り替え先も利用上限に達しました".into(),
             false => shown
                 .unwrap_or("切り替え先でエラーが発生しました")
@@ -179,7 +188,7 @@ impl Teams {
             && !team.leader_fallback_used
             && !team.stopped
             && !self.closing()
-            && is_usage_limit(error)
+            && leader_limit(team.leader_kind, error)
             && !self.lock().switching.contains(team_id);
         due.then_some(team)
     }
@@ -500,6 +509,15 @@ impl Teams {
                     ..Default::default()
                 };
                 app.agy_tasks.update(task, archive).await?;
+                // Without the team's server its agy closes now, and a new one could not
+                // reach the team's tools even before their grant is gone.
+                let unmounted = ad_claude::agy_tasks::Patch {
+                    mcp_servers: Some(Vec::new()),
+                    ..Default::default()
+                };
+                if let Err(error) = app.agy_tasks.update(task, unmounted).await {
+                    tracing::warn!("cannot take the team's tools from the old leader: {error:#}");
+                }
             }
             _ => {
                 let archive = Changes {
@@ -545,6 +563,16 @@ impl Teams {
             _ => {}
         }
         let (new, kind) = self.make_leader(before, target, effort).await?;
+        // Asked again: a message sent just before the switch began may have started a turn.
+        let working = match old_kind {
+            LeaderKind::Agy => app.agy_tasks.running(old),
+            LeaderKind::Thread => app.tasks.running(old),
+            LeaderKind::Terminal | LeaderKind::Codex => false,
+        };
+        if working {
+            self.drop_leader(kind, &new).await;
+            bail!("リーダーはまだ作業中です");
+        }
         let kept = {
             let mut state = self.lock();
             state
@@ -565,7 +593,11 @@ impl Teams {
                     // the fallback itself for later.
                     match manual {
                         true => team.leader_fallback_error = None,
-                        false => team.leader_fallback_used = true,
+                        // A fallback cut off before kept its error; this one took over.
+                        false => {
+                            team.leader_fallback_used = true;
+                            team.leader_fallback_error = None;
+                        }
                     }
                     kept
                 })
@@ -784,6 +816,20 @@ mod tests {
             workflow_effort("", Some(&levels(&["xhigh", "high"]))),
             "high"
         );
+    }
+
+    #[test]
+    fn each_leader_reads_a_usage_limit_in_its_own_words() {
+        let agy = "You've reached your quota limit. Resets 3h.";
+        let ordinary = "You've hit your usage limit.";
+        assert!(leader_limit(LeaderKind::Agy, agy));
+        assert!(!leader_limit(LeaderKind::Agy, ordinary));
+        assert!(leader_limit(LeaderKind::Thread, ordinary));
+        assert!(!leader_limit(LeaderKind::Thread, agy));
+        assert!(!leader_limit(
+            LeaderKind::Thread,
+            "Monthly usage limit reached"
+        ));
     }
 
     #[test]

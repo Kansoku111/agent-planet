@@ -1,8 +1,8 @@
 //! The fake's `agy acp`: an ACP server over stdio that answers each prompt by its first word.
 //! `ask` asks for a command's permission, `team` calls a tool of the server `agent-team`,
 //! `slow` waits to be cancelled, `hang` never ends, `exit` ends the process, `said` repeats the
-//! system prompt it was given, `quota` fails as agy does once the plan's quota is used up;
-//! anything else is echoed. A session ID starting with `gone` is
+//! system prompt it was given, `quota` fails with agy's words for a used quota in the error's
+//! `data` (how a real agy says it is not known); anything else is echoed. A session ID starting with `gone` is
 //! unknown, one starting with `stale` can be loaded but not resumed. With [`SLOW_START_ENV`] set,
 //! `initialize` is never answered. Each request is logged with
 //! [`super::LOG_ENV`] as `{"acp": method, "params": ...}`.
@@ -92,7 +92,8 @@ pub fn run() -> i32 {
                     "quota" => {
                         send(
                             json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32603,
-                            "message": "You've reached your quota limit. Resets 3h." } }),
+                            "message": "Internal error",
+                            "data": { "details": "You've reached your quota limit. Resets 3h." } } }),
                         );
                         continue;
                     }

@@ -98,7 +98,9 @@ fn forward(app: &App, event: Event) {
             );
         }
         Event::Approval { task_id } => notify(app, &task_id, "approval"),
-        Event::Finished { task_id, status } => {
+        Event::Finished {
+            task_id, status, ..
+        } => {
             let status = if status == "stopped" {
                 "cancelled"
             } else {

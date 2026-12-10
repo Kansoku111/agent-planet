@@ -497,7 +497,9 @@ impl Presets {
                 self.source_removed(SourceKind::Codex, &id);
             }
             Signal::Codex(_) => {}
-            Signal::Agy(AgyEvent::Finished { task_id, status }) => {
+            Signal::Agy(AgyEvent::Finished {
+                task_id, status, ..
+            }) => {
                 self.parent_turn_ended(SourceKind::Agy, &task_id, status != "done");
             }
             Signal::Agy(AgyEvent::Removed(id)) => self.source_removed(SourceKind::Agy, &id),

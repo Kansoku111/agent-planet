@@ -400,6 +400,9 @@ impl Teams {
     /// leader's instructions. As for a Codex leader, the grant ends with the app.
     pub(super) async fn mount_agy_leader(self: &Arc<Self>, team: &Team) -> anyhow::Result<()> {
         let _mounting = self.mounting.lock().await;
+        if !self.leads(team) {
+            bail!(super::SWITCHED_AWAY);
+        }
         if self.lock().codex_mounts.contains_key(&team.leader_id) {
             return Ok(());
         }
@@ -423,8 +426,50 @@ impl Teams {
             return Err(error);
         }
         let mut state = self.lock();
+        // The leader moved on while this was given: the grant would outlive its leader.
+        if !state
+            .team(&team.id)
+            .is_some_and(|now| now.leader_id == team.leader_id)
+        {
+            drop(state);
+            app.builtin_mcp.http.revoke(&grant.id);
+            bail!(super::SWITCHED_AWAY);
+        }
         if let Some(old) = state.codex_mounts.insert(team.leader_id.clone(), grant.id) {
             app.builtin_mcp.http.revoke(&old);
+        }
+        Ok(())
+    }
+
+    /// Whether `team`'s leader is still the team's.
+    fn leads(&self, team: &Team) -> bool {
+        self.team(&team.id)
+            .is_some_and(|now| now.leader_id == team.leader_id)
+    }
+
+    /// Refuses a message to an AGY task that led a team and leads it no more, and to a team's
+    /// leader while the team switches leaders: two leaders never run a team at once.
+    pub fn guard_agy_send(&self, task_id: &str) -> anyhow::Result<()> {
+        let mark = self
+            .app()?
+            .agy_tasks
+            .meta(task_id)
+            .and_then(|meta| meta.team);
+        let Some(mark) = mark.filter(|mark| mark["role"] == "leader") else {
+            return Ok(());
+        };
+        let state = self.lock();
+        let Some(team) = mark["id"].as_str().and_then(|id| state.team(id)) else {
+            return Ok(());
+        };
+        if team.retired_leaders.iter().any(|entry| entry.id == task_id) {
+            bail!(super::SWITCHED_AWAY);
+        }
+        if state.switching.contains(&team.id) {
+            bail!(super::fallback::SWITCHING);
+        }
+        if team.leader_id != task_id {
+            bail!(super::SWITCHED_AWAY);
         }
         Ok(())
     }
@@ -432,20 +477,9 @@ impl Teams {
     /// Before the user's own message to an AGY task: a leader needs its tools first, and a
     /// leader the team moved away from does not run it again.
     pub async fn prepare_agy(self: &Arc<Self>, task_id: &str) -> anyhow::Result<()> {
-        let mark = self
-            .app()?
-            .agy_tasks
-            .meta(task_id)
-            .and_then(|meta| meta.team);
+        self.guard_agy_send(task_id)?;
         let team = {
             let state = self.lock();
-            if let Some(mark) = mark.filter(|mark| mark["role"] == "leader")
-                && let Some(team) = mark["id"].as_str().and_then(|id| state.team(id))
-                && (team.retired_leaders.iter().any(|entry| entry.id == task_id)
-                    || (team.leader_id != task_id && !state.switching.contains(&team.id)))
-            {
-                bail!(super::SWITCHED_AWAY);
-            }
             match state.by_task(task_id) {
                 Some((id, None)) => state.team(&id).cloned(),
                 _ => None,
