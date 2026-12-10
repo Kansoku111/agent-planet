@@ -64,16 +64,28 @@ fn call(body: &str) -> Option<(String, Value)> {
     if name.is_empty() || name.contains(char::is_whitespace) {
         return None;
     }
-    let mut rest = body[close + 1..].trim_end().strip_suffix("</function>")?;
+    let rest = body[close + 1..].trim_end().strip_suffix("</function>")?;
+    // Parameters that cannot be read leave the call without arguments: the
+    // tool then reports what is missing and the model can write the call
+    // again. Taken as text, the reply would end the task (a local 35B model
+    // wrote `<parameter=docs/index.html` with no key, 2026-12-10).
+    let arguments = parameters(rest).unwrap_or_default();
+    Some((name.to_owned(), Value::Object(arguments)))
+}
+
+fn parameters(mut rest: &str) -> Option<Map<String, Value>> {
     let mut arguments = Map::new();
     loop {
         rest = rest.trim_start();
         if rest.is_empty() {
-            return Some((name.to_owned(), Value::Object(arguments)));
+            return Some(arguments);
         }
         let param = rest.strip_prefix("<parameter=")?;
         let close = param.find('>')?;
         let key = param[..close].trim();
+        if key.is_empty() || key.contains(char::is_whitespace) || key.contains('<') {
+            return None;
+        }
         let value_and_rest = &param[close + 1..];
         let end = value_and_rest.find("</parameter>")?;
         arguments.insert(key.to_owned(), value(&value_and_rest[..end]));
@@ -123,6 +135,20 @@ mod tests {
         assert!(trailing_calls(cut).is_none());
         assert!(trailing_calls("<tool_call>\n</tool_call>").is_none());
         assert!(trailing_calls("plain text").is_none());
+    }
+
+    #[test]
+    fn a_call_with_garbled_parameters_is_read_without_arguments() {
+        let text = "<tool_call>\n<function=read>\n<parameter=docs/index.html\n</parameter>\n</function>\n</tool_call><tool_call>\n<function=read>\n<parameter=file_path>\na.ts\n</parameter>\n</function>\n</tool_call>";
+        let (prose, calls) = trailing_calls(text).unwrap();
+        assert_eq!(prose, "");
+        assert_eq!(
+            calls,
+            vec![
+                ("read".to_owned(), json!({})),
+                ("read".to_owned(), json!({ "file_path": "a.ts" })),
+            ]
+        );
     }
 
     #[test]
