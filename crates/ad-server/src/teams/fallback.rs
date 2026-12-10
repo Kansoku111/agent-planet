@@ -314,13 +314,20 @@ impl Teams {
             )
             .await?;
         self.still(&team, &target)?;
-        app.tasks
-            .send_from_app(
-                &team.leader_id,
-                format!("{RECOVERY}{}", ended.user_text),
-                ended.user_images,
-            )
-            .await?;
+        // The user's own message stays theirs for the goal; a report stays the app's.
+        let (text, images) = (format!("{RECOVERY}{}", ended.user_text), ended.user_images);
+        match ended.from_app {
+            true => {
+                app.tasks
+                    .send_from_app(&team.leader_id, text, images)
+                    .await?
+            }
+            false => {
+                app.tasks
+                    .send_again_for_user(&team.leader_id, text, images)
+                    .await?
+            }
+        };
         {
             let mut state = self.lock();
             state.working_leaders.remove(team_id);

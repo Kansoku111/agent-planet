@@ -157,6 +157,7 @@ impl Tasks {
         }
         check_not_empty(&payload)?;
         let from_user = matches!(origin, Origin::User);
+        let from_app = matches!(origin, Origin::App { users: false });
         if from_user && handoff::is_hidden(&thread) {
             bail!(handoff::NOT_YET);
         }
@@ -244,7 +245,7 @@ impl Tasks {
             Origin::Takeover { from } => {
                 turn.extra.insert(fallback::STATE.into(), from.clone());
             }
-            Origin::User | Origin::SideChat { .. } | Origin::App => {}
+            Origin::User | Origin::SideChat { .. } | Origin::App { .. } => {}
         }
         let receipt = Receipt {
             message_id,
@@ -259,7 +260,10 @@ impl Tasks {
         // Saved together with the new turn, so that one switch makes at most one.
         let switched = match &origin {
             Origin::Switch { from, to } => fallback::mark_started(&mut transcript.turns, from, to),
-            Origin::User | Origin::SideChat { .. } | Origin::Takeover { .. } | Origin::App => None,
+            Origin::User
+            | Origin::SideChat { .. }
+            | Origin::Takeover { .. }
+            | Origin::App { .. } => None,
         };
         transcript.turns.push(turn);
         transcript.receipts.push(receipt);
@@ -269,6 +273,7 @@ impl Tasks {
             turn_id,
             model: thread.model.clone().unwrap_or_default(),
             reselected: AtomicBool::new(false),
+            from_app,
             cancel: CancellationToken::new(),
             state: Mutex::new(LiveState {
                 transcript,
@@ -328,7 +333,7 @@ impl Tasks {
             content,
             earlier_turns,
             command,
-            from_app: matches!(origin, Origin::App),
+            from_app,
         };
         tokio::spawn(run::run(self.clone(), live, job));
         if from_user {

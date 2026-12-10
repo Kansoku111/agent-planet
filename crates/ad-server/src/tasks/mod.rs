@@ -113,8 +113,10 @@ enum Origin {
     /// The app, carrying a Claude Code task's work over after a usage limit; `from` says
     /// where it came from.
     Takeover { from: Value },
-    /// The app, writing to a task an agent team owns.
-    App,
+    /// The app, writing to a task an agent team or a preset owns. `users`: it sends the
+    /// user's own message again (a team's leader moved to another model), so that the turn
+    /// is the user's for the goal.
+    App { users: bool },
 }
 
 /// The parameters of `thread.update`.
@@ -172,6 +174,8 @@ struct LiveTask {
     model: String,
     /// The user chose another model or reasoning level while it ran.
     reselected: AtomicBool,
+    /// The app wrote the turn's message, not the user (`run::Job::from_app`).
+    from_app: bool,
     cancel: CancellationToken,
     state: Mutex<LiveState>,
     /// Wakes the run to publish and save what a request changed.
@@ -911,6 +915,7 @@ fn ended_turn(
         user_images: turn.user.images.clone(),
         model: live.model.clone(),
         reselected: live.reselected(),
+        from_app: live.from_app,
         score: turn
             .usage
             .as_ref()

@@ -25,6 +25,8 @@ use futures::stream::BoxStream;
 use serde_json::{Value, json};
 
 const MODEL: &str = r#"["local-llm","scripted"]"#;
+/// Another name for the scripted model, for a leader's fallback.
+const SECOND: &str = r#"["local-llm","scripted-2"]"#;
 const LEAD: &str = "lead";
 const TOOL: &str = "mcp__agent-team__";
 
@@ -279,13 +281,18 @@ impl Setup for ScriptSetup {
     fn catalog(&self) -> Value {
         json!({ "providers": { "local-llm": "ローカル LLM" }, "effortsByModel": {},
             "fallbackEfforts": [], "models": [{ "value": MODEL, "provider": "local-llm",
-            "id": "scripted", "name": "台本モデル", "description": null }] })
+            "id": "scripted", "name": "台本モデル", "description": null },
+            { "value": SECOND, "provider": "local-llm", "id": "scripted-2", "name": "台本モデル2",
+              "description": null }] })
     }
 
     fn select(&self, model: &str, effort: &str) -> anyhow::Result<Selection> {
         // A custom model's own turns run on its orchestrator.
         let model = if model == PAIR_VALUE { MODEL } else { model };
-        anyhow::ensure!(model == MODEL, "このモデルは利用できません: {model}");
+        anyhow::ensure!(
+            model == MODEL || model == SECOND,
+            "このモデルは利用できません: {model}"
+        );
         Ok(Selection {
             provider: self.0.clone(),
             model: ModelRef {
@@ -2478,6 +2485,44 @@ async fn a_usage_limit_moves_the_leader_to_claude_code() {
     })
     .await;
     assert!(running.app.tasks.record(&first).unwrap().archived);
+    running.stop().await.unwrap();
+}
+
+/// The user's message the leader takes up again on another model stays the user's: the
+/// leader may still pause the goal, which in a turn the app started (a report) it may not.
+#[tokio::test]
+async fn a_leader_moved_by_a_usage_limit_still_has_the_users_word_for_its_goal() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let script = Script::new();
+    // The goal's ID is made with the message; a stale one is refused only after the check
+    // of who may change the goal.
+    let pause = json!({ "goal_id": "elsewhere", "revision": 1, "action": "pause" });
+    script.push(
+        LEAD,
+        [
+            Step::Error("You've hit your usage limit."),
+            Step::Tool("update_goal", pause),
+            Step::Text("止めました"),
+        ],
+    );
+    let (running, mut window) = start(&folder, &script).await;
+    let fallback = json!({ "leaderFallback": SECOND, "fallbackEffort": "medium" });
+    let team = create_team(
+        &mut window,
+        json!({ "workspace": work, "choices": choices(fallback) }),
+    )
+    .await;
+    tell_leader(&mut window, &team, "/goal 数える").await;
+    let heard = script.lead_heard("stale goal ref").await;
+    assert!(
+        heard.has("利用上限のため指定されたモデルへ切り替えました"),
+        "{:?}",
+        heard.texts()
+    );
+    assert!(!heard.has("requires a direct human turn"));
+    let now = settled(&running, &team).await;
+    assert_eq!(now["leaderFallbackUsed"], true, "{now}");
     running.stop().await.unwrap();
 }
 
