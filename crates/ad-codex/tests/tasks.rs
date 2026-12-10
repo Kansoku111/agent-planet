@@ -751,6 +751,41 @@ async fn an_unattended_subagent_never_asks_and_new_mcp_servers_reload_its_conver
 }
 
 #[tokio::test]
+async fn new_mcp_servers_still_reload_after_a_turn_that_failed_first() {
+    let folder = Folder::new();
+    let mut setup = open(&folder);
+    let task = setup.create(&folder).await;
+    setup.send(&task, "hello").await;
+    assert_eq!(setup.finished(&task).await, "done");
+
+    let servers = json!({ "agent-desk-subagent": { "url": "http://127.0.0.1:1/mcp/x" } });
+    let patch = Patch {
+        mcp_servers: servers.as_object().cloned(),
+        ..Patch::default()
+    };
+    setup.gp.runner.update(&task, patch).await.unwrap();
+    // Ends before the conversation is loaded again: no model without the sign-in.
+    folder.control(json!({ "signedIn": false }));
+    let error = setup
+        .gp
+        .runner
+        .send(&task, "not now", Vec::new())
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("サインイン"), "{error:#}");
+    assert_eq!(setup.finished(&task).await, "error");
+    assert!(folder.sent("thread/unsubscribe").is_empty());
+
+    folder.control(json!({}));
+    setup.send(&task, "hello again").await;
+    assert_eq!(setup.finished(&task).await, "done");
+    assert_eq!(folder.sent("thread/unsubscribe").len(), 1);
+    let resumed = folder.sent("thread/resume");
+    assert_eq!(resumed.last().unwrap()["config"]["mcp_servers"], servers);
+    assert_conforms(&folder);
+}
+
+#[tokio::test]
 async fn a_side_chat_starts_from_a_read_only_copy_of_the_conversation() {
     let folder = Folder::new();
     let mut setup = open(&folder);

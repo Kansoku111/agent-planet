@@ -186,6 +186,13 @@ impl Runner {
             let text = user["text"].as_str().unwrap_or("").to_string();
             (meta, key, text, images, context, reload)
         };
+        // Until the conversation is loaded again, a turn that ends early (stopped, no model,
+        // a failed request) hands the reload on to the next one.
+        let mut reload = Reload {
+            runner: self,
+            id,
+            pending: reload,
+        };
         // Held for the whole turn, so that the server stays up.
         let _lease = self.server.lease().await?;
         if !self.keep_going(id, run) {
@@ -234,7 +241,10 @@ impl Runner {
                 let mut params = params.clone();
                 params["ephemeral"] = false.into();
                 params["serviceName"] = "agent_desk_tasks".into();
-                self.server.request("thread/start", params).await?
+                let result = self.server.request("thread/start", params).await?;
+                // A new conversation reads the MCP servers anyway.
+                reload.pending = false;
+                result
             }
         };
         // A conversation still loaded keeps the config it was loaded with and ignores the
@@ -247,11 +257,12 @@ impl Runner {
                     .as_ref()
                     .is_some_and(|effort| result["reasoningEffort"].as_str() != Some(effort))
             };
-            if reload || stale(&result) {
+            if reload.pending || stale(&result) {
                 self.server
                     .request("thread/unsubscribe", json!({ "threadId": thread }))
                     .await?;
                 result = self.server.request("thread/resume", resume(thread)).await?;
+                reload.pending = false;
                 if stale(&result) {
                     bail!(
                         "Codex の会話に選択した推論レベルを反映できませんでした。新しいタスクを作成してください。"
@@ -472,5 +483,23 @@ impl Runner {
             }
         });
         Ok(())
+    }
+}
+
+/// A task's `Entry::reload`, taken by a turn: put back if the turn ends before it loads the
+/// conversation again, so that the changed MCP servers still reach a later turn.
+struct Reload<'a> {
+    runner: &'a Runner,
+    id: &'a str,
+    pending: bool,
+}
+
+impl Drop for Reload<'_> {
+    fn drop(&mut self) {
+        if self.pending
+            && let Some(entry) = self.runner.state().entries.get_mut(self.id)
+        {
+            entry.reload = true;
+        }
     }
 }
