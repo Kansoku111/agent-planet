@@ -280,6 +280,69 @@ async fn a_temporary_token_failure_keeps_the_sign_in_for_the_next_attempt() {
 }
 
 #[tokio::test]
+async fn a_refresh_is_kept_when_only_the_signing_keys_cannot_be_fetched() {
+    let signer = Signer::new();
+    let jwk = signer.jwk.clone();
+    let key_fetches = Arc::new(AtomicUsize::new(0));
+    let fetched = key_fetches.clone();
+    let refreshed = Arc::new(Mutex::new(Vec::new()));
+    let sent = refreshed.clone();
+    let origin = Arc::new(Mutex::new(String::new()));
+    let own_origin = origin.clone();
+    let server = serve(move |incoming, _| {
+        let (jwk, fetched, sent) = (jwk.clone(), fetched.clone(), sent.clone());
+        let (signer, origin) = (signer.clone(), own_origin.lock().unwrap().clone());
+        async move {
+            let Incoming::Http(request, stream) = incoming else {
+                return;
+            };
+            match request.path.as_str() {
+                // The first fetch of the keys fails, as on a passing network failure.
+                "/.well-known/jwks.json" => match fetched.fetch_add(1, Ordering::SeqCst) {
+                    0 => reply(stream, 503, &[], "{}").await,
+                    _ => reply_json(stream, json!({ "keys": [jwk] })).await,
+                },
+                "/api/accounts/oauth/token" => {
+                    let form = form(&request.body);
+                    sent.lock().unwrap().push(form["refresh_token"].clone());
+                    let number = sent.lock().unwrap().len();
+                    let mut tokens =
+                        token_set(Some(signer.sign(&claims(&origin, "subject-1", "client-1"))));
+                    tokens["refresh_token"] = json!(format!("refresh-{number}"));
+                    reply_json(stream, tokens).await
+                }
+                _ => reply(stream, 404, &[], "{}").await,
+            }
+        }
+    })
+    .await;
+    *origin.lock().unwrap() = server.origin.clone();
+    let before = expired(&server);
+    let store = Arc::new(MemoryCredentialStore::new(Some(before.clone())));
+    let auth = auth_for(&server, &store);
+
+    let first = auth.credential().await.unwrap();
+    assert_eq!(first.refresh_token.as_deref(), Some("refresh-1"));
+    let saved = store.credential().unwrap();
+    assert_eq!(saved.refresh_token.as_deref(), Some("refresh-1"));
+    // The identity already known, and no ID token that was not checked.
+    assert_eq!(saved.subject, before.subject);
+    assert_eq!(saved.email.as_deref(), Some("kept@example.test"));
+    assert_eq!(saved.id_token, before.id_token);
+
+    // The next refresh goes through with the replaced token.
+    let mut due = saved.clone();
+    due.expires_at = before.expires_at.clone();
+    store.save(&due).await.unwrap();
+    auth.credential().await.unwrap();
+    assert_eq!(*refreshed.lock().unwrap(), ["test-refresh", "refresh-1"]);
+    let saved = store.credential().unwrap();
+    assert_eq!(saved.refresh_token.as_deref(), Some("refresh-2"));
+    assert_eq!(saved.email.as_deref(), Some("person@example.test"));
+    assert!(saved.id_token.is_some());
+}
+
+#[tokio::test]
 async fn a_refresh_for_another_account_or_a_forged_token_is_refused() {
     let forger = Signer::new();
     for (name, subject, audience, key) in [
@@ -303,6 +366,9 @@ async fn a_refresh_for_another_account_or_a_forged_token_is_refused() {
         let store = Arc::new(MemoryCredentialStore::new(Some(before.clone())));
         let error = auth_for(&server, &store).credential().await.unwrap_err();
         assert!(matches!(error, AuthError::Invalid(_)), "{name}: {error}");
+        if name == "another account" {
+            assert!(error.to_string().contains("sign in again"), "{error}");
+        }
         assert!(store.credential().unwrap() == before, "{name}");
     }
 }

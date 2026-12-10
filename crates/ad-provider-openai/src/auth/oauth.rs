@@ -13,6 +13,8 @@ use crate::url_policy::{OFFICIAL_RESOURCE, is_loopback_http};
 
 /// A token is refreshed this long before it expires.
 const REFRESH_MARGIN_MS: i64 = 60_000;
+const UNREADABLE_KEYS: &str = "unreadable signing keys";
+const IDENTITY_CHANGED: &str = "account identity changed; previous connection preserved";
 /// These mean the stored refresh token can never work again.
 const DEAD_REFRESH_CODES: [&str; 6] = [
     "invalid_grant",
@@ -202,7 +204,7 @@ impl ChatGptAuth {
                 ("refresh_token", &refresh_token),
             ])
             .await;
-        let tokens = match tokens {
+        let mut tokens = match tokens {
             Ok(tokens) => tokens,
             Err(error) => {
                 if matches!(&error, AuthError::Token { code, .. } if DEAD_REFRESH_CODES.contains(&code.as_str()))
@@ -216,16 +218,38 @@ impl ChatGptAuth {
                 return Err(error);
             }
         };
-        let identity = match &tokens.id_token {
-            Some(id_token) => {
+        let kept = || Identity {
+            subject: latest.subject.clone(),
+            issuer: latest.issuer.clone(),
+            email: latest.email.clone(),
+        };
+        let verified = match &tokens.id_token {
+            Some(id_token) => Some(
                 self.verify_id_token(id_token, &latest.client_id, None, Some(&latest))
-                    .await?
+                    .await,
+            ),
+            None => None,
+        };
+        let identity = match verified {
+            None => kept(),
+            Some(Ok(identity)) => identity,
+            // The refresh went through and the issuer has replaced the refresh token: only
+            // the keys to check the new ID token could not be fetched now. Dropping the new
+            // tokens would leave a used refresh token and a sign-in to do again, so they are
+            // kept for the identity already known, without the unchecked ID token.
+            Some(Err(error @ (AuthError::Network(_) | AuthError::Invalid(UNREADABLE_KEYS)))) => {
+                tracing::warn!("ChatGPT refresh kept without checking its ID token: {error}");
+                tokens.id_token = None;
+                kept()
             }
-            None => Identity {
-                subject: latest.subject.clone(),
-                issuer: latest.issuer.clone(),
-                email: latest.email.clone(),
-            },
+            // Another account's tokens are never saved as this one. The saved refresh token
+            // was used up by the refresh, so this sign-in will not work again.
+            Some(Err(AuthError::Invalid(IDENTITY_CHANGED))) => {
+                return Err(AuthError::Invalid(
+                    "the refresh returned another account; sign in again",
+                ));
+            }
+            Some(Err(error)) => return Err(error),
         };
         let host = latest.ext_agent_host_id.clone();
         let updated = credential_from(
@@ -302,7 +326,7 @@ impl ChatGptAuth {
             .and_then(reqwest::Response::error_for_status)
             .map_err(network)?;
         let text = response.text().await.map_err(network)?;
-        serde_json::from_str(&text).map_err(|_| AuthError::Invalid("unreadable signing keys"))
+        serde_json::from_str(&text).map_err(|_| AuthError::Invalid(UNREADABLE_KEYS))
     }
 
     async fn decoding_key(&self, key_id: Option<&str>) -> Result<DecodingKey, AuthError> {
@@ -368,9 +392,7 @@ impl ChatGptAuth {
                 || previous.issuer != issuer
                 || previous.client_id != client_id)
         {
-            return Err(AuthError::Invalid(
-                "account identity changed; previous connection preserved",
-            ));
+            return Err(AuthError::Invalid(IDENTITY_CHANGED));
         }
         Ok(Identity {
             subject,
