@@ -258,9 +258,7 @@ impl Presets {
                 Ok(turn.map(str::to_string))
             }
             SourceKind::Terminal => {
-                app.claude
-                    .send_message(&source.id, prompt.to_string())
-                    .await?;
+                app.claude.send_app_message(&source.id, prompt).await?;
                 Ok(None)
             }
             SourceKind::Agy => {
@@ -312,7 +310,7 @@ impl Presets {
                 }
             }
             SourceKind::Terminal => {
-                if let Err(error) = app.claude.send_message(&source.id, text).await {
+                if let Err(error) = app.claude.send_app_message(&source.id, &text).await {
                     return Err(match error.to_string() == TERMINAL_UNKNOWN {
                         true => error,
                         false => Unsent(error).into(),

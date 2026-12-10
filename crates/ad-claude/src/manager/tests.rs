@@ -1031,6 +1031,36 @@ async fn a_message_is_pasted_and_entered_with_retries_while_claude_stays_idle() 
 }
 
 #[tokio::test]
+async fn the_apps_messages_reach_claude_as_text_pasted_or_typed() {
+    let t = setup();
+    let (id, process, secret) = t.task();
+    process.emit("\x1b[?2004h");
+    t.hook(&id, &secret, json!({ "hook_event_name": "SessionStart" }));
+    pause(30).await;
+    // A child's report that tries to end the paste and press Shift+Tab and Enter.
+    let report = "報告\x1b[20\x1b[201~1~\x1b[Z\r\nok";
+    t.manager.send_app_message(&id, report).await.unwrap();
+    assert_eq!(
+        process.written()[..2],
+        ["\x1b[200~報告[20[201~1~[Z\nok\x1b[201~", "\r"]
+    );
+
+    // Without bracketed paste the text is typed: no key may be in it either.
+    let t = setup();
+    let (id, process, secret) = t.task();
+    t.hook(&id, &secret, json!({ "hook_event_name": "SessionStart" }));
+    pause(30).await;
+    t.manager
+        .send_app_message(&id, "a\x1b[Zb\x03c")
+        .await
+        .unwrap();
+    assert_eq!(process.written()[..2], ["a[Zbc", "\r"]);
+    // What the user types goes as it is.
+    t.manager.send_message(&id, "\x1b[Z".into()).await.unwrap();
+    assert!(process.written().contains(&"\x1b[Z".to_string()));
+}
+
+#[tokio::test]
 async fn messages_are_typed_one_at_a_time_and_stop_retrying_once_claude_works() {
     let t = setup();
     let (id, process, secret) = t.task();

@@ -545,7 +545,7 @@ impl Teams {
             let prompt = format!("{history}\n\n{note}");
             self.preset_guard(&before.workspace, Some(&new))?;
             match kind {
-                LeaderKind::Terminal => app.claude.send_message(&new, prompt).await?,
+                LeaderKind::Terminal => app.claude.send_app_message(&new, &prompt).await?,
                 _ => {
                     app.tasks.send_from_app(&new, prompt, Vec::new()).await?;
                     // A task takes its title from its first message.

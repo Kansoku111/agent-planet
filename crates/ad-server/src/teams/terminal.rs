@@ -286,7 +286,7 @@ impl Teams {
         };
         self.preset_guard(&team.workspace, Some(&leader))?;
         match way {
-            Way::Type(message) => app.claude.send_message(&leader, message).await?,
+            Way::Type(message) => app.claude.send_app_message(&leader, &message).await?,
             Way::Restart(prompt) => {
                 let cleared = app
                     .claude

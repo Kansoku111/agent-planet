@@ -143,7 +143,7 @@ pub(crate) async fn continue_with(app: &App, id: &str, prompt: &str) -> anyhow::
     preset_guard(app, id)?;
     // A reconnected window showing the task starts it (`terminal.attach`) without a prompt.
     if app.claude.summary(id)?.state == RunState::Running {
-        return app.claude.send_message(id, prompt.to_string()).await;
+        return app.claude.send_app_message(id, prompt).await;
     }
     let cleared = app.claude.clear_start(id).await?;
     app.claude

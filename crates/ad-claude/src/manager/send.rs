@@ -22,9 +22,29 @@ pub(super) struct Message {
 }
 
 /// Bracketed paste's start and end, which a pasted message must not contain:
-/// one inside it would end the paste early and type the rest as keys.
+/// one inside it would end the paste early and type the rest as keys. Removed
+/// until none is left: taking one out can join the parts of another
+/// (`\x1b[20\x1b[201~1~`).
 fn without_paste_marks(text: &str) -> String {
-    text.replace("\x1b[200~", "").replace("\x1b[201~", "")
+    let mut text = text.to_string();
+    loop {
+        let cleaned = text.replace("\x1b[200~", "").replace("\x1b[201~", "");
+        if cleaned == text {
+            return text;
+        }
+        text = cleaned;
+    }
+}
+
+/// A message the app put together, with what models wrote in it (a child's report, a
+/// carried over history): no control characters but line breaks and tabs. Typed into the
+/// terminal, an ESC sequence or a carriage return would be keys, not text: they could send
+/// the message early or change the permission mode (Shift+Tab is `ESC [ Z`). What the user
+/// types themselves goes as it is.
+fn app_text(text: &str) -> String {
+    text.chars()
+        .filter(|&ch| ch == '\n' || ch == '\t' || !ch.is_control())
+        .collect()
 }
 
 /// The pause before Enter: Enter right after a paste can be taken as part of
@@ -91,9 +111,14 @@ impl Manager {
         self.queue_message(id, generation, text).await
     }
 
+    /// [`Self::send_message`] for a message the app put together: see [`app_text`].
+    pub async fn send_app_message(&self, id: &str, text: &str) -> anyhow::Result<()> {
+        self.send_message(id, app_text(text)).await
+    }
+
     /// Sends the carried over work to a switch's new task, hidden or not. `guard` runs
     /// once Claude Code can take a message, before anything is typed: the switch is given
-    /// up when it fails.
+    /// up when it fails. The work is the app's text ([`app_text`]).
     pub async fn send_for_switch(
         &self,
         id: &str,
@@ -102,7 +127,7 @@ impl Manager {
     ) -> anyhow::Result<()> {
         let generation = self.when_ready(id).await?;
         guard()?;
-        self.queue_message(id, generation, text).await
+        self.queue_message(id, generation, app_text(&text)).await
     }
 
     /// The user (or a team) works in the task: refused where its work moved on, and a
@@ -271,5 +296,19 @@ mod tests {
             Duration::from_millis(1650)
         );
         assert_eq!(without_paste_marks("a\x1b[201~b\x1b[200~c"), "abc");
+    }
+
+    #[test]
+    fn marks_inside_marks_are_all_taken_out() {
+        assert_eq!(without_paste_marks("a\x1b[20\x1b[201~1~b"), "ab");
+        let nested = without_paste_marks("\x1b[2\x1b[20\x1b[200~0~1~x");
+        assert!(!nested.contains("\x1b[200~") && !nested.contains("\x1b[201~"));
+        assert_eq!(nested, "\x1b[21~x");
+    }
+
+    #[test]
+    fn the_apps_text_keeps_lines_and_tabs_and_drops_keys() {
+        let text = "報告:\r\n\tOK\x1b[Z\x1b[20\x1b[201~1~\x1b\r\x03\u{9b}end";
+        assert_eq!(app_text(text), "報告:\n\tOK[Z[20[201~1~end");
     }
 }
