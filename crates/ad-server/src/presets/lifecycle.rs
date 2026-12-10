@@ -669,10 +669,16 @@ impl Presets {
         validate_model(&*self.app()?, &run.model)?;
         let worker = self.create_worker(&run).await?;
         let kind = worker.kind;
-        self.advance(id, |run| {
+        let made = worker.clone();
+        if let Err(error) = self.advance(id, |run| {
             run.worker = Some(worker);
             run.phase = Phase::Running;
-        })?;
+        }) {
+            // Stopped while the worker was being made: the stop found no worker to stop, and
+            // nothing would ever list this one (a task or a session that never got its turn).
+            self.discard_worker(&made).await;
+            return Err(error);
+        }
         self.save(Some(id)).await?;
         let run = self.require(id)?;
         let checks = serde_json::to_string(&run.checks)?;

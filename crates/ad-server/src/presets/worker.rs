@@ -219,6 +219,24 @@ impl Presets {
         }
     }
 
+    /// Removes a worker no run took, before its first turn.
+    pub(super) async fn discard_worker(&self, worker: &Worker) {
+        match worker.kind {
+            WorkerKind::Claude => {
+                self.claude.remove(&worker.id);
+            }
+            WorkerKind::Thread => {
+                let removed = match self.app() {
+                    Ok(app) => app.tasks.remove(&worker.id).await,
+                    Err(error) => Err(error),
+                };
+                if let Err(error) = removed {
+                    tracing::warn!("cannot remove a preset's unused worker: {error:#}");
+                }
+            }
+        }
+    }
+
     /// The worker's conversation, for the result screen.
     pub(super) async fn worker_turns(&self, run: &Run) -> Value {
         let turns = match &run.worker {
