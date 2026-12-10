@@ -674,7 +674,10 @@ async fn thinking_left_out_of_the_request_does_not_shrink_the_reply_budget() {
                 "qwen",
                 StopReason::Stop,
                 vec![
-                    ContentBlock::Thinking { text: format!("{}。結論", "考".repeat(12_000)), signature: None },
+                    ContentBlock::Thinking {
+                        text: format!("{}。結論", "考".repeat(12_000)),
+                        signature: None,
+                    },
                     ContentBlock::text("done"),
                 ],
             ),
@@ -803,7 +806,10 @@ async fn a_replay_budget_of_zero_sends_no_past_thinking() {
                 "qwen",
                 StopReason::Stop,
                 vec![
-                    ContentBlock::Thinking { text: "計画。結論".into(), signature: None },
+                    ContentBlock::Thinking {
+                        text: "計画。結論".into(),
+                        signature: None,
+                    },
                     ContentBlock::text("done"),
                 ],
             ),
