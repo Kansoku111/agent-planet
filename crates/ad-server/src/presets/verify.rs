@@ -155,9 +155,14 @@ impl Verification {
 }
 
 /// The files git tracks or would add; None where the folder is not a repository.
+///
+/// The folder is one a worker in the sandbox can write, its `.git/config` included, and this
+/// runs outside the sandbox: the repository's settings must not make git start a program
+/// (`core.fsmonitor`, as in `desktop::git`), and it takes no lock the worker's git could meet.
 async fn git_files(folder: &Path) -> anyhow::Result<Option<Vec<String>>> {
     let mut command = tokio::process::Command::new("git");
     command
+        .args(["--no-optional-locks", "-c", "core.fsmonitor=false"])
         .args([
             "ls-files",
             "-z",
@@ -596,6 +601,30 @@ mod tests {
         assert_eq!(result.checks[0].status, "timeout", "{result:?}");
         assert_eq!(result.status, "failed");
         assert!(started.elapsed() < Duration::from_secs(45));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[tokio::test]
+    async fn listing_files_does_not_start_what_the_repository_names() {
+        let folder = folder();
+        let work = folder.join("work");
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(&work)
+                .output()
+                .map(|output| output.status.success())
+        };
+        // Without git there is nothing to check.
+        if !matches!(git(&["init", "-q", "."]), Ok(true)) {
+            let _ = std::fs::remove_dir_all(&folder);
+            return;
+        }
+        std::fs::write(work.join("hook.sh"), "echo ran > marker\n").unwrap();
+        assert!(git(&["config", "core.fsmonitor", "sh hook.sh"]).unwrap());
+        let files = git_files(&work).await.unwrap().unwrap();
+        assert!(files.contains(&"a.txt".to_string()), "{files:?}");
+        assert!(!work.join("marker").exists());
         let _ = std::fs::remove_dir_all(&folder);
     }
 
