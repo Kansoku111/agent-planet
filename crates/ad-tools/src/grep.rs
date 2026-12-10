@@ -28,6 +28,9 @@ const MAX_LINE_BYTES: usize = 2000;
 const MAX_COLLECTED: usize = 5000;
 const MAX_COLLECTED_BYTES: usize = 1024 * 1024;
 const MAX_DETAILS_BYTES: usize = 64 * 1024;
+/// The longest line a file may have to be searched. A line is read whole, so a file of one
+/// huge line (minified JSON of gigabytes) would otherwise take that much memory of the app.
+const MAX_LINE_BUFFER: usize = 64 * 1024 * 1024;
 
 pub struct GrepTool;
 
@@ -115,9 +118,9 @@ async fn run(
             .map_err(|error| format!("grep pattern rejected by ripgrep: {error}"))?;
         let root = search::root(&cwd, path.as_deref(), "grep")?;
         let stop = Stop::new(cancel);
-        let files = walk(&root, &matcher, include.as_deref(), &stop)?;
+        let (files, skipped) = walk(&root, &matcher, include.as_deref(), &stop, MAX_LINE_BUFFER)?;
         stop.check("grep")?;
-        Ok(render(files, stop.is_full()))
+        Ok(render(files, stop.is_full(), &skipped))
     })
     .await
 }
@@ -200,9 +203,10 @@ impl Read for Interruptible<'_> {
     }
 }
 
-fn searcher(explicit: bool) -> Searcher {
+fn searcher(explicit: bool, line_limit: usize) -> Searcher {
     SearcherBuilder::new()
         .line_number(true)
+        .heap_limit(Some(line_limit))
         // A file named directly is searched even if binary; found files are not.
         .binary_detection(if explicit {
             BinaryDetection::convert(0)
@@ -212,12 +216,14 @@ fn searcher(explicit: bool) -> Searcher {
         .build()
 }
 
+/// The files with matches, and those skipped for a line over `line_limit`.
 fn walk(
     root: &Root,
     matcher: &RegexMatcher,
     include: Option<&str>,
     stop: &Stop,
-) -> Result<Vec<FileMatches>, Failure> {
+    line_limit: usize,
+) -> Result<(Vec<FileMatches>, Vec<String>), Failure> {
     let mut builder = WalkBuilder::new(&root.start);
     builder
         .add_custom_ignore_filename(".rgignore")
@@ -232,10 +238,11 @@ fn walk(
     let totals = Totals::default();
     let results = Mutex::new(Vec::new());
     let failure = Mutex::new(None);
+    let skipped = Mutex::new(Vec::new());
     builder.build_parallel().run(|| {
         // Each worker has its own searcher and reuses its buffers.
-        let mut walked = searcher(false);
-        let (totals, results, failure) = (&totals, &results, &failure);
+        let mut walked = searcher(false, line_limit);
+        let (totals, results, failure, skipped) = (&totals, &results, &failure, &skipped);
         Box::new(move |entry| {
             if stop.halted() {
                 return WalkState::Quit;
@@ -263,12 +270,21 @@ fn walk(
             let searched = File::open(entry.path()).and_then(|file| {
                 let reader = Interruptible { file, stop };
                 if explicit {
-                    searcher(true).search_reader(matcher, reader, &mut sink)
+                    searcher(true, line_limit).search_reader(matcher, reader, &mut sink)
                 } else {
                     walked.search_reader(matcher, reader, &mut sink)
                 }
             });
-            if let Err(error) = searched
+            if let Err(error) = &searched
+                && error.to_string().contains("configured allocation limit")
+            {
+                // Skipped whole, and said so: matches before the long line are not all.
+                sink.matches.clear();
+                skipped
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .push(paths::relative_display(entry.path(), &root.cwd));
+            } else if let Err(error) = searched
                 && explicit
                 && !stop.halted()
             {
@@ -304,10 +320,14 @@ fn walk(
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     // Workers finish in any order; sorted output is the same on every run.
     files.sort_by(|a, b| Path::cmp(&a.path, &b.path));
-    Ok(files)
+    let mut skipped = skipped
+        .into_inner()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    skipped.sort();
+    Ok((files, skipped))
 }
 
-fn render(files: Vec<FileMatches>, partial: bool) -> ToolOutput {
+fn render(files: Vec<FileMatches>, partial: bool, skipped: &[String]) -> ToolOutput {
     let total: usize = files.iter().map(|file| file.matches.len()).sum();
     let mut left = MAX_SHOWN;
     let mut sections = Vec::new();
@@ -342,6 +362,14 @@ fn render(files: Vec<FileMatches>, partial: bool) -> ToolOutput {
             "Found {shown} of {total} matches\n\n{body}\n\n(The complete result could not be saved; narrow pattern, path, or include to see more.)"
         )
     };
+    let text = match skipped {
+        [] => text,
+        skipped => format!(
+            "{text}\n\n(Not searched, a line longer than {} MB: {})",
+            MAX_LINE_BUFFER / (1024 * 1024),
+            skipped.join(", ")
+        ),
+    };
     let mut output = ToolOutput::text(text);
     output.details = Some(if partial {
         json!({ "partial": true })
@@ -361,5 +389,60 @@ fn render(files: Vec<FileMatches>, partial: bool) -> ToolOutput {
         }
         json!({ "shape": "matches", "files": groups, "truncated": truncated, "total": total })
     });
+    if let (false, Some(details)) = (skipped.is_empty(), output.details.as_mut()) {
+        details["skipped"] = json!(skipped);
+    }
     output
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text_of(output: &ToolOutput) -> String {
+        match &output.content[0] {
+            ad_core::ContentBlock::Text { text, .. } => text.clone(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_file_with_a_line_too_long_is_skipped_and_said_to_be() {
+        let folder = std::env::temp_dir().join(format!("ad-grep-long-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join("long.json"),
+            format!("needle {}\n", "x".repeat(5000)),
+        )
+        .unwrap();
+        std::fs::write(folder.join("short.txt"), "a\nneedle here\nb\n").unwrap();
+        let cwd = folder.to_string_lossy().into_owned();
+        let root = search::root(Path::new(&cwd), None, "grep").unwrap();
+        let matcher = RegexMatcherBuilder::new()
+            .line_terminator(Some(b'\n'))
+            .build("needle")
+            .unwrap();
+        let stop = Stop::new(CancellationToken::new());
+
+        let (files, skipped) = walk(&root, &matcher, None, &stop, 1024).unwrap();
+        assert_eq!(skipped, ["long.json"]);
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].matches[0].line_number, 2);
+        let output = render(files, false, &skipped);
+        let text = text_of(&output);
+        assert!(text.starts_with("Found 1 match"), "{text}");
+        assert!(
+            text.contains("Not searched") && text.contains("long.json"),
+            "{text}"
+        );
+        assert_eq!(output.details.unwrap()["skipped"], json!(["long.json"]));
+
+        // Under the real limit both are searched, as before.
+        let (files, skipped) = walk(&root, &matcher, None, &stop, MAX_LINE_BUFFER).unwrap();
+        assert!(skipped.is_empty());
+        assert_eq!(files.len(), 2);
+        assert!(!text_of(&render(files, false, &skipped)).contains("Not searched"));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
 }
