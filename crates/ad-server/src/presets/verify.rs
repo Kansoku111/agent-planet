@@ -620,11 +620,24 @@ mod tests {
             let _ = std::fs::remove_dir_all(&folder);
             return;
         }
+        // A clean filter, and an index older than the files ("racily clean"), so that a git
+        // command comparing the work tree would read a.txt through it.
+        std::fs::write(work.join(".gitattributes"), "* filter=mark\n").unwrap();
+        assert!(git(&["add", "a.txt"]).unwrap());
         std::fs::write(work.join("hook.sh"), "echo ran > marker\n").unwrap();
         assert!(git(&["config", "core.fsmonitor", "sh hook.sh"]).unwrap());
+        assert!(git(&["config", "filter.mark.clean", "echo ran > marker; cat"]).unwrap());
+        let index = std::fs::OpenOptions::new()
+            .write(true)
+            .open(work.join(".git/index"));
+        let long_ago = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1);
+        index.unwrap().set_modified(long_ago).unwrap();
         let files = git_files(&work).await.unwrap().unwrap();
         assert!(files.contains(&"a.txt".to_string()), "{files:?}");
         assert!(!work.join("marker").exists());
+        // The repository is set as described: status starts what it names.
+        git(&["status", "--porcelain"]).unwrap();
+        assert!(work.join("marker").exists());
         let _ = std::fs::remove_dir_all(&folder);
     }
 

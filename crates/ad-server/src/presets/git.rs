@@ -457,6 +457,45 @@ impl Checkpoints {
 mod tests {
     use super::*;
 
+    /// The workspace's own repository names a clean filter and an fsmonitor that leave a
+    /// mark; snapshots run neither.
+    #[tokio::test]
+    async fn snapshots_start_nothing_the_folders_own_git_names() {
+        let folder = std::env::temp_dir().join(format!("ad-preset-git-{}", uuid::Uuid::new_v4()));
+        let work = folder.join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(&work)
+                .output()
+                .map(|output| output.status.success())
+        };
+        // Without git there is nothing to check.
+        if !matches!(git(&["init", "-q", "."]), Ok(true)) {
+            let _ = std::fs::remove_dir_all(&folder);
+            return;
+        }
+        std::fs::write(work.join("a.txt"), "one\n").unwrap();
+        std::fs::write(work.join(".gitattributes"), "* filter=mark\n").unwrap();
+        assert!(git(&["add", "."]).unwrap());
+        assert!(git(&["config", "filter.mark.clean", "echo ran >> marker.log; cat"]).unwrap());
+        assert!(git(&["config", "filter.mark.process", "sh process.sh"]).unwrap());
+        std::fs::write(work.join("process.sh"), "echo ran >> marker.log\n").unwrap();
+        assert!(git(&["config", "core.fsmonitor", "sh process.sh"]).unwrap());
+        let points = Checkpoints::new(folder.join("snapshots"));
+        let work_path = work.to_string_lossy().into_owned();
+
+        points.snapshot(&work_path, "r/before").await.unwrap();
+        std::fs::write(work.join("a.txt"), "two\n").unwrap();
+        points.snapshot(&work_path, "r/after").await.unwrap();
+        assert!(!work.join("marker.log").exists());
+        // The folder's repository is set as described: its own status starts them.
+        git(&["status", "--porcelain"]).unwrap();
+        assert!(work.join("marker.log").exists());
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
     #[tokio::test]
     async fn the_diff_shows_what_changed_and_leaves_the_folders_own_git_alone() {
         let folder = std::env::temp_dir().join(format!("ad-preset-git-{}", uuid::Uuid::new_v4()));

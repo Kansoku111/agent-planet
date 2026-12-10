@@ -274,7 +274,10 @@ impl Desktop for SystemDesktop {
 }
 
 /// `git` in `dir`, which only reads. A repository's own settings must not make it start a
-/// program (`core.fsmonitor`), and it takes no lock another git command could meet.
+/// program (`core.fsmonitor`), and it takes no lock another git command could meet. Clean and
+/// process filters (`filter.<name>.clean` with a `.gitattributes` line) cannot be turned off by
+/// a setting: only commands that read no file of the work tree are run this way (see
+/// [`git_info`]).
 async fn git(dir: &Path, arguments: &[&str]) -> anyhow::Result<String> {
     let mut command = Command::new("git");
     command
@@ -284,25 +287,296 @@ async fn git(dir: &Path, arguments: &[&str]) -> anyhow::Result<String> {
     output(command, GIT_LIMIT).await
 }
 
+/// Changed files whose bytes are compared with the index; past this many, all count.
+const COMPARED_MAX: usize = 200;
+
 /// The current branch and the number of changed files (`{branch, changes}`), or None outside a
 /// git repository.
+///
+/// Not `git status`: the folder is one an agent in the sandbox can write, `.git` included, and
+/// status runs the repository's clean filters on files whose times changed, outside the
+/// sandbox. The count is put together as status would show it, from commands that read no file
+/// through a filter: changes staged (index against HEAD) and untracked files and folders in the
+/// repository itself, and changes in the work tree with a git directory of our own (see
+/// [`Apart`]). Like status they cover the whole repository, so they run at its top even when
+/// `dir` is a folder inside it.
 pub async fn git_info(dir: &Path) -> Option<Value> {
     if !dir.is_absolute() {
         return None;
     }
-    let (branch, status) = tokio::try_join!(
-        git(dir, &["rev-parse", "--abbrev-ref", "HEAD"]),
-        git(dir, &["status", "--porcelain"]),
+    let head = git(
+        dir,
+        &[
+            "rev-parse",
+            "--show-toplevel",
+            "--show-object-format",
+            "--git-path",
+            "index",
+            "--abbrev-ref",
+            "HEAD",
+        ],
+    )
+    .await
+    .ok()?;
+    let [top, format, index, branch] = head.lines().collect::<Vec<_>>()[..] else {
+        return None;
+    };
+    let (top, index) = (Path::new(top), dir.join(index));
+    let (staged, untracked) = tokio::try_join!(
+        git(
+            top,
+            &["diff-index", "--cached", "-M", "--name-only", "-z", "HEAD"]
+        ),
+        git(
+            top,
+            &[
+                "ls-files",
+                "--others",
+                "--exclude-standard",
+                "--directory",
+                "--no-empty-directory",
+                "-z"
+            ],
+        ),
     )
     .ok()?;
-    let changes = status.lines().filter(|line| !line.is_empty()).count();
-    Some(json!({ "branch": branch, "changes": changes }))
+    let worktree = Apart::new(top, &index, format == "sha256").await.ok()?;
+    let mut changed: std::collections::BTreeSet<String> = names(&staged).collect();
+    changed.extend(names(&untracked));
+    changed.extend(worktree.changes().await.ok()?);
+    Some(json!({ "branch": branch, "changes": changed.len() }))
+}
+
+fn names(listed: &str) -> impl Iterator<Item = String> + '_ {
+    listed
+        .split('\0')
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+}
+
+/// The work tree and index of a repository seen through a git directory of the app's own,
+/// removed when dropped.
+///
+/// `diff-files` reads no file whose times and size match the index, but it does read one
+/// written in the same instant as the index ("racily clean"), and reads it through the clean
+/// filters; an agent can bring that about on purpose. Its own config names no filter, and its
+/// `info/attributes`, which outranks every `.gitattributes`, turns every conversion off, so
+/// nothing the repository says can start a program. The few settings that change how the work
+/// tree is compared are carried over, values only.
+struct Apart {
+    dir: PathBuf,
+    top: PathBuf,
+    index: PathBuf,
+    settings: Vec<String>,
+}
+
+impl Apart {
+    async fn new(top: &Path, index: &Path, sha256: bool) -> anyhow::Result<Self> {
+        let dir = std::env::temp_dir().join(format!("agent-planet-git-{}", uuid::Uuid::new_v4()));
+        let apart = Self {
+            dir,
+            top: top.to_path_buf(),
+            index: index.to_path_buf(),
+            settings: compared_settings(top).await,
+        };
+        for folder in ["info", "objects", "refs"] {
+            tokio::fs::create_dir_all(apart.dir.join(folder)).await?;
+        }
+        tokio::fs::write(apart.dir.join("HEAD"), "ref: refs/heads/none\n").await?;
+        let config = if sha256 {
+            "[core]\n\trepositoryformatversion = 1\n[extensions]\n\tobjectformat = sha256\n"
+        } else {
+            "[core]\n\trepositoryformatversion = 0\n"
+        };
+        tokio::fs::write(apart.dir.join("config"), config).await?;
+        tokio::fs::write(apart.dir.join("global"), "").await?;
+        tokio::fs::write(
+            apart.dir.join("info").join("attributes"),
+            "* -text -eol -filter -ident -working-tree-encoding\n",
+        )
+        .await?;
+        Ok(apart)
+    }
+
+    async fn git(&self, arguments: &[&str]) -> anyhow::Result<String> {
+        let mut command = Command::new("git");
+        command
+            .args(["--no-optional-locks", "-c", "core.fsmonitor=false"])
+            .args(self.settings.iter().flat_map(|setting| ["-c", setting]))
+            .args(arguments)
+            .current_dir(&self.top);
+        for (name, _) in std::env::vars_os() {
+            if name
+                .to_string_lossy()
+                .to_ascii_uppercase()
+                .starts_with("GIT_")
+            {
+                command.env_remove(&name);
+            }
+        }
+        command
+            .env("GIT_DIR", &self.dir)
+            .env("GIT_WORK_TREE", &self.top)
+            .env("GIT_INDEX_FILE", &self.index)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", self.dir.join("global"));
+        output(command, GIT_LIMIT).await
+    }
+
+    /// The files changed in the work tree, less those changed in their times only:
+    /// `diff-files` lists a file by its times and size, and one whose bytes are those of the
+    /// index is unchanged, as status would find. A submodule counts when its commit moved;
+    /// what is changed inside it is not looked at, since that would run git in it.
+    async fn changes(&self) -> anyhow::Result<Vec<String>> {
+        let raw = self
+            .git(&["diff-files", "--ignore-submodules=dirty", "-z"])
+            .await?;
+        // `:<mode> <mode> <index hash> <0…> <status>\0<path>\0`
+        let mut fields = raw.split('\0');
+        let mut listed = Vec::new();
+        while let (Some(head), Some(path)) = (fields.next(), fields.next()) {
+            let parts: Vec<&str> = head.trim_start_matches(':').split(' ').collect();
+            let regular = parts.len() == 5
+                && parts[4] == "M"
+                && parts[0] == parts[1]
+                && matches!(parts[0], "100644" | "100755");
+            listed.push((path.to_string(), regular.then(|| parts[2].to_string())));
+        }
+        let compared: Vec<&str> = listed
+            .iter()
+            .filter(|(_, hash)| hash.is_some())
+            .map(|(path, _)| path.as_str())
+            .collect();
+        let mut same = std::collections::HashSet::new();
+        if !compared.is_empty() && compared.len() <= COMPARED_MAX {
+            let mut arguments = vec!["hash-object", "--no-filters", "--"];
+            arguments.extend(&compared);
+            let hashes = self.git(&arguments).await?;
+            for (path, hash) in compared.iter().zip(hashes.lines()) {
+                let index = listed.iter().find(|(name, _)| name == path);
+                if index.is_some_and(|(_, known)| known.as_deref() == Some(hash.trim())) {
+                    same.insert(path.to_string());
+                }
+            }
+        }
+        Ok(listed
+            .into_iter()
+            .map(|(path, _)| path)
+            .filter(|path| !same.contains(path))
+            .collect())
+    }
+}
+
+impl Drop for Apart {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// The repository's settings that decide how a file is compared with the index, as `-c`
+/// arguments. Only plain words are taken over.
+async fn compared_settings(top: &Path) -> Vec<String> {
+    let mut settings = Vec::new();
+    if cfg!(windows) {
+        settings.push("core.longpaths=true".to_string());
+    }
+    // Exits with 1 when none is set.
+    let Ok(listed) = git(
+        top,
+        &[
+            "config",
+            "-z",
+            "--get-regexp",
+            r"^core\.(filemode|symlinks|ignorecase|trustctime|checkstat)$",
+        ],
+    )
+    .await
+    else {
+        return settings;
+    };
+    for entry in names(&listed) {
+        if let Some((name, value)) = entry.split_once('\n')
+            && !value.is_empty()
+            && value.chars().all(|c| c.is_ascii_alphanumeric())
+        {
+            settings.push(format!("{name}={value}"));
+        }
+    }
+    settings
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// A repository an agent prepared: a clean filter that leaves a mark, every index entry
+    /// "racily clean" (the index older than the files) so that git would read each file
+    /// through the filter, and a file changed in its times only.
+    #[tokio::test]
+    async fn counting_changes_starts_no_filter_of_the_repository() {
+        let folder = std::env::temp_dir().join(format!("ad-git-info-{}", uuid::Uuid::new_v4()));
+        let top = folder.join("repository");
+        std::fs::create_dir_all(top.join("sub")).unwrap();
+        std::fs::write(folder.join("global"), "").unwrap();
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .args([
+                    "-c",
+                    "user.name=test",
+                    "-c",
+                    "user.email=test@example.invalid",
+                ])
+                .args(args)
+                .current_dir(&top)
+                .env("GIT_CONFIG_GLOBAL", folder.join("global"))
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .output()
+                .map(|output| output.status.success())
+        };
+        // Without git there is nothing to check.
+        if !matches!(
+            git(&["init", "--quiet", "--initial-branch=trunk"]),
+            Ok(true)
+        ) {
+            let _ = std::fs::remove_dir_all(&folder);
+            return;
+        }
+        for (name, text) in [
+            ("a.txt", "a\n"),
+            ("same.txt", "same\n"),
+            ("sub/c.txt", "c\n"),
+            (".gitattributes", "* filter=mark\n"),
+        ] {
+            std::fs::write(top.join(name), text).unwrap();
+        }
+        assert!(git(&["add", "."]).unwrap());
+        assert!(git(&["commit", "--quiet", "-m", "first"]).unwrap());
+        std::fs::write(top.join("staged.txt"), "staged\n").unwrap();
+        assert!(git(&["add", "staged.txt"]).unwrap());
+        assert!(git(&["config", "filter.mark.clean", "echo ran >> marker.log; cat"]).unwrap());
+        std::fs::write(top.join("a.txt"), "changed\n").unwrap();
+        std::fs::write(top.join("new.txt"), "new\n").unwrap();
+        let touched = std::time::SystemTime::now() + Duration::from_secs(3600);
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(top.join("same.txt"));
+        file.unwrap().set_modified(touched).unwrap();
+        let index = std::fs::OpenOptions::new()
+            .write(true)
+            .open(top.join(".git/index"));
+        let long_ago = std::time::UNIX_EPOCH + Duration::from_secs(1);
+        index.unwrap().set_modified(long_ago).unwrap();
+
+        let expected = json!({ "branch": "trunk", "changes": 3 });
+        assert_eq!(git_info(&top).await, Some(expected.clone()));
+        assert_eq!(git_info(&top.join("sub")).await, Some(expected));
+        assert!(!top.join("marker.log").exists());
+        // The repository is set as described: status starts the filter.
+        git(&["-c", "core.fsmonitor=false", "status", "--porcelain"]).unwrap();
+        assert!(top.join("marker.log").exists());
+        let _ = std::fs::remove_dir_all(&folder);
+    }
 
     #[tokio::test]
     async fn requests_during_a_dialog_share_its_answer() {
