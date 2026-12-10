@@ -42,6 +42,7 @@ function ContextSizes({ contextOptions }: { contextOptions: number[] }) {
             <p className="muted">{note}</p>
           </div>
           <select
+            data-no-wheel
             value={limits[provider] ?? ''}
             onChange={(event) => void act('settings.update', {
               patch: { contextLimits: { [provider]: event.target.value ? Number(event.target.value) : null } },
