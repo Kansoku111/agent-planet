@@ -1060,7 +1060,9 @@ fn creation_hash(workspace: &Path, new: &NewTask) -> anyhow::Result<String> {
     Ok(digest.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
-/// The files a conversation's messages and tool previews use.
+/// The files a conversation's messages and tool previews use. Only the image tool writes the
+/// preview line; the same line in another tool's output (a file it read, a command's output)
+/// names no attachment of this task, maybe another task's.
 fn attachment_files(transcript: &Transcript) -> Vec<String> {
     let mut files = HashSet::new();
     for turn in &transcript.turns {
@@ -1070,7 +1072,7 @@ fn attachment_files(transcript: &Transcript) -> Vec<String> {
                 Item::Steer(steer) => {
                     files.extend(steer.images.iter().map(|entry| entry.file.clone()));
                 }
-                Item::Tool(tool) => {
+                Item::Tool(tool) if tool.name == crate::gp::IMAGE_TOOL => {
                     let output = tool.output.as_deref().unwrap_or("");
                     files.extend(output.lines().filter_map(|line| {
                         line.strip_prefix("[agent-desk-preview] ")
@@ -1169,6 +1171,37 @@ mod tests {
             thread_id: thread_id.into(),
             deleted,
         }
+    }
+
+    #[test]
+    fn only_the_image_tool_names_attachments() {
+        let tool = |name: &str, preview: &str| {
+            json!({
+                "type": "tool",
+                "id": preview,
+                "name": name,
+                "status": "completed",
+                "output": format!("Saved.\n[agent-desk-preview] {preview}.png\n"),
+            })
+        };
+        let transcript: Transcript = serde_json::from_value(json!({
+            "version": 1,
+            "turns": [{
+                "id": "t1",
+                "startedAt": 1,
+                "status": "done",
+                "user": { "text": "draw", "images": [{ "file": "sent.png", "mimeType": "image/png", "name": "sent.png" }] },
+                "items": [
+                    tool(crate::gp::IMAGE_TOOL, "drawn"),
+                    tool("read", "someone-elses"),
+                    tool("shell", "another"),
+                ],
+            }],
+        }))
+        .unwrap();
+        let mut files = attachment_files(&transcript);
+        files.sort();
+        assert_eq!(files, ["drawn.png", "sent.png"]);
     }
 
     #[test]
