@@ -8,6 +8,9 @@ import { ConfirmDialog } from '../Modal'
 import { ClaudeAuthConsent } from '../ClaudeAuthConsent'
 import type { AuthConsentState } from '../../team-auth-consent'
 import { FavoriteSkillButton, saveSkillButtons, SKILL_BUTTONS_MAX, useSkillButtons } from '../SkillFavorites'
+import { Dropdown } from '../Popover'
+import { ImproveKindItems } from '../ImproveMenu'
+import { openImproveTask, type ImproveKind } from '../../improve'
 
 interface SkillEntry {
   name: string
@@ -25,6 +28,8 @@ interface SkillEntry {
   active: boolean
   userInvocable: boolean
   modelInvocable: boolean
+  /** Changed since the copy its last improvement took: it can be put back. */
+  improved?: boolean
 }
 
 const ENGINES = [
@@ -108,7 +113,11 @@ export function SkillsSettings() {
   const [auth, setAuth] = useState<AuthConsentState>({ ready: false })
   const [deleting, setDeleting] = useState<SkillEntry | null>(null)
   const [removing, setRemoving] = useState(false)
-  const busy = translating || removing || deleting !== null || confirmTranslate
+  // Uses in the last 30 days by name, from every kind of task.
+  const [uses, setUses] = useState<Record<string, number> | null>(null)
+  const [improving, setImproving] = useState<string | null>(null)
+  const [restoring, setRestoring] = useState<SkillEntry | null>(null)
+  const busy = translating || removing || improving !== null || deleting !== null || restoring !== null || confirmTranslate
   const workspaces = workspace && !known.includes(workspace) ? [workspace, ...known] : known
 
   useEffect(() => {
@@ -116,9 +125,14 @@ export function SkillsSettings() {
     let active = true
     setSkills(null)
     setError(null)
+    setUses(null)
     load(workspace).then((result) => {
       if (active) setSkills(result.skills)
     }).catch((reason) => { if (active) setError(requestErrorMessage(reason)) })
+    // Reading every saved conversation takes a while the first time; the list does not wait.
+    request<{ counts: Record<string, number> }>('skills.usage', { workspace }).then((result) => {
+      if (active) setUses(result.counts)
+    }).catch(() => { if (active) setUses({}) })
     return () => { active = false }
   }, [workspace])
 
@@ -157,6 +171,29 @@ export function SkillsSettings() {
     setRemoving(false)
   }
 
+  const improve = async (skill: SkillEntry, kind: ImproveKind) => {
+    if (!workspace) return
+    setImproving(skill.file)
+    try {
+      const { prompt } = await request<{ prompt: string }>('skills.improve', { workspace, file: skill.file, target: skill.target })
+      await openImproveTask(kind, workspace, prompt)
+    } catch (reason) {
+      toast(requestErrorMessage(reason), 'error')
+    }
+    setImproving(null)
+  }
+
+  const restore = async (skill: SkillEntry) => {
+    if (!workspace) return
+    try {
+      await request('skills.restore', { workspace, file: skill.file, target: skill.target })
+      toast(`${skill.name} を元に戻しました`, 'success')
+      setSkills((await load(workspace)).skills)
+    } catch (reason) {
+      toast(requestErrorMessage(reason), 'error')
+    }
+  }
+
   const reveal = (skill: SkillEntry) => {
     openRef(skill.file, null, 'reveal').catch((reason) => toast(requestErrorMessage(reason), 'error'))
   }
@@ -174,6 +211,24 @@ export function SkillsSettings() {
         </div>
         <p>{skill.descriptionJa ?? skill.description}</p>
       </div>
+      <span className="skill-uses" title="過去30日の使用回数">{uses ? `${uses[skill.name] ?? 0}回` : ''}</span>
+      {skill.scope !== 'bundled' && (
+        <Dropdown portal placement="bottom" align="right" width={140}
+          trigger={({ toggle }) => (
+            <button type="button" className="button small" disabled={busy || (!uses?.[skill.name] && !skill.improved)} onClick={toggle}>
+              {improving === skill.file && <Loader2 size={14} className="spin" />}改善
+            </button>
+          )}>
+          {(close) => (
+            <ImproveKindItems
+              kinds={uses?.[skill.name] ? undefined : []}
+              restorable={Boolean(skill.improved)}
+              onPick={(kind) => { close(); void improve(skill, kind) }}
+              onRestore={() => { close(); setRestoring(skill) }}
+            />
+          )}
+        </Dropdown>
+      )}
       <FavoriteSkillButton name={skill.name} />
       <button type="button" className="icon-button small" onClick={() => reveal(skill)} title="場所を表示" aria-label={`${skill.name} の場所を表示`}>
         <FolderOpen size={14} />
@@ -258,6 +313,16 @@ export function SkillsSettings() {
           disabled={engine === 'haiku' && !auth.ready}
           onConfirm={() => void translate()}
           onClose={() => setConfirmTranslate(false)}
+        />
+      )}
+      {restoring && (
+        <ConfirmDialog
+          title={`${restoring.name} を改善前に戻しますか？`}
+          body={<code>{restoring.target}</code>}
+          confirmLabel="元に戻す"
+          danger
+          onConfirm={() => void restore(restoring)}
+          onClose={() => setRestoring(null)}
         />
       )}
       {deleting && (

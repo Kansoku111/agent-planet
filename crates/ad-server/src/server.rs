@@ -246,6 +246,10 @@ pub fn start(config: ServerConfig, listener: TcpListener) -> anyhow::Result<Runn
         ad_claude::launch::claude_home(&(config.claude.environment)()),
     )
     .with_agy();
+    let improver = Arc::new(crate::skills::improve::Improver::new(
+        &config.paths.home,
+        history.clone(),
+    ));
     let claude = claude::start(
         config.claude,
         &config.paths,
@@ -280,6 +284,7 @@ pub fn start(config: ServerConfig, listener: TcpListener) -> anyhow::Result<Runn
         history,
         builtin_mcp,
         translator,
+        improver,
         desktop: config.desktop,
         shutdown,
         publishing: Default::default(),

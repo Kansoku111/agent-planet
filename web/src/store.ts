@@ -9,6 +9,7 @@ import type { RpcMethods, TypedMethod } from './rpc-methods'
 import { shareTurn, withSpeed } from './turn-updates'
 import { notificationRoute, notificationText, type TaskNotification } from './notification'
 import { beginCreateIntent, completeCreateIntent, createIntentFingerprint } from './create-intent'
+import { setDraft } from './drafts'
 export type { QueuedMessage } from './outbox'
 
 type Route = { view: 'codex'; id: string } | { view: 'agy'; id: string } | { view: 'home' } | { view: 'thread'; id: string } | { view: 'terminal'; id: string } | { view: 'agent'; id: string } | { view: 'preset'; id: string }
@@ -206,7 +207,8 @@ export function setState(patch: Partial<State> | ((current: State) => Partial<St
   for (const listener of listeners) listener()
 }
 
-function subscribe(listener: () => void) {
+/** Runs after every change of the state, until the returned function is called. */
+export function subscribe(listener: () => void) {
   listeners.add(listener)
   return () => listeners.delete(listener)
 }
@@ -791,7 +793,8 @@ export async function loadCodexTask(taskId: string) {
 
 const CREATE_TIMEOUT_MS = 30_000
 
-export async function startCodexTask(workspace: string, custom?: string) {
+/** `text` goes into the new task's message field, unsent. Answers the task's id. */
+export async function startCodexTask(workspace: string, custom?: string, text?: string) {
   if (!state.server?.accounts.codex?.signedIn) {
     toast('GPを使うには設定でCodexにサインインしてください')
     setState({ settingsOpen: 'accounts', ...(isNarrow() ? { sidebarOpen: false } : {}) })
@@ -800,8 +803,9 @@ export async function startCodexTask(workspace: string, custom?: string) {
   const result = await act<{ task: CodexTaskSummary }>('codex.task.create', { workspace, custom })
   if (!result) return false
   upsertCodexTask(result.task)
+  if (text) setDraft(`codex:${result.task.id}`, text)
   navigate({ view: 'codex', id: result.task.id })
-  return true
+  return result.task.id
 }
 
 // ------------------------------------------------------------------ AGY tasks
@@ -825,7 +829,8 @@ export async function loadAgyTask(taskId: string) {
   )
 }
 
-export async function startAgyTask(workspace: string, custom?: string) {
+/** `text` goes into the new task's message field, unsent. Answers the task's id. */
+export async function startAgyTask(workspace: string, custom?: string, text?: string) {
   const status = state.server?.agyStatus
   if (status !== 'ready' && status !== 'failed') {
     toast(status === 'loading' ? 'agy を確認しています' : 'Antigravity の agy が見つかりません', 'error')
@@ -834,8 +839,9 @@ export async function startAgyTask(workspace: string, custom?: string) {
   const result = await act<{ task: AgyTaskSummary }>('agy.task.create', { workspace, custom })
   if (!result) return false
   upsertAgyTask(result.task)
+  if (text) setDraft(`agy:${result.task.id}`, text)
   navigate({ view: 'agy', id: result.task.id })
-  return true
+  return result.task.id
 }
 
 // ------------------------------------------------------------------ Claude Code tasks
@@ -908,13 +914,14 @@ export function startCustomTask(custom: string, harness: 'app' | 'claude' | 'cod
   else if (harness === 'agy') void startAgyTask(workspace, custom)
 }
 
-/** Starts Claude Code in a project (or My PC) and shows it. */
-export async function startTerminal(workspace: string, custom?: string) {
+/** Starts Claude Code in a project (or My PC) and shows it; `text` goes into its message field, unsent. Answers the task's id. */
+export async function startTerminal(workspace: string, custom?: string, text?: string) {
   const result = await act<{ terminal: TerminalSummary }>('terminal.create', { workspace, custom })
   if (!result) return false
   upsertTerminal(result.terminal)
+  if (text) setDraft(`terminal:${result.terminal.id}`, text)
   navigate({ view: 'terminal', id: result.terminal.id })
-  return true
+  return result.terminal.id
 }
 
 // ------------------------------------------------------------------ agent teams

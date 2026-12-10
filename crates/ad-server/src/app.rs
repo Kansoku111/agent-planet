@@ -62,6 +62,8 @@ pub struct App {
     pub builtin_mcp: Arc<BuiltinMcp>,
     /// Japanese descriptions of skills, made when the user asks.
     pub translator: Translator,
+    /// What improving a skill or AGENTS.md reads, writes and puts back; asks no model.
+    pub improver: Arc<crate::skills::improve::Improver>,
     /// The PC's dialogs and programs behind the file actions.
     pub desktop: Arc<dyn Desktop>,
     /// Cancelled once: connections close and the server stops.

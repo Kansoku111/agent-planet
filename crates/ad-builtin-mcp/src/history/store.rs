@@ -4,9 +4,9 @@
 //!
 //! Ordinary tasks are `threads.json` + `threads/<id>.json`, as this app saves them. The
 //! other kinds follow the old app's layout (docs/spec/data-formats.md); GP, CL and team
-//! storage must keep these shapes or add their reader here. Antigravity tasks
-//! (`agy-tasks/<id>.json`) keep the same turn shape and are read only with
-//! [`HistoryStore::with_agy`].
+//! storage must keep these shapes or add their reader here (and in scenes.rs, which reads
+//! the same files for improving skills). Antigravity tasks (`agy-tasks/<id>.json`) keep the
+//! same turn shape and are searched only with [`HistoryStore::with_agy`].
 
 use std::path::{Path, PathBuf};
 
@@ -57,7 +57,7 @@ pub(crate) fn parse_time(text: &str) -> Option<i64> {
         .map(|time| time.timestamp_millis())
 }
 
-fn safe_id(id: &str) -> bool {
+pub(crate) fn safe_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 128
         && id
@@ -65,7 +65,7 @@ fn safe_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
-fn truthy(value: &Value) -> bool {
+pub(crate) fn truthy(value: &Value) -> bool {
     match value {
         Value::Null => false,
         Value::Bool(on) => *on,
@@ -76,7 +76,7 @@ fn truthy(value: &Value) -> bool {
 }
 
 /// `None` when the file does not exist.
-fn read_json(file: &Path) -> anyhow::Result<Option<Value>> {
+pub(crate) fn read_json(file: &Path) -> anyhow::Result<Option<Value>> {
     let meta = match std::fs::metadata(file) {
         Ok(meta) => meta,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -91,7 +91,7 @@ fn read_json(file: &Path) -> anyhow::Result<Option<Value>> {
 }
 
 /// Whether two folders are the same, as written by this app (case-insensitive on Windows).
-fn same_folder(a: &str, b: &str) -> bool {
+pub fn same_folder(a: &str, b: &str) -> bool {
     fn normal(path: &str) -> Option<String> {
         let absolute = std::path::absolute(path).ok()?;
         let mut parts = PathBuf::new();
@@ -149,7 +149,7 @@ fn turn_messages(turns: &Value) -> Vec<Message> {
 }
 
 #[derive(Clone, Debug)]
-enum Kind {
+pub(crate) enum Kind {
     Thread(Value),
     Terminal(Value),
     Codex(String),
@@ -157,10 +157,10 @@ enum Kind {
     Agy(String),
 }
 
-struct Session {
+pub(crate) struct Session {
     /// `thread:<id>` and so on: what the model sees and gives back.
-    id: String,
-    kind: Kind,
+    pub id: String,
+    pub kind: Kind,
 }
 
 impl Session {
@@ -250,7 +250,7 @@ fn day(args: &Map<String, Value>, key: &str) -> anyhow::Result<Option<i64>> {
 /// The saved conversations of one data folder, seen from one project.
 #[derive(Clone, Debug)]
 pub struct HistoryStore {
-    home: PathBuf,
+    pub(crate) home: PathBuf,
     workspace: String,
     /// Claude Code's folder, for the transcripts of this app's terminal tasks.
     claude_home: Option<PathBuf>,
@@ -275,7 +275,7 @@ impl HistoryStore {
         self
     }
 
-    fn sessions(&self) -> anyhow::Result<Vec<Session>> {
+    pub(crate) fn sessions(&self) -> anyhow::Result<Vec<Session>> {
         let mut sessions = Vec::new();
         for (file, list, prefix) in [
             ("threads.json", "threads", "thread"),
@@ -376,7 +376,7 @@ impl HistoryStore {
 
     /// The transcript of a terminal task: where its record says, else by its session id
     /// among Claude Code's projects.
-    fn claude_file(&self, record: &Value) -> anyhow::Result<Option<PathBuf>> {
+    pub(crate) fn claude_file(&self, record: &Value) -> anyhow::Result<Option<PathBuf>> {
         if let Some(file) = record["transcriptPath"].as_str().map(PathBuf::from)
             && file.is_file()
         {

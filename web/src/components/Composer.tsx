@@ -9,16 +9,14 @@ import { PtcToggle } from './PtcToggle'
 import { AttachmentStrip } from './AttachmentStrip'
 import { ChatGptLimitChip } from './ChatGptUsage'
 import { insertSkill, SkillPicker } from './SkillPicker'
-import { imeComposing } from '../drafts'
-
-// Unsent text survives switching between threads.
-const drafts = new Map<string, string>()
+import { composerDraftKey, getDraft, imeComposing, useDraft } from '../drafts'
 
 export const Composer = memo(function Composer({ thread, autoFocus }: { thread?: ThreadSummary; autoFocus?: boolean }) {
-  const key = thread?.id ?? 'new'
+  const key = composerDraftKey(thread?.id)
   const draft = useStore((state) => state.draft)
   const queued = useStore((state) => (thread ? state.queued[thread.id] : undefined)) ?? []
-  const [text, setText] = useState(() => drafts.get(key) ?? '')
+  // Unsent text survives switching between threads.
+  const [text, updateText] = useDraft(key)
   const [attachments, setAttachments] = useState<Attachment[]>([])
   const [uploading, setUploading] = useState(0)
   const [sending, setSending] = useState(false)
@@ -27,7 +25,6 @@ export const Composer = memo(function Composer({ thread, autoFocus }: { thread?:
   const fileInput = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
-    setText(drafts.get(key) ?? '')
     setAttachments([])
     // On a phone, focusing would pop the keyboard over the page.
     if (autoFocus && !isTouch()) input.current?.focus()
@@ -53,11 +50,6 @@ export const Composer = memo(function Composer({ thread, autoFocus }: { thread?:
   // A retired model (OpenScale) is never sent: the user picks a model first.
   const canSend = !thread?.fallbackTo && (text.trim().length > 0 || attachments.length > 0) && uploading === 0 && !sending && Boolean(model) && !isRetiredModel(model)
 
-  const updateText = (value: string) => {
-    setText(value)
-    drafts.set(key, value)
-  }
-
   const addFiles = async (files: File[]) => {
     for (const file of files) {
       setUploading((count) => count + 1)
@@ -78,10 +70,7 @@ export const Composer = memo(function Composer({ thread, autoFocus }: { thread?:
     setSending(false)
     if (ok) {
       // What was typed or attached while the message was on its way is the next one.
-      if ((drafts.get(key) ?? '') === sentText) {
-        updateText('')
-        drafts.delete(key)
-      }
+      if (getDraft(key) === sentText) updateText('')
       setAttachments((list) => (list === sentAttachments ? [] : list))
       // A phone puts the keyboard away so the answer has the screen.
       if (isTouch()) input.current?.blur()

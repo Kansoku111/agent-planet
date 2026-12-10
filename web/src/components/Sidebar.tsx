@@ -2,7 +2,7 @@ import { createPortal } from 'react-dom'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import {
   Archive, ArchiveRestore, ArrowLeft, Folder, FolderOpen, FolderPlus, Loader2, Monitor, MoreHorizontal, PanelLeftClose, Palette, Pencil, Plus,
-  CheckSquare, ChevronDown, ChevronUp, Copy, History, Pin, PinOff, Search, Settings, SquarePen, Trash2, X,
+  CheckSquare, ChevronDown, ChevronUp, Copy, History, Pin, PinOff, Search, Settings, Sparkles, SquarePen, Trash2, X,
 } from 'lucide-react'
 import { act, getState, isNarrow, navigate, request, setState, startAgyTask, startCodexTask, startTerminal, toast, useStore } from '../store'
 import { includesTeamLeader, selectThreadRange } from '../thread-selection'
@@ -19,6 +19,9 @@ import { teamNeedsUser, useLedTeam } from './TeamPanel'
 import { usePresetWorking } from './TaskPresets'
 import { RenameInput } from './RenameInput'
 import { HistorySearch } from './HistorySearch'
+import { ImproveKindItems } from './ImproveMenu'
+import { openImproveTask, type ImproveKind } from '../improve'
+import { requestErrorMessage } from '../rpc-client'
 
 const COLLAPSED_KEY = 'agentdesk.sidebar.collapsed'
 const EMPTY_SELECTED: ReadonlySet<string> = new Set()
@@ -454,6 +457,32 @@ const TaskGroup = memo(function TaskGroup({ group, collapsed, onToggle, expanded
   const agyInstalled = useStore((state) => state.server?.agyStatus === 'ready' || state.server?.agyStatus === 'failed')
   const [colorOpen, setColorOpen] = useState(false)
   const [hiding, setHiding] = useState(false)
+  // The menu shows the kinds of task for improving AGENTS.md; `changed`: it can be put back.
+  const [agentsMenu, setAgentsMenu] = useState<{ changed: boolean } | null>(null)
+  const [restoringAgents, setRestoringAgents] = useState(false)
+  const showAgentsMenu = async () => {
+    try {
+      setAgentsMenu(await request<{ changed: boolean }>('agentsMd.state', { workspace: group.path }))
+    } catch (reason) {
+      toast(requestErrorMessage(reason), 'error')
+    }
+  }
+  const improveAgents = async (kind: ImproveKind) => {
+    try {
+      const { prompt } = await request<{ prompt: string }>('agentsMd.improve', { workspace: group.path })
+      await openImproveTask(kind, group.path, prompt)
+    } catch (reason) {
+      toast(requestErrorMessage(reason), 'error')
+    }
+  }
+  const restoreAgents = async () => {
+    try {
+      await request('agentsMd.restore', { workspace: group.path })
+      toast('AGENTS.md を元に戻しました', 'success')
+    } catch (reason) {
+      toast(requestErrorMessage(reason), 'error')
+    }
+  }
   const [name, setName] = useState(group.label)
   const saveName = async () => {
     setRenaming(false)
@@ -509,13 +538,20 @@ const TaskGroup = memo(function TaskGroup({ group, collapsed, onToggle, expanded
             placement="bottom"
             align="right"
             width={200}
+            onClose={() => setAgentsMenu(null)}
             trigger={({ toggle }) => (
               <button type="button" className="icon-button small" aria-label={`${group.label} の操作`} onClick={toggle}>
                 <MoreHorizontal size={14} />
               </button>
             )}
           >
-            {(close) => (
+            {(close) => agentsMenu ? (
+              <ImproveKindItems
+                restorable={agentsMenu.changed}
+                onPick={(kind) => { close(); void improveAgents(kind) }}
+                onRestore={() => { close(); setRestoringAgents(true) }}
+              />
+            ) : (
               <>
                 <MenuItem
                   icon={<Palette size={14} />}
@@ -533,6 +569,13 @@ const TaskGroup = memo(function TaskGroup({ group, collapsed, onToggle, expanded
                 />}
                 {!group.pc && (
                   <MenuItem
+                    icon={<Sparkles size={14} />}
+                    label="AGENTS.md を改善"
+                    onSelect={() => void showAgentsMenu()}
+                  />
+                )}
+                {!group.pc && (
+                  <MenuItem
                     icon={<X size={14} />}
                     label="一覧から外す"
                     onSelect={() => { close(); setHiding(true) }}
@@ -546,6 +589,11 @@ const TaskGroup = memo(function TaskGroup({ group, collapsed, onToggle, expanded
       {hiding && createPortal(
         <ConfirmDialog title="プロジェクトを一覧から外す" body={<p>セッションとフォルダは削除されません。同じフォルダを再登録すると、セッションも再表示されます。</p>}
           confirmLabel="一覧から外す" onClose={() => setHiding(false)} onConfirm={() => void act('project.hide', { path: group.path })} />,
+        document.body,
+      )}
+      {restoringAgents && createPortal(
+        <ConfirmDialog title="AGENTS.md を改善前に戻しますか？" body={<code>{group.path}</code>}
+          confirmLabel="元に戻す" danger onClose={() => setRestoringAgents(false)} onConfirm={() => void restoreAgents()} />,
         document.body,
       )}
       {colorOpen && createPortal(

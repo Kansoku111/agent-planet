@@ -8,6 +8,7 @@
 //! with dsh and are not part of this app.
 
 pub(crate) mod agy;
+pub mod improve;
 mod tool;
 pub mod translate;
 
@@ -359,6 +360,44 @@ pub fn named_in(text: &str) -> Vec<&str> {
     names
 }
 
+/// The skill names written after `sigil` (`/name`, or GP's `$name`) anywhere in a message,
+/// each once, for counting what the user called. Unlike [`named_in`] a name may run into
+/// Japanese text (`/kfixで`); it must not run into a path (`/usr/bin`, `C:/x`, `a/b`) or a
+/// file name. `plugin:name` counts as `name`. Whether a word is a skill is the caller's to
+/// check against the real names: `/XJ` and `/MT:16` are options of Windows commands.
+pub fn mentioned(text: &str, sigil: char) -> Vec<&str> {
+    let opens = |c: char| c.is_whitespace() || !c.is_ascii() || "([{\"'`".contains(c);
+    let mut names = Vec::new();
+    let mut previous: Option<char> = None;
+    for (at, c) in text.char_indices() {
+        let starts = c == sigil && previous.is_none_or(opens);
+        previous = Some(c);
+        if !starts {
+            continue;
+        }
+        let rest = &text[at + c.len_utf8()..];
+        let end = rest
+            .find(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == ':'))
+            .unwrap_or(rest.len());
+        let word = &rest[..end];
+        let mut after = rest[end..].chars();
+        let ends = match after.next() {
+            None => true,
+            Some('.') => after.next().is_none_or(char::is_whitespace),
+            Some(next) => {
+                next.is_whitespace()
+                    || !next.is_ascii()
+                    || !(next.is_ascii_alphanumeric() || "/\\_".contains(next))
+            }
+        };
+        let name = word.rsplit(':').next().unwrap_or_default();
+        if ends && is_skill_name(name) && !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
+}
+
 /// What a message that names skills carries besides the user's words.
 pub fn invoked(skills: &[Skill], names: &[&str]) -> Vec<ContentBlock> {
     let winners = winners(skills);
@@ -535,5 +574,15 @@ mod tests {
             .map(|entry| entry["name"].as_str().unwrap())
             .collect();
         assert_eq!(listed, ["long", "manual", "shown"]);
+    }
+
+    #[test]
+    fn mentions_are_names_after_the_sigil_but_not_paths_or_options() {
+        let text = "/kfixで直して。次は (/yomiyasu) と /XJ /MT:16 /usr/bin C:/x/y a/b ./kfix2 /plugin:forma /ok.\n/dot.txt";
+        assert_eq!(mentioned(text, '/'), ["kfix", "yomiyasu", "forma", "ok"]);
+        assert_eq!(
+            mentioned("$hodomia で $yomiyasu:yomiyasu、$5 と $PATH と a$b", '$'),
+            ["hodomia", "yomiyasu", "5"]
+        );
     }
 }

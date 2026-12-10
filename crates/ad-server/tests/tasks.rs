@@ -1325,6 +1325,86 @@ async fn skills_are_listed_loaded_by_the_model_or_a_slash_word_and_deleted() {
 }
 
 #[tokio::test]
+async fn a_used_skill_and_agents_md_are_improved_from_past_turns_and_put_back() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let skill = folder.0.join("work/.claude/skills/review/SKILL.md");
+    std::fs::create_dir_all(skill.parent().unwrap()).unwrap();
+    let original = "---\nname: review\ndescription: about review\n---\nDo review.\n";
+    std::fs::write(&skill, original).unwrap();
+    let script = Script::new([
+        Step::Tool("skill", json!({ "name": "review" })),
+        Step::Text("レビューしました"),
+    ]);
+    let (running, mut window) = start(&folder, &script).await;
+    let thread = create(&mut window, &work, "read-only", "PR をレビューして").await;
+    window.turn_ended(&thread).await;
+    let asked = script.requests();
+    let place = json!({ "workspace": work.to_string_lossy() });
+
+    // The conversation is saved a moment after the turn ends.
+    let mut counts = Value::Null;
+    for _ in 0..100 {
+        counts = window.ok("skills.usage", place.clone()).await["counts"].clone();
+        if counts["review"] == 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(counts, json!({ "review": 1 }));
+    let overview = window.ok("skills.overview", place.clone()).await;
+    let row = &overview["skills"][0];
+    assert_eq!(row["name"], "review");
+    assert!(row.get("improved").is_none(), "{row}");
+    let target = json!({ "workspace": work.to_string_lossy(), "file": row["file"], "target": row["target"] });
+    let improved = window.ok("skills.improve", target.clone()).await;
+    let material = folder.paths().home.join("improve").join("skill-review.md");
+    let prompt = improved["prompt"].as_str().unwrap();
+    assert!(prompt.contains(&material.display().to_string()), "{prompt}");
+    assert!(prompt.contains(row["file"].as_str().unwrap()), "{prompt}");
+    let text = std::fs::read_to_string(&material).unwrap();
+    assert!(
+        text.contains("> PR をレビューして") && text.contains("> レビューしました"),
+        "{text}"
+    );
+    // The skill's text came back as the tool's output, which the material leaves out.
+    assert!(!text.contains("Do review."), "{text}");
+    // Preparing asks no model.
+    assert_eq!(script.requests(), asked);
+
+    std::fs::write(&skill, original.replace("Do review.", "Do it better.")).unwrap();
+    std::fs::write(skill.with_file_name("added.md"), "new").unwrap();
+    let overview = window.ok("skills.overview", place.clone()).await;
+    assert_eq!(overview["skills"][0]["improved"], true);
+    window.ok("skills.restore", target).await;
+    assert_eq!(std::fs::read_to_string(&skill).unwrap(), original);
+    assert!(!skill.with_file_name("added.md").exists());
+
+    let agents = work.join("AGENTS.md");
+    assert_eq!(
+        window.ok("agentsMd.state", place.clone()).await["changed"],
+        false
+    );
+    let improved = window.ok("agentsMd.improve", place.clone()).await;
+    assert_eq!(improved["count"], 1);
+    assert!(
+        improved["prompt"]
+            .as_str()
+            .unwrap()
+            .contains(&agents.display().to_string())
+    );
+    std::fs::write(&agents, "rules").unwrap();
+    assert_eq!(
+        window.ok("agentsMd.state", place.clone()).await["changed"],
+        true
+    );
+    window.ok("agentsMd.restore", place).await;
+    assert!(!agents.exists());
+    assert_eq!(script.requests(), asked);
+    running.stop().await.unwrap();
+}
+
+#[tokio::test]
 async fn the_speed_of_an_answer_is_sent_while_it_arrives_and_kept_with_the_turn() {
     let folder = Folder::new();
     let work = workspace(&folder);

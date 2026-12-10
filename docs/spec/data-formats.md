@@ -50,6 +50,7 @@
 | `task-presets/` | 委託・レビュー | `task-presets.js`、`checkpoints.js`、`execution.js` | 任意 |
 | `usage-history.json` | ローカル使用量の日別集計 | `usage-history.js` | 任意（4.3） |
 | `skill-translations.json` | スキル説明の日本語訳（**課金して作ったもの**） | `skill-translate.js` | 任意 |
+| `improve/`（新版のみ） | スキルと AGENTS.md の改善の材料（`skill-<名前>.md`、`agents-<ハッシュ>.md`。**過去の会話の利用者の発言と最終応答を含む**）と、改善の前に写した対象（`snapshots/<ハッシュ>/manifest.json` と `files/`）。features.md 2.4 | `crates/ad-server/src/skills/improve/` | 対象外 |
 | `dsh-home/.credentials.yaml` | API キー、ChatGPT（SIWC）の認可 | `credentials.js` | 確認（4.2） |
 | `remote.json` | スマホ接続の token | `remote.js` | 不要（接続し直し） |
 | `chrome-tool-profile/`、`chrome-tool.json` | ブラウザー操作ツールの専用プロファイル（**ログイン状態を含む**） | `chrome-mcp.js`、`chrome-state.js` | 確認 |

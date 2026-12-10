@@ -235,9 +235,15 @@
 | `permission.respond` | `{requestId, optionId \| null}` | `null`。`optionId` は `ToolItem.permission.options[]` のもの。`null` は取り消し | :156 |
 | `attachment.add` | `{name, mimeType, data(base64)}` | `ImageRef`（`{file, mimeType, name}`）。10MB まで | :158 |
 | `skills.list` | `{threadId}` または `{workspace}` | `{skills}` | :44 |
-| `skills.overview` | 同上 | `{skills:[{…, descriptionJa?, translatable}]}` | :47 |
+| `skills.overview` | 同上 | `{skills:[{…, descriptionJa?, translatable, improved?}]}`。`improved`（新版）は改善の前に写した状態から変わっていること | :47 |
 | `skills.delete` | `{threadId\|workspace, file, target}` | `{deleted}`。同梱スキルは不可。`target` が実体と違えば拒否 | :50 |
 | `skills.translate` | `{threadId\|workspace, engine}` | `{translated}`。**課金が発生する**（Claude Code の Haiku か Codex の Luna を利用者が選ぶ） | :61 |
+| `skills.usage`（新版） | `{threadId\|workspace}` | `{counts: {名前: 回数}}`。過去30日に全種類のタスクで使われた turn の数（features.md 2.4「スキルと AGENTS.md の改善」）。モデルは使わない | — |
+| `skills.improve`（新版） | `{threadId\|workspace, file, target}` | `{prompt, count}`。材料を `improve/` に書き、対象を写してから依頼文を返す。タスクは画面が開く。使われていなければ失敗 | — |
+| `skills.restore`（新版） | 同上 | `{restored:true}`。最後の改善の前に写した状態へ戻す | — |
+| `agentsMd.state`（新版） | `{workspace}` | `{changed}`。写した後に AGENTS.md が変わったか | — |
+| `agentsMd.improve`（新版） | `{workspace}` | `{prompt, count}`。そのプロジェクトの会話での利用者の発言を材料にする | — |
+| `agentsMd.restore`（新版） | `{workspace}` | `{restored:true}` | — |
 | `subagents.list` | `{threadId}`（どの種類のタスク ID でもよい） | `{subagents: SubagentInfo[]}` | :67 |
 
 `thread.create` は成功すると設定の `lastWorkspace`、`defaultModel`、`defaultEffort`、`defaultPermissionMode`、`defaultToolMode`（新版で追加）、`workspaces` も更新する（保存の失敗は警告だけで、作成は成功扱い）。モデル・思考レベル・権限モード・`toolMode` は `thread.update` で変えたときも保存し、送信欄の PTC は新規タスクの画面で切り替えた時点で `settings.update` により保存する。指定が無い項目は変えない。

@@ -3,6 +3,7 @@
 //! switching it off also stops a call that was already reading the disk.
 
 mod claude;
+mod scenes;
 mod store;
 
 use std::path::{Path, PathBuf};
@@ -13,7 +14,8 @@ use serde_json::{Value, json};
 
 use crate::{CallContext, ToolDef, ToolServer};
 
-pub use store::{HistoryStore, NOTICE};
+pub use scenes::{Ending, SessionTurns, TaskKind, TurnCache, TurnRecord};
+pub use store::{HistoryStore, NOTICE, same_folder};
 
 const OFF: &str = "会話履歴の検索は設定でオフになっています";
 
