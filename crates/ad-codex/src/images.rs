@@ -136,7 +136,32 @@ fn file_stem(name: &str, prompt: &str, now: chrono::DateTime<chrono::Local>) -> 
     }
 }
 
+/// Whether `file` names a place on another computer or a device (`\\host\share`,
+/// `//host/share`, `\\?\UNC\…`, `\\.\…`). The app looks at it outside the sandbox, and
+/// reaching a network path would send the user's Windows sign-in (NTLM) to that host. A
+/// local path, absolute or not, is fine.
+fn names_another_place(file: &str) -> bool {
+    if !cfg!(windows) {
+        return false;
+    }
+    let mut start = file.chars();
+    let separator = |c: Option<char>| matches!(c, Some('\\' | '/'));
+    if !(separator(start.next()) && separator(start.next())) {
+        return false;
+    }
+    // `\\?\C:\…` is a local drive written the long way.
+    let rest = &file[2..];
+    let drive = rest
+        .strip_prefix("?\\")
+        .or_else(|| rest.strip_prefix("?/"))
+        .map(str::as_bytes);
+    !matches!(drive, Some([letter, b':', ..]) if letter.is_ascii_alphabetic())
+}
+
 fn reference_path(file: &str, workspace: &Path) -> anyhow::Result<PathBuf> {
+    if names_another_place(file) {
+        bail!("{file}: network paths and devices cannot be used as references");
+    }
     let path = workspace.join(file);
     let image = path
         .extension()
@@ -594,6 +619,30 @@ impl Images {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn references_on_the_network_are_refused_before_anything_is_reached() {
+        let workspace = Path::new("C:\\work");
+        for file in [
+            "\\\\host\\share\\x.png",
+            "//host/share/x.png",
+            "\\/host/share/x.png",
+            "\\\\?\\UNC\\host\\share\\x.png",
+            "\\\\.\\pipe\\x.png",
+        ] {
+            let error = reference_path(file, workspace).unwrap_err().to_string();
+            assert!(error.contains("network paths"), "{file}: {error}");
+        }
+        for file in [
+            "missing.png",
+            "C:\\nowhere\\x.png",
+            "\\\\?\\C:\\nowhere\\x.png",
+        ] {
+            let error = reference_path(file, workspace).unwrap_err().to_string();
+            assert!(error.contains("file not found"), "{file}: {error}");
+        }
+    }
 
     #[test]
     fn file_names_come_from_the_name_or_the_prompt() {
