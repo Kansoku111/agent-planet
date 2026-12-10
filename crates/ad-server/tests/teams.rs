@@ -1698,6 +1698,67 @@ async fn codex_children_report_and_their_leader_answers_what_they_ask() {
     running.stop().await.unwrap();
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_child_that_does_not_stop_leaves_the_others_stopped_by_stop_all() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let fake = Fake::new(&folder);
+    let log = fake.log.clone();
+    let script = Script::new();
+    script.push(
+        LEAD,
+        [
+            spawn("x1", "codex"),
+            spawn("gamma", "local"),
+            Step::Text("待ちます"),
+            Step::Text("受けました"),
+            Step::Text("止まりました"),
+            Step::Text("はい"),
+        ],
+    );
+    script.push("gamma", [Step::Hang]);
+    let extras = Extras {
+        codex: Some(fake),
+        ..Extras::default()
+    };
+    let (running, mut window) = start_with(&folder, &script, &extras).await;
+    let codex = json!({ "models": models(&[("codex", "gpt-6-luna", Some("low"))]) });
+    let team = create_team(
+        &mut window,
+        json!({ "workspace": work, "choices": choices(codex) }),
+    )
+    .await;
+    tell_leader(&mut window, &team, "二人に任せて").await;
+    script.lead_heard("Hello from the fake.").await;
+    let now = summary(&running, &team);
+    let x1 = child_of(&now, "x1");
+    let gamma = child_of(&now, "gamma");
+    let gamma_task = gamma["taskId"].as_str().unwrap().to_string();
+    eventually("gamma working", || {
+        running.app.tasks.running(&gamma_task).then_some(())
+    })
+    .await;
+    // The Codex child ignores being stopped: its stop fails after Codex's wait.
+    let tell = json!({ "teamId": team.id, "childId": x1["id"], "text": "stubborn one" });
+    window.ok("team.message", tell).await;
+    eventually("x1 working again", || {
+        (sent(&log, "turn/start").len() == 2).then_some(())
+    })
+    .await;
+
+    let refused = window
+        .request("team.stopAll", json!({ "teamId": team.id }))
+        .await
+        .unwrap_err();
+    assert!(refused.contains("停止"), "{refused}");
+    // gamma comes after x1, and was stopped all the same.
+    eventually("gamma stopping", || {
+        (!running.app.tasks.running(&gamma_task)).then_some(())
+    })
+    .await;
+    running.stop().await.unwrap();
+}
+
 /// A client of the MCP server Codex was given, as Codex would be.
 async fn leader_tools(log: &Path) -> McpServer {
     let params = eventually("the leader's tools", || {

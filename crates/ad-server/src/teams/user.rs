@@ -894,6 +894,9 @@ impl Teams {
             children
         };
         let mut stopped = 0;
+        // A child that cannot be stopped does not keep the others running: each is tried,
+        // and the team is saved and shown before the first failure is told.
+        let mut failed = None;
         for child in &children {
             let running = child
                 .task_id
@@ -926,11 +929,15 @@ impl Teams {
             let kind = child.kind;
             if let Err(error) = self.stop_task(kind, &task).boxed().await {
                 self.lock().user_stopped.remove(&child.id);
-                return Err(error);
+                failed.get_or_insert(error);
+                continue;
             }
             stopped += 1;
         }
         self.changed(team_id).await;
+        if let Some(error) = failed {
+            return Err(error);
+        }
         let mut reply = self.reply(team_id)?;
         reply["stopped"] = stopped.into();
         Ok(reply)
