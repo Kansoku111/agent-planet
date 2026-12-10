@@ -6,7 +6,7 @@ import {
 import { act, attachmentUrl, isImageAttachment, setSubagentPanel, useStore, type State } from '../store'
 import type { ImageRef, NoticeItem, PlanItem, SteerItem, SubagentInfo, TextItem, ToolItem, Turn, TurnItem, TurnUsage, UsageScore } from '../types'
 import { UsageCost } from './UsageCost'
-import { duration, fileChanges, formatTokens, formatTokensExact, formatUsd, summarizeTool, toolArgs, usageModelId, type DiffLine, type ToolIcon } from '../util'
+import { approvalText, duration, fileChanges, formatTokens, formatTokensExact, formatUsd, summarizeTool, toolArgs, usageModelId, type DiffLine, type ToolIcon } from '../util'
 import { CopyButton, Markdown } from './Markdown'
 import { FileRef } from './FileRef'
 import { turnAnswer } from '../turn-answer'
@@ -51,7 +51,6 @@ function FileDiff({ path, lines }: { path: string; lines: DiffLine[] }) {
 }
 
 function ApprovalCard({ item, workspace }: { item: ToolItem; workspace: string }) {
-  const summary = summarizeTool(item, workspace)
   const input = toolArgs(item)
   const justification = typeof input.justification === 'string' ? input.justification : null
   const options = item.permission?.options ?? []
@@ -74,7 +73,7 @@ function ApprovalCard({ item, workspace }: { item: ToolItem; workspace: string }
         <span>この操作を許可しますか？</span>
       </div>
       {justification && <p className="approval-reason">{justification}</p>}
-      <pre className="approval-command">{summary.detail?.kind === 'code' ? summary.detail.text.split('\n\n')[0] : `${summary.verb} ${summary.target}`}</pre>
+      <pre className="approval-command">{approvalText(item, workspace)}</pre>
       <div className="approval-actions">
         {options.map((option) => (
           <button

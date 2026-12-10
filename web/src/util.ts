@@ -328,6 +328,15 @@ export function summarizeTool(item: ToolItem, workspace?: string | null): ToolSu
 }
 
 /**
+ * What an approval card shows: the whole call as the model made it, its output left out. Not the
+ * row's detail cut at the first blank line, which would hide the rest of a command with one.
+ */
+export function approvalText(item: ToolItem, workspace?: string | null): string {
+  const summary = computeSummary({ ...item, output: undefined }, workspace)
+  return summary.detail?.kind === 'code' ? summary.detail.text : `${summary.verb} ${summary.target}`
+}
+
+/**
  * The fixed-model delegation tools Agent Planet gives Rpi tasks (FIXED_TOOLS in crates/ad-server/src/tasks/subagents), by the model family they run.
  * `subagent_openscale` is no longer offered (OpenScale was removed); its label stays so older transcripts still name the tool.
  */
