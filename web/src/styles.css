@@ -1569,6 +1569,25 @@ select:focus {
   color: var(--text);
 }
 
+.turn-notification {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--text-subtle);
+  font-size: 13px;
+}
+
+.turn-notification svg {
+  flex: none;
+}
+
+.turn-notification span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .worked.static:hover {
   color: var(--text-subtle);
 }

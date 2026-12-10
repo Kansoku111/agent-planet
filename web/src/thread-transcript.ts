@@ -43,7 +43,7 @@ export function threadMarkdown(
   if (file) lines.push(`- 元の会話ファイル: \`${file}\`（この履歴は省略版です。詳しく見るにはこのファイルを読んでください。JSON Lines 形式（1行1件）で大きいため、検索や一部だけ読む方法が向いています）`)
   if (omitted > 0) lines.push(`- これより前の ${omitted} 件のやり取りは含まれていません`)
   for (const turn of turns) {
-    lines.push('', '## ユーザー', '', turn.user.text.trim() || '（テキストなし）')
+    lines.push('', turn.user.notification ? '## バックグラウンド作業からの知らせ' : '## ユーザー', '', turn.user.text.trim() || '（テキストなし）')
     if (turn.user.images.length) lines.push('', `（画像 ${turn.user.images.length} 枚を添付）`)
     lines.push('', '## エージェント')
     let tools: string[] = []

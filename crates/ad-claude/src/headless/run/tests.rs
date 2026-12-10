@@ -40,6 +40,7 @@ impl Fed {
             user: Prompt {
                 text: "調べて".into(),
                 images: Vec::new(),
+                notification: false,
             },
             items: Vec::new(),
             usage: None,

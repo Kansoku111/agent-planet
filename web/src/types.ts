@@ -323,7 +323,8 @@ export interface Turn {
   status: 'running' | 'done' | 'cancelled' | 'error'
   stopReason: string | null
   error: { message: string; detail?: string } | null
-  user: { text: string; images: ImageRef[]; plan?: boolean }
+  /** `notification`: Claude Code took this turn on news from its background work, given as `text`. */
+  user: { text: string; images: ImageRef[]; plan?: boolean; notification?: boolean }
   items: TurnItem[]
   /** While a Claude Code turn without a terminal has answered and waits for these. */
   background?: BackgroundWork[]

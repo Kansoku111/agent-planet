@@ -183,6 +183,7 @@ mod tests {
             user: Prompt {
                 text: String::new(),
                 images: Vec::new(),
+                notification: false,
             },
             items: Vec::new(),
             usage: None,

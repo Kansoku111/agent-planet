@@ -45,6 +45,8 @@ pattern!(
     r"^<(local-command-|task-notification|bash-(stdout|stderr)>|system-reminder>\s*$)"
 );
 pattern!(REMINDER, r"<system-reminder>(?s:.*?)</system-reminder>");
+pattern!(SUMMARY, r"<summary>((?s:.*?))</summary>");
+pattern!(EVENT, r"<event>((?s:.*?))</event>");
 pattern!(COMMAND, r"<command-name>\s*([^<]*?)\s*</command-name>");
 pattern!(ARGS, r"<command-args>((?s:.*?))</command-args>");
 pattern!(SHELL, r"<bash-input>((?s:.*?))</bash-input>");
@@ -124,6 +126,10 @@ pub enum Item {
 pub struct Prompt {
     pub text: String,
     pub images: Vec<Value>,
+    /// Claude Code started this turn itself, on news from its background
+    /// work; `text` is that news.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub notification: bool,
 }
 
 /// Why a turn ended in an error.
@@ -231,6 +237,36 @@ pub fn user_text(content: &Value) -> String {
         }
     }
     shown.join("\n\n")
+}
+
+/// The news a background-task notification brings, when the user entry is
+/// one: Claude Code takes a turn of its own on it, and a reply to it must not
+/// pass as the answer to the turn before.
+fn notification_text(entry: &Value) -> Option<String> {
+    let text = match &entry["message"]["content"] {
+        Value::String(text) => text.clone(),
+        Value::Array(blocks) => blocks
+            .iter()
+            .filter_map(|block| block["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => return None,
+    };
+    let text = REMINDER.replace_all(&text, "");
+    let text = text.trim();
+    if !text.starts_with("<task-notification") && entry["origin"]["kind"] != "task-notification" {
+        return None;
+    }
+    let mut lines: Vec<String> = SUMMARY
+        .captures_iter(text)
+        .chain(EVENT.captures_iter(text))
+        .map(|found| found[1].trim().to_string())
+        .filter(|part| !part.is_empty())
+        .collect();
+    if lines.is_empty() {
+        lines.push("バックグラウンドの作業から知らせが届きました".to_string());
+    }
+    Some(shorten(&lines.join("\n")))
 }
 
 /// Whether a tool of this name spends tokens that its caller's replies do not report.
@@ -407,7 +443,7 @@ impl Conversation {
         }
     }
 
-    fn start_turn(&mut self, entry: &Value, text: String) {
+    fn start_turn(&mut self, entry: &Value, text: String, notification: bool) {
         self.finish_last(TurnStatus::Done, time_of(entry));
         let id = id_of(&entry["uuid"]).unwrap_or_else(|| format!("turn-{}", self.rev + 1));
         self.turns.push_back(Turn {
@@ -420,6 +456,7 @@ impl Conversation {
             user: Prompt {
                 text,
                 images: Vec::new(),
+                notification,
             },
             items: Vec::new(),
             usage: None,
@@ -590,12 +627,16 @@ impl Conversation {
         if !results.is_empty() {
             return;
         }
+        if let Some(news) = notification_text(entry) {
+            self.start_turn(entry, news, true);
+            return;
+        }
         let text = user_text(content);
         if text.is_empty() {
         } else if text.starts_with("[Request interrupted by user") {
             self.finish_last(TurnStatus::Cancelled, time_of(entry));
         } else {
-            self.start_turn(entry, text);
+            self.start_turn(entry, text, false);
         }
     }
 
@@ -634,7 +675,7 @@ impl Conversation {
             return;
         };
         if self.turns.is_empty() {
-            self.start_turn(entry, String::new());
+            self.start_turn(entry, String::new(), false);
         }
         self.add_usage(entry, pricer);
         self.count_untracked(content);
@@ -1102,6 +1143,45 @@ mod tests {
         let before = built.rev;
         built.add(&queued("q5", json!("もう一つ"), 9, json!({})), &NoPrices);
         assert_eq!(built.rev, before + 1);
+    }
+
+    #[test]
+    fn a_notification_after_the_answer_starts_a_turn_of_its_own() {
+        let news = "<task-notification>\n<task-id>b1</task-id>\n<summary>Monitor event: \"L14\"</summary>\n<event>== grade L14 start</event>\n</task-notification>";
+        let built = conversation(&[
+            user("u1", json!("補正してる？"), 1),
+            assistant("a1", json!([{ "type": "text", "text": "いいえ。" }]), 2),
+            json!({ "type": "system", "subtype": "turn_duration", "timestamp": stamp(3), "uuid": "s1" }),
+            with(
+                user("u2", json!(news), 4),
+                json!({ "origin": { "kind": "task-notification" } }),
+            ),
+            assistant(
+                "a2",
+                json!([{ "type": "tool_use", "id": "t1", "name": "Bash", "input": {} }]),
+                5,
+            ),
+            user(
+                "u3",
+                json!([{ "type": "tool_result", "tool_use_id": "t1", "content": "log" }]),
+                6,
+            ),
+            assistant(
+                "a3",
+                json!([{ "type": "text", "text": "No response requested." }]),
+                7,
+            ),
+        ]);
+        let turns = turns(&built);
+        assert_eq!(turns.len(), 2);
+        assert_eq!(turns[0]["items"][0]["text"], "いいえ。");
+        assert_eq!(turns[0]["items"].as_array().unwrap().len(), 1);
+        assert_eq!(turns[0]["user"].get("notification"), None);
+        assert_eq!(
+            turns[1]["user"],
+            json!({ "text": "Monitor event: \"L14\"\n== grade L14 start", "images": [], "notification": true })
+        );
+        assert_eq!(turns[1]["items"][1]["text"], "No response requested.");
     }
 
     #[test]

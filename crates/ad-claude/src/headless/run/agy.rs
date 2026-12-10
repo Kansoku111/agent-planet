@@ -283,6 +283,7 @@ mod tests {
             user: Prompt {
                 text: "読んで".into(),
                 images: Vec::new(),
+                notification: false,
             },
             items: Vec::new(),
             usage: None,

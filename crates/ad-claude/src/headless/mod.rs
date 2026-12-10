@@ -444,6 +444,7 @@ impl Runner {
             user: TurnPrompt {
                 text: text.to_string(),
                 images: extras.images,
+                notification: false,
             },
             items: Vec::new(),
             usage: None,

@@ -1,6 +1,6 @@
 import { memo, useEffect, useMemo, useState } from 'react'
 import {
-  AlertTriangle, Bot, ChevronDown, ChevronRight, FilePen, FilePlus2, FileText, Globe, Image as ImageIcon,
+  AlertTriangle, Bell, Bot, ChevronDown, ChevronRight, FilePen, FilePlus2, FileText, Globe, Image as ImageIcon,
   Info, ListChecks, Loader2, MonitorCog, Search, ShieldQuestion, SquareTerminal, Wrench, X,
 } from 'lucide-react'
 import { act, attachmentUrl, isImageAttachment, setSubagentPanel, useStore, type State } from '../store'
@@ -436,7 +436,9 @@ export const TurnView = memo(function TurnView({ turn, workspace, taskCost = nul
 
   return (
     <section className="turn">
-      {!hideUser && <UserBubble text={turn.user.text} images={turn.user.images} plan={turn.user.plan} />}
+      {!hideUser && (turn.user.notification
+        ? <div className="turn-notification" title={turn.user.text}><Bell size={13} /><span>{turn.user.text.split('\n')[0]}</span></div>
+        : <UserBubble text={turn.user.text} images={turn.user.images} plan={turn.user.plan} />)}
 
       {notices.map((item) => <Notice key={item.id} item={item as NoticeItem} />)}
       {/* Folded steps still show what the user added during the turn. */}
