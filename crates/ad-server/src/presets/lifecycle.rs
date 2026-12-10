@@ -173,10 +173,33 @@ fn same_model(a: &str, b: &str) -> bool {
     }
 }
 
+/// A worker's first message: the brief, and what the app checks at the end.
+pub(super) fn first_message(run: &Run, kind: WorkerKind) -> anyhow::Result<String> {
+    let checks = serde_json::to_string(&run.checks)?;
+    let brief = run.brief.clone().unwrap_or_default();
+    let prompt: Vec<String> = [
+        // A Claude Code worker has them in its system prompt.
+        match kind {
+            WorkerKind::Thread => protocol::worker_instructions(run),
+            WorkerKind::Claude => String::new(),
+        },
+        format!("依頼:\n{brief}"),
+        run.recording_warning(),
+        format!(
+            "アプリが最後に実行する検証:\n{checks}\n未選択の場合は検証未実行です。自分で必要な確認は省略しないでください。"
+        ),
+    ]
+    .into_iter()
+    .filter(|part| !part.is_empty())
+    .collect();
+    Ok(prompt.join("\n\n"))
+}
+
 /// Refuses a model the pickers do not offer now.
 pub(crate) fn validate_model(app: &App, model: &str) -> anyhow::Result<()> {
     if let Some(id) = model.strip_prefix(crate::agy::PREFIX) {
-        return match app.agy.unusable(id) {
+        // As an AGY leader is refused: past the plan's quota AGY would spend AI credits.
+        return match app.agy.unusable(id).or_else(|| app.agy.credits_refusal()) {
             Some(why) => bail!(why),
             None => Ok(()),
         };
@@ -496,6 +519,7 @@ impl Presets {
             delivery_error: None,
             cancelled: false,
             submitted: false,
+            unbriefed: true,
             extra: Map::new(),
         };
         run.prepare_prompt = Some(protocol::prepare_prompt(&run));
@@ -680,25 +704,31 @@ impl Presets {
             return Err(error);
         }
         self.save(Some(id)).await?;
-        let run = self.require(id)?;
-        let checks = serde_json::to_string(&run.checks)?;
-        let prompt: Vec<String> = [
-            // A Claude Code worker has them in its system prompt.
-            match kind {
-                WorkerKind::Thread => protocol::worker_instructions(&run),
-                WorkerKind::Claude => String::new(),
-            },
-            format!("依頼:\n{brief}"),
-            run.recording_warning(),
-            format!(
-                "アプリが最後に実行する検証:\n{checks}\n未選択の場合は検証未実行です。自分で必要な確認は省略しないでください。"
-            ),
-        ]
-        .into_iter()
-        .filter(|part| !part.is_empty())
-        .collect();
-        self.send_worker(id, &prompt.join("\n\n"), false).await?;
+        let first = first_message(&self.require(id)?, kind)?;
+        self.send_worker(id, &first, false).await?;
+        self.handed_over(id, kind).await?;
         self.name_worker(&self.require(id)?).await
+    }
+
+    /// The first message was handed over. A task has it in its conversation now; a Claude
+    /// Code run may still be refused before its conversation begins ([`Self::unbriefed`]).
+    pub(super) async fn handed_over(&self, id: &str, kind: WorkerKind) -> anyhow::Result<()> {
+        if kind == WorkerKind::Claude {
+            return Ok(());
+        }
+        self.edit(id, |run| run.unbriefed = false);
+        self.save(Some(id)).await
+    }
+
+    /// Whether the worker may not have its first message (`Run::unbriefed`).
+    pub(super) fn unbriefed(&self, run: &Run) -> bool {
+        let Some(worker) = run.worker.as_ref().filter(|_| run.unbriefed) else {
+            return false;
+        };
+        match worker.kind {
+            WorkerKind::Thread => true,
+            WorkerKind::Claude => self.claude.started(&worker.id) == Some(false),
+        }
     }
 
     /// Sends the worker back to unfinished work, unless nothing moved since the last time.

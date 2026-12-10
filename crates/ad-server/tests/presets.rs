@@ -41,6 +41,9 @@ enum Step {
     Write(&'static str, &'static str),
     /// Waits to be stopped.
     Hang,
+    /// Waits for the test, then answers with the step.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    After(Arc<tokio::sync::Notify>, Box<Step>),
 }
 
 /// A fixed-form answer, as the prompts ask for it.
@@ -221,7 +224,7 @@ fn events(step: &Step, request: &Request, call: &str) -> Vec<StreamEvent> {
                 ),
             },
         ],
-        Step::Hang => unreachable!(),
+        Step::Hang | Step::After(..) => unreachable!(),
     }
 }
 
@@ -252,13 +255,17 @@ impl Provider for Script {
             requests.push(request.clone());
             format!("call-{}", requests.len())
         };
-        let step = self
+        let mut step = self
             .lanes
             .lock()
             .unwrap()
             .get_mut(request.agent)
             .and_then(VecDeque::pop_front)
             .unwrap_or(Step::Text("（台本の終わり）"));
+        if let Step::After(gate, then) = step {
+            gate.notified().await;
+            step = *then;
+        }
         if let Step::Hang = step {
             let end = futures::stream::once(async move {
                 cancel.cancelled().await;
@@ -310,6 +317,10 @@ impl Setup for ScriptSetup {
 #[derive(Default)]
 struct Extras {
     claude: bool,
+    /// Where the fake claude is looked for, when not where it was built.
+    claude_at: Option<PathBuf>,
+    /// The home folder the fake claude and agy see.
+    home: Option<PathBuf>,
     codex: Option<PathBuf>,
 }
 
@@ -362,7 +373,16 @@ async fn start(folder: &Folder, script: &Arc<Script>, extras: &Extras) -> (Runni
     #[cfg(windows)]
     if extras.claude {
         let log = folder.0.join("starts.jsonl").to_string_lossy().into_owned();
-        config.claude = claude_options(folder, Some(fake_claude()), &[("FAKE_CLAUDE_LOG", &log)]);
+        let program = extras.claude_at.clone().unwrap_or_else(fake_claude);
+        let home = extras
+            .home
+            .as_ref()
+            .map(|home| home.to_string_lossy().into_owned());
+        let mut env = vec![("FAKE_CLAUDE_LOG", log.as_str())];
+        if let Some(home) = &home {
+            env.push(("USERPROFILE", home.as_str()));
+        }
+        config.claude = claude_options(folder, Some(program), &env);
     }
     let running = common::start_config(config).await;
     let window = Window::open(&running).await;
@@ -902,6 +922,101 @@ async fn a_claude_code_worker_runs_only_on_a_confirmed_sign_in() {
     let got = window.ok("preset.get", json!({ "runId": id })).await;
     let turns = got["turns"].to_string();
     assert!(turns.contains("echo: もう一度"), "{turns}");
+    running.stop().await.unwrap();
+}
+
+/// The worker's first message did not go (its program was gone): going on gives it the brief,
+/// which a resume would not carry.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_worker_that_never_got_its_brief_gets_it_when_the_run_goes_on() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let script = Script::new();
+    let program = folder.0.join("bin").join("claude.exe");
+    std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+    std::fs::copy(fake_claude(), &program).unwrap();
+    let extras = Extras {
+        claude: true,
+        claude_at: Some(program.clone()),
+        ..Extras::default()
+    };
+    let (running, mut window) = start(&folder, &script, &extras).await;
+    let source = parent(&mut window, &script, &work).await;
+    choose(&mut window, "delegate", "claude:haiku", "low").await;
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let brief = Step::After(gate.clone(), Box::new(Step::Brief("ひとつめの依頼")));
+    script.push(PARENT, [brief]);
+    let shown = window
+        .ok("team.claudeAuth", json!({ "workspace": work }))
+        .await;
+    let request = json!({ "requestId": new_id(), "source": thread_source(&source),
+        "kind": "delegate", "authConfirmation": { "challenge": shown["challenge"] } });
+    let created = window.ok("preset.create", request).await;
+    let id = created["run"]["id"].as_str().unwrap().to_string();
+    // Gone once the sign-in was looked at, before the worker is sent its brief.
+    std::fs::remove_file(&program).unwrap();
+    gate.notify_one();
+    // Its sign-in cannot be looked at again before it runs.
+    let failed = in_phase(&mut window, &id, "needs-attention").await;
+    assert!(
+        failed["error"].as_str().unwrap().contains("認証方法の確認"),
+        "{failed:#}"
+    );
+    assert_eq!(failed["worker"]["kind"], "claude");
+
+    std::fs::copy(fake_claude(), &program).unwrap();
+    window.ok("preset.resume", json!({ "runId": id })).await;
+    // The fake answers with the message it got, which has no result.
+    run_where(&mut window, &id, "the answer", |run| {
+        run["phase"] == "needs-attention" && run["report"].as_str().is_some_and(|r| !r.is_empty())
+    })
+    .await;
+    // Only what reached it is echoed: the failed attempt's message is in its turns too.
+    let got = window.ok("preset.get", json!({ "runId": id })).await;
+    let echoed = got["turns"].as_array().unwrap().iter().any(|turn| {
+        turn["items"].as_array().unwrap().iter().any(|item| {
+            item["text"].as_str().is_some_and(|text| {
+                text.starts_with("echo: ") && text.contains("依頼:\nひとつめの依頼")
+            })
+        })
+    });
+    assert!(echoed, "{:#}", got["turns"]);
+    running.stop().await.unwrap();
+}
+
+/// AGY that would spend AI credits past the plan's quota is refused when the run is made, as
+/// an AGY leader is, not once the parent has written the brief.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_antigravity_worker_that_would_spend_credits_is_refused_at_once() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let script = Script::new();
+    let home = folder.0.join("home");
+    let settings = home.join(".gemini").join("antigravity-cli");
+    std::fs::create_dir_all(&settings).unwrap();
+    std::fs::write(settings.join("settings.json"), r#"{"useG1Credits": true}"#).unwrap();
+    let extras = Extras {
+        claude: true,
+        home: Some(home),
+        ..Extras::default()
+    };
+    let (running, mut window) = start(&folder, &script, &extras).await;
+    let source = parent(&mut window, &script, &work).await;
+    eventually("Antigravity's models", || {
+        running.app.agy.offers("agy:gemini-test-high").then_some(())
+    })
+    .await;
+    choose(&mut window, "reviewAgy", "agy:gemini-test-high", "").await;
+    let request = json!({ "requestId": new_id(), "source": thread_source(&source),
+        "kind": "review", "reviewMode": "opinion", "harness": "agy" });
+    let refused = window.request("preset.create", request).await.unwrap_err();
+    assert!(refused.contains("useG1Credits"), "{refused}");
+    assert!(
+        script.requests(PARENT).len() == 1,
+        "the parent was not asked"
+    );
     running.stop().await.unwrap();
 }
 

@@ -306,8 +306,10 @@ Run = { id, requestId, fingerprint, source, sourceSession, sourceModel, kind: "d
   createdAt, updatedAt, report, sourceGone, preparePrompt, parentTurnIds, parentTurnId, parentReport, brief,
   snapshotUnavailable?, diffUnavailable?, warning?, baseline, record, contract,
   worker: {kind: "thread"|"claude", id}, score, result, verification, changedFiles, patch, originalPatch?,
-  replying?, delivery*, error?, cancelled?, lastRetryKey? }
+  replying?, delivery*, error?, cancelled?, lastRetryKey?, unbriefed? }
 ```
+
+- `unbriefed`: 担当が最初のメッセージ（依頼文 brief を含む）をまだ受け取っていない。最初の送信が会話の始まる前に失敗した run で真のまま残り、再開・返信ではその最初のメッセージから送り直す。無い（古い run）ときは受け取り済みとみなす。
 
 - `runs/<id>/`: `instructions.md`、`report.md`、`verification.json`、`changes.patch`。`patch` などは絶対パスで持つので、コピーするなら書き換える。
 - `snapshots/`: 差分を取るための git のスナップショット。`verification/`: `execution.js` の作業場所。どちらも取り込み不要。

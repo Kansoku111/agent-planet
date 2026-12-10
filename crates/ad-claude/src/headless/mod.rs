@@ -317,6 +317,16 @@ impl Runner {
         self.0.lock().live.contains_key(id)
     }
 
+    /// Whether the session's conversation has begun: Claude Code (or AGY) took a message.
+    /// A run refused before that (no program, a sign-in to confirm) leaves it unstarted.
+    pub fn started(&self, id: &str) -> Option<bool> {
+        self.0
+            .lock()
+            .sessions
+            .get(id)
+            .map(|session| session.started)
+    }
+
     pub fn busy(&self) -> bool {
         !self.0.lock().live.is_empty()
     }

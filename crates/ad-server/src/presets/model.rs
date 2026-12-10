@@ -218,6 +218,12 @@ pub struct Run {
     /// request. Without it no worker starts, whatever the conversation file shows.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub submitted: bool,
+    /// The worker may not have its first message, which carries the brief: a task worker
+    /// until the message is handed over, a Claude Code or AGY worker until its conversation
+    /// has begun. Going on then sends that message again. Runs saved before this was kept had
+    /// theirs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unbriefed: bool,
     /// What an old record carries besides.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -273,6 +279,7 @@ impl Run {
                 "baseline",
                 "replying",
                 "submitted",
+                "unbriefed",
             ] {
                 view.remove(private);
             }

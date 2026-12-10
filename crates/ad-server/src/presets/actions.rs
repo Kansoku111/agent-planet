@@ -147,10 +147,24 @@ impl Presets {
         });
         self.save(Some(id)).await?;
         self.step(id, move |presets, id| async move {
+            let run = presets.require(&id)?;
+            // The first send failed before the worker had anything: it starts over from the
+            // brief, which neither a reply nor "go on" would give it.
+            if presets.unbriefed(&run) {
+                let kind = run.worker.as_ref().context("担当がありません")?.kind;
+                let first = super::lifecycle::first_message(&run, kind)?;
+                match &reply {
+                    Some(reply) => {
+                        let text = format!("{}\n{first}\n\n{reply}", protocol::PROMPT_MARK);
+                        presets.send_worker(&id, &text, true).await?;
+                    }
+                    None => presets.send_worker(&id, &first, false).await?,
+                }
+                return presets.handed_over(&id, kind).await;
+            }
             if let Some(reply) = reply {
                 return presets.send_worker(&id, &reply, true).await;
             }
-            let run = presets.require(&id)?;
             let go_on = match run.reads_only() {
                 true => "依頼を途中から再開し、ファイルを変更せず意見の報告を完了してください。",
                 false => "依頼を途中から再開し、未完了の修正・検証を完了してください。",
