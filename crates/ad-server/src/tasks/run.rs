@@ -57,6 +57,8 @@ pub(super) struct Job {
     pub earlier_turns: bool,
     /// What the app does instead of sending the message to the model.
     pub command: Option<Command>,
+    /// The app wrote the message (`Tasks::send_from_app`), not the user.
+    pub from_app: bool,
 }
 
 /// How a turn ended.
@@ -411,7 +413,8 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
     if skill_catalog_on {
         tools.push(Arc::new(tasks.skill_tool()));
     }
-    let goals = GoalRun::new(tasks.clone(), &thread.id, goals_on);
+    let opening = job.from_app.then(|| job.content.clone());
+    let goals = GoalRun::new(tasks.clone(), &thread.id, goals_on, opening);
     if goals_on {
         tools.extend(goals.tools());
     }

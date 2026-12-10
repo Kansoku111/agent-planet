@@ -202,10 +202,13 @@ struct Round {
 #[derive(Debug)]
 struct Origin {
     /// The user in person: the turn's message, or an instruction added since the last
-    /// goal round.
+    /// goal round or the app's message that started the turn.
     direct: bool,
     /// The latest goal round of this turn.
     round: Option<Round>,
+    /// The message that started the turn, when the app wrote it (a team's report, say):
+    /// until the user adds an instruction, the model may close the goal but not change it.
+    opening: Option<Vec<ContentBlock>>,
 }
 
 impl Default for Origin {
@@ -213,26 +216,34 @@ impl Default for Origin {
         Origin {
             direct: true,
             round: None,
+            opening: None,
         }
     }
 }
 
 impl Origin {
-    /// Reads a request's messages: after a goal round, only a message the user added since
-    /// makes the work theirs again; `from_team` tells the subagents' messages, which do not.
-    /// A round that was summarized away stays the app's.
+    /// Reads a request's messages: after a goal round or the app's message, only a message
+    /// the user added since makes the work theirs again; `from_team` tells the subagents'
+    /// messages, which do not. (The app adds instructions only to tasks without goals: a
+    /// team's children and a preset's workers.) A round or a message that was summarized
+    /// away stays the app's.
     fn observe(&mut self, messages: &[Message], from_team: impl Fn(&UserMessage) -> bool) {
-        let Some(round) = &self.round else {
-            return;
+        let anchor = |message: &Message| match (&self.round, &self.opening) {
+            (Some(round), _) => first_text(message) == Some(&round.prompt),
+            // A note the app puts before it (run.rs, for ptc) does not count.
+            (None, Some(opening)) => {
+                matches!(message, Message::User(user) if user.content.ends_with(opening))
+            }
+            (None, None) => false,
         };
-        self.direct = messages
-            .iter()
-            .rposition(|message| first_text(message) == Some(&round.prompt))
-            .is_some_and(|at| {
-                messages[at + 1..]
-                    .iter()
-                    .any(|message| matches!(message, Message::User(user) if !from_team(user)))
-            });
+        if self.round.is_none() && self.opening.is_none() {
+            return;
+        }
+        self.direct = messages.iter().rposition(anchor).is_some_and(|at| {
+            messages[at + 1..]
+                .iter()
+                .any(|message| matches!(message, Message::User(user) if !from_team(user)))
+        });
     }
 }
 
@@ -256,11 +267,25 @@ pub struct GoalRun {
 }
 
 impl GoalRun {
-    pub fn new(tasks: Arc<Tasks>, thread_id: &str, offered: bool) -> Arc<Self> {
+    /// `from_app`: the content of the message that started the turn, when the app wrote it.
+    pub fn new(
+        tasks: Arc<Tasks>,
+        thread_id: &str,
+        offered: bool,
+        from_app: Option<Vec<ContentBlock>>,
+    ) -> Arc<Self> {
+        let origin = match from_app {
+            Some(opening) => Origin {
+                direct: false,
+                round: None,
+                opening: Some(opening),
+            },
+            None => Origin::default(),
+        };
         Arc::new(GoalRun {
             tasks,
             thread_id: thread_id.to_string(),
-            origin: Mutex::default(),
+            origin: Mutex::new(origin),
             offered,
         })
     }
@@ -342,6 +367,7 @@ impl GoalRun {
                 *self.origin() = Origin {
                     direct: false,
                     round: Some(round),
+                    opening: None,
                 };
                 self.tasks.goal_changed(&self.thread_id);
                 EndDecision::Continue(vec![message])
@@ -456,8 +482,11 @@ fn apply(
                     && goal.rounds_started == round.number
             })
         });
+    // Neither the user's nor a round: a turn the app started, such as a team's report to its
+    // leader, which must be able to end the goal.
+    let from_app = !direct && round.is_none();
     let closing = matches!(request.action, Action::Complete | Action::Blocked);
-    if !direct && !(closing && in_round) {
+    if !direct && !(closing && (in_round || from_app)) {
         return Err(if closing {
             "complete and blocked require a direct human turn or the current goal round".into()
         } else {
@@ -615,7 +644,7 @@ impl Tool for UpdateGoal {
                     "action": {
                         "type": "string",
                         "enum": ["edit", "pause", "resume", "complete", "blocked"],
-                        "description": "edit, pause, and resume require a direct top-level human request. complete and blocked are also allowed during an automatic continuation of this goal; blocked is rejected before the configured minimum round count.",
+                        "description": "edit, pause, and resume require a direct top-level human request. complete and blocked are also allowed during an automatic continuation of this goal, where blocked is rejected before the configured minimum round count, and in a turn started by a message from the app.",
                     },
                     "objective": { "type": "string", "description": "Replacement objective for edit only. Otherwise omit it, or use an empty string if all fields are required. Do not copy the current objective." },
                     "max_goal_rounds": { "type": "number", "description": "Replacement positive safe-integer cap for edit only. Otherwise omit it, or use 0 if all fields are required. Do not copy the current round cap." },
@@ -802,6 +831,65 @@ mod tests {
     }
 
     #[test]
+    fn a_turn_the_app_starts_may_close_the_goal_until_the_user_adds_an_instruction() {
+        let mut goal = Some(Goal::new("a".into()));
+        goal.as_mut().unwrap().armed = false;
+        for action in ["edit", "pause", "resume"] {
+            let refused = act(&mut goal, action, false, None).unwrap_err();
+            assert_eq!(
+                refused,
+                "this goal operation requires a direct human turn on a top-level agent"
+            );
+        }
+        let mut blocked = call(&goal, "blocked");
+        blocked["blocked_reason"] = "no key".into();
+        let content = run(&mut goal.clone(), blocked, false, None).unwrap();
+        assert_eq!(
+            content.len(),
+            1,
+            "no round count and no closing instruction"
+        );
+        let content = act(&mut goal, "complete", false, None).unwrap();
+        assert_eq!(content.len(), 1);
+        assert_eq!(goal.as_ref().unwrap().phase, Phase::Complete);
+
+        let user = |content: Vec<ContentBlock>| {
+            Message::User(UserMessage {
+                content,
+                timestamp: 0,
+            })
+        };
+        let text = |text: &str| vec![ContentBlock::text(text)];
+        let opening = text("report");
+        let mut origin = Origin {
+            direct: false,
+            round: None,
+            opening: Some(opening.clone()),
+        };
+        let mut observe = |messages: &[Message]| {
+            origin.observe(messages, |message| {
+                first_text(&Message::User(message.clone()))
+                    == Some("Background subagent a finished.")
+            });
+            origin.direct
+        };
+        let noted = [ContentBlock::text("[ptc note]"), opening[0].clone()];
+        assert!(!observe(&[user(text("earlier")), user(noted.to_vec())]));
+        assert!(
+            !observe(&[
+                user(opening.clone()),
+                user(text("Background subagent a finished."))
+            ]),
+            "a subagent's notice is not the user's"
+        );
+        assert!(observe(&[user(noted.to_vec()), user(text("change it"))]));
+        assert!(
+            !observe(&[user(text("summary"))]),
+            "the message was summarized away"
+        );
+    }
+
+    #[test]
     fn armed_is_not_saved() {
         let saved = serde_json::to_string(&Goal::new("a".into())).unwrap();
         assert!(!saved.contains("armed"), "{saved}");
@@ -826,6 +914,7 @@ mod tests {
         let mut origin = Origin {
             direct: false,
             round: Some(round),
+            opening: None,
         };
         let mut observe = |messages: &[Message]| {
             origin.observe(messages, |message| {

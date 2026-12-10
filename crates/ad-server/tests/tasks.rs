@@ -1536,6 +1536,84 @@ async fn a_stop_ends_the_goals_own_rounds_until_the_user_asks_again() {
 }
 
 #[tokio::test]
+async fn a_turn_the_app_starts_may_end_the_goal_but_not_change_it() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let script = Script::new([Step::Text("調べます"), Step::Hang]);
+    let (running, mut window) = start(&folder, &script).await;
+    let thread = create(&mut window, &work, "read-only", "/goal 調べ物").await;
+    while script.requests() < 2 {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    window
+        .ok("thread.cancel", json!({ "threadId": thread }))
+        .await;
+    window.turn_ended(&thread).await;
+    let listed = window.ok("thread.get", json!({ "threadId": thread })).await;
+    let id = listed["thread"]["goal"]["id"].as_str().unwrap().to_string();
+
+    // A team's report, say: the goal, active but disarmed by the stop, is the user's to
+    // change, pause or resume, until they add an instruction to this very turn.
+    let gate = Arc::new(Notify::new());
+    let edit = json!({ "goal_id": id, "revision": 1, "action": "edit", "objective": "別の調べ物" });
+    for step in [
+        Step::Goal("edit"),
+        Step::Goal("pause"),
+        Step::Goal("resume"),
+        Step::After(gate.clone(), Box::new(Step::Tool("get_goal", json!({})))),
+        Step::Tool("update_goal", edit),
+        Step::Text("変えました"),
+    ] {
+        script.push(step);
+    }
+    running
+        .app
+        .tasks
+        .send_from_app(&thread, "子の報告です".into(), Vec::new())
+        .await
+        .unwrap();
+    while script.requests() < 6 {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let steer =
+        json!({ "threadId": thread, "messageId": new_id(), "text": "目標を変えて", "images": [] });
+    let steered = window.ok("thread.steer", steer).await;
+    assert_eq!(steered["steered"], true, "{steered}");
+    gate.notify_one();
+    let turn = window.turn_ended(&thread).await;
+    assert_eq!(turn["status"], "done", "{turn}");
+    for request in [3, 4, 5] {
+        let refused = script.texts(request).pop().unwrap();
+        assert!(
+            refused.contains("requires a direct human turn"),
+            "{request}: {refused}"
+        );
+    }
+    assert!(script.texts(6).iter().any(|text| text == "目標を変えて"));
+    let edited = script.texts(7).pop().unwrap();
+    assert!(edited.contains("\"objective\":\"別の調べ物\""), "{edited}");
+
+    // Another report closes it, with no closing instruction: that is for a goal's own round.
+    let complete = json!({ "goal_id": id, "revision": 2, "action": "complete" });
+    script.push(Step::Tool("update_goal", complete));
+    script.push(Step::Text("完了です"));
+    running
+        .app
+        .tasks
+        .send_from_app(&thread, "子の最後の報告です".into(), Vec::new())
+        .await
+        .unwrap();
+    window.turn_ended(&thread).await;
+    let done = script.texts(9).pop().unwrap();
+    assert!(done.contains("\"phase\":\"complete\""), "{done}");
+    assert!(!done.contains("<goal_complete>"), "{done}");
+    let listed = window.ok("thread.get", json!({ "threadId": thread })).await;
+    assert_eq!(listed["thread"]["goal"]["phase"], "complete", "{listed}");
+    assert_eq!(listed["thread"]["goal"]["objective"], "別の調べ物");
+    running.stop().await.unwrap();
+}
+
+#[tokio::test]
 async fn a_task_shows_the_reasoning_level_that_is_really_used() {
     let folder = Folder::new();
     let work = workspace(&folder);

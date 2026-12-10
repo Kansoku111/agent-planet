@@ -265,7 +265,8 @@ impl Tasks {
     }
 
     /// A message the app writes to a task: it takes no command, starts no goal and is not
-    /// the user's.
+    /// the user's, so that the turn it starts may end the task's goal but not change, pause or
+    /// resume it (goal.rs).
     pub async fn send_from_app(
         self: &Arc<Self>,
         id: &str,

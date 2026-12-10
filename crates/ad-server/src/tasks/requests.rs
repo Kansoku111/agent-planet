@@ -328,6 +328,7 @@ impl Tasks {
             content,
             earlier_turns,
             command,
+            from_app: matches!(origin, Origin::App),
         };
         tokio::spawn(run::run(self.clone(), live, job));
         if from_user {
