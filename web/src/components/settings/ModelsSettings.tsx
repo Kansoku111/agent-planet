@@ -125,6 +125,7 @@ function Subagents() {
             }}
           >
             <ModelField
+              wheel={false}
               label={name}
               labelAction={
                 <Dropdown portal placement="bottom" width={160} trigger={({ toggle, open }) => (

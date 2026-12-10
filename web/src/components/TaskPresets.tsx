@@ -48,7 +48,7 @@ export function TaskPresetModels() {
       const currentName = knownAgyModel(server, model)?.name
       const available = currentName || groupsHold(groups, model)
       const label = role === 'delegate' ? LABEL.delegate : LABEL.review
-      return <ModelField key={role} label={label + (model && !available ? '（利用不可）' : '')} value={model} groups={groups} currentName={currentName} disabled={saving}
+      return <ModelField key={role} wheel={false} label={label + (model && !available ? '（利用不可）' : '')} value={model} groups={groups} currentName={currentName} disabled={saving}
         effort={effort} efforts={workflowOptions(effort, levels)} allowClearUnavailableEffort
         onEffort={(value) => void change(role, model, value)}
         onChange={(value) => void change(role, value, workflowEffort(effort, workflowLevels(server.catalog, value), true))} />
