@@ -219,6 +219,7 @@ pub(crate) async fn execute(
         turns: 0,
         continuations: 0,
         repetition: RepetitionTracker::default(),
+        truncated_calls: 0,
         overflow_retries: 0,
         pressure_compaction_stopped: false,
     };
@@ -248,6 +249,8 @@ struct Run {
     turns: u32,
     continuations: u32,
     repetition: RepetitionTracker,
+    /// 出力上限で切れてツール呼び出しを実行しなかった応答の連続回数。
+    truncated_calls: u32,
     overflow_retries: u32,
     /// 事前の要約が失敗したり効かなかったりしたら、この実行では繰り返さない
     /// (毎ターン要約の要求を払い続けないため)。超過エラーからの回復は残る。
@@ -319,6 +322,19 @@ impl Run {
             }
 
             let mut repeated = None;
+            let mut truncated = None;
+            if reply.stop_reason != StopReason::Length {
+                self.truncated_calls = 0;
+            } else if let Some(call) = calls.last() {
+                self.truncated_calls += 1;
+                let limit = self.shared.settings.repetition.truncated_stop_at;
+                if limit.is_some_and(|limit| self.truncated_calls >= limit) {
+                    truncated = Some(format!(
+                        "出力上限で切れたツール呼び出し（{}）が {} 回続いたので止めました。",
+                        call.name, self.truncated_calls
+                    ));
+                }
+            }
             let outputs = if calls.is_empty() {
                 Vec::new()
             } else if reply.stop_reason == StopReason::Length {
@@ -351,6 +367,9 @@ impl Run {
             }
             if let Some((tool_name, count)) = repeated {
                 return self.end(RunStatus::RepetitionStopped { tool_name, count });
+            }
+            if let Some(message) = truncated {
+                return self.end(RunStatus::Failed(message));
             }
             let info = TurnInfo {
                 turn: self.turns,

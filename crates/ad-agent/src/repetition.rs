@@ -21,6 +21,10 @@ pub struct RepetitionPolicy {
     pub hard_stop_at: Option<u32>,
     /// 数えないツール。数も連続も切らない (待機や状態確認用)。
     pub exclude: Vec<String>,
+    /// 出力上限で切れて実行しなかったツール呼び出しの応答が続いたとき、実行を止める
+    /// 回数。引数が毎回上限を超えるモデルは送り直しを繰り返し、そのたびに上限いっぱい
+    /// の出力に課金されるため。切れなかった応答が挟まれば数え直す。
+    pub truncated_stop_at: Option<u32>,
 }
 
 impl Default for RepetitionPolicy {
@@ -30,6 +34,7 @@ impl Default for RepetitionPolicy {
             stop_at: Some(8),
             hard_stop_at: Some(20),
             exclude: Vec::new(),
+            truncated_stop_at: Some(3),
         }
     }
 }
@@ -41,6 +46,7 @@ impl RepetitionPolicy {
             stop_at: None,
             hard_stop_at: None,
             exclude: Vec::new(),
+            truncated_stop_at: None,
         }
     }
 }

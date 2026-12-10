@@ -310,6 +310,50 @@ async fn calls_from_a_truncated_response_are_not_executed() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn truncated_calls_over_and_over_stop_the_run() {
+    let log = Log::default();
+    let cut = || Script::Steps(call_steps(&[("a", "write", json!({}))], StopReason::Length));
+    let provider = FakeProvider::new([cut(), cut(), cut(), text("never asked")]);
+    let agent = builder(&provider)
+        .tools(vec![FakeTool::new("write", Behaviour::Echo, &log)])
+        .build();
+
+    let outcome = agent.prompt(user_message("go")).unwrap().wait().await;
+
+    let RunStatus::Failed(message) = &outcome.status else {
+        panic!("{:?}", outcome.status);
+    };
+    assert!(
+        message.contains("出力上限") && message.contains("3"),
+        "{message}"
+    );
+    assert!(entries(&log).is_empty());
+    assert_eq!(provider.requests().len(), 3);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_response_that_was_not_cut_counts_truncated_calls_again() {
+    let log = Log::default();
+    let cut = || Script::Steps(call_steps(&[("a", "write", json!({}))], StopReason::Length));
+    let provider = FakeProvider::new([
+        cut(),
+        cut(),
+        calls(&[("b", "write", json!({"path": "x"}))]),
+        cut(),
+        cut(),
+        text("done"),
+    ]);
+    let agent = builder(&provider)
+        .tools(vec![FakeTool::new("write", Behaviour::Echo, &log)])
+        .build();
+
+    let outcome = agent.prompt(user_message("go")).unwrap().wait().await;
+
+    assert_eq!(outcome.status, RunStatus::Completed);
+    assert_eq!(provider.requests().len(), 6);
+}
+
+#[tokio::test(start_paused = true)]
 async fn only_one_run_at_a_time() {
     let release = gate();
     let provider = FakeProvider::new([Script::Steps(
