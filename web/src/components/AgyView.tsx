@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react'
 import { ArrowDown, ArrowUp, ChevronDown, Loader2, Paperclip, Shield, ShieldAlert, ShieldCheck, ShieldHalf, ShieldQuestion, X } from 'lucide-react'
+import { noteImproveSend } from '../improve'
 import { act, isImageAttachment, isNarrow, isTouch, toast, uploadAttachment, upsertAgyTask, useStore } from '../store'
 import type { AgyMode, AgyTaskSummary, Attachment } from '../types'
 import { getDraft, useDraft, useImeField, imeComposing } from '../drafts'
@@ -72,6 +73,7 @@ export function AgyView({ taskId }: { taskId: string }) {
   const send = async () => {
     const sentText = getDraft(draftKey), sentImages = images
     if (busy || uploading > 0 || working || (!sentText.trim() && !sentImages.length)) return
+    noteImproveSend(taskId)
     setBusy(true)
     const result = await act('agy.task.send', { taskId, text: sentText.trim(), images: sentImages.map(({ file, mimeType, name }) => ({ file, mimeType, name })) })
     setBusy(false)

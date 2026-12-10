@@ -15,11 +15,13 @@ export interface UnsentView {
   prompt: string
   /** Whether it is the task on screen. */
   shown: boolean
+  /** Whether a send from its field began: the field keeps the request until the task takes it. */
+  sending: boolean
 }
 
 /** `forget`: it ran, was edited or is gone, so it stays; `wait`: still on screen; `remove`: left as opened. */
-export function unsentFate({ kind, task, turns, draft, prompt, shown }: UnsentView): 'forget' | 'wait' | 'remove' {
-  if (!task || turns > 0 || draft !== prompt) return 'forget'
+export function unsentFate({ kind, task, turns, draft, prompt, shown, sending }: UnsentView): 'forget' | 'wait' | 'remove' {
+  if (!task || sending || turns > 0 || draft !== prompt) return 'forget'
   const ran = kind === 'cl'
     ? task.activity !== 'idle'
     : kind === 'gp'

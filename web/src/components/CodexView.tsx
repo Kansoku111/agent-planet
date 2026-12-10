@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { ArrowDown, ArrowUp, Loader2, Paperclip, X } from 'lucide-react'
+import { noteImproveSend } from '../improve'
 import { act, isImageAttachment, isNarrow, isTouch, loadCodexPermissions, request, toast, uploadAttachment, upsertCodexTask, useStore } from '../store'
 import type { Attachment, CodexTaskSummary } from '../types'
 import { getDraft, useDraft, useImeField, imeComposing } from '../drafts'
@@ -62,6 +63,7 @@ export function CodexView({ taskId }: { taskId: string }) {
   const send = async () => {
     const sentText = getDraft(draftKey), sentImages = images
     if (busy || uploading > 0 || (!sentText.trim() && !sentImages.length)) return
+    noteImproveSend(taskId)
     setBusy(true)
     const child = team?.children.find((entry) => entry.kind === 'codex' && entry.taskId === taskId)
     const result = child

@@ -19,7 +19,14 @@ export const IMPROVE_KINDS: { id: ImproveKind; label: string }[] = [
  * and untouched is removed, so that it does not stay in the list.
  */
 const unsent = new Map<string, { kind: UnsentKind; prompt: string }>()
+/** Tasks of `unsent` the user began to send from (a CL task takes it only once Claude Code is up). */
+const sending = new Set<string>()
 let watching = false
+
+/** A send from the task's field began; called by the task views. */
+export function noteImproveSend(id: string) {
+  if (unsent.has(id)) sending.add(id)
+}
 
 const draftKey = (kind: UnsentKind, id: string) =>
   `${kind === 'cl' ? 'terminal' : kind === 'gp' ? 'codex' : 'agy'}:${id}`
@@ -40,10 +47,11 @@ function watch() {
       const turns = kind === 'gp' ? state.codexTurns[id]?.length : kind === 'ag' ? state.agyTurns[id]?.length : 0
       const fate = unsentFate({
         kind, task, turns: turns ?? 0, draft: getDraft(draftKey(kind, id)), prompt,
-        shown: 'id' in route && route.id === id,
+        shown: 'id' in route && route.id === id, sending: sending.has(id),
       })
       if (fate === 'wait') continue
       unsent.delete(id)
+      sending.delete(id)
       if (fate === 'forget') continue
       setDraft(draftKey(kind, id), '')
       const method = kind === 'cl' ? 'terminal.remove' : kind === 'gp' ? 'codex.task.remove' : 'agy.task.remove'

@@ -12,6 +12,7 @@ import { act, isNarrow, isTouch, navigate, onHello, onTerminalData, openExternal
 import { getDraft, useDraft, useImeField, imeComposing } from '../drafts'
 import type { Attachment, TerminalSummary } from '../types'
 import { copyText, workspaceLabel } from '../util'
+import { noteImproveSend } from '../improve'
 import { sendTerminalMessage } from '../terminal-send'
 import { AttachmentStrip } from './AttachmentStrip'
 import { ConfirmDialog } from './Modal'
@@ -240,6 +241,7 @@ function TouchKeys({ terminalId, term, working, showKeys, showComposer, tools, e
   const [dragging, setDragging] = useState(false)
   const submit = async () => {
     if (sending || uploading > 0) return
+    noteImproveSend(terminalId)
     // Read from the store: the IME's last text settles into it as the button is pressed.
     const sent = getDraft(`terminal:${terminalId}`)
     if (attachments.length) {
