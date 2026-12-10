@@ -725,7 +725,7 @@ impl Team {
             self.to_lead(message);
             return Ok(());
         }
-        let (index, model_value, effort) = {
+        let (index, model_value, effort, cwd) = {
             let mut state = self.state();
             let index = state.find(to)?;
             let child = &mut state.children[index];
@@ -744,8 +744,16 @@ impl Team {
                 index,
                 child.record.model_value.clone(),
                 child.record.effort.clone(),
+                child.record.cwd.clone(),
             )
         };
+        // An idle child starts again where it worked, under this turn's mode: a folder allowed
+        // when it was made (read-only or full access) may not be now.
+        let (parent, mode) = (self.lead.workspace.clone(), self.lead.mode);
+        blocking(move || Ok(check_child_folder(&parent, PathBuf::from(cwd), mode)))
+            .await
+            .map_err(|error| format!("{error:#}"))?
+            .map_err(|error| format!("{to} cannot start again: {error}"))?;
         // An idle child starts again on the model it had.
         let selection = self.select(&model_value, effort.as_deref().unwrap_or_default())?;
         let cancel = self.cancel_token()?;

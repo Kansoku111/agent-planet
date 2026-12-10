@@ -629,6 +629,53 @@ async fn a_subagent_cannot_ask_for_more_access() {
 }
 
 #[tokio::test]
+async fn a_child_made_outside_the_folder_does_not_start_again_once_the_task_writes_there() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let outside = folder.0.join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    let script = Script::new();
+    script.push(
+        LEAD,
+        [
+            Step::Tool(
+                "subagent",
+                json!({ "description": "見る", "prompt": "見てください",
+                    "cwd": outside.to_string_lossy() }),
+            ),
+            Step::Text("見ました"),
+        ],
+    );
+    script.push("agent-1", [Step::Text("見ました")]);
+    let (running, mut window) = start(&folder, &script).await;
+    let thread = create(&mut window, &work, "read-only", "見て").await;
+    let turn = window.turn_ended(&thread).await;
+    assert_eq!(turn["status"], "done", "{turn}");
+
+    let change = json!({ "threadId": thread, "permissionMode": "workspace-write" });
+    window.ok("thread.update", change).await;
+    script.push(
+        LEAD,
+        [
+            Step::Tool(
+                "send_message",
+                json!({ "agent": "agent-1", "message": "そこに書いて" }),
+            ),
+            Step::Text("断られました"),
+        ],
+    );
+    send(&mut window, &thread, "書かせて").await;
+    let turn = window.turn_ended(&thread).await;
+    assert_eq!(turn["status"], "done", "{turn}");
+    let output = tools_of(&turn)[0]["output"].as_str().unwrap().to_string();
+    assert!(output.contains("agent-1 cannot start again"), "{output}");
+    assert!(output.contains("inside the working directory"), "{output}");
+    assert_eq!(script.requests("agent-1").len(), 1);
+    assert_eq!(subagents(&mut window, &thread).await[0]["status"], "done");
+    running.stop().await.unwrap();
+}
+
+#[tokio::test]
 async fn a_fork_sees_the_finished_turns_and_a_chosen_model_gets_its_own_tool() {
     let folder = Folder::new();
     let work = workspace(&folder);
