@@ -39,7 +39,8 @@ export function AgentTaskHeader({ mark, markClass = '', title, workspace, state,
   const [renaming, setRenaming] = useState(false)
   const [removing, setRemoving] = useState(false)
   const [draft, setDraft] = useState(title)
-  useEffect(() => setDraft(title), [title])
+  // Not while the name is edited: a title the server sends would replace what is being typed.
+  useEffect(() => { if (!renaming) setDraft(title) }, [title, renaming])
   const save = async () => {
     setRenaming(false)
     if (onRename && draft.trim() && draft.trim() !== title) await onRename(draft.trim())

@@ -129,7 +129,8 @@ const Header = memo(function Header({ thread, presetOpen, onPresetToggle }: { th
   const [renaming, setRenaming] = useState(false)
   const [title, setTitle] = useState(thread.title)
   const [removing, setRemoving] = useState(false)
-  useEffect(() => setTitle(thread.title), [thread.title])
+  // Not while the name is edited: a title the server sends would replace what is being typed.
+  useEffect(() => { if (!renaming) setTitle(thread.title) }, [thread.title, renaming])
   const save = async () => {
     setRenaming(false)
     if (title.trim() && title.trim() !== thread.title) await act('thread.update', { threadId: thread.id, title: title.trim() })

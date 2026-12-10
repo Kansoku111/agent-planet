@@ -98,7 +98,9 @@ function Header({ terminal, mode, onMode, onRestart, presetOpen, onPresetToggle 
   const [renaming, setRenaming] = useState(false)
   const [removing, setRemoving] = useState(false)
   const [title, setTitle] = useState(terminal.title)
-  useEffect(() => setTitle(terminal.title), [terminal.title])
+  // While the name is edited, a title the server sends (Claude Code renames its terminal as it
+  // works) must not replace what is being typed.
+  useEffect(() => { if (!renaming) setTitle(terminal.title) }, [terminal.title, renaming])
   const save = async () => {
     setRenaming(false)
     if (title.trim() && title.trim() !== terminal.title) await act('terminal.update', { terminalId: terminal.id, title: title.trim() })
