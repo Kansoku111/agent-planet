@@ -139,8 +139,13 @@ fn apply(
     if found.is_empty() {
         return Err(not_found(&shown, &text.lf, &request.old));
     }
-    if !request.replace_all && found.len() > 1 {
-        return Err(ambiguous(&shown, &text.lf, &found));
+    if !request.replace_all {
+        // Counted with overlaps: in "\n\n\n", "\n\n" starts at two places, which
+        // `match_indices` (taking each match after the last) sees as one.
+        let starts = every_start(&text.lf, &request.old);
+        if starts.len() > 1 {
+            return Err(ambiguous(&shown, &text.lf, &starts));
+        }
     }
 
     let replacement = if uses_crlf(raw) {
@@ -221,6 +226,18 @@ fn uses_crlf(raw: &str) -> bool {
 
 fn line_of(text: &str, at: usize) -> usize {
     text[..at].matches('\n').count() + 1
+}
+
+/// Where `old` starts in `text`, overlapping matches included.
+fn every_start(text: &str, old: &str) -> Vec<usize> {
+    let mut starts = Vec::new();
+    let mut from = 0;
+    while let Some(at) = text[from..].find(old).map(|at| from + at) {
+        starts.push(at);
+        // On to the next character after this start.
+        from = at + text[at..].chars().next().map_or(1, char::len_utf8);
+    }
+    starts
 }
 
 fn ambiguous(shown: &str, text: &str, found: &[usize]) -> Failure {

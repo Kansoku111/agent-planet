@@ -611,6 +611,36 @@ async fn edit_requires_a_unique_match_unless_replacing_all() {
 }
 
 #[tokio::test]
+async fn edit_counts_overlapping_matches_as_more_than_one() {
+    let ws = Workspace::new();
+    for (name, text, old) in [("blank.txt", "\n\n\n", "\n\n"), ("a.txt", "aaa", "aa")] {
+        ws.file(name, text);
+        let refused = ws
+            .run(
+                &EditTool,
+                json!({ "file_path": name, "old_string": old, "new_string": "b" }),
+            )
+            .await;
+        let message = err(&refused);
+        assert!(
+            message.contains("old_string matched 2 times in"),
+            "{name}: {message}"
+        );
+        assert_eq!(ws.text(name), text, "{name}");
+    }
+    // One match, even next to a partial one, is still one.
+    ws.file("one.txt", "aab");
+    let edited = ws
+        .run(
+            &EditTool,
+            json!({ "file_path": "one.txt", "old_string": "ab", "new_string": "c" }),
+        )
+        .await;
+    ok(&edited);
+    assert_eq!(ws.text("one.txt"), "ac");
+}
+
+#[tokio::test]
 async fn edit_failures_say_what_to_fix() {
     let ws = Workspace::new();
     ws.file("a.py", "def f():\n    return 1\n");
