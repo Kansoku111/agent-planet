@@ -681,7 +681,9 @@ impl Team {
             (state.children.len() - 1, name)
         };
         self.publish(index);
-        self.save().await;
+        // Started before anything is awaited: the tool call can be cut off at an await (the
+        // turn's stop lets a call finish only for a while), and a child listed as running
+        // with nothing running it would keep the turn from ever ending.
         let first = child::First {
             seed,
             task: tools::task_message(&args.prompt),
@@ -693,6 +695,7 @@ impl Team {
             selection,
             cancel,
         );
+        self.save().await;
         Ok(name)
     }
 
@@ -769,9 +772,10 @@ impl Team {
             });
         }
         self.publish(index);
-        self.save().await;
+        // Before the await, as in `spawn`.
         let start = child::Start::Again(vec![message]);
         child::start(self.clone(), index, start, selection, cancel);
+        self.save().await;
         Ok(())
     }
 
