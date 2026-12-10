@@ -212,12 +212,14 @@ async fn serve(
 
     tracing::info!("data: {}", paths.home.display());
     if options.dev {
+        let url = format!("http://127.0.0.1:5173/?t={token}");
         tracing::info!(
-            "dev UI: http://127.0.0.1:5173/?t={token} (set AGENT_PLANET_PORT={} for vite)",
+            "dev UI: {} (set AGENT_PLANET_PORT={} for vite)",
+            server::logged_url(&url),
             running.port
         );
     } else {
-        tracing::info!("open: {}", running.url());
+        tracing::info!("open: {}", server::logged_url(&running.url()));
     }
     // After a takeover the old window reconnects on its own.
     let reconnects = takeover

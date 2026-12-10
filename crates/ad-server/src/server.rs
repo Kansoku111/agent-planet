@@ -125,6 +125,24 @@ pub fn window_url(port: u16, token: &str) -> String {
     format!("http://127.0.0.1:{port}/?t={token}")
 }
 
+/// A window's URL as the log shows it: whole only when the log goes to a terminal. Started by
+/// `launch`, the log is launcher.log, which a user may be asked to share; the token in it
+/// would let anyone with it act as the window.
+pub fn logged_url(url: &str) -> String {
+    use std::io::IsTerminal as _;
+    if std::io::stdout().is_terminal() {
+        return url.to_string();
+    }
+    without_token(url)
+}
+
+fn without_token(url: &str) -> String {
+    match url.split_once("?t=") {
+        Some((page, _)) => format!("{page} (the token is in server.json)"),
+        None => url.to_string(),
+    }
+}
+
 /// A new secret for the window's URL.
 pub fn new_token() -> anyhow::Result<String> {
     let mut bytes = [0u8; 24];
@@ -397,5 +415,18 @@ pub async fn exit_when_idle(app: Arc<App>, after: Duration) {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_logged_url_leaves_the_token_out() {
+        let url = window_url(4000, "secret-token");
+        let logged = without_token(&url);
+        assert!(!logged.contains("secret-token"), "{logged}");
+        assert!(logged.starts_with("http://127.0.0.1:4000/"), "{logged}");
     }
 }

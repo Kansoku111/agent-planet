@@ -4,7 +4,7 @@
 
 ## 起動
 
-- `agent-planet.exe launch`（ソースでは `ad-server launch`）はサーバーを窓なしの別プロセスで起動し、応答できるようになったら終わる。起動できなければ終了コード 1。サーバーの出力はデータフォルダの `launcher.log`、前回の分は `launcher.prev.log`（落ちたときに読むのはこちら）。
+- `agent-planet.exe launch`（ソースでは `ad-server launch`）はサーバーを窓なしの別プロセスで起動し、応答できるようになったら終わる。起動できなければ終了コード 1。サーバーの出力はデータフォルダの `launcher.log`、前回の分は `launcher.prev.log`（落ちたときに読むのはこちら）。窓の URL は、出力が端末でないとき（このログ）にはトークン（`?t=`）を除いて書く。
 - 同じ版が動いていれば、その窓を開いて終わる。古い版が作業中なら、作業が終わるのを待って入れ替わる。
 - `AgentPlanet.cmd`（失敗すると画面に理由が残る）と `scripts/launch.vbs`（ショートカット用。コンソールを出さない）は `launch` を呼ぶ。
 - ソースから動かすとき（`target\<プロファイル>\ad-server.exe` の上に `Cargo.toml` と `crates/ad-server` がある）、`launch` はその exe をデータフォルダの `app-run/ad-server.exe` へ写して、写しを動かす。Windows では動いている exe を上書きできず、`cargo build` が失敗するため。元の exe とチェックアウトの場所は `app-run/source.json` に書く。画面は `AGENT_PLANET_WEB_DIST` でチェックアウトの `web/dist` を渡す。

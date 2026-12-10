@@ -197,7 +197,7 @@ impl Launch<'_> {
                     show(&url);
                 }
                 if !stale {
-                    tracing::info!("already running: {url}");
+                    tracing::info!("already running: {}", crate::server::logged_url(&url));
                     return Ok(Claim::Defer);
                 }
                 // Idle yet it refused to quit (or it just went away).
