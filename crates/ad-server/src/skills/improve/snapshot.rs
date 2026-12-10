@@ -27,6 +27,8 @@ const SKIPPED_FOLDERS: &[&str] = &[
     ".ruff_cache",
 ];
 const MANIFEST: &str = "manifest.json";
+/// Beside the copy: what the last putting back overwrote or removed.
+const REPLACED: &str = "replaced";
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -205,19 +207,43 @@ impl Snapshots {
 
     /// Puts `target` back as its copy under `key` has it: changed and removed files are
     /// written again, files added since are removed.
+    ///
+    /// What it overwrites or removes is first kept in `replaced/` beside the copy, until the
+    /// next putting back. The copy can be weeks old, and by then the folder may hold work
+    /// that no improvement made (a skill's own data, the user's edits), which nothing else
+    /// could bring back.
     pub fn restore(&self, key: &str, target: &Path) -> anyhow::Result<()> {
         let Some(manifest) = self.manifest(key) else {
             bail!("元に戻すための保存がありません");
         };
         ensure!(manifest.target == target, "保存した場所と違います");
-        let files = self.dir(key).join("files");
+        let dir = self.dir(key);
+        let files = dir.join("files");
+        let replaced = dir.join(REPLACED);
+        if replaced.exists() {
+            std::fs::remove_dir_all(&replaced).context("前に退避したファイルを消せません")?;
+        }
+        let keep = |name: &str, from: &Path| -> anyhow::Result<()> {
+            let to = replaced.join(name);
+            if let Some(parent) = to.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::copy(from, &to)
+                .with_context(|| format!("{} を退避できません", from.display()))?;
+            Ok(())
+        };
         if !manifest.folder {
+            let saved = files.join("file");
             if manifest.files.is_empty() {
                 if target.exists() {
+                    keep("file", target)?;
                     std::fs::remove_file(target)?;
                 }
-            } else {
-                std::fs::copy(files.join("file"), target)?;
+            } else if !same_bytes(&saved, target) {
+                if target.is_file() {
+                    keep("file", target)?;
+                }
+                std::fs::copy(saved, target)?;
             }
             return Ok(());
         }
@@ -226,6 +252,7 @@ impl Snapshots {
         for (name, _) in &listing.files {
             let saved = manifest.files.contains(name) || manifest.kept.contains(name);
             if !saved {
+                keep(name, &target.join(name))?;
                 std::fs::remove_file(target.join(name))
                     .with_context(|| format!("{name} を削除できません"))?;
             }
@@ -234,6 +261,9 @@ impl Snapshots {
             let path = target.join(name);
             if same_bytes(&files.join(name), &path) {
                 continue;
+            }
+            if path.is_file() {
+                keep(name, &path)?;
             }
             if let Some(parent) = path.parent() {
                 std::fs::create_dir_all(parent)?;
@@ -302,6 +332,17 @@ mod tests {
             "dep 2"
         );
         assert!(!snapshots.changed(&key, &skill));
+        // What putting back took away can still be found.
+        let replaced = snapshots.dir(&key).join(REPLACED);
+        assert_eq!(
+            std::fs::read_to_string(replaced.join("SKILL.md")).unwrap(),
+            "two"
+        );
+        assert_eq!(
+            std::fs::read_to_string(replaced.join("new/deep/b.md")).unwrap(),
+            "b"
+        );
+        assert!(!replaced.join("references").exists());
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -315,6 +356,8 @@ mod tests {
         assert!(snapshots.changed("agents:x", &file));
         snapshots.restore("agents:x", &file).unwrap();
         assert!(!file.exists());
+        let replaced = snapshots.dir("agents:x").join(REPLACED).join("file");
+        assert_eq!(std::fs::read_to_string(replaced).unwrap(), "new");
 
         std::fs::write(&file, "old").unwrap();
         snapshots.take("agents:x", &file).unwrap();
