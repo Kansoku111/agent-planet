@@ -17,6 +17,9 @@ use crate::Failure;
 
 /// Same limit as Linux's symlink loop detection.
 const MAX_LINK_HOPS: u32 = 40;
+/// Folders a path may still have to create. Far more than any real write needs; it keeps a
+/// path of thousands of missing folders, each probed in turn, from taking long.
+const MAX_MISSING_LEVELS: usize = 1024;
 
 fn expand_home(path: &str) -> PathBuf {
     let rest = if path == "~" {
@@ -134,64 +137,77 @@ fn resolve_error(path: &Path, reason: impl std::fmt::Display) -> Failure {
 }
 
 fn resolve_real(path: &Path, hops: u32) -> Result<PathBuf, Failure> {
-    match std::fs::canonicalize(path) {
-        Ok(real) => return Ok(real),
-        Err(error) if error.kind() == ErrorKind::NotFound => {}
-        Err(error) if error.kind() == ErrorKind::NotADirectory => {
-            return Err(resolve_error(
-                path,
-                "a parent path segment is not a directory",
-            ));
-        }
-        Err(error) => return Err(resolve_error(path, error)),
-    }
-    match std::fs::symlink_metadata(path) {
-        // A link whose target does not exist yet. Writing through it would
-        // create that target, wherever it is, so follow it by hand.
-        Ok(info) if info.file_type().is_symlink() => {
-            if hops >= MAX_LINK_HOPS {
-                return Err(resolve_error(path, "too many levels of symbolic links"));
+    // The missing tail is walked up in a loop, not by recursion: a path may name thousands of
+    // missing folders, and running out of stack ends the whole app.
+    let mut missing: Vec<&Path> = Vec::new();
+    let mut at = path;
+    let found = loop {
+        match std::fs::canonicalize(at) {
+            Ok(real) => break real,
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) if error.kind() == ErrorKind::NotADirectory => {
+                return Err(resolve_error(
+                    at,
+                    "a parent path segment is not a directory",
+                ));
             }
-            let target = std::fs::read_link(path).map_err(|error| resolve_error(path, error))?;
-            // A relative target starts at the link's real folder, which may
-            // itself have been reached through a link.
-            let base = match path.parent() {
-                Some(parent) => resolve_real(parent, hops + 1)?,
-                None => path.to_path_buf(),
-            };
-            let next = normalize_lexically(&dunce::simplified(&base).join(target));
-            return resolve_real(&next, hops + 1);
+            Err(error) => return Err(resolve_error(at, error)),
         }
-        Ok(_) => {
+        match std::fs::symlink_metadata(at) {
+            // A link whose target does not exist yet. Writing through it would
+            // create that target, wherever it is, so follow it by hand.
+            Ok(info) if info.file_type().is_symlink() => {
+                if hops >= MAX_LINK_HOPS {
+                    return Err(resolve_error(at, "too many levels of symbolic links"));
+                }
+                let target = std::fs::read_link(at).map_err(|error| resolve_error(at, error))?;
+                // A relative target starts at the link's real folder, which may
+                // itself have been reached through a link.
+                let base = match at.parent() {
+                    Some(parent) => resolve_real(parent, hops + 1)?,
+                    None => at.to_path_buf(),
+                };
+                let next = normalize_lexically(&dunce::simplified(&base).join(target));
+                break resolve_real(&next, hops + 1)?;
+            }
+            Ok(_) => {
+                return Err(resolve_error(at, "the path exists but cannot be resolved"));
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(resolve_error(at, error)),
+        }
+        let Some(parent) = at.parent() else {
+            return Err(resolve_error(at, "the drive or root does not exist"));
+        };
+        if at.file_name().is_none() {
             return Err(resolve_error(
-                path,
-                "the path exists but cannot be resolved",
+                at,
+                "parent traversal crosses a missing directory",
             ));
         }
-        Err(error) if error.kind() == ErrorKind::NotFound => {}
-        Err(error) => return Err(resolve_error(path, error)),
-    }
-    let Some(parent) = path.parent() else {
-        return Err(resolve_error(path, "the drive or root does not exist"));
-    };
-    let Some(name) = path.file_name() else {
-        return Err(resolve_error(
-            path,
-            "parent traversal crosses a missing directory",
-        ));
-    };
-    let parent = resolve_real(parent, hops)?;
-    match std::fs::metadata(&parent) {
-        Ok(info) if !info.is_dir() => {
-            return Err(resolve_error(
-                path,
-                "a parent path segment is not a directory",
-            ));
+        if missing.len() >= MAX_MISSING_LEVELS {
+            return Err(resolve_error(path, "too many missing folders"));
         }
-        _ => {}
+        missing.push(at);
+        at = parent;
+    };
+    // Back down the missing tail, outermost folder first.
+    let mut real = found;
+    for level in missing.into_iter().rev() {
+        match std::fs::metadata(&real) {
+            Ok(info) if !info.is_dir() => {
+                return Err(resolve_error(
+                    level,
+                    "a parent path segment is not a directory",
+                ));
+            }
+            _ => {}
+        }
+        let name = level.file_name().unwrap_or_default();
+        check_new_name(name).map_err(|reason| resolve_error(level, reason))?;
+        real.push(name);
     }
-    check_new_name(name).map_err(|reason| resolve_error(path, reason))?;
-    Ok(parent.join(name))
+    Ok(real)
 }
 
 /// Canonical Windows paths skip Win32 name normalization, so a name Windows
@@ -273,6 +289,22 @@ pub(crate) fn check_write(ctx: &ToolContext, target: &Path) -> Result<(), Failur
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_missing_tail_is_followed_or_refused_without_recursion() {
+        let base = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+        let deep = |levels: usize| {
+            let mut path = base.join(format!("ad-deep-{}", std::process::id()));
+            for _ in 0..levels {
+                path.push("a");
+            }
+            path.join("x.txt")
+        };
+        let missing = deep(MAX_MISSING_LEVELS - 2);
+        assert_eq!(real_path(&missing).unwrap(), missing);
+        let error = real_path(&deep(10_000)).unwrap_err();
+        assert!(error.contains("too many missing folders"), "{error}");
+    }
 
     #[test]
     fn spells_relative_paths_against_cwd() {
