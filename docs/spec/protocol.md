@@ -349,7 +349,7 @@
 | `fallback.confirmClaude` | `{workspace, confirmation: ClaudeAuthConfirmation}` | `{confirmed:true}` | :71（:768） |
 | `team.create` | `{workspace, size, choices, authConfirmation?}` | `{team, terminal? \| thread? \| codex? \| agy?}`（リーダーの種類による。`agy` は新版のみ）。選んだ構成を `settings.agentTeams` に保存する | :72（:792） |
 | `team.update` | `{teamId, patch, authConfirmation?}`。`patch` のうち使うのは `models`、`maxChildren`、`toolMode`、`retiredProviders`、`leaderFallback`、`fallbackEffort` | `{team}` | :84（:1661） |
-| `team.changeLeader` | `{teamId, model, effort, authConfirmation?}`。Codex と AGY のリーダーは不可 | `{team}` | :85（:1707） |
+| `team.changeLeader` | `{teamId, model, effort, authConfirmation?}`。Codex のリーダーは不可。`model` は `agy:<id>` も可（推論レベルは ID に含むので `effort` は使わない） | `{team}` | :85（:1707） |
 | `team.approve` | `{teamId, approvalId, allow}` | `{team}` | :88（:1488） |
 | `team.dismissAsk` | `{teamId, askId}` | `{team}` | :89（:1496） |
 | `team.deliver` | `{teamId}`（届かなかった報告の再送） | `{team}` | :90（:1748） |

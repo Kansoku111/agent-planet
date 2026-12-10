@@ -4,6 +4,8 @@ export function fallbackProvider(model) {
   if (typeof model !== 'string' || model.length > 1000) return null
   // An empty suffix is Claude Code's own default when used as a source.
   if (model.startsWith('claude:')) return 'claude-code'
+  // Only a source: an AGY team leader may move away on a usage limit, nothing moves to AGY.
+  if (model.startsWith('agy:')) return 'agy'
   try {
     const parsed = JSON.parse(model)
     if (Array.isArray(parsed) && parsed.length === 2 && parsed.every((part) => typeof part === 'string' && part.length > 0)) return parsed[0]
@@ -27,7 +29,7 @@ export function validateUsageFallbackRoutes(routes) {
   const providers = new Set()
   return routes.map((route) => {
     const provider = fallbackProvider(route?.model)
-    if (!provider || route.model === 'claude:' || typeof route.effort !== 'string' || route.effort.length > 100) throw new Error('フォールバックのモデル・推論レベルが不正です')
+    if (!provider || provider === 'agy' || route.model === 'claude:' || typeof route.effort !== 'string' || route.effort.length > 100) throw new Error('フォールバックのモデル・推論レベルが不正です')
     if (providers.has(provider)) throw new Error('同じ接続先には1つのフォールバックモデルを選んでください')
     providers.add(provider)
     return { model: route.model, effort: route.effort }

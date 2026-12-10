@@ -2,11 +2,12 @@
 //! `#startLeaderFallback`, `#replaceLeader` and `changeLeader`).
 //!
 //! Within one runtime the leader keeps its conversation: an ordinary leader takes another
-//! model, a Claude Code leader is started again on it. Moving between an ordinary task and
-//! Claude Code, or on a usage limit of a Claude Code leader, makes a new leader, given an
-//! excerpt of the old one's conversation; the old one stays, archived, and does not run the
-//! team again. Codex leaders are not moved, as in the old app. A fallback goes only to a
-//! model the user chose.
+//! model, a Claude Code leader is started again on it, an AGY leader's next agy opens on it.
+//! Moving between runtimes (an ordinary task, Claude Code, AGY), or on a usage limit of a
+//! Claude Code or AGY leader, makes a new leader, given an excerpt of the old one's
+//! conversation; the old one stays, archived, and does not run the team again. Codex leaders
+//! are not moved, as in the old app. A fallback goes only to a model the user chose, and never
+//! to AGY (`crate::agy`).
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -44,7 +45,7 @@ const STOP_LIMIT: Duration = Duration::from_secs(5);
 const ORDER: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 pub(super) fn is_usage_limit(text: &str) -> bool {
-    crate::tasks::fallback::is_limit_text(text)
+    crate::tasks::fallback::is_limit_text(text) || crate::agy::is_limit_text(text)
 }
 
 /// A chosen level stays as it is; without one, medium or the nearest level the model has.
@@ -78,6 +79,9 @@ fn provider_of(model: &str) -> Option<String> {
     if model.starts_with("claude:") {
         return Some("claude-code".into());
     }
+    if model.starts_with(crate::agy::PREFIX) {
+        return Some("agy".into());
+    }
     parse_model_value(model).map(|(provider, _)| provider)
 }
 
@@ -105,9 +109,9 @@ impl Teams {
         if leader_kind == LeaderKind::Codex || target.starts_with("codex:") {
             bail!("Codexリーダーのフォールバックはまだ利用できません");
         }
-        // A switch hands the conversation to a new leader; AGY's is not carried over yet.
-        if leader_kind == LeaderKind::Agy || target.starts_with(crate::agy::PREFIX) {
-            bail!("Antigravity のリーダーにはフォールバックを使えません");
+        // An AGY leader may leave on a usage limit; nothing is moved to AGY (`crate::agy`).
+        if target.starts_with(crate::agy::PREFIX) {
+            bail!("Antigravity はフォールバック先にできません");
         }
         let app = self.app()?;
         if validate_model(&app, target).is_err() {
@@ -200,8 +204,9 @@ impl Teams {
         self.begin_fallback(team, source, Some(ended.clone()))
     }
 
-    /// As [`Teams::start_fallback`] for a Claude Code leader's failed turn.
-    pub(super) fn start_terminal_fallback(self: &Arc<Self>, team_id: &str, error: &str) -> bool {
+    /// As [`Teams::start_fallback`] for a Claude Code or AGY leader's failed turn: one that
+    /// gives way to a new leader.
+    pub(super) fn start_replacing_fallback(self: &Arc<Self>, team_id: &str, error: &str) -> bool {
         let Some(team) = self.fallback_due(team_id, error) else {
             return false;
         };
@@ -260,13 +265,16 @@ impl Teams {
         Ok(team)
     }
 
-    /// As [`Teams::same_leader`], and an ordinary leader still waits, on `model`.
+    /// As [`Teams::same_leader`], and an ordinary or AGY leader still waits, on `model`.
     fn still(&self, before: &Team, model: &str) -> anyhow::Result<Team> {
         let team = self.same_leader(before)?;
-        if team.leader_kind == LeaderKind::Thread
-            && (self.app()?.tasks.running(&team.leader_id)
-                || self.leader_model(&team).as_deref() != Some(model))
-        {
+        let app = self.app()?;
+        let busy = match team.leader_kind {
+            LeaderKind::Thread => app.tasks.running(&team.leader_id),
+            LeaderKind::Agy => app.agy_tasks.running(&team.leader_id),
+            LeaderKind::Terminal | LeaderKind::Codex => return Ok(team),
+        };
+        if busy || self.leader_model(&team).as_deref() != Some(model) {
             bail!(CHANGED_MEANWHILE);
         }
         Ok(team)
@@ -282,7 +290,9 @@ impl Teams {
         let team = self.require(team_id)?;
         self.still(&team, source)?;
         let effort = self.check_fallback(team.leader_kind, &target, &effort)?;
-        let replaced = team.leader_kind == LeaderKind::Terminal || target.starts_with("claude:");
+        // A runtime that keeps its own conversation gives way to a new leader.
+        let replaced = matches!(team.leader_kind, LeaderKind::Terminal | LeaderKind::Agy)
+            || target.starts_with("claude:");
         {
             let mut state = self.lock();
             let entry = state.team_mut(team_id).context(super::NOT_FOUND)?;
@@ -416,6 +426,40 @@ impl Teams {
             }
             return Ok((made.id, LeaderKind::Terminal));
         }
+        if let Some(model) = target.strip_prefix(crate::agy::PREFIX) {
+            if let Some(reason) = app
+                .agy
+                .unusable(model)
+                .or_else(|| app.agy.credits_refusal())
+            {
+                bail!(reason);
+            }
+            // As the team's first AGY leader (`lead_with_agy`); its tools are given before
+            // it is first sent anything.
+            let mode = match team.settings().leader_bypass {
+                true => ad_claude::agy_tasks::FULL_ACCESS,
+                false => "default",
+            };
+            let made = app.agy_tasks.create(ad_claude::agy_tasks::NewTask {
+                workspace: team.workspace.clone(),
+                model: Some(model.to_string()),
+                mode: Some(mode.into()),
+                team: Some(mark),
+                ..Default::default()
+            })?;
+            let id = made["id"]
+                .as_str()
+                .context("AGY タスクを作れませんでした")?
+                .to_string();
+            let title = ad_claude::agy_tasks::Patch {
+                title: Some(SWITCHED_TITLE.into()),
+                ..Default::default()
+            };
+            if let Err(error) = app.agy_tasks.update(&id, title).await {
+                tracing::warn!("cannot name the new leader: {error:#}");
+            }
+            return Ok((id, LeaderKind::Agy));
+        }
         let mode = match team.settings().leader_bypass {
             true => PermissionMode::FullAccess,
             false => PermissionMode::WorkspaceWrite,
@@ -436,6 +480,7 @@ impl Teams {
         let Ok(app) = self.app() else { return };
         let removed = match kind {
             LeaderKind::Terminal => app.claude.remove(task).map(|_| ()),
+            LeaderKind::Agy => app.agy_tasks.remove(task).await,
             _ => app.tasks.remove(task).await,
         };
         if let Err(error) = removed {
@@ -448,6 +493,13 @@ impl Teams {
         match kind {
             LeaderKind::Terminal => {
                 app.claude.update(task, None, Some(true), None)?;
+            }
+            LeaderKind::Agy => {
+                let archive = ad_claude::agy_tasks::Patch {
+                    archived: Some(true),
+                    ..Default::default()
+                };
+                app.agy_tasks.update(task, archive).await?;
             }
             _ => {
                 let archive = Changes {
@@ -488,6 +540,7 @@ impl Teams {
         // Two leaders never run the team at once.
         match old_kind {
             LeaderKind::Terminal => self.end_terminal_leader(old, typed).await?,
+            LeaderKind::Agy if app.agy_tasks.running(old) => bail!("リーダーはまだ作業中です"),
             _ if app.tasks.running(old) => bail!("リーダーはまだ作業中です"),
             _ => {}
         }
@@ -533,6 +586,21 @@ impl Teams {
             return Err(error.context("切り替えを保存できませんでした"));
         }
         self.emit(team_id);
+        // The old AGY leader's task stays, without the team's tools.
+        let grant = match old_kind {
+            LeaderKind::Agy => self.lock().codex_mounts.remove(old),
+            _ => None,
+        };
+        if let Some(grant) = grant {
+            app.builtin_mcp.http.revoke(&grant);
+        }
+        // Made before it led: the windows learn now whose leader it is.
+        if kind == LeaderKind::Agy
+            && let Some(mut task) = app.agy_tasks.get(&new)
+        {
+            self.decorate_agy(&mut task);
+            app.hub.broadcast("agyTask", json!({ "task": task }));
+        }
         self.archive_leader(old_kind, old).await?;
         let current = || {
             let same = self.team(team_id).is_some_and(|team| {
@@ -553,6 +621,11 @@ impl Teams {
             self.preset_guard(&before.workspace, Some(&new))?;
             match kind {
                 LeaderKind::Terminal => app.claude.send_app_message(&new, &prompt).await?,
+                LeaderKind::Agy => {
+                    self.mount_agy_leader(&self.require(team_id)?).await?;
+                    current()?;
+                    app.agy_tasks.send(&new, &prompt, Vec::new(), "")?;
+                }
                 _ => {
                     app.tasks.send_from_app(&new, prompt, Vec::new()).await?;
                     // A task takes its title from its first message.
@@ -597,20 +670,30 @@ impl Teams {
         if team.leader_kind == LeaderKind::Codex || model.starts_with("codex:") {
             bail!("Codexのリーダーはまだ変更できません");
         }
-        if team.leader_kind == LeaderKind::Agy || model.starts_with(crate::agy::PREFIX) {
-            bail!("Antigravity のリーダーはまだ切り替えられません");
-        }
         let app = self.app()?;
-        // `claude:` is Claude Code's own default model.
-        if model != "claude:" && validate_model(&app, model).is_err() {
-            bail!("リーダーのモデルを選び直してください");
-        }
-        if !effort.is_empty()
-            && let Some(levels) = worker_levels(&app.team_catalog(), model)
-            && !levels.iter().any(|level| level == effort)
-        {
-            bail!("リーダーの推論レベルを選び直してください");
-        }
+        let agy_model = model.strip_prefix(crate::agy::PREFIX);
+        let effort = match agy_model {
+            // AGY's reasoning level is part of its model's ID.
+            Some(id) => {
+                if let Some(reason) = app.agy.unusable(id).or_else(|| app.agy.credits_refusal()) {
+                    bail!(reason);
+                }
+                ""
+            }
+            None => {
+                // `claude:` is Claude Code's own default model.
+                if model != "claude:" && validate_model(&app, model).is_err() {
+                    bail!("リーダーのモデルを選び直してください");
+                }
+                if !effort.is_empty()
+                    && let Some(levels) = worker_levels(&app.team_catalog(), model)
+                    && !levels.iter().any(|level| level == effort)
+                {
+                    bail!("リーダーの推論レベルを選び直してください");
+                }
+                effort
+            }
+        };
         {
             let state = self.lock();
             if state.switching.contains(team_id) || team.leader_fallback_pending {
@@ -634,15 +717,27 @@ impl Teams {
             self.confirm_claude(folder, confirmation, Some(team_id))
                 .await?;
         }
-        match (team.leader_kind, claude_model) {
-            (LeaderKind::Terminal, Some(model)) => {
+        match (team.leader_kind, claude_model, agy_model) {
+            (LeaderKind::Terminal, Some(model), _) => {
                 let (model, effort) = (Some(chosen(model)), Some(chosen(effort)));
                 app.claude
                     .configure(&team.leader_id, None, model, effort, None)
                     .await?;
                 return Ok(());
             }
-            (LeaderKind::Thread, None) => {
+            // Its next agy opens on the model and goes on with the conversation.
+            (LeaderKind::Agy, _, Some(model)) => {
+                if app.agy_tasks.running(&team.leader_id) {
+                    bail!("リーダーが作業中です。終わってから変更してください");
+                }
+                let patch = ad_claude::agy_tasks::Patch {
+                    model: Some(model.to_string()),
+                    ..Default::default()
+                };
+                app.agy_tasks.update(&team.leader_id, patch).await?;
+                return Ok(());
+            }
+            (LeaderKind::Thread, None, None) => {
                 let changes = Changes {
                     model: Some(model.to_string()),
                     effort: Some(effort.to_string()),

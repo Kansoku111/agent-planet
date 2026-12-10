@@ -429,10 +429,23 @@ impl Teams {
         Ok(())
     }
 
-    /// Before the user's own message to an AGY task: a leader needs its tools first.
+    /// Before the user's own message to an AGY task: a leader needs its tools first, and a
+    /// leader the team moved away from does not run it again.
     pub async fn prepare_agy(self: &Arc<Self>, task_id: &str) -> anyhow::Result<()> {
+        let mark = self
+            .app()?
+            .agy_tasks
+            .meta(task_id)
+            .and_then(|meta| meta.team);
         let team = {
             let state = self.lock();
+            if let Some(mark) = mark.filter(|mark| mark["role"] == "leader")
+                && let Some(team) = mark["id"].as_str().and_then(|id| state.team(id))
+                && (team.retired_leaders.iter().any(|entry| entry.id == task_id)
+                    || (team.leader_id != task_id && !state.switching.contains(&team.id)))
+            {
+                bail!(super::SWITCHED_AWAY);
+            }
             match state.by_task(task_id) {
                 Some((id, None)) => state.team(&id).cloned(),
                 _ => None,

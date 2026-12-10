@@ -191,16 +191,7 @@ impl Teams {
             extra: Map::new(),
             delivery_failed: false,
         };
-        // An AGY leader has no fallback (see `check_fallback`): the shared list and the
-        // saved choice stay for the other teams.
-        let routes = match kind {
-            LeaderKind::Agy => {
-                config.leader_fallback.clear();
-                config.fallback_effort.clear();
-                Vec::new()
-            }
-            _ => app.setup.fallback_routes(),
-        };
+        let routes = app.setup.fallback_routes();
         if !routes.is_empty() {
             // The whole ordered list is kept, so that a later change of the leader's model
             // still passes over the provider whose limit was reached.
@@ -239,8 +230,7 @@ impl Teams {
             LeaderKind::Thread => self.lead_with_task(team, &config, current, effort).await?,
             LeaderKind::Agy => self.lead_with_agy(team, &config, &model).await?,
         };
-        // An AGY leader's cleared fallback is not the user's choice for the next team.
-        let keep_fallback = kind == LeaderKind::Agy || !app.setup.fallback_routes().is_empty();
+        let keep_fallback = !app.setup.fallback_routes().is_empty();
         self.remember(&config, &workspace, keep_fallback)?;
         self.changed(&id).await;
         let mut result = reply;
@@ -493,8 +483,7 @@ impl Teams {
                 settings.workspaces.insert(0, workspace.to_string());
             }
             let mut next = config.clone();
-            // A choice resolved from the shared list, or none for a leader without fallback, is
-            // no preference of the team's own.
+            // A choice resolved from the shared list is no preference of the team's own.
             if keep_fallback {
                 next.leader_fallback = settings.agent_teams.leader_fallback.clone();
                 next.fallback_effort = settings.agent_teams.fallback_effort.clone();

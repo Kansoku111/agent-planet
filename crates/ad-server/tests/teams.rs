@@ -1359,7 +1359,7 @@ async fn an_antigravity_leader_runs_its_team_over_acp() {
         (!running.app.agy.models().is_empty()).then_some(())
     })
     .await;
-    // The fallback the user saved for other teams; an AGY leader has none.
+    // The fallback the user saved: an AGY leader moves to it on a usage limit.
     running
         .app
         .backend
@@ -1399,6 +1399,10 @@ async fn an_antigravity_leader_runs_its_team_over_acp() {
         json!({ "id": team.id, "role": "leader" })
     );
     assert_eq!(created["agy"]["mode"], "full-access");
+    assert_eq!(
+        summary(&running, &team)["config"]["leaderFallback"],
+        "claude:haiku"
+    );
     let saved = running.app.backend.settings.get().agent_teams.clone();
     assert_eq!(saved.leader_provider, "agy");
     assert_eq!(saved.leader_fallback, "claude:haiku");
@@ -1492,15 +1496,17 @@ async fn an_antigravity_leader_runs_its_team_over_acp() {
         refused.unwrap_err(),
         "チームの実行設定はチーム設定から変更してください"
     );
+    // Nothing is moved to AGY on a usage limit.
     let refused = window
         .request(
-            "team.changeLeader",
-            json!({ "teamId": team.id, "model": "claude:", "effort": "" }),
+            "team.create",
+            json!({ "workspace": work, "choices": choices(json!({
+                "leaderFallback": "agy:gemini-test-low", "fallbackEffort": "" })) }),
         )
         .await;
     assert_eq!(
         refused.unwrap_err(),
-        "Antigravity のリーダーはまだ切り替えられません"
+        "Antigravity はフォールバック先にできません"
     );
     eventually("the leader at rest", || {
         (!running.app.agy_tasks.running(&team.leader)).then_some(())
@@ -1511,6 +1517,175 @@ async fn an_antigravity_leader_runs_its_team_over_acp() {
         .await;
     assert!(running.app.teams.list().is_empty());
     assert!(running.app.agy_tasks.meta(&team.leader).is_none());
+    running.stop().await.unwrap();
+}
+
+/// A team led by AGY, without approvals or a fallback of its own.
+#[cfg(windows)]
+fn agy_led(patch: Value) -> Value {
+    let mut leader = json!({ "leaderProvider": "agy", "leaderBypass": true,
+        "rpiLeader": { "provider": "agy", "model": "gemini-test-high" } });
+    if let Value::Object(patch) = patch {
+        leader.as_object_mut().unwrap().extend(patch);
+    }
+    choices(leader)
+}
+
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_user_moves_an_antigravity_leader_and_back() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let script = Script::new();
+    script.push(LEAD, [Step::Text("引き継ぎました")]);
+    let extras = Extras {
+        claude: Some(fake_claude()),
+        ..Extras::default()
+    };
+    let (running, mut window) = start_with(&folder, &script, &extras).await;
+    eventually("agy's models", || {
+        (!running.app.agy.models().is_empty()).then_some(())
+    })
+    .await;
+    let mut team = create_team(
+        &mut window,
+        json!({ "workspace": work, "choices": agy_led(json!({})) }),
+    )
+    .await;
+    let first = team.leader.clone();
+    window
+        .ok(
+            "agy.task.send",
+            json!({ "taskId": first, "text": "まず挨拶して" }),
+        )
+        .await;
+    eventually("the leader at rest", || {
+        let turns = running.app.agy_tasks.turns(&first).ok()?;
+        (turns.len() == 1 && !running.app.agy_tasks.running(&first)).then_some(())
+    })
+    .await;
+
+    // Another of AGY's models: the same leader, whose next agy opens on it.
+    let change = json!({ "teamId": team.id, "model": "agy:gemini-test-low", "effort": "" });
+    window.ok("team.changeLeader", change).await;
+    assert_eq!(summary(&running, &team)["leaderId"], first.as_str());
+    assert_eq!(
+        running.app.agy_tasks.meta(&first).unwrap().model.as_deref(),
+        Some("gemini-test-low")
+    );
+
+    // This app's own agent: a new leader, given an excerpt of the conversation.
+    let change = json!({ "teamId": team.id, "model": MODEL, "effort": "medium" });
+    window.ok("team.changeLeader", change).await;
+    let now = new_leader(&running, &team, &first, "thread").await;
+    assert_eq!(now["leaderFallbackUsed"], Value::Null, "{now}");
+    team.leader = now["leaderId"].as_str().unwrap().to_string();
+    let heard = script
+        .lead_heard("ユーザーがリーダーをあなたに切り替えました")
+        .await;
+    assert!(heard.last().contains("まず挨拶して"), "{}", heard.last());
+    assert!(running.app.agy_tasks.meta(&first).unwrap().archived);
+    // The old leader does not run the team again.
+    let refused = window
+        .request(
+            "agy.task.send",
+            json!({ "taskId": first, "text": "続けて" }),
+        )
+        .await;
+    assert!(refused.unwrap_err().contains("切り替え済み"));
+    settled(&running, &team).await;
+
+    // Back to AGY: a new AG task leads, with the team's tools and the excerpt.
+    let second = team.leader.clone();
+    let change = json!({ "teamId": team.id, "model": "agy:gemini-test-high", "effort": "" });
+    window.ok("team.changeLeader", change).await;
+    let now = new_leader(&running, &team, &second, "agy").await;
+    team.leader = now["leaderId"].as_str().unwrap().to_string();
+    let made = running.app.agy_tasks.meta(&team.leader).unwrap();
+    assert_eq!(made.title, "リーダー（切り替え後）");
+    assert_eq!(made.team, Some(json!({ "id": team.id, "role": "leader" })));
+    assert_eq!(made.mode, "full-access");
+    eventually("the excerpt reaching the new AGY leader", || {
+        acp_requests(&folder, "session/prompt")
+            .iter()
+            .any(|params| {
+                let text = params["prompt"].to_string();
+                text.contains("ユーザーがリーダーをあなたに切り替えました")
+                    && text.contains("引き継ぎました")
+            })
+            .then_some(())
+    })
+    .await;
+    let opened = acp_requests(&folder, "session/new");
+    assert_eq!(
+        opened.last().unwrap()["mcpServers"][0]["name"],
+        "agent-team"
+    );
+    assert!(running.app.tasks.record(&second).unwrap().archived);
+    eventually("the leader at rest", || {
+        (!running.app.agy_tasks.running(&team.leader)).then_some(())
+    })
+    .await;
+
+    // Removing the team takes the old leaders with it.
+    window
+        .ok("agy.task.remove", json!({ "taskId": team.leader }))
+        .await;
+    eventually("the team going", || {
+        running.app.teams.list().is_empty().then_some(())
+    })
+    .await;
+    eventually("the old leaders going", || {
+        (running.app.agy_tasks.meta(&first).is_none() && !running.app.tasks.exists(&second))
+            .then_some(())
+    })
+    .await;
+    running.stop().await.unwrap();
+}
+
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_usage_limit_moves_an_antigravity_leader_to_the_users_fallback() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let script = Script::new();
+    script.push(LEAD, [Step::Text("続けます")]);
+    let extras = Extras {
+        claude: Some(fake_claude()),
+        ..Extras::default()
+    };
+    let (running, mut window) = start_with(&folder, &script, &extras).await;
+    eventually("agy's models", || {
+        (!running.app.agy.models().is_empty()).then_some(())
+    })
+    .await;
+    let fallback = json!({ "leaderFallback": MODEL, "fallbackEffort": "medium" });
+    let mut team = create_team(
+        &mut window,
+        json!({ "workspace": work, "choices": agy_led(fallback) }),
+    )
+    .await;
+    let first = team.leader.clone();
+    window
+        .ok(
+            "agy.task.send",
+            json!({ "taskId": first, "text": "quota まで数えて" }),
+        )
+        .await;
+    let now = new_leader(&running, &team, &first, "thread").await;
+    team.leader = now["leaderId"].as_str().unwrap().to_string();
+    let heard = script
+        .lead_heard("利用上限のためリーダーが切り替わりました")
+        .await;
+    assert!(
+        heard.last().contains("quota まで数えて"),
+        "{}",
+        heard.last()
+    );
+    let now = settled(&running, &team).await;
+    assert_eq!(now["leaderFallbackUsed"], true, "{now}");
+    assert_eq!(now["leaderFallbackError"], Value::Null, "{now}");
+    assert!(running.app.agy_tasks.meta(&first).unwrap().archived);
     running.stop().await.unwrap();
 }
 

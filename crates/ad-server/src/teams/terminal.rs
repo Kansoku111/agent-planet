@@ -512,7 +512,7 @@ impl Teams {
 
     /// A turn of the leader ended on an API error (its StopFailure hook).
     async fn on_leader_failed(self: &Arc<Self>, team_id: &str, error: &str) {
-        if self.start_terminal_fallback(team_id, error) {
+        if self.start_replacing_fallback(team_id, error) {
             self.lock().working_leaders.remove(team_id);
             return self.save().await;
         }

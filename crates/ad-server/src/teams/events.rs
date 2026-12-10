@@ -355,12 +355,30 @@ impl Teams {
                 let Some((team_id, None)) = self.lock().by_task(&task_id) else {
                     return;
                 };
-                if self
+                if !self
                     .team(&team_id)
                     .is_some_and(|team| team.leader_kind == LeaderKind::Agy)
                 {
-                    self.on_leader_finished(&team_id).await;
+                    return;
                 }
+                if status == "error" {
+                    let error = self
+                        .app()
+                        .ok()
+                        .and_then(|app| app.agy_tasks.turns(&task_id).ok())
+                        .and_then(|turns| {
+                            let message = turns.last()?["error"]["message"].as_str()?;
+                            Some(message.to_string())
+                        })
+                        .unwrap_or_default();
+                    if self.start_replacing_fallback(&team_id, &error) {
+                        self.lock().working_leaders.remove(&team_id);
+                        self.save().await;
+                        return;
+                    }
+                    self.note_fallback_failed(&team_id, &error, None);
+                }
+                self.on_leader_finished(&team_id).await;
             }
             AgyEvent::Removed(id) => self.on_task_removed(&id).await,
             _ => {}
