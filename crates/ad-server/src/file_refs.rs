@@ -234,7 +234,7 @@ fn normalize(path: &Path) -> PathBuf {
 /// device (`\\server\share`, `\\?\UNC\…`, `\\.\…`), or an NT path (`\??\…`, which Windows
 /// opens as written, `\??\UNC\server\…` included). `/??/UNC/…` is the last one once
 /// normalized. `\\?\C:\…` is a local drive written the long way, as for ad-codex's references.
-fn names_another_place(file: &Path) -> bool {
+pub(crate) fn names_another_place(file: &Path) -> bool {
     if !cfg!(windows) {
         return false;
     }

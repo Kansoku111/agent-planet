@@ -151,6 +151,15 @@ async fn files_need_the_token() {
             .head
             .contains("content-security-policy: default-src 'none'")
     );
+    // Not through a device or share, even to a local file.
+    if cfg!(windows) {
+        let device: String = format!("\\\\.\\{}", image.to_string_lossy())
+            .bytes()
+            .map(|byte| format!("%{byte:02X}"))
+            .collect();
+        let refused = get(&running, &format!("/local-image?t={TOKEN}&path={device}")).await;
+        assert_eq!(refused.status, 404);
+    }
     // Only images, and only by absolute path.
     assert_eq!(
         get(&running, &format!("/local-image?t={TOKEN}&path=a.svg"))

@@ -215,7 +215,12 @@ async fn attachment(site: &Site, name: &str) -> Response {
 
 async fn local_image(file: &Path) -> Response {
     let content_type = content_type(file);
-    if !content_type.starts_with("image/") || !file.is_absolute() {
+    // The page only asks for files `file.stat` found, which are never shares or devices; this
+    // keeps any other request from reaching one too.
+    if !content_type.starts_with("image/")
+        || !file.is_absolute()
+        || crate::file_refs::names_another_place(file)
+    {
         return text(StatusCode::NOT_FOUND, "not found");
     }
     match tokio::fs::read(file).await {
