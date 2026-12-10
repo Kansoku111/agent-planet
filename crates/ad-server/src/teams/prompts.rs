@@ -289,10 +289,28 @@ pub fn cli_task(title: &str, task: &str) -> String {
     format!("# Task from the team leader: {title}\n\n{task}")
 }
 
-/// A tool call an approval is about, in one line.
+/// A tool call an approval is about, in one line: for titles and notices.
 pub fn describe_tool(name: &str, input: Option<&Value>) -> String {
+    match main_argument(input) {
+        Some(text) => format!("{name}: {}", clip(&one_line(&text), 400)),
+        None => name.to_string(),
+    }
+}
+
+/// A tool call an approval is about, whole and with its lines, for whoever decides it: a
+/// command may go on past a blank line or the first 400 characters.
+pub fn call_text(name: &str, input: Option<&Value>) -> String {
+    match main_argument(input) {
+        Some(text) => format!("{name}: {text}"),
+        None => name.to_string(),
+    }
+}
+
+/// The argument that says what a call does: the command, the path or the URL, or else all of
+/// them.
+fn main_argument(input: Option<&Value>) -> Option<String> {
     let Some(Value::Object(input)) = input else {
-        return name.to_string();
+        return None;
     };
     let main = [
         "command",
@@ -304,11 +322,10 @@ pub fn describe_tool(name: &str, input: Option<&Value>) -> String {
     ]
     .iter()
     .find_map(|key| input.get(*key).filter(|value| !value.is_null()));
-    let text = match main {
+    Some(match main {
         Some(Value::String(text)) => text.clone(),
         _ => Value::Object(input.clone()).to_string(),
-    };
-    format!("{name}: {}", clip(&one_line(&text), 400))
+    })
 }
 
 #[cfg(test)]
@@ -346,6 +363,10 @@ mod tests {
         assert_eq!(
             describe_tool("shell", Some(&json!({ "command": "rm  -r\n x" }))),
             "shell: rm -r x"
+        );
+        assert_eq!(
+            call_text("shell", Some(&json!({ "command": "ls\n\nrm  -r x" }))),
+            "shell: ls\n\nrm  -r x"
         );
         assert_eq!(clip("あいうえお", 3), "あいう…");
     }

@@ -157,14 +157,15 @@ impl Teams {
                 child.reports.drain(..old);
             }
             child.updated_at = at;
-            let mut item = QueueItem::new(
-                Some(child_id),
-                kind,
-                at,
-                prompts::clip(body, REPORT_PREVIEW),
-            );
+            // An approval's call is already cut to what the leader is shown, with a note.
+            let preview = kind != "approval" && length > REPORT_PREVIEW;
+            let text = match preview {
+                true => prompts::clip(body, REPORT_PREVIEW),
+                false => body.to_string(),
+            };
+            let mut item = QueueItem::new(Some(child_id), kind, at, text);
             item.truncated = Some(length > REPORT_KEEP);
-            item.preview = Some(length > REPORT_PREVIEW);
+            item.preview = Some(preview);
             item.unasked = extra.unasked;
             item.by_user = extra.by_user;
             item.no_task = extra.no_task;

@@ -9,15 +9,34 @@ use super::deliver::Extra;
 use super::model::LeaderKind;
 use super::{Approval, Asked, Teams, now_ms};
 
+/// How much of a call the leader is shown; the team's panel shows all of it.
+const CALL_SHOWN: usize = 8_000;
+
+/// The call as the leader reads it: whole up to [`CALL_SHOWN`], and past that with how much
+/// was left out, so that it does not decide on a part it takes for the whole.
+fn call_for_leader(call: &str) -> String {
+    let count = call.chars().count();
+    if count <= CALL_SHOWN {
+        return call.to_string();
+    }
+    let shown: String = call.chars().take(CALL_SHOWN).collect();
+    format!(
+        "{shown}\n（残り {} 文字は省略。全文はチームの画面で確認できます）",
+        count - CALL_SHOWN
+    )
+}
+
 impl Teams {
     // ------------------------------------------------------------- approvals
 
-    /// A child asks for approval of `what`: the leader answers it with `approve`.
+    /// A child asks for approval of a call (`what` in one line, `call` whole): the leader
+    /// answers it with `approve`.
     pub(super) fn open_approval(
         self: &Arc<Self>,
         task_id: &str,
         request_id: String,
         what: String,
+        call: String,
         asked: Asked,
     ) {
         let (team_id, child_id, approval_id) =
@@ -39,7 +58,8 @@ impl Teams {
                     child_id: child_id.clone(),
                     task_id: task_id.to_string(),
                     request_id,
-                    tool: what.clone(),
+                    tool: what,
+                    call: call.clone(),
                     at: now_ms(),
                     asked,
                 });
@@ -56,7 +76,7 @@ impl Teams {
             &team_id,
             &child_id,
             "approval",
-            &what,
+            &call_for_leader(&call),
             Extra {
                 approval_id: Some(approval_id),
                 ..Extra::default()

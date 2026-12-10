@@ -123,7 +123,10 @@ struct Approval {
     child_id: String,
     task_id: String,
     request_id: String,
+    /// The call in one line, for titles and notices.
     tool: String,
+    /// The call whole, for whoever decides it.
+    call: String,
     at: u64,
     asked: Asked,
 }
@@ -612,7 +615,7 @@ impl Teams {
             "delivery": delivery,
             "approvals": approvals.iter().map(|approval| json!({
                 "id": approval.id, "childId": approval.child_id, "tool": approval.tool,
-                "at": approval.at,
+                "call": approval.call, "at": approval.at,
             })).collect::<Vec<_>>(),
             "asks": team.asks.iter().filter(|ask| !ask.done).map(|ask| json!({
                 "id": ask.id, "at": ask.at, "text": ask.text, "childId": ask.child_id,

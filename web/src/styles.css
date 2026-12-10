@@ -5016,13 +5016,16 @@ button.terminal-status.active {
 }
 
 .team-notice-tool {
-  max-height: 120px;
+  max-height: 180px;
+  margin: 0;
   padding: 4px 6px;
   overflow: auto;
   border-radius: 6px;
   background: var(--bg-code);
   font-family: var(--font-mono);
   font-size: 11.5px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .team-notice-actions {

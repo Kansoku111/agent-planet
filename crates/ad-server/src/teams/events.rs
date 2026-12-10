@@ -30,7 +30,8 @@ impl Teams {
                 input,
             } => {
                 let what = describe_tool(&tool, input.as_ref());
-                self.open_approval(&thread_id, request_id, what, Asked::Call);
+                let call = prompts::call_text(&tool, input.as_ref());
+                self.open_approval(&thread_id, request_id, what, call, Asked::Call);
             }
             Heard::ApprovalsChanged { thread_id, open } => {
                 self.drop_approvals(&thread_id, &open).await;
@@ -309,14 +310,20 @@ impl Teams {
                 }
                 continue;
             }
-            let what = [&request["title"], &request["details"]]
+            let call = [&request["title"], &request["details"]]
                 .iter()
                 .filter_map(|part| part.as_str())
                 .filter(|part| !part.is_empty())
                 .collect::<Vec<_>>()
                 .join(": ");
-            let what = prompts::clip(&prompts::one_line(&what), 400);
-            self.open_approval(task_id, request_id.to_string(), what, Asked::CodexCall);
+            let what = prompts::clip(&prompts::one_line(&call), 400);
+            self.open_approval(
+                task_id,
+                request_id.to_string(),
+                what,
+                call,
+                Asked::CodexCall,
+            );
         }
         // Answered while this was read: nothing stays that no longer waits.
         self.drop_codex_approvals(task_id).await;

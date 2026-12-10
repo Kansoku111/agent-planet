@@ -206,7 +206,9 @@ export interface TeamSummary {
   /** `failed`: a report did not reach the leader; `leader-stopped`: reports wait for the leader to run again. */
   delivery: 'idle' | 'delivering' | 'failed' | 'leader-stopped' | 'waiting'
   /** Children stopped at an approval: the leader (or the user) decides. */
-  approvals: { id: string; childId: string; tool: string; at: number }[]
+  approvals: { id: string; childId: string; tool: string; at: number
+    /** The call whole, lines kept (`tool` is it in one line); a server from before it lacks it. */
+    call?: string }[]
   /** Questions the leader asked the user (ask_user) and that are not answered yet. */
   asks: { id: string; at: number; text: string; childId: string | null }[]
 }

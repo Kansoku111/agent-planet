@@ -142,7 +142,7 @@ function Notices({ team }: { team: TeamSummary }) {
           <ShieldAlert size={15} />
           <div className="team-notice-body">
             <strong>子「{nameOf(approval.childId) ?? '?'}」が承認待ち</strong>
-            <p className="team-notice-tool">{approval.tool}</p>
+            <pre className="team-notice-tool">{approval.call ?? approval.tool}</pre>
             <p className="muted">リーダーが判断します。ここで代わりに決めることもできます。</p>
             <div className="team-notice-actions">
               <button type="button" className="button primary"

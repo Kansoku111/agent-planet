@@ -569,6 +569,69 @@ async fn a_leader_hears_its_childs_report_and_answers_its_approval() {
 
 /// A child may run as a custom model: its orchestrator gets the worker tool instead of doing
 /// the work itself, and the worker runs on the brief.
+/// A command with blank lines and many lines reaches the leader and the team's panel whole,
+/// not cut to one line: the part past them is what may matter.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_approval_shows_the_whole_command() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let script = Script::new();
+    script.push(
+        LEAD,
+        [
+            spawn("alpha", "local"),
+            Step::Text("alpha を待ちます"),
+            Step::Text("受けました"),
+            team_tool("send", json!({ "child": "alpha", "message": "実行して" })),
+            Step::Text("また待ちます"),
+            Step::Hang,
+        ],
+    );
+    script.push("alpha", [Step::Text("はい")]);
+    let (running, mut window) = start(&folder, &script).await;
+    let team = create_team(
+        &mut window,
+        json!({ "workspace": work, "choices": choices(json!({})) }),
+    )
+    .await;
+    tell_leader(&mut window, &team, "数えて").await;
+    script.lead_heard("はい").await;
+    let now = settled(&running, &team).await;
+    let task = child_of(&now, "alpha")["taskId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let read_only = json!({ "threadId": task, "permissionMode": "read-only" });
+    window.ok("thread.update", read_only).await;
+    let tools = script.requests("alpha")[0].tools.clone();
+    let shell = ["pwsh", "bash"]
+        .into_iter()
+        .find(|name| tools.iter().any(|tool| tool == name))
+        .unwrap();
+    let command = format!("echo one\n\necho after-blank\n{}", "x".repeat(9_000));
+    let call = json!({ "command": command, "sandbox_permissions": "workspace-write",
+        "justification": "要る" });
+    script.push("alpha", [Step::Tool(shell, call), Step::Text("やめました")]);
+    tell_leader(&mut window, &team, "実行させて").await;
+
+    let asked = script.lead_heard("承認待ちで止まっています").await;
+    let text = asked.last();
+    assert!(text.contains("echo one\n\necho after-blank\n"), "{text}");
+    let left = format!("{shell}: {command}").chars().count() - 8_000;
+    let note = format!("（残り {left} 文字は省略。全文はチームの画面で確認できます）");
+    assert!(text.contains(&note), "{text}");
+    let now = summary(&running, &team);
+    let approval = &now["approvals"][0];
+    assert_eq!(approval["call"], format!("{shell}: {command}"), "{now}");
+    assert!(!approval["tool"].as_str().unwrap().contains('\n'), "{now}");
+    let deny = json!({ "teamId": team.id, "approvalId": approval["id"], "allow": false });
+    window.ok("team.approve", deny).await;
+    window
+        .ok("thread.cancel", json!({ "threadId": team.leader }))
+        .await;
+    running.stop().await.unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_child_of_a_custom_model_hands_its_work_to_the_worker() {
     let folder = Folder::new();
@@ -1663,7 +1726,10 @@ async fn codex_children_report_and_their_leader_answers_what_they_ask() {
             tool.contains(&what).then_some(now)
         })
     };
-    waiting("git push").await;
+    let now = waiting("git push").await;
+    // Codex's request whole, as the panel shows it.
+    let call = now["approvals"][0]["call"].as_str().unwrap();
+    assert!(call.starts_with("git push"), "{now}");
     let got = window.ok("codex.task.get", json!({ "taskId": task })).await;
     let request = got["permissions"][0]["requestId"].clone();
     let answer = json!({ "taskId": task, "requestId": request, "decision": "accept" });
