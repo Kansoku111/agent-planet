@@ -137,6 +137,9 @@ struct Turnkeeper {
     sent_speed: Option<Speed>,
     /// The turn's subagents.
     team: Option<Arc<Team>>,
+    /// Messages saved after the agent's own (what subagents sent too late), which the
+    /// agent's history does not have: a rewrite of a broken history keeps them.
+    added: Vec<Message>,
 }
 
 /// The shell a mode's commands run in.
@@ -606,6 +609,7 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
         meter: SpeedMeter::default(),
         sent_speed: None,
         team,
+        added: Vec::new(),
     };
 
     if let Some(Command::Compact { instructions }) = job.command {
@@ -661,7 +665,9 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
             .await;
         // So that the next turn's model learns what became of them.
         for message in missed {
-            keeper.append(Message::User(message)).await;
+            let message = Message::User(message);
+            keeper.added.push(message.clone());
+            keeper.append(message).await;
         }
     }
     keeper.settle_speed();
@@ -1063,7 +1069,8 @@ impl Turnkeeper {
             return;
         }
         let (store, id) = (self.tasks.store.clone(), self.session.id.clone());
-        let messages = agent.messages();
+        let mut messages = agent.messages();
+        messages.extend(self.added.iter().cloned());
         match super::blocking(move || store.rewrite_session(&id, &messages)).await {
             Ok(()) => self.session.broken = false,
             Err(error) => tracing::warn!("cannot save the conversation history: {error:#}"),
