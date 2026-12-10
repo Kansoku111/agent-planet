@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use ad_claude::agy;
 use ad_claude::headless::{Cli, Extras, NewSession};
+use ad_codex::Image;
 use ad_codex::runner::{NewTask as CodexTask, Patch};
 use ad_config::model_value::CUSTOM_PREFIX;
 use ad_config::settings::CUSTOM_PROVIDER;
@@ -725,7 +726,8 @@ impl Teams {
                     .await?;
                 self.start_check(guard, child_id)?;
                 let message = prompts::cli_task(&child.title, task);
-                self.send_codex(&child, &id, &message).await?;
+                self.send_codex(&team, &child, &id, &message, Vec::new())
+                    .await?;
             }
             ChildKind::Agent => {
                 // The flags are written for each turn (`run_agent`), once the session is known:
@@ -812,7 +814,8 @@ impl Teams {
                     return Ok(if steered { STEERED } else { later(self) });
                 }
                 self.preset_guard(child.work_folder(&team), Some(&task))?;
-                self.send_codex(child, &task, body).await?;
+                self.send_codex(&team, child, &task, body, Vec::new())
+                    .await?;
             }
             ChildKind::Agent => {
                 // A Claude child that works reads it at its next step.
@@ -853,15 +856,53 @@ impl Teams {
     /// a Codex task the user runs does.
     pub(super) async fn send_codex(
         &self,
+        team: &Team,
         child: &Child,
         task: &str,
         text: &str,
+        images: Vec<Image>,
     ) -> anyhow::Result<()> {
         let app = self.app()?;
+        self.mount_child_images(team, child, task).await?;
         if custom_value(child).is_some() {
             app.bridge.mount_codex(task).await?;
         }
-        app.gp.runner.send(task, text, Vec::new()).await
+        app.gp.runner.send(task, text, images).await
+    }
+
+    /// A Codex child's image server, granted again in each run of the app: the grant lives in
+    /// memory only, and the task's saved servers cannot reach it after a restart (a Codex
+    /// leader is mounted the same way, `mount_codex_leader`). A running turn keeps its own.
+    async fn mount_child_images(
+        &self,
+        team: &Team,
+        child: &Child,
+        task: &str,
+    ) -> anyhow::Result<()> {
+        let app = self.app()?;
+        if self.lock().child_grants.contains_key(&child.id) || app.gp.runner.running(task) {
+            return Ok(());
+        }
+        let Some(meta) = app.gp.runner.meta(task) else {
+            return Ok(());
+        };
+        let mut servers = meta.mcp_servers.clone();
+        match self.child_images(team, child)? {
+            Some(spec) => {
+                servers.insert(spec.name.clone(), gp::codex_mcp_entry(&spec));
+            }
+            None => {
+                servers.remove(gp::IMAGE_SERVER);
+            }
+        }
+        if servers != meta.mcp_servers {
+            let patch = Patch {
+                mcp_servers: Some(servers),
+                ..Patch::default()
+            };
+            app.gp.runner.update(task, patch).await?;
+        }
+        Ok(())
     }
 
     /// A Claude child that has answered and only waits for the background takes the user's
@@ -945,7 +986,10 @@ impl Teams {
                 .map(|_| ()),
             (ChildKind::Codex, Ok(_)) => {
                 match self.preset_guard(child.work_folder(&team), Some(&task)) {
-                    Ok(()) => self.send_codex(child, &task, &text).await,
+                    Ok(()) => {
+                        self.send_codex(&team, child, &task, &text, Vec::new())
+                            .await
+                    }
                     Err(error) => Err(error),
                 }
             }

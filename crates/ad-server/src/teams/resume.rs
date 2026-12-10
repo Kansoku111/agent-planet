@@ -182,7 +182,8 @@ impl Teams {
                 }
                 ChildKind::Codex => {
                     self.preset_guard(child.work_folder(&team), Some(&task))?;
-                    self.send_codex(child, &task, RESUME_TEXT).await?;
+                    self.send_codex(&team, child, &task, RESUME_TEXT, Vec::new())
+                        .await?;
                 }
                 ChildKind::Agent => self.run_agent(&team, child_id, RESUME_TEXT)?,
             }

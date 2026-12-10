@@ -1847,6 +1847,36 @@ async fn a_codex_child_of_a_custom_model_gets_its_worker() {
         assert!(instructions.contains(wanted), "{wanted}: {instructions}");
     }
     running.stop().await.unwrap();
+
+    // After a restart, the user's own message to the child mounts its servers again first.
+    let (running, mut window) = start_with(&folder, &script, &extras).await;
+    let child_id = child["id"].as_str().unwrap();
+    let message = json!({ "teamId": team.id, "childId": child_id, "text": "続けて", "images": [] });
+    window.ok("team.message", message).await;
+    eventually("the user's turn", || {
+        turn_texts(&log)
+            .iter()
+            .any(|text| text.contains("続けて"))
+            .then_some(())
+    })
+    .await;
+    let resumed = sent(&log, "thread/resume").pop().unwrap();
+    let (before, after) = (
+        &started["config"]["mcp_servers"],
+        &resumed["config"]["mcp_servers"],
+    );
+    for server in ["agent-desk-worker", "imagegen"] {
+        let url = &after[server]["url"];
+        assert!(
+            url.is_string() && *url != before[server]["url"],
+            "{server}: {after}"
+        );
+        assert!(
+            after[server]["http_headers"]["authorization"].is_string(),
+            "{after}"
+        );
+    }
+    running.stop().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

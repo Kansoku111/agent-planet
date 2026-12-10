@@ -751,9 +751,9 @@ impl Teams {
                 }
             }
             ChildKind::Codex => {
-                let app = self.app()?;
+                // As the leader's messages go: a custom model's worker is mounted first.
                 self.preset_guard(child.work_folder(&team), Some(&task))?;
-                app.gp.runner.send(&task, text, images).await?;
+                self.send_codex(&team, &child, &task, text, images).await?;
             }
             ChildKind::Thread => bail!(NO_CHILD),
         }
