@@ -47,6 +47,8 @@ struct Manifest {
 
 pub struct Snapshots {
     root: PathBuf,
+    /// [`MAX_TOTAL`]; smaller in tests, to see a copy fail part way.
+    max_total: u64,
 }
 
 /// The files and folders below `folder`, without what is never copied.
@@ -98,7 +100,10 @@ fn same_bytes(a: &Path, b: &Path) -> bool {
 
 impl Snapshots {
     pub fn new(root: PathBuf) -> Self {
-        Snapshots { root }
+        Snapshots {
+            root,
+            max_total: MAX_TOTAL,
+        }
     }
 
     /// One folder per key: `skill:<target>` or `agents:<workspace>`.
@@ -124,12 +129,42 @@ impl Snapshots {
     }
 
     /// Copies `target` as it is now under `key`, replacing an earlier copy.
+    ///
+    /// The new copy is made beside the earlier one and only takes its place once whole: a
+    /// copy that fails part way (too large, a file that cannot be read) must not cost the
+    /// user the earlier one, which is still what putting back would use.
     pub fn take(&self, key: &str, target: &Path) -> anyhow::Result<()> {
         let dir = self.dir(key);
-        let files = dir.join("files");
-        if dir.exists() {
-            std::fs::remove_dir_all(&dir).context("前の保存を消せません")?;
+        let fresh = dir.with_extension("new");
+        let old = dir.with_extension("old");
+        // Left by a take or a swap cut short (the app closed in between).
+        for leftover in [&fresh, &old] {
+            if leftover.exists() {
+                std::fs::remove_dir_all(leftover).context("前の保存の残りを消せません")?;
+            }
         }
+        if let Err(error) = self.copy(&fresh, target) {
+            let _ = std::fs::remove_dir_all(&fresh);
+            return Err(error);
+        }
+        if dir.exists()
+            && let Err(error) = std::fs::rename(&dir, &old)
+        {
+            let _ = std::fs::remove_dir_all(&fresh);
+            return Err(error).context("前の保存を置き換えられません");
+        }
+        if let Err(error) = std::fs::rename(&fresh, &dir) {
+            let _ = std::fs::rename(&old, &dir);
+            let _ = std::fs::remove_dir_all(&fresh);
+            return Err(error).context("保存を置き換えられません");
+        }
+        let _ = std::fs::remove_dir_all(&old);
+        Ok(())
+    }
+
+    /// Makes a copy of `target` in `dir`, which does not exist yet.
+    fn copy(&self, dir: &Path, target: &Path) -> anyhow::Result<()> {
+        let files = dir.join("files");
         std::fs::create_dir_all(&files)?;
         let folder = target.is_dir();
         let mut manifest = Manifest {
@@ -150,7 +185,7 @@ impl Snapshots {
                 }
                 total += len;
                 ensure!(
-                    total <= MAX_TOTAL,
+                    total <= self.max_total,
                     "{} が大きすぎるため、元に戻すための保存ができません",
                     target.display()
                 );
@@ -220,10 +255,14 @@ impl Snapshots {
         let dir = self.dir(key);
         let files = dir.join("files");
         let replaced = dir.join(REPLACED);
-        if replaced.exists() {
-            std::fs::remove_dir_all(&replaced).context("前に退避したファイルを消せません")?;
-        }
+        // What the last putting back kept goes only when this one has something to keep: a
+        // second putting back in a row (a double click, a stale button in another window)
+        // finds the target already as the copy has it and must not lose the first one's.
+        let cleared = std::cell::Cell::new(false);
         let keep = |name: &str, from: &Path| -> anyhow::Result<()> {
+            if !cleared.replace(true) && replaced.exists() {
+                std::fs::remove_dir_all(&replaced).context("前に退避したファイルを消せません")?;
+            }
             let to = replaced.join(name);
             if let Some(parent) = to.parent() {
                 std::fs::create_dir_all(parent)?;
@@ -343,6 +382,58 @@ mod tests {
             "b"
         );
         assert!(!replaced.join("references").exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_copy_that_fails_part_way_keeps_the_earlier_one() {
+        let base = folder("failed-take");
+        let skill = base.join("skill");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(skill.join("SKILL.md"), "one").unwrap();
+        let mut snapshots = Snapshots::new(base.join("snapshots"));
+        snapshots.max_total = 10;
+        let key = "skill:x";
+        snapshots.take(key, &skill).unwrap();
+
+        std::fs::write(skill.join("SKILL.md"), "two").unwrap();
+        std::fs::write(skill.join("big.md"), "more than ten bytes").unwrap();
+        assert!(snapshots.take(key, &skill).is_err());
+        assert!(snapshots.changed(key, &skill));
+        assert!(!snapshots.dir(key).with_extension("new").exists());
+        snapshots.restore(key, &skill).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(skill.join("SKILL.md")).unwrap(),
+            "one"
+        );
+        assert!(!skill.join("big.md").exists());
+
+        // A later copy that succeeds replaces it.
+        std::fs::write(skill.join("SKILL.md"), "three").unwrap();
+        snapshots.take(key, &skill).unwrap();
+        assert!(!snapshots.changed(key, &skill));
+        assert!(!snapshots.dir(key).with_extension("old").exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn putting_back_twice_keeps_what_the_first_took_away() {
+        let base = folder("restore-twice");
+        let file = base.join("AGENTS.md");
+        std::fs::write(&file, "old").unwrap();
+        let snapshots = Snapshots::new(base.join("snapshots"));
+        snapshots.take("agents:x", &file).unwrap();
+        std::fs::write(&file, "edited").unwrap();
+        snapshots.restore("agents:x", &file).unwrap();
+        snapshots.restore("agents:x", &file).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "old");
+        let replaced = snapshots.dir("agents:x").join(REPLACED).join("file");
+        assert_eq!(std::fs::read_to_string(&replaced).unwrap(), "edited");
+
+        // A putting back that keeps something new replaces what was kept before.
+        std::fs::write(&file, "edited again").unwrap();
+        snapshots.restore("agents:x", &file).unwrap();
+        assert_eq!(std::fs::read_to_string(&replaced).unwrap(), "edited again");
         let _ = std::fs::remove_dir_all(&base);
     }
 
