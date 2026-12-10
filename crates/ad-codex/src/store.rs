@@ -220,46 +220,67 @@ impl Files {
         match serde_json::from_slice(&bytes) {
             Ok(value) => Ok(Some(value)),
             Err(error) => {
-                let name = file
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .unwrap_or("file");
-                let aside = file.with_file_name(format!(
-                    "{name}.corrupt-{}",
-                    chrono::Utc::now().timestamp_millis()
-                ));
-                std::fs::rename(file, &aside).with_context(|| {
-                    format!("{} is damaged and cannot be set aside", file.display())
-                })?;
-                tracing::warn!(
-                    "{} is damaged ({error}); kept as {}",
-                    file.display(),
-                    aside.display()
-                );
-                self.damaged
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .push(format!(
-                        "GP の記録 {name} が壊れていたため、{} に退避しました。",
-                        aside.display()
-                    ));
+                self.set_aside(file, &error.to_string())?;
                 Ok(None)
             }
         }
     }
 
+    /// Renames a file that cannot be used to `<name>.corrupt-<time>` and tells the user. A
+    /// file of the wrong shape (one an older or newer app, or a hand edit, left) goes the same
+    /// way as broken JSON: one record must not keep the whole app from starting.
+    fn set_aside(&self, file: &Path, why: &str) -> anyhow::Result<()> {
+        let name = file
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("file");
+        let time = chrono::Utc::now().timestamp_millis();
+        // Never onto one set aside before (renaming replaces it on Windows).
+        let aside = (0..)
+            .map(|n| match n {
+                0 => file.with_file_name(format!("{name}.corrupt-{time}")),
+                n => file.with_file_name(format!("{name}.corrupt-{time}-{n}")),
+            })
+            .find(|aside| !aside.exists())
+            .expect("an unused name");
+        std::fs::rename(file, &aside)
+            .with_context(|| format!("{} is damaged and cannot be set aside", file.display()))?;
+        tracing::warn!(
+            "{} is damaged ({why}); kept as {}",
+            file.display(),
+            aside.display()
+        );
+        self.damaged
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(format!(
+                "GP の記録 {name} が壊れていたため、{} に退避しました。",
+                aside.display()
+            ));
+        Ok(())
+    }
+
     pub fn load_index(&self) -> anyhow::Result<Vec<String>> {
-        match self.read(&self.index())? {
-            None => Ok(Vec::new()),
-            Some(Value::Array(ids)) => ids
-                .iter()
-                .map(|id| match id.as_str().filter(|id| is_safe_id(id)) {
-                    Some(id) => Ok(id.to_string()),
-                    None => bail!("Codex タスクIDが不正です"),
-                })
-                .collect(),
-            Some(_) => bail!("Codex タスク一覧の形式が不正です"),
+        let index = self.index();
+        let ids = match self.read(&index)? {
+            None => return Ok(Vec::new()),
+            Some(Value::Array(ids)) => ids,
+            Some(_) => {
+                self.set_aside(&index, "not a list")?;
+                return Ok(Vec::new());
+            }
+        };
+        let safe: Vec<String> = ids
+            .iter()
+            .filter_map(|id| id.as_str().filter(|id| is_safe_id(id)))
+            .map(str::to_string)
+            .collect();
+        if safe.len() < ids.len() {
+            // The rest of the list is kept: the original goes aside, the usable ids stay.
+            self.set_aside(&index, "an id that is not one")?;
+            self.save_index(&safe)?;
         }
+        Ok(safe)
     }
 
     pub fn save_index(&self, ids: &[String]) -> anyhow::Result<()> {
@@ -267,21 +288,31 @@ impl Files {
     }
 
     pub fn load_record(&self, id: &str) -> anyhow::Result<Option<(Meta, Vec<Value>)>> {
-        let Some(mut value) = self.read(&self.record(id)?)? else {
+        let file = self.record(id)?;
+        let Some(mut value) = self.read(&file)? else {
             return Ok(None);
         };
-        let invalid = || anyhow::anyhow!("Codex タスクの形式が不正です");
         let turns = match value
             .as_object_mut()
             .and_then(|object| object.remove("turns"))
         {
             Some(Value::Array(turns)) => turns,
-            _ => return Err(invalid()),
+            _ => {
+                self.set_aside(&file, "no list of turns")?;
+                return Ok(None);
+            }
         };
-        let meta: Meta = serde_json::from_value(value).map_err(|_| invalid())?;
-        if meta.id != id || !MODES.contains(&meta.permission_mode.as_str()) {
-            return Err(invalid());
-        }
+        let meta = match serde_json::from_value::<Meta>(value) {
+            Ok(meta) if meta.id == id && MODES.contains(&meta.permission_mode.as_str()) => meta,
+            Ok(_) => {
+                self.set_aside(&file, "another id or an unknown permission mode")?;
+                return Ok(None);
+            }
+            Err(error) => {
+                self.set_aside(&file, &error.to_string())?;
+                return Ok(None);
+            }
+        };
         Ok(Some((meta, turns)))
     }
 
@@ -371,44 +402,67 @@ mod tests {
     }
 
     #[test]
-    fn damaged_files_are_set_aside_and_bad_shapes_refused() {
+    fn damaged_files_and_bad_shapes_are_set_aside() {
         let dir = folder();
         let files = Files::new(&dir);
+        let aside = |dir: &Path| {
+            std::fs::read_dir(dir)
+                .unwrap()
+                .filter(|entry| {
+                    entry
+                        .as_ref()
+                        .unwrap()
+                        .file_name()
+                        .to_string_lossy()
+                        .contains(".corrupt-")
+                })
+                .count()
+        };
         std::fs::write(dir.join("codex-tasks.json"), "{oops").unwrap();
         assert!(files.load_index().unwrap().is_empty());
-        let kept = std::fs::read_dir(&dir)
-            .unwrap()
-            .filter(|entry| {
-                entry
-                    .as_ref()
-                    .unwrap()
-                    .file_name()
-                    .to_string_lossy()
-                    .contains(".corrupt-")
-            })
-            .count();
-        assert_eq!(kept, 1);
+        assert_eq!(aside(&dir), 1);
         assert!(
             files.damaged()[0].contains("退避しました"),
             "{:?}",
             files.damaged()
         );
-        std::fs::write(dir.join("codex-tasks.json"), r#"["../x"]"#).unwrap();
-        assert!(files.load_index().is_err());
+        std::fs::write(dir.join("codex-tasks.json"), r#"{"t1":1}"#).unwrap();
+        assert!(files.load_index().unwrap().is_empty());
+        assert!(!dir.join("codex-tasks.json").exists());
+        // The usable ids of a list stay listed.
+        std::fs::write(dir.join("codex-tasks.json"), r#"["t1","../x",2]"#).unwrap();
+        assert_eq!(files.load_index().unwrap(), ["t1"]);
+        assert_eq!(files.load_index().unwrap(), ["t1"]);
+        assert_eq!(aside(&dir), 3);
+
+        let records = dir.join("codex-tasks");
         files
             .save_record(
                 "t2",
                 br#"{"id":"other","workspace":"w","permissionMode":"read-only","turns":[]}"#,
             )
             .unwrap();
-        assert!(files.load_record("t2").is_err());
+        assert!(files.load_record("t2").unwrap().is_none());
         files
             .save_record(
                 "t2",
                 br#"{"id":"t2","workspace":"w","permissionMode":"anything","turns":[]}"#,
             )
             .unwrap();
-        assert!(files.load_record("t2").is_err());
+        assert!(files.load_record("t2").unwrap().is_none());
+        files
+            .save_record("t2", br#"{"id":"t2","workspace":1,"turns":[]}"#)
+            .unwrap();
+        assert!(files.load_record("t2").unwrap().is_none());
+        files
+            .save_record(
+                "t2",
+                br#"{"id":"t2","workspace":"w","permissionMode":"read-only","turns":{}}"#,
+            )
+            .unwrap();
+        assert!(files.load_record("t2").unwrap().is_none());
+        assert_eq!(aside(&records), 4);
+        assert_eq!(files.damaged().len(), 7);
         assert!(files.record("a/b").is_err());
         files.delete_record("t2").unwrap();
         files.delete_record("t2").unwrap();

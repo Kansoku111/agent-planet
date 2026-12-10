@@ -215,6 +215,8 @@ Item =
 
 一覧で送る形は `turns`、`instructions`、`mcpServers`、`tokenTotal`、`permissionPolicy`、`accountKey` を除き、`state` と `pendingApproval` を足す。`accountKey` は個人情報由来なのでログに出さない。
 
+JSON としては読めても形が合わない記録（`turns` が配列でない、`id` がファイル名と違う、`permissionMode` が知らない値、型違い）と一覧は、壊れた JSON と同じく `.corrupt-<時刻>` に退避して知らせ、残りのタスクで起動を続ける（新版）。一覧に使えない ID が混じっていたら、一覧を退避してから使える ID だけで書き直す。
+
 ### 3.4.1 AG タスク（新版のみ）
 
 `agy-tasks/<id>.json`。AGY 自身が持つ会話とは別に、画面表示とローカル履歴検索用のターン、および再開に要る ID を保存する:
