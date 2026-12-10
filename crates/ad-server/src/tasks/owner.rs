@@ -27,6 +27,8 @@ pub struct TurnPolicy {
     pub goals: bool,
     /// The built-in MCP servers and image generation; a lean child goes without them.
     pub builtin_tools: bool,
+    /// Web search, which a lean child keeps: it adds one small tool, not a server's worth.
+    pub web_search: bool,
     /// Which MCP servers the turn gets.
     pub mcp: McpScope,
     /// Calls may ask to go beyond the task's permissions; nobody watches a preset's worker.

@@ -316,7 +316,8 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
     let skill_catalog_on = local.as_ref().is_none_or(|local| local.skill_catalog);
     let goals_on = goals_offered(&tasks, &thread, &selection.model.provider);
     let subagents_on = local.as_ref().is_none_or(|local| local.subagents);
-    let web_search_on = builtin_tools_on && local.as_ref().is_none_or(|local| local.web_search);
+    let web_search_on = policy.as_ref().is_none_or(|policy| policy.web_search)
+        && local.as_ref().is_none_or(|local| local.web_search);
     let mcp_scope = policy.as_ref().map_or(McpScope::All, |policy| policy.mcp);
     let escalation = !side && policy.as_ref().is_none_or(|policy| policy.escalation);
     // PTC replaces the built-in tools with `js`; everything else the turn offers stays. A team

@@ -159,7 +159,7 @@ pub fn leader_prompt(prompt: &LeaderPrompt<'_>) -> String {
     .to_vec();
     lines.push(format!("Children are separate agent sessions with the same kind of tools you have (files, shell, web search, image generation and so on), but no subagents: each child does its own work, so to run more in parallel, start more children. They work in this same folder: {}, unless you give `spawn` a `folder` (the existing folder of a task's own work copy, for example).", prompt.workspace));
     if prompt.lean {
-        lines.push("To keep each turn small, a child starts without the browser, desktop-control and image-generation tools (a Claude child without MCP servers). `spawn` with `tools: true` the children that need them.".into());
+        lines.push("To keep each turn small, a child starts without the browser, desktop-control and image-generation tools (a Claude child without MCP servers); web search stays. `spawn` with `tools: true` the children that need them.".into());
     }
     lines.push("By default omit model, provider and effort when calling spawn: Agent Planet uses the selected choices evenly. If the user or the parent harness specifies a model, provider or reasoning level, pass the requested choice to spawn instead (effort null is the default level). Only the models listed below are available; use status for the current list.".into());
     lines.extend_from_slice(prompt.models);

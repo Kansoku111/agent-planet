@@ -348,7 +348,7 @@ function RetiredOn({ config, onChange }: { config: Config; onChange: Change }) {
 
 function LeanChildrenSwitch({ config, onChange }: { config: Config; onChange: Change }) {
   return (
-    <Switch title="子のツールを絞る" note="ブラウザ・画面操作・画像生成は必要な子にだけ渡します。"
+    <Switch title="子のツールを絞る" note="ブラウザ・画面操作・画像生成は必要な子にだけ渡します。ウェブ検索は残します。"
       checked={config.leanChildren === true} onChange={(value) => onChange({ leanChildren: value })} />
   )
 }
