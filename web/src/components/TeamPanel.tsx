@@ -4,8 +4,8 @@ import {
 } from 'lucide-react'
 import { act, navigate, openTeamChild, setTeamPanel, useStore } from '../store'
 import type { AgyTaskSummary, AppState, CodexTaskSummary, TeamChild, TeamChildState, TeamSummary, TerminalSummary, ThreadSummary } from '../types'
-import { effortLabel, parseModel, relativeTime, resetLabel } from '../util'
-import { ChatGptLimits } from './ChatGptUsage'
+import { effortLabel, parseModel, relativeTime } from '../util'
+import { ChatGptLimits, LimitRow } from './ChatGptUsage'
 import { ConfirmDialog, Modal } from './Modal'
 import { TeamConfigDialog } from './TeamSettings'
 import { claudeModelName } from './TerminalPickers'
@@ -234,24 +234,7 @@ function ClaudeLimitsCard() {
   return (
     <div className="limits team-limits">
       <div className="limits-head"><span>Claude サブスクリプションの利用上限</span></div>
-      {limits.windows.map((window) => {
-        const reset = window.resetAt !== null && window.resetAt <= now
-        const left = Math.max(0, 100 - Math.round(window.usedPercent))
-        return (
-          <div key={window.seconds} className="limit-row">
-            <div className="limit-label">
-              <span>{window.label}</span>
-              <span className="limit-value">{reset ? 'リセット済み' : `残り ${left}%`}</span>
-            </div>
-            {!reset && (
-              <div className="limit-bar" role="meter" aria-valuemin={0} aria-valuemax={100} aria-valuenow={left} aria-label={`${window.label}の残り`}>
-                <span className={left <= 20 ? 'low' : ''} style={{ width: `${left}%` }} />
-              </div>
-            )}
-            {window.resetAt !== null && !reset && <span className="limit-reset">{resetLabel(window.resetAt)}にリセット</span>}
-          </div>
-        )
-      })}
+      {limits.windows.map((window) => <LimitRow key={window.seconds} window={window} now={now} />)}
       <span className="limit-reset">{relativeTime(limits.fetchedAt)}に取得 · Claude Code が上限情報を出力したときに更新</span>
       <p className="fine-print">直近に取得したサブスクリプションの情報です。現在のチームの課金方式や API・クラウドの料金・残高を示すものではありません。</p>
     </div>

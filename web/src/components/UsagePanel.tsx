@@ -1,33 +1,38 @@
 import { useEffect, useState } from 'react'
-import { CheckCircle2, ExternalLink, KeyRound, Loader2, RefreshCw } from 'lucide-react'
+import { ExternalLink, KeyRound, Loader2, RefreshCw } from 'lucide-react'
 import { act, openExternal, request, toast, useStore } from '../store'
 import type { ClaudeCostState, LocalUsage, UsageState, UsageTotals } from '../types'
-import { formatTokens, formatTokensExact, formatUsd } from '../util'
-import { ChatGptLimits } from './ChatGptUsage'
+import { formatTokensExact, formatUsd, relativeTime } from '../util'
+import { LimitRow } from './ChatGptUsage'
 
 const ADMIN_KEYS_URL = 'https://platform.claude.com/settings/admin-keys'
 const COST_URL = 'https://platform.claude.com/cost'
 
-const tokensOf = (totals: UsageTotals) => totals.input + totals.output + totals.cacheRead + totals.cacheWrite
 const money = (value: number | null | undefined) => (value ? formatUsd(value) : '$0')
 /** A metered cost: '≥' when some billed usage has no known price, '—' when none is priced. */
-const priced = (cost: number | null, unpriced: number) => (unpriced > 0 ? (cost ? `≥ ${money(cost)}` : '—') : cost === null ? '—' : money(cost))
+const priced = (cost: number | null, unpriced: number) => (unpriced > 0 ? (cost ? `≥ ${money(cost)}` : '単価不明') : cost === null ? '—' : money(cost))
 /** An estimate: '約' for a known amount (zero when no billed usage), otherwise as priced. */
 const estimate = (cost: number | null, unpriced: number) => (unpriced > 0 ? priced(cost, unpriced) : `約 ${money(cost)}`)
 const modelName = (model: string) => model === 'unknown' ? '不明' : model.split('/').slice(1).join('/') || model
 const shortDay = (day: string) => `${Number(day.slice(5, 7))}/${Number(day.slice(8, 10))}`
 const fetchedLabel = (at: number) => new Date(at).toLocaleString('ja-JP', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
 
-/** Refreshes the totals whenever a usage view opens. */
+type Scope = 'month' | 'all'
+type ModelUsage = LocalUsage['models'][number]
+
+/** Reads the totals and the ChatGPT allowance whenever the tab opens. The Claude limits are never asked for. */
 function useUsageRefresh() {
   const [loading, setLoading] = useState(false)
-  const refresh = async (maxAgeMs?: number) => {
+  const refresh = async (fresh: boolean) => {
     setLoading(true)
-    await act('usage.get', maxAgeMs === undefined ? {} : { maxAgeMs })
+    await Promise.all([
+      act('usage.get', fresh ? { maxAgeMs: 0 } : {}),
+      act('chatgpt.usage', { maxAgeMs: fresh ? 0 : 60_000 }),
+    ])
     setLoading(false)
   }
   useEffect(() => {
-    void refresh()
+    void refresh(false)
   }, [])
   return { loading, refresh }
 }
@@ -119,62 +124,91 @@ const COST_PROBLEM: Partial<Record<ClaudeCostState['status'], string>> = {
   error: '請求額を取得できませんでした。',
 }
 
-/** The organization's billed cost from the Usage & Cost Admin API. */
-function ClaudeCostCard({ claude, loading, onRefresh }: { claude: ClaudeCostState; loading: boolean; onRefresh: () => void }) {
+/** The models of one way of paying, as bars of their share: of the bill, or of the requests where nothing is billed. */
+function ModelRows({ models, scope, byCost }: { models: ModelUsage[]; scope: Scope; byCost?: boolean }) {
+  const amount = (totals: UsageTotals) => (byCost ? totals.cost ?? 0 : totals.requests)
+  const rows = models
+    .filter((entry) => entry[scope].requests > 0)
+    .sort((a, b) => amount(b[scope]) - amount(a[scope]) || b[scope].requests - a[scope].requests)
+  if (rows.length === 0) return <p className="fine-print">利用なし</p>
+  const max = Math.max(...rows.map((entry) => amount(entry[scope])))
+  return (
+    <ul className="usage-rows">
+      {rows.map((entry) => {
+        const totals = entry[scope]
+        const requests = `${totals.requests.toLocaleString('en-US')} 回`
+        const detail = [
+          entry.model,
+          `${requests}${totals.interruptedRequests ? `（中断 ${totals.interruptedRequests} 回）` : ''}`,
+          `入力 ${totals.usageIncomplete ? '≥ ' : ''}${formatTokensExact(totals.input + totals.cacheRead + totals.cacheWrite)}（キャッシュ読み込み ${formatTokensExact(totals.cacheRead)}）· 出力 ${formatTokensExact(totals.output)} トークン`,
+        ].join('\n')
+        return (
+          <li key={entry.model} title={detail}>
+            <span className="usage-row-name">{modelName(entry.model)}</span>
+            <span className="usage-row-bar"><span style={{ width: max > 0 ? `${(amount(totals) / max) * 100}%` : '0%' }} /></span>
+            <span className="usage-row-value">{byCost ? priced(totals.cost, totals.unpriced) : requests}</span>
+          </li>
+        )
+      })}
+    </ul>
+  )
+}
+
+/** What is left of the Claude and ChatGPT plans. Claude's is as fresh as the last CL turn. */
+function PlanLimits() {
+  const claude = useStore((state) => state.server?.claudeLimits ?? null)
+  const chatgpt = useStore((state) => state.server?.chatgptUsage ?? null)
+  const now = Date.now()
+  return (
+    <div className="usage-limits">
+      <div className="usage-limit-group">
+        <div className="limits-head">
+          <span>Claude</span>
+          {claude && <span className="limit-reset">{relativeTime(claude.fetchedAt, now)}</span>}
+        </div>
+        {claude && claude.windows.length > 0
+          ? claude.windows.map((window) => <LimitRow key={window.seconds} window={window} now={now} />)
+          : <p className="fine-print">CL のタスクを動かすと表示されます。</p>}
+      </div>
+      <div className="usage-limit-group">
+        <div className="limits-head"><span>ChatGPT</span></div>
+        {!chatgpt && <p className="fine-print">確認しています…</p>}
+        {chatgpt?.status === 'signed-out' && <p className="fine-print">Codex にサインインすると表示されます。</p>}
+        {chatgpt?.status === 'expired' && <p className="fine-print">ログインの有効期限が切れています。次のタスクで更新されます。</p>}
+        {chatgpt?.status === 'error' && <p className="fine-print">取得できませんでした（{chatgpt.message}）。</p>}
+        {chatgpt?.status === 'ok' && (
+          <>
+            {chatgpt.limitReached && <p className="form-warning">上限に達しています。</p>}
+            {chatgpt.windows.length === 0 && !chatgpt.limitReached && <p className="fine-print">残量の情報がありません。</p>}
+            {chatgpt.windows.map((window) => <LimitRow key={window.seconds} window={window} now={now} />)}
+          </>
+        )}
+      </div>
+    </div>
+  )
+}
+
+/** The organization's billed cost from the Usage & Cost Admin API: the real amount, other apps included. */
+function ClaudeBilled({ claude }: { claude: ClaudeCostState }) {
   const admin = useStore((state) => state.server?.accounts.claudeAdmin) ?? { configured: false, masked: null }
   const summary = claude.summary
   return (
-    <section className="account-card">
-      <div className="account-head">
-        <div>
-          <h3>Claude の請求額</h3>
-          <p className="muted">Agent Planet 以外の利用も含む実際の金額</p>
-        </div>
-        {claude.status === 'ok' && <span className="badge success"><CheckCircle2 size={12} /> 取得済み</span>}
-      </div>
-
+    <div className="usage-billed">
       {summary && (
         <>
+          <div className="usage-table-head">
+            <h4>Claude の実請求額</h4>
+            <button type="button" className="link-button" onClick={() => openExternal(COST_URL)}>
+              <ExternalLink size={12} /> Claude Console
+            </button>
+          </div>
           <div className="usage-tiles">
             <Tile label="今日" value={money(summary.today)} />
             <Tile label="今月" value={money(summary.month)} />
             <Tile label="過去 30 日" value={money(summary.last30)} />
             <Tile label="過去 1 年" value={money(summary.all)} sub={summary.since ? `${summary.since} から` : undefined} />
           </div>
-          {summary.months.length > 1 && <h4 className="usage-caption">月ごとの請求額</h4>}
-          {summary.months.length > 1 && (
-            <Bars
-              label="月ごとの請求額"
-              points={summary.months.map((entry) => ({
-                key: entry.month,
-                label: `${Number(entry.month.slice(5))}月`,
-                value: entry.amount,
-                title: `${entry.month}: ${money(entry.amount)}`,
-              }))}
-            />
-          )}
-          {summary.models.length > 0 && (
-            <table className="usage-table">
-              <thead>
-                <tr><th>モデル・項目</th><th>今月</th><th>過去 1 年</th></tr>
-              </thead>
-              <tbody>
-                {summary.models.map((entry) => (
-                  <tr key={entry.label}><td>{entry.label}</td><td>{money(entry.month)}</td><td>{money(entry.all)}</td></tr>
-                ))}
-              </tbody>
-            </table>
-          )}
         </>
-      )}
-
-      {claude.status === 'none' && (
-        <p className="muted">Claude の API キーか Admin API キーを設定すると、ここに請求額が表示されます。</p>
-      )}
-      {claude.status === 'needs-admin' && (
-        <p className="muted">
-          請求額の表示には<strong> Admin API キー</strong>（sk-ant-admin…）が必要です。
-        </p>
       )}
       {COST_PROBLEM[claude.status] && (
         <p className={summary ? 'form-warning' : 'form-error'}>
@@ -182,110 +216,85 @@ function ClaudeCostCard({ claude, loading, onRefresh }: { claude: ClaudeCostStat
           {summary && claude.fetchedAt ? ` ${fetchedLabel(claude.fetchedAt)} 時点の金額を表示しています。` : ''}
         </p>
       )}
-
-      {(claude.status !== 'ok' || admin.configured) && <AdminKeyForm configured={admin.configured} masked={admin.masked} />}
-
-      <div className="usage-foot">
+      <details className="usage-admin">
+        <summary>{summary ? 'Admin API キー' : 'Claude の実請求額を表示する'}</summary>
+        {!summary && <p className="muted">Admin API キー（sk-ant-admin…）で、Agent Planet 以外の利用も含む実際の請求額を読みます。</p>}
+        <AdminKeyForm configured={admin.configured} masked={admin.masked} />
+      </details>
+      {summary && (
         <p className="fine-print">
-          UTC 基準。
+          Agent Planet 以外の利用も含みます。UTC 基準。
           {claude.fetchedAt ? ` 最終取得: ${fetchedLabel(claude.fetchedAt)}。` : ''}
         </p>
-        <span className="usage-foot-actions">
-          <button type="button" className="link-button" onClick={() => openExternal(COST_URL)}>
-            <ExternalLink size={12} /> Claude Console
-          </button>
-          {claude.status !== 'none' && (
-            <button type="button" className="icon-button small" title="最新の金額を取得" aria-label="請求額を更新" onClick={onRefresh} disabled={loading}>
-              <RefreshCw size={13} className={loading ? 'spin' : ''} />
-            </button>
-          )}
-        </span>
-      </div>
-    </section>
+      )}
+    </div>
   )
 }
 
-/** Usage of ordinary tasks, recorded by the app as responses arrive, priced with the catalog rates. */
-function LocalUsageCard({ local }: { local: LocalUsage }) {
-  const [scope, setScope] = useState<'month' | 'all'>('month')
-  const rows = local.models.filter((entry) => entry[scope].requests > 0)
+/** The settings tab with every usage total, by how the usage is paid for. */
+export function UsagePanel() {
+  const usage = useStore((state) => state.server?.usage) as UsageState | undefined
+  const { loading, refresh } = useUsageRefresh()
+  const [scope, setScope] = useState<Scope>('month')
+  if (!usage) return null
+  const local = usage.local
+  const models = (billing: ModelUsage['billing']) => (local?.models ?? []).filter((entry) => entry.billing === billing)
+  const own = models('local')
   return (
-    <section className="account-card">
-      <div className="account-head">
-        <div>
-          <h3>Agent Planet での使用量（概算）</h3>
-          <p className="muted">通常のタスクの使用量から見積もった API 料金（GP・CL のタスクは含みません）</p>
-        </div>
-      </div>
-
-      <div className="usage-tiles">
-        <Tile label="今日" value={estimate(local.today.cost, local.today.unpriced)} sub={`全モデルで ${local.today.usageIncomplete ? '≥ ' : ''}${formatTokens(tokensOf(local.today))} トークン`} />
-        <Tile label="今月" value={estimate(local.month.cost, local.month.unpriced)} sub={`全モデルで ${local.month.usageIncomplete ? '≥ ' : ''}${formatTokens(tokensOf(local.month))} トークン`} />
-        <Tile label="全期間" value={estimate(local.all.cost, local.all.unpriced)} sub={local.since ? `${local.since} から` : undefined} />
-      </div>
-      <h4 className="usage-caption">過去 30 日の API 概算料金</h4>
-      <Bars
-        label="過去 30 日の API 概算料金"
-        points={local.daily.map((point) => ({
-          key: point.day,
-          label: shortDay(point.day),
-          value: point.cost,
-          title: `${point.day}: ${estimate(point.cost, point.unpriced)} · ${point.usageIncomplete ? '≥ ' : ''}${formatTokensExact(point.tokens)} トークン`,
-        }))}
-      />
-
-      <div className="usage-table-head">
-        <h4>モデル別</h4>
+    <div className="settings-section">
+      <div className="usage-toolbar">
         <div className="segmented" role="tablist" aria-label="集計期間">
           <button type="button" role="tab" aria-selected={scope === 'month'} className={scope === 'month' ? 'on' : ''} onClick={() => setScope('month')}>今月</button>
           <button type="button" role="tab" aria-selected={scope === 'all'} className={scope === 'all' ? 'on' : ''} onClick={() => setScope('all')}>全期間</button>
         </div>
+        <button type="button" className="icon-button small" title="最新の状態に更新" aria-label="使用量を更新" onClick={() => void refresh(true)} disabled={loading}>
+          <RefreshCw size={13} className={loading ? 'spin' : ''} />
+        </button>
       </div>
-      {rows.length === 0
-        ? <p className="fine-print">この期間の利用はありません。</p>
-        : (
-          <table className="usage-table">
-            <thead>
-              <tr><th>モデル</th><th>回数</th><th>入力</th><th>出力</th><th>概算</th></tr>
-            </thead>
-            <tbody>
-              {rows.map((entry) => {
-                const totals = entry[scope]
-                return (
-                  <tr key={entry.model}>
-                    <td title={entry.model}>{modelName(entry.model)}</td>
-                    <td title={totals.interruptedRequests ? `中断 ${totals.interruptedRequests} 回を含みます` : undefined}>{totals.requests}</td>
-                    <td title={`キャッシュ読み込み ${formatTokensExact(totals.cacheRead)} · 書き込み ${formatTokensExact(totals.cacheWrite)}`}>
-                      {totals.usageIncomplete ? '≥ ' : ''}{formatTokens(totals.input + totals.cacheRead + totals.cacheWrite)}
-                    </td>
-                    <td>{totals.usageIncomplete ? '≥ ' : ''}{formatTokens(totals.output)}</td>
-                    <td>{priced(totals.cost, totals.unpriced)}</td>
-                  </tr>
-                )
-              })}
-            </tbody>
-          </table>
-        )}
-      <p className="fine-print">
-        入力はキャッシュの読み書きを含みます。
-      </p>
-    </section>
-  )
-}
 
-/** The settings tab with every usage total. */
-export function UsagePanel() {
-  const usage = useStore((state) => state.server?.usage) as UsageState | undefined
-  const { loading, refresh } = useUsageRefresh()
-  if (!usage) return null
-  return (
-    <div className="settings-section">
-      <ClaudeCostCard claude={usage.claude} loading={loading} onRefresh={() => void refresh(0)} />
       <section className="account-card">
-        <div className="account-head"><h3>ChatGPT サブスクリプション</h3></div>
-        <ChatGptLimits />
+        <div className="account-head"><h3>定額プラン</h3></div>
+        <PlanLimits />
+        {local && models('subscription').some((entry) => entry.all.requests > 0) && <ModelRows models={models('subscription')} scope={scope} />}
       </section>
-      {usage.local ? <LocalUsageCard local={usage.local} /> : <p className="fine-print"><Loader2 size={12} className="spin" /> 集計しています…</p>}
+
+      <section className="account-card">
+        <div className="account-head"><h3>従量課金</h3></div>
+        {local
+          ? (
+            <>
+              <div className="usage-tiles">
+                <Tile label="今日" value={estimate(local.today.cost, local.today.unpriced)} />
+                <Tile label="今月" value={estimate(local.month.cost, local.month.unpriced)} />
+                <Tile label="全期間" value={estimate(local.all.cost, local.all.unpriced)} sub={local.since ? `${local.since} から` : undefined} />
+              </div>
+              <Bars
+                label="過去 30 日の API 概算料金"
+                points={local.daily.map((point) => ({
+                  key: point.day,
+                  label: shortDay(point.day),
+                  value: point.cost,
+                  title: `${point.day}: ${estimate(point.cost, point.unpriced)}`,
+                }))}
+              />
+              <ModelRows models={models('perToken')} scope={scope} byCost />
+            </>
+          )
+          : <p className="fine-print"><Loader2 size={12} className="spin" /> 集計しています…</p>}
+        <ClaudeBilled claude={usage.claude} />
+      </section>
+
+      {own.some((entry) => entry.all.requests > 0) && (
+        <section className="account-card">
+          <div className="account-head">
+            <h3>ローカル</h3>
+            <span className="usage-free">$0</span>
+          </div>
+          <ModelRows models={own} scope={scope} />
+        </section>
+      )}
+
+      <p className="fine-print">モデルごとの数字は通常のタスクの分で、GP・CL のタスクは含みません。金額はカタログの単価からの概算です。</p>
     </div>
   )
 }

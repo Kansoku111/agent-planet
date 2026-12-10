@@ -3720,55 +3720,106 @@ button.history-hit:hover { background: var(--bg-hover); }
   gap: 12px;
 }
 
-.usage-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 13px;
-  font-variant-numeric: tabular-nums;
+.usage-table-head h4 {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 500;
 }
 
-.usage-table th,
-.usage-table td {
-  padding: 6px 4px;
-  border-bottom: 1px solid var(--border);
+.usage-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.usage-limits {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px 24px;
+}
+
+.usage-limit-group {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.usage-limit-group p {
+  margin: 0;
+}
+
+/* Name, share bar, amount: the bar column lines up across the rows of a list. */
+.usage-rows {
+  display: grid;
+  grid-template-columns: minmax(0, 180px) minmax(40px, 1fr) auto;
+  gap: 8px 12px;
+  align-items: center;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 13px;
+}
+
+.usage-rows li {
+  display: contents;
+}
+
+.usage-row-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.usage-row-bar {
+  height: 6px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--bg-active);
+}
+
+.usage-row-bar span {
+  display: block;
+  height: 100%;
+  min-width: 2px;
+  border-radius: 999px;
+  background: #a4bfd0;
+}
+
+.usage-row-value {
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
   text-align: right;
   white-space: nowrap;
 }
 
-.usage-table th {
-  color: var(--text-muted);
-  font-size: 12px;
-  font-weight: 500;
-}
-
-.usage-table th:first-child,
-.usage-table td:first-child {
-  overflow: hidden;
-  max-width: 220px;
-  text-align: left;
-  text-overflow: ellipsis;
-}
-
-.usage-foot {
+.usage-billed {
   display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
 }
 
-.usage-foot-actions {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: 6px;
+.usage-billed p {
+  margin: 0;
 }
 
-.usage-caption,
-.usage-table-head h4 {
-  margin: 4px 0 0;
+.usage-admin summary {
+  cursor: pointer;
   color: var(--text-muted);
   font-size: 12px;
-  font-weight: 500;
+}
+
+.usage-admin > * + * {
+  margin-top: 8px;
+}
+
+.usage-free {
+  color: var(--text-muted);
+  font-size: 18px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 
 /* Files the agent mentions: click for a menu, Ctrl+click opens (FileRef.tsx). */

@@ -755,7 +755,8 @@ export interface LocalUsage {
   all: UsageTotals
   since: string | null
   providers: Record<string, { today: UsageTotals; month: UsageTotals; all: UsageTotals }>
-  models: { model: string; month: UsageTotals; all: UsageTotals }[]
+  /** `billing`: a plan with limits, a bill per token, or the user's own server. */
+  models: { model: string; billing: 'subscription' | 'perToken' | 'local'; month: UsageTotals; all: UsageTotals }[]
   daily: { day: string; cost: number; tokens: number; unpriced: number; usageIncomplete?: boolean }[]
   updatedAt: number
 }

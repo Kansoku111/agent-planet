@@ -446,7 +446,19 @@ fn summarize<'a>(tables: impl Iterator<Item = &'a DayTable>, now: i64) -> Value 
         "providers": providers,
         "models": models
             .into_iter()
-            .map(|(model, scopes)| json!({ "model": model, "month": scopes.month, "all": scopes.all }))
+            .map(|(model, scopes)| {
+                // How the model is paid for, which decides what the usage tab shows for it
+                // (a bill, a share of a plan's allowance, or nothing to pay).
+                let billing = match billing(model.split('/').next().unwrap_or(model)) {
+                    Billing::Subscription => "subscription",
+                    Billing::PerToken => "perToken",
+                    Billing::Local => "local",
+                };
+                json!({
+                    "model": model, "billing": billing,
+                    "month": scopes.month, "all": scopes.all,
+                })
+            })
             .collect::<Vec<_>>(),
         "daily": daily,
     })
@@ -520,6 +532,14 @@ mod tests {
         );
         assert_eq!(summary["providers"]["opencode-go"]["all"]["unpriced"], 0);
         assert_eq!(summary["models"][0]["model"], "deepseek/pro");
+        assert_eq!(summary["models"][0]["billing"], "perToken");
+        let kimi = summary["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["model"] == "opencode-go/kimi")
+            .unwrap();
+        assert_eq!(kimi["billing"], "subscription");
         let daily = summary["daily"].as_array().unwrap();
         assert_eq!(daily.len(), 30);
         assert_eq!(daily[29]["day"], "2026-11-30");

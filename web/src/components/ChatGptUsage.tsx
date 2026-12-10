@@ -13,6 +13,26 @@ function windowLine(window: ChatGptUsageWindow) {
   return `${window.label}の上限: 残り ${remaining(window)}%${reset ? ` · ${reset}にリセット` : ''}`
 }
 
+/** One limit window as a bar of what is left. A window whose reset time has passed has no known amount. */
+export function LimitRow({ window, now = Date.now() }: { window: ChatGptUsageWindow; now?: number }) {
+  const passed = window.resetAt !== null && window.resetAt <= now
+  const left = remaining(window)
+  return (
+    <div className="limit-row">
+      <div className="limit-label">
+        <span>{window.label}</span>
+        <span className="limit-value">{passed ? 'リセット済み' : `残り ${left}%`}</span>
+      </div>
+      {!passed && (
+        <div className="limit-bar" role="meter" aria-valuemin={0} aria-valuemax={100} aria-valuenow={left} aria-label={`${window.label}の残り`}>
+          <span className={left <= 20 ? 'low' : ''} style={{ width: `${left}%` }} />
+        </div>
+      )}
+      {window.resetAt !== null && !passed && <span className="limit-reset">{resetLabel(window.resetAt)}にリセット</span>}
+    </div>
+  )
+}
+
 /** The subscription's limit windows as bars, for the ChatGPT account card. */
 export function ChatGptLimits() {
   const usage = useStore((state) => state.server?.chatgptUsage ?? null)
@@ -43,18 +63,7 @@ export function ChatGptLimits() {
         <>
           {usage.limitReached && <p className="form-warning">Codex の上限に達しています。</p>}
           {usage.windows.length === 0 && <p className="fine-print">残量の情報がありません。</p>}
-          {usage.windows.map((window) => (
-            <div key={window.seconds} className="limit-row">
-              <div className="limit-label">
-                <span>{window.label}</span>
-                <span className="limit-value">残り {remaining(window)}%</span>
-              </div>
-              <div className="limit-bar" role="meter" aria-valuemin={0} aria-valuemax={100} aria-valuenow={remaining(window)} aria-label={`${window.label}の残り`}>
-                <span className={remaining(window) <= 20 ? 'low' : ''} style={{ width: `${remaining(window)}%` }} />
-              </div>
-              {window.resetAt && <span className="limit-reset">{resetLabel(window.resetAt)}にリセット</span>}
-            </div>
-          ))}
+          {usage.windows.map((window) => <LimitRow key={window.seconds} window={window} />)}
         </>
       )}
     </div>
