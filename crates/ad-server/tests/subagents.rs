@@ -675,6 +675,48 @@ async fn a_child_made_outside_the_folder_does_not_start_again_once_the_task_writ
     running.stop().await.unwrap();
 }
 
+/// In a goal's own round, a subagent's notice is not the user's instruction: the lead still may
+/// not change the goal.
+#[tokio::test]
+async fn a_subagents_notice_does_not_count_as_the_users_turn_in_a_goal_round() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let script = Script::new();
+    let gate = Arc::new(Notify::new());
+    let pause = json!({ "goal_id": "elsewhere", "revision": 1, "action": "pause" });
+    script.push(
+        LEAD,
+        [
+            Step::Text("始めます"),
+            spawn("調べる", "調べてください"),
+            Step::Text("待ちます"),
+            Step::Tool("update_goal", pause),
+            Step::Hang,
+        ],
+    );
+    script.push("agent-1", [after(&gate, Step::Text("調べました"))]);
+    let (running, mut window) = start(&folder, &script).await;
+    let thread = create(&mut window, &work, "read-only", "/goal 調べ物").await;
+    said(&mut window, &thread, "待ちます").await;
+    gate.notify_one();
+    while script.requests(LEAD).len() < 5 {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    window
+        .ok("thread.cancel", json!({ "threadId": thread }))
+        .await;
+    window.turn_ended(&thread).await;
+    let lead = script.requests(LEAD);
+    assert!(
+        lead[3].has("Background subagent agent-1 finished"),
+        "{:?}",
+        lead[3].texts()
+    );
+    let answer = lead[4].texts().pop().unwrap();
+    assert!(answer.contains("requires a direct human turn"), "{answer}");
+    running.stop().await.unwrap();
+}
+
 #[tokio::test]
 async fn a_fork_sees_the_finished_turns_and_a_chosen_model_gets_its_own_tool() {
     let folder = Folder::new();

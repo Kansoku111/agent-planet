@@ -1145,7 +1145,10 @@ impl Hooks for TaskHooks {
     ) -> anyhow::Result<Vec<Message>> {
         if purpose == ContextPurpose::Turn {
             self.inbox.mark_seen();
-            self.goals.observe(&messages);
+            let team = self.team.as_ref();
+            self.goals.observe(&messages, |message| {
+                team.is_some_and(|team| team.told(message))
+            });
         }
         Ok(messages)
     }

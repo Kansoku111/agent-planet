@@ -340,6 +340,8 @@ struct State {
     children: Vec<Child>,
     /// Messages for the lead that are not in its history yet.
     unarrived: Vec<UserMessage>,
+    /// Every message sent to the lead in this turn, arrived or not.
+    told: Vec<UserMessage>,
     /// Item IDs of delegating calls that no spawn has taken yet, by call ID.
     calls: HashMap<String, String>,
     /// Children that ran in this turn: their model sessions are closed when it ends.
@@ -513,7 +515,11 @@ impl Team {
     /// ends.
     fn to_lead(&self, message: UserMessage) {
         // Listed before it is handed over, so that its arrival cannot come first.
-        self.state().unarrived.push(message.clone());
+        {
+            let mut state = self.state();
+            state.unarrived.push(message.clone());
+            state.told.push(message.clone());
+        }
         if let Some(parent) = self.parent.upgrade() {
             parent.lock().agent.deliver(message);
             parent.input.arrive();
@@ -532,6 +538,12 @@ impl Team {
     /// Whether a message the lead has not received is one of this team's, and not the user's.
     pub(super) fn is_own(&self, message: &UserMessage) -> bool {
         self.state().unarrived.contains(message)
+    }
+
+    /// Whether a message in the lead's history is one this team sent in this turn (a notice or
+    /// a child's `send_message`), and not the user's.
+    pub(super) fn told(&self, message: &UserMessage) -> bool {
+        self.state().told.contains(message)
     }
 
     pub(super) async fn wait_idle(&self) {

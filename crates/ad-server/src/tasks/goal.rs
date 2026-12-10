@@ -219,8 +219,9 @@ impl Default for Origin {
 
 impl Origin {
     /// Reads a request's messages: after a goal round, only a message the user added since
-    /// makes the work theirs again. A round that was summarized away stays the app's.
-    fn observe(&mut self, messages: &[Message]) {
+    /// makes the work theirs again; `from_team` tells the subagents' messages, which do not.
+    /// A round that was summarized away stays the app's.
+    fn observe(&mut self, messages: &[Message], from_team: impl Fn(&UserMessage) -> bool) {
         let Some(round) = &self.round else {
             return;
         };
@@ -230,7 +231,7 @@ impl Origin {
             .is_some_and(|at| {
                 messages[at + 1..]
                     .iter()
-                    .any(|message| matches!(message, Message::User(_)))
+                    .any(|message| matches!(message, Message::User(user) if !from_team(user)))
             });
     }
 }
@@ -276,8 +277,8 @@ impl GoalRun {
     }
 
     /// Called with each request's messages, before the model can act on them.
-    pub fn observe(&self, messages: &[Message]) {
-        self.origin().observe(messages);
+    pub fn observe(&self, messages: &[Message], from_team: impl Fn(&UserMessage) -> bool) {
+        self.origin().observe(messages, from_team);
     }
 
     /// The model would stop here: the next round, while the goal goes on.
@@ -827,11 +828,21 @@ mod tests {
             round: Some(round),
         };
         let mut observe = |messages: &[Message]| {
-            origin.observe(messages);
+            origin.observe(messages, |message| {
+                first_text(&Message::User(message.clone()))
+                    == Some("Background subagent a finished.")
+            });
             origin.direct
         };
         assert!(!observe(&[user("hi"), user("<goal_round>1")]));
         assert!(observe(&[user("<goal_round>1"), user("stop soon")]));
+        assert!(
+            !observe(&[
+                user("<goal_round>1"),
+                user("Background subagent a finished.")
+            ]),
+            "a subagent's notice is not the user's"
+        );
         assert!(
             !observe(&[user("summary")]),
             "the round was summarized away"
