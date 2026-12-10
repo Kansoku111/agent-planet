@@ -62,6 +62,21 @@ const RUNNABLE: &[&str] = &[
     "diagcab",
     "library-ms",
     "search-ms",
+    // Compiled Python, help that runs its scripts, scriptlets, Java Web Start, Excel add-ins,
+    // a Windows Sandbox that runs its logon command, and more installers.
+    "pyc",
+    "pyo",
+    "chm",
+    "wsc",
+    "sct",
+    "jnlp",
+    "xll",
+    "wsb",
+    "psc1",
+    "appinstaller",
+    "msu",
+    "vsix",
+    "ppkg",
 ];
 
 /// A path a reference may mean, with the line it names.
@@ -494,6 +509,10 @@ mod tests {
             "b.PS1",
             "c.settingcontent-ms",
             "d.sh",
+            "e.CHM",
+            "f.pyc",
+            "g.appinstaller",
+            "h.wsb",
             ".bat",
             ".EXE",
             ".sh",
