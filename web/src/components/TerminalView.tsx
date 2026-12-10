@@ -248,15 +248,15 @@ function TouchKeys({ terminalId, term, working, showKeys, showComposer, tools, e
       try {
         for (const entry of attachments) {
           if (await act('terminal.insertFile', { terminalId, file: entry.file }) === null) return
+          // Each one goes as soon as its path is in: sending again after a later one failed
+          // must not put this path in twice. A file added meanwhile waits for the next message.
+          setAttachments((current) => current.filter((kept) => kept.file !== entry.file))
         }
         // Claude Code reads each pasted image path before it takes the next input.
         await new Promise((resolve) => setTimeout(resolve, 500))
       } finally {
         setSending(false)
       }
-      // Only what was sent goes: a file added while these went in waits for the next message.
-      const sentFiles = new Set(attachments.map((entry) => entry.file))
-      setAttachments((current) => current.filter((entry) => !sentFiles.has(entry.file)))
     }
     // The server pastes the message (line breaks kept) and presses Enter, and answers whether it took it; it waits for the file paths to be taken first.
     setSending(true)
