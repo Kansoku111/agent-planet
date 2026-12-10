@@ -36,7 +36,12 @@ impl Presets {
             }
             stopping
         };
-        self.save(Some(id)).await?;
+        // The worker is stopped even when this cannot be saved: returning here would leave it
+        // running with the run marked as stopping, which no later stop goes past. The save
+        // after it says the same and more.
+        if let Err(error) = self.save(Some(id)).await {
+            tracing::warn!("cannot save a preset run that is stopping: {error:#}");
+        }
         if let Some(worker) = &worker {
             self.stop_worker(worker).await;
         }

@@ -705,6 +705,48 @@ async fn a_run_holds_its_folder_until_it_is_stopped_and_can_go_on() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_that_cannot_be_saved_still_stops_the_worker() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let script = Script::new();
+    let (running, mut window) = start(&folder, &script, &Extras::default()).await;
+    let source = parent(&mut window, &script, &work).await;
+    choose(&mut window, "delegate", MODEL, "medium").await;
+    script.push(PARENT, [Step::Brief("調べる")]);
+    script.push(WORKER, [Step::Hang]);
+    let created = window
+        .ok(
+            "preset.create",
+            json!({ "requestId": new_id(), "source": thread_source(&source),
+                "kind": "delegate", "permissionMode": "danger-full-access" }),
+        )
+        .await;
+    let id = created["run"]["id"].as_str().unwrap().to_string();
+    let started = in_phase(&mut window, &id, "running").await;
+    let task = started["worker"]["id"].as_str().unwrap().to_string();
+    eventually("the worker working", || {
+        (!script.requests(WORKER).is_empty()).then_some(())
+    })
+    .await;
+    assert!(running.app.tasks.running(&task));
+
+    // A folder where the file goes: no save can replace it.
+    let file = folder.paths().home.join("task-presets").join("state.json");
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir_all(file.join("in the way")).unwrap();
+    let refused = window
+        .request("preset.stop", json!({ "runId": id }))
+        .await
+        .unwrap_err();
+    assert!(refused.contains("保存できませんでした"), "{refused}");
+    assert!(!running.app.tasks.running(&task));
+    std::fs::remove_dir_all(&file).unwrap();
+    let got = window.ok("preset.get", json!({ "runId": id })).await;
+    assert_eq!(got["run"]["phase"], "stopped", "{got:#}");
+    running.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_opinion_is_only_read_and_goes_back_by_itself() {
     let folder = Folder::new();
     let work = workspace(&folder);
