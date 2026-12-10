@@ -542,12 +542,17 @@ impl Manager {
     pub fn load(options: Options) -> anyhow::Result<Manager> {
         let saved =
             store::load(&options.store_file).context("Claude Code のタスクの一覧を読めません")?;
-        let recovery = saved.damaged.map(|aside| {
-            format!(
+        let recovery = match (saved.damaged, saved.skipped) {
+            (Some(aside), _) => Some(format!(
                 "Claude Code のタスクの一覧が壊れていたため、{} に退避しました。",
                 aside.display()
-            )
-        });
+            )),
+            (None, Some((unread, aside))) => Some(format!(
+                "Claude Code のタスクの一覧に読めない記録が {unread} 件あったため、元の一覧を {} に残しました。",
+                aside.display()
+            )),
+            (None, None) => None,
+        };
         let defaults = Defaults {
             model: saved
                 .defaults

@@ -101,6 +101,9 @@ pub struct Saved {
     pub terminals: Vec<Record>,
     /// Where a damaged list was moved aside.
     pub damaged: Option<PathBuf>,
+    /// Records of a shape this app cannot read (another version's, a hand edit), and where
+    /// the list as it was is kept: the next save writes the list without them.
+    pub skipped: Option<(usize, PathBuf)>,
 }
 
 /// Reads the list. A file that cannot be read is moved aside rather than
@@ -112,10 +115,7 @@ pub fn load(file: &Path) -> io::Result<Saved> {
         Err(error) => return Err(error),
     };
     let Ok(Value::Object(mut saved)) = serde_json::from_slice::<Value>(&bytes) else {
-        let aside = file.with_extension(format!(
-            "broken-{}.json",
-            chrono::Utc::now().timestamp_millis()
-        ));
+        let aside = aside_of(file);
         std::fs::rename(file, &aside)?;
         tracing::warn!(
             "the list of Claude Code tasks could not be read; kept as {}",
@@ -130,19 +130,45 @@ pub fn load(file: &Path) -> io::Result<Saved> {
         .remove("defaults")
         .and_then(|value| serde_json::from_value(value).ok())
         .unwrap_or_default();
-    let terminals = match saved.remove("terminals") {
-        Some(Value::Array(list)) => list
-            .into_iter()
-            .filter(|entry| entry["id"].is_string() && entry["workspace"].is_string())
-            .filter_map(|entry| serde_json::from_value(entry).ok())
-            .collect(),
-        _ => Vec::new(),
+    let (terminals, unread) = match saved.remove("terminals") {
+        Some(Value::Array(list)) => {
+            let count = list.len();
+            let terminals: Vec<Record> = list
+                .into_iter()
+                .filter(|entry| entry["id"].is_string() && entry["workspace"].is_string())
+                .filter_map(|entry| serde_json::from_value(entry).ok())
+                .collect();
+            let unread = count - terminals.len();
+            (terminals, unread)
+        }
+        _ => (Vec::new(), 0),
+    };
+    // A copy, not the file: it still holds the records read, until the next save.
+    let skipped = match unread {
+        0 => None,
+        unread => {
+            let aside = aside_of(file);
+            std::fs::copy(file, &aside)?;
+            tracing::warn!(
+                "{unread} Claude Code task(s) could not be read; the list as it was is kept as {}",
+                aside.display()
+            );
+            Some((unread, aside))
+        }
     };
     Ok(Saved {
         defaults,
         terminals,
         damaged: None,
+        skipped,
     })
+}
+
+fn aside_of(file: &Path) -> PathBuf {
+    file.with_extension(format!(
+        "broken-{}.json",
+        chrono::Utc::now().timestamp_millis()
+    ))
 }
 
 /// Writes a file so that a crash leaves the old or the new one, never half.
@@ -252,6 +278,13 @@ mod tests {
         assert_eq!(saved.defaults.model.as_deref(), Some("opus"));
         let ids: Vec<&str> = saved.terminals.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(ids, ["a", "c"]);
+        // The two it could not read are kept with the list as it was.
+        let (unread, aside) = saved.skipped.clone().unwrap();
+        assert_eq!(unread, 2);
+        assert_eq!(
+            std::fs::read(&aside).unwrap(),
+            std::fs::read(&file).unwrap()
+        );
         saved.terminals[0]
             .response_scores
             .lock()
@@ -269,7 +302,10 @@ mod tests {
         assert!(first.get("pinned").is_none());
         assert!(written["terminals"][1].get("responseScores").is_none());
         let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
-        assert_eq!(left.len(), 1);
+        assert_eq!(left.len(), 2);
+        let kept: Value = serde_json::from_slice(&std::fs::read(&aside).unwrap()).unwrap();
+        assert_eq!(kept["terminals"][1]["id"], 3);
+        assert!(load(&file).unwrap().skipped.is_none());
     }
 
     #[test]

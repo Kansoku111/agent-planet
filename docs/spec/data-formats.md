@@ -256,6 +256,8 @@ JSON としては読めても形が合わない記録（`turns` が配列でな�
     usageFallbackFrom?, usageFallbackInterrupted?, usageFallbackError?, fallbackTo?, score?, responseScores? }] }
 ```
 
+形の合わない記録（`id`・`workspace` が文字列でないなど）は読み飛ばし、次の保存で消える前に元の一覧の写しを `terminals.broken-<時刻>.json` に残して知らせる（新版。一覧ごと読めないときは同じ名前へ退避する）。
+
 **会話の本体は持っていない。** Claude Code の記録 `~/.claude/projects/*/<sessionId>.jsonl`（`CLAUDE_CONFIG_DIR` があればその下）を読む。取り込みでコピーは不要。
 
 ### 3.7 画面を持たない Claude の記録（`claude-runner.js:150-181, 222-233`）
