@@ -1,7 +1,7 @@
 //! Files the agent mentions in its answers (the old server/file-refs.js): which path a
 //! reference means, and whether opening it would run a program.
 
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 
 use percent_encoding::percent_decode_str;
 
@@ -215,6 +215,24 @@ fn normalize(path: &Path) -> PathBuf {
     parts.iter().collect()
 }
 
+/// Whether `file`, as it would be opened, leaves the local drives on Windows: a share or a
+/// device (`\\server\share`, `\\?\UNC\…`, `\\.\…`), or an NT path (`\??\…`, which Windows
+/// opens as written, `\??\UNC\server\…` included). `/??/UNC/…` is the last one once
+/// normalized. `\\?\C:\…` is a local drive written the long way, as for ad-codex's references.
+fn names_another_place(file: &Path) -> bool {
+    if !cfg!(windows) {
+        return false;
+    }
+    let mut parts = file.components();
+    match parts.next() {
+        Some(Component::Prefix(prefix)) => {
+            !matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+        }
+        Some(Component::RootDir) => parts.next() == Some(Component::Normal("??".as_ref())),
+        _ => false,
+    }
+}
+
 /// `/c/Users/...` (Git Bash) as `c:/Users/...`.
 fn git_bash_path(text: &str) -> Option<String> {
     match text.as_bytes() {
@@ -318,6 +336,9 @@ pub fn candidates(
             } else {
                 continue;
             };
+            if names_another_place(&file) {
+                return Vec::new();
+            }
             let candidate = Candidate { file, line };
             if !found.contains(&candidate) {
                 found.push(candidate);
@@ -440,6 +461,24 @@ mod tests {
             );
             assert_eq!(files("file://localhost/D:/x")[0].0, "D:/x");
             assert_eq!(files("/d/x/y")[0].0, "d:/x/y");
+            for reference in [
+                "/??/UNC/h/s/a.png",
+                "\\??\\UNC\\h\\s\\a.png",
+                "/??\\UNC/h\\s/a.png",
+                "/xy/../??/UNC/h/s/a.png",
+                "%2F%3F%3F%2FUNC%2Fh%2Fs%2Fa.png",
+                "\\\\?\\UNC\\h\\s\\a.png",
+                "\\\\.\\pipe\\a",
+                "\\\\?\\Volume{0}\\a",
+            ] {
+                assert_eq!(files(reference), [], "{reference:?}");
+            }
+            assert!(names_another_place(Path::new("\\\\?\\UNC\\h\\s\\a")));
+            assert!(names_another_place(Path::new("\\\\.\\C:\\a")));
+            assert!(names_another_place(Path::new("\\??\\C:\\a")));
+            assert!(!names_another_place(Path::new("\\\\?\\C:\\a")));
+            assert!(!names_another_place(Path::new("C:\\??\\a")));
+            assert!(!names_another_place(Path::new("\\x\\??")));
         } else {
             assert_eq!(
                 files("file:///a%20b/c.txt#L4"),
