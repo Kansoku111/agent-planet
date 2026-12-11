@@ -71,3 +71,7 @@ debug = "line-tables-only"
 # (170 MB to 120 MB); frames inside them lose file:line, ours keep it.
 [profile.dev.package."*"]
 debug = false
+
+[profile.release]
+lto = "thin"
+strip = "symbols"
