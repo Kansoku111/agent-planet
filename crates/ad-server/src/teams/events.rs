@@ -49,6 +49,7 @@ impl Teams {
             };
             state.working_leaders.remove(&team_id);
             if let Some(team) = state.team_mut(&team_id) {
+                team.leader_switch_error = None;
                 for ask in &mut team.asks {
                     ask.done = true;
                 }

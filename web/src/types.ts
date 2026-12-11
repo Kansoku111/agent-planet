@@ -187,6 +187,7 @@ export interface TeamSummary {
   /** The team's own settings: chosen when it started, changed in its panel since. */
   config?: TeamSettings
   toolModeBusy?: boolean
+  leaderSwitchError?: string
   /** A team of eco (removed 2026-11-28): shown and deleted only. */
   retiredEco?: boolean
   createdAt: number

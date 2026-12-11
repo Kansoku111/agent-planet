@@ -9,7 +9,7 @@ use crate::model_value::current_model_value;
 
 /// Settings of features that were removed, or old forms already moved into the
 /// current keys.
-const DROPPED: [&str; 20] = [
+const DROPPED: [&str; 21] = [
     "customInstructions",
     "customInstructionsEnabled",
     "fastMode",
@@ -31,6 +31,8 @@ const DROPPED: [&str; 20] = [
     "teamChildHarness",
     // Only the old app's updater of dsh used it.
     "dshUpdateChannel",
+    // Usage-limit auto-fallback was removed.
+    "usageFallbackRoutes",
 ];
 
 const PERMISSION_MODES: [&str; 3] = ["read-only", "workspace-write", "danger-full-access"];

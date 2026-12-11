@@ -211,6 +211,10 @@ pub struct Team {
     pub queue: Vec<QueueItem>,
     #[serde(default)]
     pub asks: Vec<Ask>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub leader_switch_pending: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leader_switch_error: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub retired_leaders: Vec<RetiredLeader>,
     /// What each member's task has cost, kept when the task is removed.

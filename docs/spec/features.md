@@ -69,7 +69,7 @@
 | プロバイダーと認証（約 2,400） | ChatGPT サブスク（公式 SIWC の登録とログイン、WebSocket/HTTP）、Anthropic・DeepSeek・OpenCode Go・Command Code の API キー、ローカル LLM、キーの確認、資格情報の保存、Web 検索（SIWC の hosted `web_search`） | `siwc-*.js`、`chatgpt-login.js`、`credentials.js`、`key-check.js`、`local-llm.js`、`command-code.js`、`web-search*.js`、`responses-events.js`、`gpt-cache-diagnostics.js`、`thinking-levels.js`、`rpc-handlers-accounts.js` | 設定 → アカウント | 各社 API、`jose`（JWT） | L |
 | モデル一覧（約 1,200） | 一覧の構成、自動更新、OpenCode Go の定義の補完、表示/非表示、コンテキストサイズ、推論レベルの対応づけ | `catalog.js`、`model-*.js`、`opencode-go-*.js`、`rpc-handlers-models.js` | モデル選択欄、設定 → モデル | pi-ai の定義データ（**新版では代わりの定義の元が要る**）、`models.opencode.ai` | M〜L |
 | 使用量と料金（約 1,500） | turn ごとの使用量と API 換算額（`score`、1pt=$0.002）、累計、Claude の請求額（Admin API）、利用上限の残り、USD/JPY | `usage.js`(502)、`usage-history.js`、`claude-cost.js`、`claude-limits.js`、`chatgpt-usage.js`、`*pricing*.js`、`shared/usage-score.js` | 回答の下、サイドバー下部、設定 → 使用量 | Anthropic Admin API、Codex app-server（ChatGPT の上限） | M〜L |
-| 利用上限のフォールバック | **利用者が明示した順の候補**だけに切り替える。通常・CL・TM、会話の要約を引き継ぐ。429 だけでは上限とみなさない | `normal-fallback-handoff.js`、`leader-usage-limit.js`、`shared/usage-fallback.js`、`threads.js:1003-1089`、`terminals.js:1187-1247` | 設定 → モデル | — | M（状態遷移が難しい） |
+| 利用上限のフォールバック（旧版のみ・新版では廃止） | 旧版では利用者が明示した順の候補へ切り替える機能があった。新版では廃止 | `normal-fallback-handoff.js`、`leader-usage-limit.js`、`shared/usage-fallback.js` | — | — | — |
 
 ### 2.4 指示・スキル・サブエージェント・ツール
 
@@ -77,7 +77,7 @@
 |---|---|---|---|---|---|
 | パーソナライズ | 題名付きの指示項目。適用先は dsh・GP（新版は Rpi・GP）、Claude Code、Antigravity（新版で追加）から選ぶ | `custom-instructions.js`、`instructions-plugin.js`、`settings.js` | 設定 → パーソナライズ | — | S |
 | スキル（約 310） | 探索（data-formats.md 3.11 の順）、一覧・削除、お気に入りボタン、日本語訳（課金あり）、`/名前`（GP は `$名前`）。新版で過去30日の使用回数と改善（下記）を追加 | `skills.js`、`skill-filesystem-plugin.js`、`skill-translate.js`、`claude-skills.js` | `SkillPicker`、設定 → Skills | dsh の同梱スキルと探索（**新版で自作**） | M |
-| goal（約 290） | `/goal` で登録し、完了まで自動で次のラウンド。停止で解除。再起動後は自動継続しない。モデルは自分で goal を作れない（`create_goal` を出さない）。目標ツールを渡さない turn（ローカル LLM の「目標（/goal）」= `localLlm.goals` が既定のオフ、プリセットの作業役、サイドチャット）では `/goal` を受け付けず、既にある目標もラウンドを進めない。アプリが送ったメッセージ（TM の子の報告、プリセットの自動の報告など）で始まったターンでは、モデルは目標を完了・中断できるが、変更・一時停止・再開はできない（利用者がそのターンに指示を足すとできる。TM のリーダーが利用上限でモデルを切り替えて直前の入力を送り直すターンは、元のターンが利用者のものなら利用者のターンのまま） | `goal-*.js` | 通常タスク、TM の dsh の親 | dsh の goal（**新版で自作**） | M |
+| goal（約 290） | `/goal` で登録し、完了まで自動で次のラウンド。停止で解除。再起動後は自動継続しない。モデルは自分で goal を作れない（`create_goal` を出さない）。目標ツールを渡さない turn（ローカル LLM の「目標（/goal）」= `localLlm.goals` が既定のオフ、プリセットの作業役、サイドチャット）では `/goal` を受け付けず、既にある目標もラウンドを進めない。アプリが送ったメッセージ（TM の子の報告、プリセットの自動の報告など）で始まったターンでは、モデルは目標を完了・中断できるが、変更・一時停止・再開はできない（利用者がそのターンに指示を足すとできる） | `goal-*.js` | 通常タスク、TM の dsh の親 | dsh の goal（**新版で自作**） | M |
 | サブエージェント（約 1,200） | 同じ種類の子（dsh 内）、別の種類への橋渡し（`subagent` MCP、時間切れ 6 時間）、委託先の設定、パネル表示 | `subagents.js`(537)、`subagent-bridge*.js`、`subagent-dsh.js`、`subagent-routes.js`、`subagent-effort-hook.js` | `SubagentPanel`、設定 → モデル | Claude Code、Codex | L |
 | MCP の配り方 | タスクの種類ごとに渡す MCP を決める | `mcp-servers.js`(92) | 設定 → 一般 | — | S |
 | ブラウザー操作（約 400） | Chrome DevTools か Browser Use（どちらか一方）。専用 Chrome を共有 | `chrome-mcp.js`、`chrome-state.js`、`browser-use*.js` | 設定 → 一般 | `chrome-devtools-mcp` 1.10.1（**Node が要る**）、Chrome、browser-use 1.0.0（Python） | S（中継を保つ場合） |
@@ -207,7 +207,7 @@ Rust の代わりの候補は、PTY が `portable-pty`、端末の画面の再�
       ↓                    ↓
       ├──→ 4a GP（Codex）  4b CL（端末）→ 画面なしの Claude
       ↓                    ↓
-5 サブエージェントの橋渡し・サイドチャット・goal・フォールバック
+5 サブエージェントの橋渡し・サイドチャット・goal
       ↓
 6 チーム（TM）→ プリセット
       ↓
@@ -223,7 +223,7 @@ Rust の代わりの候補は、PTY が `portable-pty`、端末の画面の再�
 | 3 | 要約、再試行と打ち切り、steer と予約送信、プロジェクトの指示、パーソナライズ、スキル、MCP（まずブラウザー）、turn の使用量と score、出力速度 | 1（承認は 2） | L | 3 章の項目ごとの自動テスト |
 | 4a | GP タスク、画像生成 MCP、ChatGPT の利用上限 | 2。Codex の同梱方法を先に決める | L | 偽の app-server と、利用者の同意を得た実機確認 |
 | 4b | CL の端末と会話表示、続けて画面なしの Claude と認証・課金の同意 | 2 | XL | 録画した記録と画面で再現。実機確認は最後 |
-| 5 | goal、同じ種類のサブエージェントとパネル、橋渡し、サイドチャット、利用上限のフォールバック | 3、橋渡しは 4a・4b | L | — |
+| 5 | goal、同じ種類のサブエージェントとパネル、橋渡し、サイドチャット（利用上限のフォールバックは新版では廃止） | 3、橋渡しは 4a・4b | L | — |
 | 6 | TM（まず Rpi のリーダー＋自前の子、次に Claude と Codex の子、最後に端末のリーダー）、続けてプリセット | 3、4a、4b、5 | XL | 偽のモデルで報告の配達・承認・再開 |
 | 7 | 使用量の累計と料金の画面、スマホ接続、更新と配布、デスクトップ操作、会話履歴の検索、Command Code などの一覧の自動更新 | 2（使用量は 3） | L（合計） | — |
 | 8 | 旧データの取り込み（作らない） | — | — | — |

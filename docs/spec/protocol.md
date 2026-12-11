@@ -230,7 +230,7 @@
 | `thread.send` | `{threadId, text, images, messageId?}` | `{status:"accepted", turnId, kind:"send"}` | :121 |
 | `thread.steer` | 同上 | `{status:"accepted", turnId, kind:"steer", steered:true}` / `{steered:false}` / `{status:"uncertain", steered?}` | :125 |
 | `thread.cancel` | `{threadId}` | `null` | :129 |
-| `thread.update` | `{threadId, title?(120 字まで), archived?, pinned?, model?, effort?, permissionMode?, toolMode?}` | `{thread}`。実行中は権限と toolMode を変えられない。フォールバックで切り替え済み・プリセットのタスクは制限あり（`threads.js:648-720`） | :131 |
+| `thread.update` | `{threadId, title?(120 字まで), archived?, pinned?, model?, effort?, permissionMode?, toolMode?}` | `{thread}`。実行中は権限と toolMode を変えられない。プリセットのタスクは制限あり（`threads.js:648-720`） | :131 |
 | `thread.remove` | `{threadId}` | `null`。プロジェクトを設定に保存してから消す（`threads.js:751-831`） | :141 |
 | `permission.respond` | `{requestId, optionId \| null}` | `null`。`optionId` は `ToolItem.permission.options[]` のもの。`null` は取り消し | :156 |
 | `attachment.add` | `{name, mimeType, data(base64)}` | `ImageRef`（`{file, mimeType, name}`）。10MB まで | :158 |

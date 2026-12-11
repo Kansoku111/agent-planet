@@ -270,6 +270,7 @@ Team = { id, secret /* MCP の認証。取り込むなら作り直す */, worksp
   config /* agentTeams と同じ形。toolMode が無ければ native、personalizeMode が無ければ all */,
   createdAt, updatedAt, seq,
   children: Child[], queue /* リーダーに届ける報告 */, asks /* 利用者への質問 */,
+  leaderSwitchPending?, leaderSwitchError? /* 手動リーダー切り替えの中断状態 */,
   scoreMembers?, claudeAuthConsent?, stopped?, stopVersion?,
   execution? /* eco。取り込まない */, observer?, observerOutbox? /* 対象外 */ }
 Child = { id, name, title, provider, model, effort: string|null,   // 古い保存の tier は読み飛ばさず残すだけで使わない

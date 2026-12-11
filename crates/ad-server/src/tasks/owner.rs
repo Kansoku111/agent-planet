@@ -176,11 +176,6 @@ impl Tasks {
         self.summary(id)
     }
 
-    /// The saved model value of a task.
-    pub fn model_of(&self, id: &str) -> Option<String> {
-        self.thread(id)?.model
-    }
-
     pub fn closing(&self) -> bool {
         self.closing.is_cancelled()
     }

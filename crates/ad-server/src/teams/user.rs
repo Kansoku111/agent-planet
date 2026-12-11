@@ -172,6 +172,8 @@ impl Teams {
             children: Vec::new(),
             queue: Vec::new(),
             asks: Vec::new(),
+            leader_switch_pending: false,
+            leader_switch_error: None,
             retired_leaders: Vec::new(),
             score_members: Map::new(),
             stopped: false,

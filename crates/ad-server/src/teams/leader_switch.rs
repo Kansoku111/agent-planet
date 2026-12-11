@@ -342,30 +342,32 @@ impl Teams {
             self.drop_leader(kind, &new).await;
             bail!("リーダーはまだ作業中です");
         }
-        let updated = {
+        let kept = {
             let mut state = self.lock();
             state
                 .team_mut(team_id)
                 .filter(|team| team.leader_id == old && team.stop_version == before.stop_version)
                 .map(|team| {
+                    let prev_error = team.leader_switch_error.take();
                     team.retired_leaders.push(RetiredLeader {
                         id: old.to_string(),
                         kind: old_kind,
                     });
                     team.leader_id = new.clone();
                     team.leader_kind = kind;
+                    prev_error
                 })
-                .is_some()
         };
-        if !updated {
+        let Some(prev_error) = kept else {
             self.drop_leader(kind, &new).await;
             bail!(CHANGED_MEANWHILE);
-        }
+        };
         if let Err(error) = self.write().await {
             if let Some(team) = self.lock().team_mut(team_id) {
                 team.leader_id = old.to_string();
                 team.leader_kind = old_kind;
                 team.retired_leaders.retain(|entry| entry.id != old);
+                team.leader_switch_error = prev_error;
             }
             self.drop_leader(kind, &new).await;
             return Err(error.context("切り替えを保存できませんでした"));
@@ -418,7 +420,13 @@ impl Teams {
                 }
             }
         }
-        self.lock().working_leaders.remove(team_id);
+        {
+            let mut state = self.lock();
+            state.working_leaders.remove(team_id);
+            if let Some(team) = state.team_mut(team_id) {
+                team.leader_switch_pending = false;
+            }
+        }
         self.save().await;
         self.emit(team_id);
         Ok(())
@@ -469,7 +477,7 @@ impl Teams {
         };
         {
             let state = self.lock();
-            if state.switching.contains(team_id) {
+            if state.switching.contains(team_id) || team.leader_switch_pending {
                 bail!(SWITCHING);
             }
             if state.delivering.contains_key(team_id) {
@@ -519,9 +527,24 @@ impl Teams {
         if !self.lock().switching.insert(team_id.to_string()) {
             bail!(SWITCHING);
         }
+        if let Some(entry) = self.lock().team_mut(team_id) {
+            entry.leader_switch_pending = true;
+        }
+        self.save().await;
         let replaced = self.replace_leader(&team, model, effort).await;
+        if let Err(error) = &replaced
+            && let Some(entry) = self.lock().team_mut(team_id)
+        {
+            entry.leader_switch_pending = false;
+            // If the new leader was already saved before failing (e.g. excerpt delivery failed),
+            // hold queued reports until the user checks the leader's state.
+            if entry.leader_id != team.leader_id {
+                entry.leader_switch_error = Some(error.to_string());
+            }
+        }
         self.lock().switching.remove(team_id);
         self.save().await;
+        self.emit(team_id);
         self.pump(team_id);
         replaced
     }

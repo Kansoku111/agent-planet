@@ -257,7 +257,14 @@ impl Teams {
         .context("チームの子の記録を開けません")?;
         let file = paths.home.join(TEAMS_FILE);
         let (saved, recovery) = read_saved(&file)?;
-        let (teams, unread) = model::restore(&saved);
+        let (mut teams, unread) = model::restore(&saved);
+        for team in &mut teams {
+            if std::mem::take(&mut team.leader_switch_pending) {
+                team.leader_switch_error = Some(
+                    "切り替え中にアプリが終了しました。リーダーと作業状態を確認してください".into(),
+                );
+            }
+        }
         let (events, inbox) = mpsc::unbounded_channel();
         let teams = Arc::new_cyclic(|me| Teams {
             me: me.clone(),
@@ -614,6 +621,9 @@ impl Teams {
                 "id": ask.id, "at": ask.at, "text": ask.text, "childId": ask.child_id,
             })).collect::<Vec<_>>(),
         });
+        if let Some(error) = &team.leader_switch_error {
+            summary["leaderSwitchError"] = error.as_str().into();
+        }
         if team.is_retired_eco() {
             summary["retiredEco"] = true.into();
         }

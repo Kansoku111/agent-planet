@@ -217,7 +217,7 @@ impl Teams {
         let Some(team) = self.team(team_id) else {
             return;
         };
-        if team.is_retired_eco() || team.delivery_failed {
+        if team.is_retired_eco() || team.delivery_failed || team.leader_switch_error.is_some() {
             return;
         }
         if team.leader_kind == LeaderKind::Terminal {

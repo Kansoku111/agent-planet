@@ -2703,3 +2703,65 @@ async fn claude_and_codex_children_work_in_the_folder_they_are_given() {
     );
     running.stop().await.unwrap();
 }
+
+#[tokio::test]
+async fn an_interrupted_manual_leader_switch_holds_reports_until_the_user_writes() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let script = Script::new();
+    let (running, mut window) = start(&folder, &script).await;
+    let team = create_team(
+        &mut window,
+        json!({ "workspace": work, "choices": choices(json!({})) }),
+    )
+    .await;
+    running.stop().await.unwrap();
+
+    // Simulate the app exiting mid-switch with a queued child report waiting.
+    let teams_file = folder.paths().home.join("teams.json");
+    let mut saved: Value = serde_json::from_slice(&std::fs::read(&teams_file).unwrap()).unwrap();
+    let entry = saved["teams"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|entry| entry["id"] == team.id.as_str())
+        .unwrap();
+    entry["leaderSwitchPending"] = true.into();
+    entry["queue"] = json!([{
+        "id": "q-1",
+        "childId": "c-1",
+        "kind": "report",
+        "at": 1,
+        "text": "[Agent Desk チーム] #c-1 待機していた報告",
+    }]);
+    std::fs::write(&teams_file, serde_json::to_vec(&saved).unwrap()).unwrap();
+
+    let script = Script::new();
+    script.push(
+        LEAD,
+        [
+            Step::Text("了解しました"),
+            Step::Text("報告を受け取りました"),
+        ],
+    );
+    let (running, mut window) = start(&folder, &script).await;
+    let now = summary(&running, &team);
+    assert!(
+        now["leaderSwitchError"]
+            .as_str()
+            .is_some_and(|text| text.contains("切り替え中にアプリが終了")),
+        "{now}"
+    );
+    // Queued report stays held while the interrupted switch error is uncleared.
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    let now = summary(&running, &team);
+    assert_eq!(now["queue"].as_array().unwrap().len(), 1, "{now}");
+
+    // Once the user writes to the leader, the hold clears and the queued report is delivered.
+    tell_leader(&mut window, &team, "状態を確認しました").await;
+    let heard = script.lead_heard("待機していた報告").await;
+    assert!(heard.has("待機していた報告"), "{:?}", heard.texts());
+    let now = settled(&running, &team).await;
+    assert_eq!(now["leaderSwitchError"], Value::Null, "{now}");
+    running.stop().await.unwrap();
+}
