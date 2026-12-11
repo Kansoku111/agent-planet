@@ -25,6 +25,8 @@ use futures::stream::BoxStream;
 use serde_json::{Value, json};
 
 const MODEL: &str = r#"["local-llm","scripted"]"#;
+/// The scripted model again, as Claude through the app's own agent (`claudeApi`).
+const CLAUDE_API: &str = r#"["anthropic","scripted-claude"]"#;
 const LEAD: &str = "lead";
 const TOOL: &str = "mcp__agent-team__";
 
@@ -56,6 +58,8 @@ fn spawn(name: &str, provider: &str) -> Step {
 #[derive(Clone)]
 struct Request {
     agent: String,
+    /// The provider of the model the request went to.
+    provider: String,
     system: String,
     tools: Vec<String>,
     messages: Vec<Message>,
@@ -139,6 +143,7 @@ fn agent_of(system: &str, messages: &[Message]) -> String {
     }
     let first = Request {
         agent: String::new(),
+        provider: String::new(),
         system: String::new(),
         tools: Vec::new(),
         messages: messages.to_vec(),
@@ -216,7 +221,7 @@ impl Provider for Script {
 
     async fn stream(
         &self,
-        _model: &ModelRef,
+        model: &ModelRef,
         context: &Context,
         _options: &StreamOptions,
         cancel: CancellationToken,
@@ -226,6 +231,7 @@ impl Provider for Script {
             let mut requests = self.requests.lock().unwrap();
             requests.push(Request {
                 agent: agent.clone(),
+                provider: model.provider.clone(),
                 system: context.system_prompt.clone(),
                 tools: context.tools.iter().map(|tool| tool.name.clone()).collect(),
                 messages: context.messages.clone(),
@@ -277,20 +283,28 @@ impl Setup for ScriptSetup {
     }
 
     fn catalog(&self) -> Value {
-        json!({ "providers": { "local-llm": "ローカル LLM" }, "effortsByModel": {},
-            "fallbackEfforts": [], "models": [{ "value": MODEL, "provider": "local-llm",
-            "id": "scripted", "name": "台本モデル", "description": null }] })
+        json!({ "providers": { "local-llm": "ローカル LLM", "anthropic": "Anthropic" },
+            "effortsByModel": {}, "fallbackEfforts": [], "models": [
+                { "value": MODEL, "provider": "local-llm", "id": "scripted", "name": "台本モデル",
+                    "description": null },
+                { "value": CLAUDE_API, "provider": "anthropic", "id": "scripted-claude",
+                    "name": "台本モデル（Claude）", "description": null },
+            ] })
     }
 
     fn select(&self, model: &str, effort: &str) -> anyhow::Result<Selection> {
         // A custom model's own turns run on its orchestrator.
         let model = if model == PAIR_VALUE { MODEL } else { model };
-        anyhow::ensure!(model == MODEL, "このモデルは利用できません: {model}");
+        let (provider, id) = match model {
+            MODEL => ("local-llm", "scripted"),
+            CLAUDE_API => ("anthropic", "scripted-claude"),
+            _ => anyhow::bail!("このモデルは利用できません: {model}"),
+        };
         Ok(Selection {
             provider: self.0.clone(),
             model: ModelRef {
-                provider: "local-llm".into(),
-                id: "scripted".into(),
+                provider: provider.into(),
+                id: id.into(),
                 reasoning: Some(effort.to_string()),
                 context_window: 100_000,
                 max_output: 0,
@@ -900,6 +914,55 @@ async fn a_team_set_to_ptc_runs_its_tasks_with_js() {
     for id in [&team.leader, &task] {
         let thread = window.ok("thread.get", json!({ "threadId": id })).await;
         assert_eq!(thread["thread"]["toolMode"], "native", "{thread}");
+    }
+    running.stop().await.unwrap();
+}
+
+/// Claude through the app's own agent (`claudeApi`) is a task like the others: a team set to
+/// PTC gives its leader and children `js` on the Anthropic provider, not the built-in tools.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_claude_api_team_set_to_ptc_runs_its_tasks_with_js() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let script = Script::new();
+    script.push(
+        LEAD,
+        [spawn("alpha", "claudeApi"), Step::Text("alpha を待ちます")],
+    );
+    script.push("alpha", [Step::Text("3 個でした")]);
+    let (running, mut window) = start(&folder, &script).await;
+    if window.hello["app"]["ptc"]["available"] != true {
+        eprintln!("skipped: {}", window.hello["app"]["ptc"]["reason"]);
+        running.stop().await.unwrap();
+        return;
+    }
+    let team = create_team(
+        &mut window,
+        json!({ "workspace": work, "choices": choices(json!({
+            "toolMode": "ptc",
+            "leaderProvider": "claudeApi",
+            "rpiLeader": { "provider": "claudeApi", "model": "scripted-claude", "effort": "medium" },
+            "models": [{ "provider": "claudeApi", "model": "scripted-claude", "effort": "medium" }],
+        })) }),
+    )
+    .await;
+    tell_leader(&mut window, &team, "数えて").await;
+    script.lead_heard("3 個でした").await;
+    for (agent, request) in [
+        (LEAD, &script.requests(LEAD)[0]),
+        ("alpha", &script.requests("alpha")[0]),
+    ] {
+        assert_eq!(request.provider, "anthropic", "{agent}");
+        assert!(
+            request.tools.contains(&"js".to_string()),
+            "{agent}: {:?}",
+            request.tools
+        );
+        assert!(
+            !request.tools.contains(&"read".to_string()),
+            "{agent}: {:?}",
+            request.tools
+        );
     }
     running.stop().await.unwrap();
 }
