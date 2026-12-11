@@ -51,6 +51,48 @@ const stagedDist = path.join(stage, 'ui')
 fs.rmSync(stage, { recursive: true, force: true })
 fs.mkdirSync(path.join(app, 'scripts'), { recursive: true })
 
+// Keep the build machine's user profile path (e.g. C:\Users\<name>\.cargo) out of panic messages
+// and C assertions compiled into agent-planet.exe.
+function releaseBuildEnv() {
+  const env = { ...process.env }
+  const prefixes = []
+  const addPrefix = (dir, mapped) => {
+    if (!dir) return
+    const resolved = path.resolve(dir)
+    const slash = resolved.replace(/\\/g, '/')
+    prefixes.push([resolved, mapped])
+    if (slash !== resolved) prefixes.push([slash, mapped])
+  }
+  const home = process.env.USERPROFILE || process.env.HOME
+  const cargoHome = process.env.CARGO_HOME || (home ? path.join(home, '.cargo') : null)
+  addPrefix(cargoHome, '/cargo')
+  addPrefix(home, '/user')
+
+  if (prefixes.length > 0) {
+    const rustArgs = env.CARGO_ENCODED_RUSTFLAGS
+      ? env.CARGO_ENCODED_RUSTFLAGS.split('\x1f').filter(Boolean)
+      : env.RUSTFLAGS
+        ? env.RUSTFLAGS.split(/\s+/).filter(Boolean)
+        : []
+    for (const [from, to] of prefixes) {
+      rustArgs.push(`--remap-path-prefix=${from}=${to}`)
+    }
+    delete env.RUSTFLAGS
+    env.CARGO_ENCODED_RUSTFLAGS = rustArgs.join('\x1f')
+
+    // MSVC /d1trimfile:<prefix> strips the prefix from __FILE__ and __FILEW__ in C/C++ crates
+    // (such as aws-lc-sys and ring). Use trailing separators so the trimmed path is relative.
+    const trimPrefixes = new Set()
+    for (const [from] of prefixes) {
+      trimPrefixes.add(from.endsWith('\\') || from.endsWith('/') ? from : `${from}${from.includes('\\') ? '\\' : '/'}`)
+    }
+    const msvcMap = [...trimPrefixes].map((from) => `/d1trimfile:${from}`).join(' ')
+    env.CFLAGS = env.CFLAGS ? `${env.CFLAGS} ${msvcMap}` : msvcMap
+    env.CXXFLAGS = env.CXXFLAGS ? `${env.CXXFLAGS} ${msvcMap}` : msvcMap
+  }
+  return env
+}
+
 if (!options.skipBuild) {
   const run = (file, argv, extra = {}) => execFileSync(file, argv, { cwd: root, stdio: 'inherit', ...extra })
   // Build into a staging folder instead of web/dist, which a running source checkout may serve live.
@@ -65,7 +107,7 @@ if (!options.skipBuild) {
       '--emptyOutDir',
     ])
   }
-  if (!options.exe) run('cargo', ['build', '--release', '-p', 'ad-server'])
+  if (!options.exe) run('cargo', ['build', '--release', '-p', 'ad-server'], { env: releaseBuildEnv() })
 }
 const target = path.resolve(root, process.env.CARGO_TARGET_DIR || 'target')
 const exe = options.exe ?? path.join(target, 'release', 'ad-server.exe')
