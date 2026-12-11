@@ -786,6 +786,52 @@ fn team_presets_are_saved_by_name() {
 }
 
 #[test]
+fn starred_team_tags_are_saved_by_tag() {
+    let home = tempfile::tempdir().unwrap();
+    let (store, _) = open(home.path());
+    let save = |patch: serde_json::Value| store.update(&json!({"teamTags": patch}));
+    save(json!({"レビュー": {"harness": " 直さず\n指摘だけ "}})).unwrap();
+    save(json!({"Docs": {"harness": "x"}})).unwrap();
+    save(json!({"実装": {}})).unwrap();
+    // Tags compare without case: saving one again replaces it where it is, with the new spelling.
+    save(json!({"docs": {"harness": null}})).unwrap();
+    let tags = |settings: &ad_config::settings::Settings| -> Vec<(String, Option<String>)> {
+        settings
+            .team_tags
+            .iter()
+            .map(|t| (t.tag.clone(), t.harness.clone()))
+            .collect()
+    };
+    let (reopened, _) = open(home.path());
+    assert_eq!(
+        tags(&reopened.get()),
+        [
+            ("レビュー".to_owned(), Some("直さず\n指摘だけ".to_owned())),
+            ("docs".to_owned(), None),
+            ("実装".to_owned(), None),
+        ]
+    );
+    for wrong in [
+        json!({"": {}}),
+        json!({" 空白 ": {}}),
+        json!({"a\nb": {}}),
+        json!({"あ".repeat(13): {}}),
+        json!({"x": "指示"}),
+        json!({"x": {"harness": "あ".repeat(501)}}),
+    ] {
+        assert!(save(wrong.clone()).is_err(), "{wrong}");
+    }
+    for index in 0..27 {
+        save(json!({format!("{index}"): {}})).unwrap();
+    }
+    assert!(save(json!({"31個目": {}})).is_err());
+    save(json!({"DOCS": null, "ないタグ": null})).unwrap();
+    save(json!({"31個目": {}})).unwrap();
+    assert_eq!(store.get().team_tags.len(), 30);
+    assert!(store.get().team_tags.iter().all(|t| t.tag != "docs"));
+}
+
+#[test]
 fn team_roles_are_checked_and_kept_in_settings_and_presets() {
     let home = tempfile::tempdir().unwrap();
     let (store, _) = open(home.path());

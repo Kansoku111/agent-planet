@@ -25,9 +25,9 @@ use crate::fsio::{self, Access};
 pub const PROJECT_COLOR_COUNT: i64 = 24;
 
 pub use team::{
-    CUSTOM_PROVIDER, MAX_CHILDREN_LIMIT, MAX_TEAM_MODELS, MAX_TEAM_PRESETS, RETIRED_PROVIDERS,
-    TEAM_PRESET_NAME_MAX, TEAM_PROVIDERS, TEAM_ROLE_HARNESS_MAX, TEAM_TAG_MAX, TeamModel,
-    TeamPreset, TeamSettings, provider_name, same_tag,
+    CUSTOM_PROVIDER, MAX_CHILDREN_LIMIT, MAX_TEAM_MODELS, MAX_TEAM_PRESETS, MAX_TEAM_TAGS,
+    RETIRED_PROVIDERS, TEAM_PRESET_NAME_MAX, TEAM_PROVIDERS, TEAM_ROLE_HARNESS_MAX, TEAM_TAG_MAX,
+    TeamModel, TeamPreset, TeamSettings, TeamTag, provider_name, same_tag,
 };
 pub use update::{
     CONTEXT_CHOICES, INSTRUCTION_TITLE_MAX, INSTRUCTIONS_MAX, SKILL_BUTTONS_MAX,
@@ -365,6 +365,8 @@ pub struct Settings {
     pub agent_teams: TeamSettings,
     /// In the order they were first saved.
     pub team_presets: Vec<TeamPreset>,
+    /// Starred roles, in the order they were first saved.
+    pub team_tags: Vec<TeamTag>,
     pub tm_parent_harness: String,
     pub tm_child_harness: String,
     pub tm_parent_harness_enabled: bool,
@@ -417,6 +419,7 @@ impl Default for Settings {
             command_code_zdr: false,
             agent_teams: TeamSettings::default(),
             team_presets: Vec::new(),
+            team_tags: Vec::new(),
             tm_parent_harness: String::new(),
             tm_child_harness: String::new(),
             tm_parent_harness_enabled: true,

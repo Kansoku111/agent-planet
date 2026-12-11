@@ -123,6 +123,8 @@ export type TeamPersonalizeMode = 'off' | 'leader' | 'all'
 export type TeamModelChoice = { provider: TeamProvider; model: string; effort: string | null; tag?: string | null; harness?: string | null }
 /** A saved set of child models and how many children may be open, to load into a team's settings. */
 export type TeamPreset = { name: string; maxChildren: number; models: TeamModelChoice[] }
+/** A starred role, to give a child model in any later team. */
+export type TeamTag = { tag: string; harness?: string | null }
 /** `removed`: the child's task was deleted on its own. */
 export type TeamChildState = 'running' | 'approval' | 'idle' | 'closed' | 'error' | 'stopped' | 'removed' | 'resuming'
 
@@ -500,6 +502,8 @@ export interface Settings extends UsageDisplay {
   agentTeams: TeamSettings
   /** In the order they were first saved. */
   teamPresets?: TeamPreset[]
+  /** Starred roles, in the order they were first saved. */
+  teamTags?: TeamTag[]
   /** Read only by the parent or only by the child agents of TM (server/team-harness.js). */
   tmParentHarness?: string
   tmChildHarness?: string

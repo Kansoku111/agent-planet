@@ -1,7 +1,7 @@
 import { type CSSProperties, type KeyboardEvent, useEffect, useState } from 'react'
-import { ChevronRight, Plus, Tag, Trash2 } from 'lucide-react'
+import { ChevronRight, Plus, Star, Tag, Trash2 } from 'lucide-react'
 import { act, request, setState, startTeam, useStore } from '../store'
-import type { AppState, TeamModelChoice, TeamPersonalizeMode, TeamProvider, TeamSettings as Config, TeamSummary } from '../types'
+import type { AppState, TeamModelChoice, TeamPersonalizeMode, TeamProvider, TeamSettings as Config, TeamSummary, TeamTag } from '../types'
 import { CUSTOM_PREFIX, agyJoin, agySplit, customModelOf, customModelReady, harnessCustoms, isRetiredModel, isRetiredProvider, knownAgyModel, retiredLabel, retiredModelName, UNUSABLE_CUSTOM_NAME, visibleAgyFamilies } from '../model-selection'
 import { parseModel, pickableEfforts, workspaceLabel } from '../util'
 import type { TeamSettingsPatch } from '../rpc-methods'
@@ -15,7 +15,7 @@ import { ModeSection } from './ModeSections'
 import { ModelField, type ModelGroup, groupsHold, holds, modelGroups } from './WorkflowModelField'
 import { Dropdown, MenuDivider, MenuHeading, MenuItem } from './Popover'
 import { needsClaudeAuth, type AuthConsentState } from '../team-auth-consent'
-import { MAX_CHILDREN_LIMIT, MAX_TEAM_MODELS, TEAM_ROLE_HARNESS_MAX, TEAM_TAG_MAX } from '../../shared/team-limits.js'
+import { MAX_CHILDREN_LIMIT, MAX_TEAM_MODELS, MAX_TEAM_TAGS, TEAM_ROLE_HARNESS_MAX, TEAM_TAG_MAX } from '../../shared/team-limits.js'
 import { usesClaudeApi } from '../subagent-routes'
 import { PtcToggle, ptcUnavailable } from './PtcToggle'
 
@@ -124,10 +124,24 @@ function valueEfforts(server: AppState, value: string): string[] {
 /** Roles compare as the server does: trimmed, without case; blank is none. */
 const sameTag = (a?: string | null, b?: string | null) => (a?.trim().toLowerCase() || '') === (b?.trim().toLowerCase() || '')
 
-/** A choice's role: a chip of its tag (a dot marks instructions), or a tag icon when it has none. */
-function RoleButton({ index, entry, onRole }: { index: number; entry: TeamModelChoice; onRole: (role: { tag?: string; harness?: string }) => void }) {
+/**
+ * A choice's role: a chip of its tag (a dot marks instructions), or a tag icon when it has none.
+ * A starred role is kept in the settings, so later teams pick it from the chips below.
+ */
+function RoleButton({ index, entry, starred, clash, onRole }: {
+  index: number
+  entry: TeamModelChoice
+  starred: TeamTag[]
+  /** Whether another row already holds this model and level under the tag. */
+  clash: (tag: string) => boolean
+  onRole: (role: { tag?: string; harness?: string }) => void
+}) {
   const tag = entry.tag?.trim() ?? ''
   const harness = Boolean(entry.harness?.trim())
+  const saved = tag ? starred.find((role) => sameTag(role.tag, tag)) : undefined
+  // Starred only as written: a changed instruction or spelling is saved over it by a press.
+  const isStarred = saved !== undefined && saved.tag === tag && (saved.harness?.trim() ?? '') === (entry.harness?.trim() ?? '')
+  const star = () => act('settings.update', { patch: { teamTags: saved && isStarred ? { [saved.tag]: null } : { [tag]: { harness: entry.harness?.trim() || null } } } })
   // The menu's own keys would take the arrows and Escape's first press from the text.
   const keep = (event: KeyboardEvent) => { if (event.key !== 'Escape') event.stopPropagation() }
   return <Dropdown placement="bottom" portal width={280} trigger={({ toggle, open }) => (
@@ -137,11 +151,23 @@ function RoleButton({ index, entry, onRole }: { index: number; entry: TeamModelC
     </button>
   )}>
     {(close) => <div className="team-role-edit">
-      <input value={entry.tag ?? ''} maxLength={TEAM_TAG_MAX} placeholder="タグ（例: レビュー）" aria-label="タグ" autoFocus
-        onChange={(event) => onRole({ tag: event.target.value })}
-        onKeyDown={(event) => { keep(event); if (event.key === 'Enter' && !imeComposing(event)) { event.preventDefault(); close() } }} />
+      <div className="team-role-name">
+        <input value={entry.tag ?? ''} maxLength={TEAM_TAG_MAX} placeholder="タグ（例: レビュー）" aria-label="タグ" autoFocus
+          onChange={(event) => onRole({ tag: event.target.value })}
+          onKeyDown={(event) => { keep(event); if (event.key === 'Enter' && !imeComposing(event)) { event.preventDefault(); close() } }} />
+        <button type="button" className={`icon-button team-role-star${isStarred ? ' on' : ''}`} aria-pressed={isStarred}
+          title={isStarred ? '☆を外す' : !saved && starred.length >= MAX_TEAM_TAGS ? `☆は${MAX_TEAM_TAGS}個まで` : '☆を付けて残す'}
+          aria-label={isStarred ? 'タグの☆を外す' : 'タグに☆を付ける'} disabled={!tag || (!saved && starred.length >= MAX_TEAM_TAGS)}
+          onClick={() => void star()}><Star size={14} fill={isStarred ? 'currentColor' : 'none'} /></button>
+      </div>
       <textarea value={entry.harness ?? ''} maxLength={TEAM_ROLE_HARNESS_MAX} rows={4} placeholder="この役の子への指示（任意）" aria-label="タグのハーネス"
         onChange={(event) => onRole({ harness: event.target.value })} onKeyDown={keep} />
+      {starred.length > 0 && <div className="team-role-starred" role="group" aria-label="☆を付けたタグ">
+        {starred.map((role) => <button type="button" key={role.tag} className={`team-role-chip${role.harness ? ' has-harness' : ''}`}
+          title={role.harness ?? undefined} aria-pressed={role.tag === tag && (role.harness ?? '') === (entry.harness?.trim() ?? '')}
+          disabled={!sameTag(role.tag, tag) && clash(role.tag)}
+          onClick={() => { onRole({ tag: role.tag, harness: role.harness ?? '' }); close() }}>{role.tag}</button>)}
+      </div>}
     </div>}
   </Dropdown>
 }
@@ -218,7 +244,8 @@ function ChildModels({ server, config, onChange }: { server: AppState; config: C
           if (nextEffort && models.length < MAX_TEAM_MODELS) onChange({ models: [...models.slice(0, index + 1), family ? { ...entry, model: agyJoin(family, nextEffort) } : { ...entry, effort: nextEffort }, ...models.slice(index + 1)] })
         }}><Plus size={14} /></button>
       return <div className="team-model-row" key={`${value}:${index}`}>
-        <ModelField wheel={false} label={`モデル ${index + 1}`} labelAction={<>{duplicate}<RoleButton index={index} entry={entry}
+        <ModelField wheel={false} label={`モデル ${index + 1}`} labelAction={<>{duplicate}<RoleButton index={index} entry={entry} starred={server.settings.teamTags ?? []}
+          clash={(tag) => models.some((other, i) => i !== index && modelValue(other) === value && (other.effort ?? null) === (entry.effort ?? null) && sameTag(other.tag, tag))}
           onRole={(role) => onChange({ models: models.map((model, i) => i === index ? { ...model, ...role } : model) })} /></>} value={value} groups={choices} currentName={currentName} disabled={false} effort={entry.effort ?? ''}
           effortsKnown={entry.provider !== 'codex' || server.catalog.effortsByModel[value] !== undefined}
           efforts={levels} unavailableEfforts={Array.from(otherEfforts, (level) => level ?? '')} allowDefaultEffort

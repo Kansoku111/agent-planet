@@ -143,6 +143,11 @@
           ]
         }
       },
+      "teamTags": {
+        "Review": {
+          "harness": "Point out only."
+        }
+      },
       "theme": "light",
       "tmChildHarness": "Report briefly.",
       "tmChildHarnessEnabled": true,
@@ -320,6 +325,12 @@
             }
           ],
           "name": "Small"
+        }
+      ],
+      "teamTags": [
+        {
+          "harness": "Point out only.",
+          "tag": "Review"
         }
       ],
       "theme": "light",

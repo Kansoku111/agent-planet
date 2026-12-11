@@ -5508,6 +5508,15 @@ button.team-node:disabled {
 .team-role-chip.has-harness::after { content: ''; display: inline-block; width: 5px; height: 5px; margin-left: 4px; border-radius: 50%; background: var(--accent); vertical-align: middle; }
 .team-role-edit { display: grid; gap: 6px; padding: 6px; }
 .team-role-edit textarea { resize: vertical; min-height: 64px; font: inherit; }
+.team-role-name { display: flex; align-items: center; gap: 4px; }
+.team-role-name input { flex: 1; min-width: 0; }
+.team-role-star { width: 26px; height: 26px; flex: none; }
+.team-role-star.on { color: var(--accent); }
+.team-role-star:disabled { opacity: 0.4; cursor: default; }
+.team-role-starred { display: flex; flex-wrap: wrap; gap: 4px; padding-top: 6px; border-top: 1px solid var(--border); }
+.team-role-starred .team-role-chip { margin-left: 0; }
+.team-role-starred .team-role-chip[aria-pressed="true"] { box-shadow: inset 0 0 0 1px var(--accent); }
+.team-role-starred .team-role-chip:disabled { opacity: 0.4; cursor: default; }
 .team-models .team-warning { margin-top: 10px; }
 .team-models .account-head { flex-wrap: wrap; align-items: center; }
 .team-models .account-head h3 { white-space: nowrap; }

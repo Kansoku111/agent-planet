@@ -414,7 +414,7 @@ eco（削除済み）のチームは、操作系がすべて `RETIRED_ECO` の�
 | `state.get`（画面は未使用。テストが状態を読み直すのに使う） | `{}` | `AppState` | :1029 |
 | `state.ping`（新版。既存 WebSocket の疎通確認） | `{}` | `null` | — |
 | `state.watch`（新版。`turn`・`codexTurn`・`agyTurn`・`agentTurn`・`sideChatTurn`・`subagent` 等の詳細通知を閲覧中タスク ID に絞る。`ids` 省略時は全購読） | `{ids?: string[]}` | `null` | — |
-| `settings.update` | `{patch}`。検証は `settings.js:141-332`。`customInstructionItems` と `customModels` は、`…Base`（画面が元にした値）が現在値と違えば拒否（別の画面の変更を消さないため）。`modelVisibility` はキー単位で併合。新版の `teamPresets` は名前単位で併合し（`{"名前": {maxChildren, models}}`、`null` で削除）、同じ名前は順番を変えずに上書きする | `{settings}` | :1031 |
+| `settings.update` | `{patch}`。検証は `settings.js:141-332`。`customInstructionItems` と `customModels` は、`…Base`（画面が元にした値）が現在値と違えば拒否（別の画面の変更を消さないため）。`modelVisibility` はキー単位で併合。新版の `teamPresets` は名前単位で併合し（`{"名前": {maxChildren, models}}`、`null` で削除）、同じ名前は順番を変えずに上書きする。`teamTags`（☆を付けたタグ）も同様にタグ単位で併合する（`{"タグ": {harness}}`、大文字小文字を区別しない） | `{settings}` | :1031 |
 | `app.restart` | `{}` | `null` | :1039 |
 | `remote.set` † | `{enabled}` | `{remoteAccess}` | :1045 |
 | `remote.rotate` † | `{}`（token を作り直し、接続中のスマホを切る） | `{remoteAccess}` | :1059 |

@@ -9,6 +9,7 @@ pub const MAX_CHILDREN_LIMIT: u32 = 24;
 pub const MAX_TEAM_MODELS: usize = 24;
 pub const MAX_TEAM_PRESETS: usize = 20;
 pub const TEAM_PRESET_NAME_MAX: usize = 40;
+pub const MAX_TEAM_TAGS: usize = 30;
 /// A role tag stays short: the leader's list and the panel's chips show it whole.
 pub const TEAM_TAG_MAX: usize = 12;
 /// The leader reads every role's instructions in its own prompt, so each stays short.
@@ -215,6 +216,36 @@ impl TeamPreset {
             max_children: team.max_children,
             models: team.models,
         })
+    }
+}
+
+/// A role the user starred to call up again in later teams: its tag and what its children
+/// are told. Kept apart from [`TeamSettings`], which each new team replaces.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamTag {
+    pub tag: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
+}
+
+impl TeamTag {
+    /// A starred role, held to the same rules as a child model's role.
+    pub(super) fn checked(tag: &str, value: &Value) -> Result<TeamTag, String> {
+        let name = Value::String(tag.to_owned());
+        let tag = match role_text(Some(&name), TEAM_TAG_MAX, true) {
+            Ok(Some(text)) if text == tag => text,
+            _ => {
+                return Err(format!(
+                    "タグは {TEAM_TAG_MAX} 文字まで、1 行で指定してください"
+                ));
+            }
+        };
+        let entry = value.as_object().ok_or("タグの値が不正です")?;
+        let harness =
+            role_text(entry.get("harness"), TEAM_ROLE_HARNESS_MAX, false).map_err(|()| {
+                format!("タグのハーネスは {TEAM_ROLE_HARNESS_MAX} 文字までで指定してください")
+            })?;
+        Ok(TeamTag { tag, harness })
     }
 }
 

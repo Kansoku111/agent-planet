@@ -12,8 +12,9 @@ use super::{
     CUSTOM_MODEL_CALLS_MAX, CUSTOM_MODEL_CHECK_MAX, CUSTOM_MODEL_NAME_MAX, CUSTOM_MODELS_MAX,
     CustomInstructionItem, CustomModel, InstructionTargets, LOCAL_LLM_MAX_CONTEXT_WINDOW,
     LOCAL_LLM_MAX_INSTRUCTION_BYTES, LOCAL_LLM_MAX_MAX_OUTPUT, LOCAL_LLM_MIN_CONTEXT_WINDOW,
-    LOCAL_LLM_MIN_MAX_OUTPUT, LocalLlmSettings, LocalLlmThinking, MAX_TEAM_PRESETS, Settings,
-    SideChatChoice, SubagentRoute, SubagentRoutes, TeamPreset, Theme, ToolMode, UsageCurrency,
+    LOCAL_LLM_MIN_MAX_OUTPUT, LocalLlmSettings, LocalLlmThinking, MAX_TEAM_PRESETS, MAX_TEAM_TAGS,
+    Settings, SideChatChoice, SubagentRoute, SubagentRoutes, TeamPreset, TeamTag, Theme, ToolMode,
+    UsageCurrency, same_tag,
 };
 use crate::model_value::{current_model_value, harness_of, parse_model_value};
 
@@ -136,6 +137,9 @@ pub(super) fn apply(settings: &mut Settings, patch: &Value) -> Result<()> {
     }
     if let Some(value) = patch.get("teamPresets") {
         team_presets(next, record(value, "teamPresets")?)?;
+    }
+    if let Some(value) = patch.get("teamTags") {
+        team_tags(next, record(value, "teamTags")?)?;
     }
     for (key, enabled_key, side, max, text, enabled) in [
         (
@@ -317,6 +321,31 @@ fn team_presets(next: &mut Settings, patch: &Map<String, Value>) -> Result<()> {
             Some(at) => next.team_presets[at] = preset,
             None if next.team_presets.len() < MAX_TEAM_PRESETS => next.team_presets.push(preset),
             None => return Err(format!("プリセットは {MAX_TEAM_PRESETS} 個までです")),
+        }
+    }
+    Ok(())
+}
+
+/// Merged by tag as the team compares them (without case; `null` removes), so that one
+/// window's star cannot drop another's. A tag saved again keeps its place and takes the
+/// new spelling.
+fn team_tags(next: &mut Settings, patch: &Map<String, Value>) -> Result<()> {
+    for (tag, value) in patch {
+        let at = next
+            .team_tags
+            .iter()
+            .position(|kept| same_tag(Some(&kept.tag), Some(tag)));
+        if value.is_null() {
+            if let Some(at) = at {
+                next.team_tags.remove(at);
+            }
+            continue;
+        }
+        let starred = TeamTag::checked(tag, value)?;
+        match at {
+            Some(at) => next.team_tags[at] = starred,
+            None if next.team_tags.len() < MAX_TEAM_TAGS => next.team_tags.push(starred),
+            None => return Err(format!("☆を付けられるタグは {MAX_TEAM_TAGS} 個までです")),
         }
     }
     Ok(())

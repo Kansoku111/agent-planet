@@ -113,6 +113,7 @@
 | `commandCodeZdr` | `false` | |
 | `agentTeams` | `TEAM_DEFAULTS`（`team-config.js:52-100`） | `models: [{provider, model, effort, tag?, harness?}]`（子に使えるモデル。24 個まで。**既定は空**。`tag` は新版のみの役割名（12 文字まで・1 行）、`harness` はその役の子への指示（500 字まで）。どちらも空なら書かない。同じモデル・推論レベルでもタグが違えば並べられる（タグは大文字小文字を区別しない））、`leaderProvider`、`toolMode`（既定 `ptc`）、`leader`、`gptLeader`、`dshLeader`（新版は `rpiLeader` として読む。チームの保存も同じ）、`leaderBypass`、`maxChildren`（6）、`batchReports`、`leanChildren`、`personalizeMode` など。旧版と 2026-11 までの新版は子のモデルを二通り（`modelMode` が `free` なら一覧 `freeModels`、それ以外はプロバイダーごとの `{enabled, low, mid}`）で持っていた。`models` が無い保存は読み込みで一覧に直す: チームの保存は使っていた方（低・中なら、オンのプロバイダーのオンでモデルがある枠）、アプリの設定は `freeModels` が空でなければそれを残す。低・中の GPT のモデルでリーダーにしていた場合は `gptLeader.model` に移す。新版はプロバイダー `agy`（Antigravity）を足した。`leaderProvider: "agy"` のときのモデルは `rpiLeader: {provider:"agy", model}`（リーダーは AG タスク）。子のプロバイダーには新版のみ `custom`（`model` はカスタムモデルの `id`、`effort` は指揮役のもの）もある。リーダーには使えない |
 | `teamPresets` | `[]` | 新版のみ。チームの子の構成を名前で保存したもの `[{name, maxChildren, models}]`（`models` は `agentTeams.models` と同じ形で、タグとハーネスも持つ）（保存した順。20 個まで、名前は 40 文字まで）。`agentTeams` はチームを始めるたびに置き換わるので別に持つ。リーダーは含まない |
+| `teamTags` | `[]` | 新版のみ。☆を付けた子のタグ `[{tag, harness?}]`（形と制限は `agentTeams.models` のタグ・ハーネスと同じ。保存した順。30 個まで）。チームの設定でタグを編集するときに一覧から選んで付けられる。更新は `{"タグ": {harness}}` をタグ単位（大文字小文字を区別しない）で併合し、`null` で削除 |
 | `tmParentHarness` / `tmChildHarness` と `…Enabled` | `""` / `true` | チームの親・子にだけ読ませる指示 |
 | `modelAutoUpdate` / `dshUpdateChannel` | `true` / `"latest"` | `dshUpdateChannel` は新版では読み込みで捨てる |
 | `remoteAccess` | `false` | |
