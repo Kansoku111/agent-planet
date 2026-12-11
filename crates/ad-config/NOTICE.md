@@ -7,7 +7,7 @@
 | ファイル | 出どころ |
 |---|---|
 | `models.json` | [pi](https://github.com/earendil-works/pi) の `@earendil-works/pi-ai` 1.5.2（MIT）にあるモデル定義（Anthropic・OpenAI Codex・OpenAI・OpenCode Go）の抜粋 |
-| `openai-models.json` | OpenAI 公式の [GPT-6.2 Astra](https://developers.openai.com/api/docs/models/gpt-6.2-astra)・[GPT-6.2 Sol](https://developers.openai.com/api/docs/models/gpt-6.2-sol) のモデル仕様と Standard 単価（キャッシュ書き込みは30分保持、入力272,000トークン超は長文単価）。推論レベルは公式の [Reasoning models](https://developers.openai.com/api/docs/guides/reasoning) を参照 |
+| `openai-models.json` | OpenAI 公式の [GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra)・[GPT-6.2 Astra](https://developers.openai.com/api/docs/models/gpt-6.2-astra)・[GPT-6.2 Sol](https://developers.openai.com/api/docs/models/gpt-6.2-sol) のモデル仕様と Standard 単価（キャッシュ書き込みは30分保持、入力272,000トークン超は長文単価）。推論レベルは公式の [Reasoning models](https://developers.openai.com/api/docs/guides/reasoning) を参照 |
 | `command-code-efforts.json`・`command-code-pricing.json` | 旧版の `server/` の同名ファイル。もとは Command Code の公開パッケージと一覧が示す推論レベルと料金（参照先と版は各ファイルに記載） |
 | `command-code-output-limits.json` | 旧版の同名ファイル。もとは models.opencode.ai の公開レジストリが示す出力上限 |
 | `deepseek-pricing.json` | 旧版の同名ファイル。もとは DeepSeek の料金ページと中国の祝日の公告（参照先は同ファイルに記載） |

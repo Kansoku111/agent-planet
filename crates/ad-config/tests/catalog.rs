@@ -207,9 +207,9 @@ fn a_chosen_context_size_and_effort_shape_the_model_ref() {
 }
 
 #[test]
-fn gpt_6_2_uses_published_api_rates_on_each_official_route() {
+fn published_gpt_rates_apply_on_each_official_route() {
     let home = tempfile::tempdir().unwrap();
-    let ids = ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-new"];
+    let ids = ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.3-astra", "gpt-new"];
     let models: Vec<_> = ids
         .iter()
         .map(|id| json!({
@@ -242,19 +242,23 @@ fn gpt_6_2_uses_published_api_rates_on_each_official_route() {
         assert_eq!(model.billing(), Billing::Subscription);
         model.cost_usd(usage, None)
     };
-    for (id, short, long) in [(ids[0], 0.512, 0.974004), (ids[1], 2.048, 3.896016)] {
+    for (id, short, long) in [
+        (ids[0], 0.512, 0.974004),
+        (ids[1], 2.048, 3.896016),
+        (ids[2], 2.048, 3.896016),
+    ] {
         usage.input = 200_000;
         assert!((cost(id, &usage).unwrap() - short).abs() < 1e-9);
         usage.input += 1;
         assert!((cost(id, &usage).unwrap() - long).abs() < 1e-9);
     }
-    assert_eq!(cost(ids[2], &usage), None);
+    assert_eq!(cost(ids[3], &usage), None);
     assert!(
         snapshot.find("openai", ids[0]).is_none(),
         "an API key is required"
     );
 
-    let models: Vec<_> = ids[..2]
+    let models: Vec<_> = ids[..3]
         .iter()
         .map(|id| {
             json!({
@@ -271,7 +275,7 @@ fn gpt_6_2_uses_published_api_rates_on_each_official_route() {
         &Settings::default(),
         &accounts(&[ApiKeyKind::OpenAi, ApiKeyKind::CommandCode]),
     );
-    for (id, expected) in [(ids[0], 0.974004), (ids[1], 3.896016)] {
+    for (id, expected) in [(ids[0], 0.974004), (ids[1], 3.896016), (ids[2], 3.896016)] {
         for (provider, billing, api) in [
             ("openai", Billing::PerToken, Api::Responses),
             ("command-code", Billing::Subscription, Api::Chat),
