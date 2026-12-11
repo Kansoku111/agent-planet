@@ -177,6 +177,45 @@ async fn gp_prices_gpt_6_2_without_a_chatgpt_connection() {
 }
 
 #[tokio::test]
+async fn gp_prices_a_model_from_the_kept_registry_rates() {
+    let folder = Folder::new();
+    let home = folder.paths().home;
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(
+        home.join("openai-registry-prices.json"),
+        json!({
+            "models": {"gpt-next": {"input": 3, "output": 15, "cacheRead": 0.3, "cacheWrite": 3.75}},
+            "checked": ["gpt-next"], "checkedAt": 1,
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let fake = Fake::new(&folder);
+    fake.control(json!({"models": [{
+        "id": "gpt-next", "model": "gpt-next", "displayName": "GPT Next", "isDefault": true,
+        "defaultReasoningEffort": "medium", "supportedReasoningEfforts": [{"reasoningEffort": "medium"}],
+    }]}));
+    let (running, mut window) = start(&folder, &fake, None).await;
+    window.ok("codex.models", json!({})).await;
+    let created = window
+        .ok(
+            "codex.task.create",
+            json!({
+                "workspace": workspace(&folder), "model": "gpt-next", "permissionMode": "read-only",
+            }),
+        )
+        .await;
+    let task = created["task"]["id"].as_str().unwrap();
+    send(&mut window, task, "hello").await;
+    let turn = ended(&mut window, task).await;
+    let score = &turn["usage"]["score"];
+    assert_eq!(score["priced"], 1, "{turn}");
+    // 800 uncached + 200 cached input, and 100 output tokens.
+    assert!((score["points"].as_f64().unwrap() - 1.98).abs() < 1e-9);
+    running.stop().await.unwrap();
+}
+
+#[tokio::test]
 async fn a_gp_task_the_restart_cut_off_continues_by_itself() {
     use ad_server::ops::update::resume::{self, Cut, Kind};
 

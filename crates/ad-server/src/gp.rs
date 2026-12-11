@@ -10,7 +10,6 @@ use std::time::Duration;
 use ad_builtin_mcp::{HttpGrant, ServerSpec, ToolDef, ToolSet, Transport};
 use ad_codex::runner::Event as TaskEvent;
 use ad_codex::{Event, Gp, Model, Options, Price, ProgramSource, Timing, images};
-use ad_config::catalog::chatgpt_pricing;
 use ad_core::{CancellationToken, Tool, ToolContext, ToolOutput, ToolSpec};
 use async_trait::async_trait;
 use serde_json::{Value, json};
@@ -51,8 +50,9 @@ fn bundled_program(backend: Arc<Backend>) -> ProgramSource {
 }
 
 /// GP signs in separately from ChatGPT, but both use the same API reference rates.
-fn price() -> Price {
-    Arc::new(|model, usage, at| chatgpt_pricing(model)?.cost_usd(usage, Some(at)))
+fn price(backend: &Backend) -> Price {
+    let catalog = backend.catalog.clone();
+    Arc::new(move |model, usage, at| catalog.chatgpt_pricing(model)?.cost_usd(usage, Some(at)))
 }
 
 /// Loads GP. Starts no process; [`Gp::start`] does what the app does at startup.
@@ -95,7 +95,7 @@ pub fn open(
                 .collect::<Vec<_>>()
                 .join("\n\n")
         }),
-        price: price(),
+        price: price(backend),
         // The app's own servers run without asking: the subagent bridge, a custom model's
         // worker, and the team tools of a Codex leader, which the user chose by starting a
         // team.

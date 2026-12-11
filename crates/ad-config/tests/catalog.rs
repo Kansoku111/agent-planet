@@ -289,6 +289,167 @@ fn published_gpt_rates_apply_on_each_official_route() {
     }
 }
 
+/// One OpenAI model as OpenCode's registry gives it.
+fn registry_model(id: &str, cost: Value) -> Value {
+    json!({"id": id, "name": id, "cost": cost})
+}
+
+fn openai_registry() -> Value {
+    let rates = json!({"input": 3, "output": 15, "cache_read": 0.3, "cache_write": 3.75});
+    let mut next = rates.clone();
+    next["input_audio"] = json!(3);
+    next["tiers"] = json!([{"input": 6, "output": 22.5, "cache_read": 0.6, "cache_write": 7.5,
+        "tier": {"type": "context", "size": 272000}}]);
+    next["context_over_200k"] =
+        json!({"input": 6, "output": 22.5, "cache_read": 0.6, "cache_write": 7.5});
+    let mut odd = rates.clone();
+    odd["reasoning"] = json!(0);
+    let mut bad_tier = rates.clone();
+    bad_tier["tiers"] = json!([{"input": 6, "output": 22.5, "tier": {"type": "time", "size": 1}}]);
+    let mut no_tiers = rates.clone();
+    no_tiers["context_over_200k"] = json!({"input": 6, "output": 22.5});
+    json!({
+        "openai": {"id": "openai", "models": {
+            // A bundled price is never replaced.
+            "gpt-6.2-astra": registry_model("gpt-6.2-astra", json!({"input": 0, "output": 0})),
+            "gpt-next": registry_model("gpt-next", next),
+            "gpt-no-cache-write": registry_model("gpt-no-cache-write", json!({"input": 3, "output": 15, "cache_read": 0.3})),
+            "gpt-odd": registry_model("gpt-odd", odd),
+            "gpt-bad-tier": registry_model("gpt-bad-tier", bad_tier),
+            "gpt-no-tiers": registry_model("gpt-no-tiers", no_tiers),
+            "gpt-negative": registry_model("gpt-negative", json!({"input": -1, "output": 15})),
+            "gpt-mismatch": registry_model("gpt-other", rates.clone()),
+        }},
+        // A reseller's rates are not OpenAI's.
+        "openrouter": {"id": "openrouter", "models": {
+            "gpt-reseller": registry_model("gpt-reseller", rates),
+        }},
+    })
+}
+
+#[tokio::test]
+async fn the_registry_fills_only_missing_openai_prices() {
+    let server = FakeServer::start(|request| match request.path.as_str() {
+        "/registry" => Reply::json(openai_registry()),
+        "/command-code/models" => Reply::json(json!({"data": [
+            {"id": "gpt-next", "name": "Next", "context_length": 1050000, "supported_endpoints": ["/chat/completions"]},
+            {"id": "gpt-next-claude", "name": "Next", "context_length": 1050000, "supported_endpoints": ["/messages"]},
+        ]})),
+        _ => Reply::status(404),
+    })
+    .await;
+    let ids = [
+        "gpt-6.2-astra",
+        "gpt-next",
+        "gpt-no-cache-write",
+        "gpt-odd",
+        "gpt-bad-tier",
+        "gpt-no-tiers",
+        "gpt-negative",
+        "gpt-mismatch",
+        "gpt-reseller",
+    ];
+    let models: Vec<_> = ids
+        .iter()
+        .map(|id| json!({
+            "id": id, "name": id, "context_window": 272000, "max_context_window": 1050000,
+            "max_output": 32768, "supports_images": true, "reasoning_efforts": ["low"], "listed": true,
+        }))
+        .collect();
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(
+        home.path().join("siwc-models.json"),
+        json!({"identity": "client:me", "fetchedAt": 5, "models": models}).to_string(),
+    )
+    .unwrap();
+    let endpoints = Endpoints::loopback(&server.url).unwrap();
+    let catalog = Catalog::new(home.path()).with_endpoints(endpoints.clone());
+    // The registry read for the Command Code list also gives the prices.
+    catalog.refresh_command_code().await.unwrap();
+    assert!(!catalog.refresh_openai_prices().await.unwrap());
+    let asked = |server: &FakeServer| {
+        server
+            .take()
+            .iter()
+            .filter(|request| request.path == "/registry")
+            .count()
+    };
+    assert_eq!(asked(&server), 1);
+
+    let mut usage = Usage {
+        input: 200_000,
+        cache_read: 70_000,
+        cache_write: 2_000,
+        output: 10_000,
+        reasoning: 5_000,
+    };
+    let accounts = Accounts {
+        keys: [ApiKeyKind::CommandCode, ApiKeyKind::OpenAi].into(),
+        chatgpt_identity: Some("client:me".into()),
+    };
+    let check = |catalog: &Catalog, usage: &mut Usage, command_code: bool| {
+        let snapshot = catalog.snapshot(&Settings::default(), &accounts);
+        let cost = |provider: &str, id: &str, usage: &Usage| {
+            snapshot.find(provider, id).unwrap().cost_usd(usage, None)
+        };
+        usage.input = 200_000;
+        usage.cache_write = 2_000;
+        assert!((cost("openai-codex", "gpt-6.2-astra", usage).unwrap() - 2.048).abs() < 1e-9);
+        assert!((cost("openai-codex", "gpt-next", usage).unwrap() - 0.7785).abs() < 1e-9);
+        if command_code {
+            assert!((cost("command-code", "gpt-next", usage).unwrap() - 0.7785).abs() < 1e-9);
+            // A Claude route does not take OpenAI's rates.
+            assert_eq!(cost("command-code-claude", "gpt-next-claude", usage), None);
+        }
+        let gp = catalog.chatgpt_pricing("gpt-next").unwrap();
+        assert!((gp.cost_usd(usage, None).unwrap() - 0.7785).abs() < 1e-9);
+        // The per-token API route does not take them either, whose models stay the bundled ones.
+        assert!(snapshot.find("openai", "gpt-next").is_none());
+        assert_eq!(cost("openai-codex", "gpt-no-cache-write", usage), None);
+        for id in &ids[3..] {
+            assert_eq!(cost("openai-codex", id, usage), None, "{id}");
+        }
+        // The cached tokens count toward the long-prompt rates.
+        usage.input = 200_001;
+        assert!((cost("openai-codex", "gpt-next", usage).unwrap() - 1.482006).abs() < 1e-9);
+        usage.cache_write = 0;
+        let unwritten = cost("openai-codex", "gpt-no-cache-write", usage).unwrap();
+        assert!((unwritten - 0.771003).abs() < 1e-9, "{unwritten}");
+    };
+    check(&catalog, &mut usage, true);
+    // Kept in the data folder for the next start.
+    check(&Catalog::new(home.path()), &mut usage, true);
+
+    // Only ChatGPT's list: the registry is asked for the prices themselves, and once a model
+    // has been looked up it is not asked again.
+    let alone = tempfile::tempdir().unwrap();
+    std::fs::copy(
+        home.path().join("siwc-models.json"),
+        alone.path().join("siwc-models.json"),
+    )
+    .unwrap();
+    let catalog = Catalog::new(alone.path()).with_endpoints(endpoints);
+    assert!(catalog.refresh_openai_prices().await.unwrap());
+    assert!(!catalog.refresh_openai_prices().await.unwrap());
+    assert_eq!(asked(&server), 1);
+    check(&catalog, &mut usage, false);
+
+    // A failed read keeps the rates already known.
+    let failing = FakeServer::start(|_| Reply::status(500)).await;
+    let mut list: Value =
+        serde_json::from_slice(&std::fs::read(alone.path().join("siwc-models.json")).unwrap())
+            .unwrap();
+    list["models"].as_array_mut().unwrap().push(json!({
+        "id": "gpt-newer", "name": "gpt-newer", "context_window": 272000, "max_context_window": 272000,
+        "max_output": 32768, "supports_images": true, "reasoning_efforts": ["low"], "listed": true,
+    }));
+    std::fs::write(alone.path().join("siwc-models.json"), list.to_string()).unwrap();
+    let catalog =
+        Catalog::new(alone.path()).with_endpoints(Endpoints::loopback(&failing.url).unwrap());
+    assert!(catalog.refresh_openai_prices().await.is_err());
+    check(&catalog, &mut usage, false);
+}
+
 #[test]
 fn the_account_list_is_used_only_for_the_signed_in_account() {
     let home = tempfile::tempdir().unwrap();

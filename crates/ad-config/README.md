@@ -20,7 +20,7 @@ let provider = factory.build(&model, &settings.get())?; // 1 回の作業中は�
 
 呼ぶ側が受け持つもの:
 
-- **一覧の更新**: このクレートは自分からは取得しません。`refresh_chatgpt`（ログイン後）、`refresh_opencode_go`（キー設定後）、`refresh_command_code` を呼びます。旧版は 6 時間ごとに読み直していました（`fetched_at` で判断できます）。失敗すると前回の一覧が残ります。
+- **一覧の更新**: このクレートは自分からは取得しません。`refresh_chatgpt`（ログイン後）、`refresh_opencode_go`（キー設定後）、`refresh_command_code` を呼びます。ChatGPT の一覧の後には、`modelAutoUpdate` がオンなら `refresh_openai_prices` も呼びます。旧版は 6 時間ごとに読み直していました（`fetched_at` で判断できます）。失敗すると前回の一覧が残ります。
 - **ChatGPT のログイン**: `factory.chatgpt_auth()` を使います。`ChatGptAuth` を別に作らないでください。
 - **後始末**: 作業を閉じたら `factory.close_session(id)`、ログアウトと終了時は `factory.close_connections()`。
 - **アカウント画面**: `accounts_view(..)` が protocol.md の `accounts` の形を返します（`codex` を除く。`openai` は新版で追加した項目）。
@@ -58,6 +58,7 @@ let provider = factory.build(&model, &settings.get())?; // 1 回の作業中は�
 - `contextLimits` は ChatGPT と Claude に適用します。小さくした場合は `max_output` も合わせて下げます。
 - 料金は `ModelInfo::cost_usd` で計算します。サブスクの経路では API 換算の参考値です（`billing()` で区別します）。DeepSeek は時間帯で単価が変わり、時刻が不明なら高い方を使います。
 - GPT-6.3 Astra と GPT-6.2 Astra・Sol は、OpenAI API の従量課金概算と、ChatGPT・GP・Command Code の API 換算で同じ公式単価を使います。新しい回答に適用し、保存済みの換算額は再計算しません。
+- 同梱の単価がない ChatGPT・GP・Command Code（chat）の OpenAI モデルは、OpenCode の公開レジストリの `openai` にある同じ ID の単価で換算します（`openai-registry-prices.json` に保存）。同梱の単価は置き換えません。長文単価などに読めない規則があるモデルや、キャッシュ単価が欠けた部分は未算定にします。レジストリは、まだ調べていないモデルが一覧に出たときか、前回から1日たったときに読みます（Command Code の一覧を読むときは、そのとき読んだものを使います）。OpenAI API の従量課金概算には使いません。
 - 旧版由来の同梱データは `node tools/generate-data.mjs <旧版のフォルダ>` で作り直します（旧版は読むだけ）。出典は `NOTICE.md`。
 
 ## プロバイダーの組み立て

@@ -224,7 +224,15 @@ impl Backend {
                     .chatgpt_identity
                     .context("ChatGPT にサインインしていません")?;
                 let codex = self.factory.chatgpt_provider()?;
-                Ok(self.catalog.refresh_chatgpt(&codex, &identity).await?)
+                let changed = self.catalog.refresh_chatgpt(&codex, &identity).await?;
+                // Rates for models the app has no price for. The registry is asked only with
+                // automatic model updates, which already allow reading public lists.
+                if self.settings.get().model_auto_update
+                    && let Err(error) = self.catalog.refresh_openai_prices().await
+                {
+                    tracing::warn!("{error}");
+                }
+                Ok(changed)
             }
             "opencode-go" => {
                 let key = self

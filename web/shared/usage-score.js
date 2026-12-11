@@ -46,3 +46,4 @@ export function formatEquivalentCost(score, { usageCurrency = 'USD', usdJpyRate 
 
 export const SCORE_NOTE = 'API料金換算の累計額。実際の請求額やサブスク利用枠の消費ではありません。'
 export const SCORE_PARTIAL_NOTE = '料金または使用量が不明な分は未算定です。'
+export const SCORE_REGISTRY_NOTE = '公式単価を同梱していないOpenAIモデルは、OpenCodeの公開モデル一覧の単価で換算します。'

@@ -9,3 +9,4 @@ export function isUsdJpyRate(rate: unknown): rate is number
 export function formatEquivalentCost(score: UsageScore | null | undefined, display?: UsageDisplay): string
 export const SCORE_NOTE: string
 export const SCORE_PARTIAL_NOTE: string
+export const SCORE_REGISTRY_NOTE: string

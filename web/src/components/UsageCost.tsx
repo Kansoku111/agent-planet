@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useStore } from '../store'
 import type { UsageScore } from '../types'
-import { formatEquivalentCost, isUsdJpyRate, SCORE_NOTE, SCORE_PARTIAL_NOTE } from '../../shared/usage-score.js'
+import { formatEquivalentCost, isUsdJpyRate, SCORE_NOTE, SCORE_PARTIAL_NOTE, SCORE_REGISTRY_NOTE } from '../../shared/usage-score.js'
 import { Modal } from './Modal'
 
 export function UsageCost({ score, detail, unreliable = false }: { score?: UsageScore | null; detail?: string; unreliable?: boolean }) {
@@ -15,6 +15,7 @@ export function UsageCost({ score, detail, unreliable = false }: { score?: Usage
   const explanation = [
     SCORE_NOTE,
     legacyNote ?? (partial ? SCORE_PARTIAL_NOTE : null),
+    SCORE_REGISTRY_NOTE,
     jpy && !unreliable ? `USD換算額（累計） ${formatEquivalentCost(score)}` : null,
     jpy ? isUsdJpyRate(settings.usdJpyRate) ? `手動レート 1 USD = ${settings.usdJpyRate} JPY` : '手動レートが未設定です。設定 → 一般で入力してください。' : null,
     detail,

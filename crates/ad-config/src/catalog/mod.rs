@@ -24,7 +24,7 @@ use crate::credentials::{ApiKeyKind, CredentialError, CredentialFile};
 use crate::model_value::{current_provider_id, model_value, parse_model_value};
 use crate::pricing::{CostTable, Pricing, deepseek_pricing};
 use crate::settings::{LocalLlmThinking, Settings};
-use lists::{CommandCodeModel, Endpoint, Lists};
+use lists::{CommandCodeModel, Endpoint, Lists, OpenAiPrices};
 
 /// Provider ids and the names the UI shows (the old app's `PROVIDER_LABELS`;
 /// `openai` is new: an OpenAI API key, billed per token).
@@ -322,8 +322,8 @@ impl Catalog {
         let client = self.client("Command Code")?;
         let previous = self.lists().command_code.clone();
         let result = lists::fetch_command_code(&client, &self.endpoints, previous.as_ref()).await;
-        let list = match result {
-            Ok(list) => list,
+        let (list, registry) = match result {
+            Ok(read) => read,
             Err(error) => {
                 self.lists().command_code_failed = true;
                 return Err(error);
@@ -334,7 +334,55 @@ impl Catalog {
         let changed = previous.is_none_or(|old| old.models != list.models);
         cached.command_code = Some(list);
         cached.command_code_failed = false;
+        // Already read for the list, so taking prices from it asks nothing more.
+        if let Some(registry) = registry {
+            self.keep_openai_prices(&mut cached, &registry);
+        }
         Ok(changed)
+    }
+
+    /// Reads OpenAI's rates for listed ChatGPT and Command Code models the bundled data has
+    /// no price for. Asks only when such a model has not been looked up yet, or once a day;
+    /// true when it asked and kept what it found. A failed read keeps the last rates.
+    pub async fn refresh_openai_prices(&self) -> Result<bool, ListError> {
+        const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+        let _one = self.refreshing.lock().await;
+        {
+            let lists = self.lists();
+            let wanted = unpriced_openai_ids(&lists);
+            let known = &lists.openai_prices;
+            let fresh = ad_core::now_ms().saturating_sub(known.checked_at) < DAY_MS;
+            if wanted.is_empty() || (fresh && wanted.is_subset(&known.checked)) {
+                return Ok(false);
+            }
+        }
+        let client = self.client("OpenCode")?;
+        let registry = lists::fetch_registry(&client, &self.endpoints).await?;
+        self.keep_openai_prices(&mut self.lists(), &registry);
+        Ok(true)
+    }
+
+    fn keep_openai_prices(&self, cached: &mut Lists, registry: &Value) {
+        let checked = unpriced_openai_ids(cached);
+        let prices = OpenAiPrices {
+            models: checked
+                .iter()
+                .filter_map(|id| Some((id.clone(), lists::registry_openai_price(registry, id)?)))
+                .collect(),
+            checked,
+            checked_at: ad_core::now_ms(),
+        };
+        // Only a cache: when it cannot be saved the rates still apply until the app ends.
+        if let Err(error) = lists::save(&self.home, lists::OPENAI_PRICES_FILE, "OpenAI", &prices) {
+            tracing::warn!("{error}");
+        }
+        cached.openai_prices = prices;
+    }
+
+    /// The API reference price of a ChatGPT or GP model: the bundled official rates, else
+    /// the registry's.
+    pub fn chatgpt_pricing(&self, id: &str) -> Option<Pricing> {
+        openai_pricing(&self.lists(), id)
     }
 
     pub fn command_code_status(&self) -> ListStatus {
@@ -377,7 +425,7 @@ impl Catalog {
         if accounts.has(ApiKeyKind::CommandCode)
             && let Some(list) = &lists.command_code
         {
-            models.extend(list.models.iter().map(command_code_model));
+            models.extend(list.models.iter().map(|m| command_code_model(m, &lists)));
         }
         models.extend(local_models(settings));
         Snapshot { models }
@@ -450,12 +498,39 @@ fn bundled(provider: &'static str) -> Vec<ModelInfo> {
         .collect()
 }
 
-/// The Standard API reference price by model ID, independent of the account's picker.
-pub fn chatgpt_pricing(id: &str) -> Option<Pricing> {
+/// The bundled Standard API reference price by model ID, independent of the account's picker.
+fn bundled_openai_pricing(id: &str) -> Option<Pricing> {
     builtin::published_openai_model(id)
         .or_else(|| builtin::definition("openai-codex", id))
         .or_else(|| builtin::definition("openai", id))
         .and_then(|model| per_token(&model.cost))
+}
+
+/// The bundled price, else the registry's. The registry only fills gaps: a price already
+/// bundled never changes.
+fn openai_pricing(lists: &Lists, id: &str) -> Option<Pricing> {
+    bundled_openai_pricing(id).or_else(|| registry_pricing(lists, id))
+}
+
+fn registry_pricing(lists: &Lists, id: &str) -> Option<Pricing> {
+    lists.openai_prices.models.get(id).and_then(per_token)
+}
+
+/// Listed ChatGPT and Command Code (chat) models with no bundled price.
+fn unpriced_openai_ids(lists: &Lists) -> BTreeSet<String> {
+    let chatgpt = lists
+        .chatgpt
+        .iter()
+        .flat_map(|list| &list.models)
+        .map(|model| &model.id)
+        .filter(|id| bundled_openai_pricing(id).is_none());
+    let command_code = lists
+        .command_code
+        .iter()
+        .flat_map(|list| &list.models)
+        .filter(|model| model.endpoint == Endpoint::Chat && command_code_bundled(model).is_none())
+        .map(|model| &model.id);
+    chatgpt.chain(command_code).cloned().collect()
 }
 
 /// The account's own list when it was read for the signed-in account, else the
@@ -466,7 +541,11 @@ fn chatgpt_models(lists: &Lists, accounts: &Accounts) -> Vec<ModelInfo> {
         .as_ref()
         .filter(|list| accounts.chatgpt_identity.as_deref() == Some(list.identity.as_str()));
     if let Some(list) = cached {
-        return list.models.iter().map(account_model).collect();
+        return list
+            .models
+            .iter()
+            .map(|model| account_model(model, lists))
+            .collect();
     }
     builtin::definitions("openai-codex")
         .iter()
@@ -480,13 +559,13 @@ fn chatgpt_models(lists: &Lists, accounts: &Accounts) -> Vec<ModelInfo> {
             max_output: CHATGPT_MAX_OUTPUT,
             supports_images: model.images,
             reasoning_efforts: builtin::low_to_max_efforts(model),
-            pricing: chatgpt_pricing(&model.id),
+            pricing: openai_pricing(lists, &model.id),
             listed: true,
         })
         .collect()
 }
 
-fn account_model(model: &CodexModel) -> ModelInfo {
+fn account_model(model: &CodexModel, lists: &Lists) -> ModelInfo {
     ModelInfo {
         provider: "openai-codex".into(),
         id: model.id.clone(),
@@ -497,7 +576,7 @@ fn account_model(model: &CodexModel) -> ModelInfo {
         max_output: model.max_output.min(CHATGPT_MAX_OUTPUT),
         supports_images: model.supports_images,
         reasoning_efforts: model.reasoning_efforts.clone(),
-        pricing: chatgpt_pricing(&model.id),
+        pricing: openai_pricing(lists, &model.id),
         listed: model.listed,
     }
 }
@@ -572,7 +651,23 @@ fn context_output_budget(context: u64) -> u64 {
     1.max(context / 4).max(context.saturating_sub(131_072))
 }
 
-fn command_code_model(model: &CommandCodeModel) -> ModelInfo {
+/// The native API price of the same id, else Command Code's own table.
+fn command_code_bundled(model: &CommandCodeModel) -> Option<&'static CostTable> {
+    let provider = match model.endpoint {
+        Endpoint::Messages => "command-code-claude",
+        Endpoint::Chat => "command-code",
+    };
+    let native = match model.endpoint {
+        Endpoint::Messages => builtin::definition("anthropic", &model.id),
+        Endpoint::Chat => builtin::published_openai_model(&model.id)
+            .or_else(|| builtin::definition("openai-codex", &model.id)),
+    };
+    native
+        .map(|m| &m.cost)
+        .or_else(|| builtin::command_code_pricing(provider, &model.id))
+}
+
+fn command_code_model(model: &CommandCodeModel, lists: &Lists) -> ModelInfo {
     let messages = model.endpoint == Endpoint::Messages;
     let (provider, api) = if messages {
         ("command-code-claude", Api::Messages)
@@ -583,17 +678,13 @@ fn command_code_model(model: &CommandCodeModel) -> ModelInfo {
     let output = fits(model.max_tokens)
         .or_else(|| fits(builtin::command_code_output_limit(&model.id)))
         .unwrap_or(COMMAND_CODE_UNKNOWN_OUTPUT);
-    // The native API price of the same id, else Command Code's own table.
-    let native = if messages {
-        builtin::definition("anthropic", &model.id)
-    } else {
-        builtin::published_openai_model(&model.id)
-            .or_else(|| builtin::definition("openai-codex", &model.id))
+    // The registry's `openai` entry of the same id is OpenAI's own model, whose rates
+    // Command Code's chat route stands for.
+    let pricing = match command_code_bundled(model) {
+        Some(cost) => per_token(cost),
+        None if !messages => registry_pricing(lists, &model.id),
+        None => None,
     };
-    let pricing = native
-        .map(|m| &m.cost)
-        .or_else(|| builtin::command_code_pricing(provider, &model.id))
-        .and_then(per_token);
     ModelInfo {
         provider: provider.into(),
         id: model.id.clone(),

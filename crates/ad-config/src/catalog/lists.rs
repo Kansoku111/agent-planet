@@ -14,12 +14,13 @@ use serde_json::Value;
 use super::Api;
 use super::builtin::{self, Definition, EFFORT_ORDER};
 use crate::fsio::{self, Access};
-use crate::pricing::{CostTable, Rates};
+use crate::pricing::{CostTable, Rates, Tier};
 
 pub(crate) const CHATGPT_FILE: &str = "siwc-models.json";
 pub(crate) const OPENCODE_FILE: &str = "opencode-go-models.json";
 pub(crate) const OPENCODE_DEFINITIONS_FILE: &str = "opencode-go-definitions.json";
 pub(crate) const COMMAND_CODE_FILE: &str = "command-code-models.json";
+pub(crate) const OPENAI_PRICES_FILE: &str = "openai-registry-prices.json";
 
 const OPENCODE_MODELS_URL: &str = "https://opencode.ai/inference/go/v1/models";
 const REGISTRY_URL: &str = "https://models.opencode.ai/api.json";
@@ -130,6 +131,18 @@ pub(crate) struct CommandCodeList {
     pub checked_at: i64,
 }
 
+/// OpenAI's rates for listed models the bundled data has no price for, as OpenCode's public
+/// registry gives them.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct OpenAiPrices {
+    pub models: BTreeMap<String, CostTable>,
+    /// The ids looked up at `checked_at`, found or not.
+    #[serde(default)]
+    pub checked: BTreeSet<String>,
+    pub checked_at: i64,
+}
+
 #[derive(Default)]
 pub(crate) struct Lists {
     pub chatgpt: Option<ChatGptList>,
@@ -137,6 +150,7 @@ pub(crate) struct Lists {
     pub opencode_definitions: OpenCodeDefinitions,
     pub command_code: Option<CommandCodeList>,
     pub command_code_failed: bool,
+    pub openai_prices: OpenAiPrices,
 }
 
 /// A damaged cache is only a cache: it is ignored and rewritten by the next read.
@@ -153,6 +167,7 @@ impl Lists {
             opencode_definitions: load(home, OPENCODE_DEFINITIONS_FILE).unwrap_or_default(),
             command_code: load(home, COMMAND_CODE_FILE),
             command_code_failed: false,
+            openai_prices: load(home, OPENAI_PRICES_FILE).unwrap_or_default(),
         }
     }
 }
@@ -372,6 +387,102 @@ fn registry_definition(provider: &Value, id: &str) -> Option<Definition> {
     })
 }
 
+/// OpenCode's public registry. Nothing is sent to it but the request itself.
+pub(crate) async fn fetch_registry(
+    client: &reqwest::Client,
+    endpoints: &Endpoints,
+) -> Result<Value, ListError> {
+    get_json(
+        client,
+        "OpenCode",
+        &endpoints.registry,
+        None,
+        MAX_REGISTRY_BYTES,
+    )
+    .await
+}
+
+/// Rates that may stand beside the text rates without changing what a text turn costs.
+const RATE_KEYS: [&str; 6] = [
+    "input",
+    "output",
+    "cache_read",
+    "cache_write",
+    "input_audio",
+    "output_audio",
+];
+
+/// The price of exactly this id under the registry's `openai` provider: OpenAI's own rates,
+/// never a reseller's. A rate it lacks stays unknown rather than free, and a pricing rule it
+/// does not know makes no price at all, since the base rates alone could undercharge
+/// (a long prompt costs twice as much per input token).
+pub(crate) fn registry_openai_price(registry: &Value, id: &str) -> Option<CostTable> {
+    let provider = &registry["openai"];
+    if provider["id"] != "openai" || !plain_id(id) {
+        return None;
+    }
+    let model = &provider["models"][id];
+    if model["id"] != id {
+        return None;
+    }
+    let cost = model["cost"].as_object()?;
+    let tiers = match cost.get("tiers") {
+        // `context_over_200k` repeats a tier; without `tiers` its threshold is unclear.
+        None if cost.contains_key("context_over_200k") => return None,
+        None => Vec::new(),
+        Some(list) => {
+            let mut tiers: Vec<Tier> = Vec::new();
+            for entry in list.as_array()? {
+                let entry = entry.as_object()?;
+                let tier = entry.get("tier")?.as_object()?;
+                if tier.len() != 2 || tier.get("type").and_then(Value::as_str) != Some("context") {
+                    return None;
+                }
+                let above = tier
+                    .get("size")?
+                    .as_u64()
+                    .filter(|n| *n > 0 && *n <= MAX_CONTEXT)?;
+                if tiers.iter().any(|known| known.input_tokens_above == above) {
+                    return None;
+                }
+                tiers.push(Tier {
+                    input_tokens_above: above,
+                    rates: registry_rates(entry, &["tier"])?,
+                });
+            }
+            tiers
+        }
+    };
+    Some(CostTable {
+        base: registry_rates(cost, &["tiers", "context_over_200k"])?,
+        tiers,
+    })
+}
+
+fn registry_rates(cost: &serde_json::Map<String, Value>, other: &[&str]) -> Option<Rates> {
+    if cost
+        .keys()
+        .any(|key| !RATE_KEYS.contains(&key.as_str()) && !other.contains(&key.as_str()))
+    {
+        return None;
+    }
+    // Outer None: not a usable number. Inner None: not given.
+    let rate = |key: &str| match cost.get(key) {
+        None => Some(None),
+        Some(value) => value
+            .as_f64()
+            .filter(|n| n.is_finite() && *n >= 0.0)
+            .map(Some),
+    };
+    Some(Rates {
+        input: Some(rate("input")??),
+        output: Some(rate("output")??),
+        cache_read: rate("cache_read")?,
+        cache_write: rate("cache_write")?,
+        cache_write_1h: None,
+    })
+}
+
 /// Reads OpenCode Go's served ids, and definitions of the new ones. Returns the
 /// new list and definitions; fails when none of the ids is usable.
 pub(crate) async fn fetch_opencode(
@@ -403,15 +514,7 @@ pub(crate) async fn fetch_opencode(
     if !unknown.is_empty() {
         // The registry is public: the key is never sent to it. Its failure keeps
         // the definitions already known.
-        match get_json(
-            client,
-            "OpenCode",
-            &endpoints.registry,
-            None,
-            MAX_REGISTRY_BYTES,
-        )
-        .await
-        {
+        match fetch_registry(client, endpoints).await {
             Ok(registry) => {
                 for model in registry_definitions(&registry, &unknown) {
                     definitions.models.retain(|known| known.id != model.id);
@@ -500,12 +603,13 @@ fn registry_output_limit(registry: &Value, model: &CommandCodeModel) -> Option<u
         .then(|| within(&entry["limit"]["output"], context.min(model.context_window)))?
 }
 
-/// Command Code's public list. The user's key is never sent to it.
+/// Command Code's public list, and the registry read with it. The user's key is never sent to
+/// either.
 pub(crate) async fn fetch_command_code(
     client: &reqwest::Client,
     endpoints: &Endpoints,
     previous: Option<&CommandCodeList>,
-) -> Result<CommandCodeList, ListError> {
+) -> Result<(CommandCodeList, Option<Value>), ListError> {
     let service = "Command Code";
     let body = get_json(
         client,
@@ -519,15 +623,7 @@ pub(crate) async fn fetch_command_code(
         service,
         reason: "一覧の形式が違うか、対応モデルがありません".into(),
     })?;
-    let registry = get_json(
-        client,
-        "OpenCode",
-        &endpoints.registry,
-        None,
-        MAX_REGISTRY_BYTES,
-    )
-    .await
-    .ok();
+    let registry = fetch_registry(client, endpoints).await.ok();
     for model in &mut models {
         let known = || {
             previous?
@@ -546,9 +642,10 @@ pub(crate) async fn fetch_command_code(
             })
             .or_else(known);
     }
-    Ok(CommandCodeList {
+    let list = CommandCodeList {
         models,
         skipped,
         checked_at: ad_core::now_ms(),
-    })
+    };
+    Ok((list, registry))
 }
