@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "ad-agent"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ad-core",
  "anyhow",
@@ -22,7 +22,7 @@ dependencies = [
 
 [[package]]
 name = "ad-builtin-mcp"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ad-core",
  "ad-mcp",
@@ -47,7 +47,7 @@ dependencies = [
 
 [[package]]
 name = "ad-claude"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ad-claude",
  "ad-core",
@@ -70,7 +70,7 @@ dependencies = [
 
 [[package]]
 name = "ad-codex"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ad-core",
  "anyhow",
@@ -89,7 +89,7 @@ dependencies = [
 
 [[package]]
 name = "ad-config"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ad-core",
  "ad-provider-anthropic",
@@ -112,7 +112,7 @@ dependencies = [
 
 [[package]]
 name = "ad-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -126,7 +126,7 @@ dependencies = [
 
 [[package]]
 name = "ad-mcp"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ad-core",
  "anyhow",
@@ -149,7 +149,7 @@ dependencies = [
 
 [[package]]
 name = "ad-provider-anthropic"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ad-core",
  "anyhow",
@@ -165,7 +165,7 @@ dependencies = [
 
 [[package]]
 name = "ad-provider-chat"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ad-core",
  "anyhow",
@@ -182,7 +182,7 @@ dependencies = [
 
 [[package]]
 name = "ad-provider-openai"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ad-core",
  "anyhow",
@@ -210,7 +210,7 @@ dependencies = [
 
 [[package]]
 name = "ad-ptc"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ad-core",
  "ad-sandbox",
@@ -227,7 +227,7 @@ dependencies = [
 
 [[package]]
 name = "ad-sandbox"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ad-core",
  "anyhow",
@@ -243,7 +243,7 @@ dependencies = [
 
 [[package]]
 name = "ad-server"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ad-agent",
  "ad-builtin-mcp",
@@ -283,7 +283,7 @@ dependencies = [
 
 [[package]]
 name = "ad-tools"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ad-core",
  "anyhow",
