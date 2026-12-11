@@ -23,7 +23,6 @@ const LABEL = { delegate: '子に委託', review: '独立レビュー' }
 const PHASE: Record<string, string> = { preparing: '親が指示を作成中', running: '作業中', verifying: '検証中', stopping: '停止中', completed: '完了', 'needs-attention': '要確認', stopped: '停止' }
 const CHECK: Record<string, string> = { passed: '成功', failed: '失敗', unverified: 'コマンド未選択', cancelled: '中断', timeout: '時間切れ', stale: '検証中にファイルが変わりました', invalidated: '再検証が必要', error: '取得できません' }
 const active = (run: TaskPresetRun) => ['preparing', 'running', 'verifying', 'stopping'].includes(run.phase)
-export { active as presetRunActive }
 // The same words as the server's refusal: an AGY task's conversation never goes to DeepSeek's models.
 const AGY_NO_DEEPSEEK = 'Antigravity のタスクの会話は DeepSeek 系へ渡せないため、担当・レビューに使えません。モデルを選び直してください。'
 const agyRefusal = (source: TaskPresetSource, model: string) => source.kind === 'agy' && /deepseek/i.test(model) ? AGY_NO_DEEPSEEK : ''
