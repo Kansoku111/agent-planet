@@ -241,6 +241,13 @@ try {
   await need('.side-chat-panel .send-button')
   await until('the AG side answer', () => evaluate(`document.querySelector('.side-chat-panel .agent-text')?.innerText.includes('What happened?') || document.querySelector('.side-chat-panel .side-chat-turns')?.innerText.includes('echo:')`))
   await need('.side-chat-panel button[aria-label="パネルを閉じる"]')
+  // 「セッションのデータ」: the skill the turn loaded; AGY does not report compactions.
+  await need('.agent-view .main-header button', '開く')
+  await need('[role="menuitem"]', 'セッションのデータ')
+  await until('the AG session data', () => evaluate(`document.querySelector('.session-data-panel')?.innerText.includes('smoke-skill')`)).catch((error) => problems.push(error.message))
+  if (await evaluate(`document.querySelector('.session-data-panel')?.innerText.includes('圧縮')`)) problems.push('the AG session data counts compactions')
+  await shot('ag-session-data')
+  await need('.session-data-panel button[aria-label="閉じる"]')
   await changeAgyVisibility(true)
   await need(picker)
   await until('the restored AG model in the picker', () => evaluate(`document.querySelector('.terminal-picker-columns .menu-scroll')?.innerText.includes('Gemini Test')`))

@@ -1,8 +1,8 @@
 import { memo, useEffect, useState } from 'react'
 import {
-  ArrowDown, Bot, ChevronDown, Copy, FolderOpen, GitBranch, MoreHorizontal, PanelLeftOpen, Pencil, RotateCw, SquareTerminal, Trash2,
+  ArrowDown, Bot, ChevronDown, Copy, Database, FolderOpen, GitBranch, MoreHorizontal, PanelLeftOpen, Pencil, RotateCw, SquareTerminal, Trash2,
 } from 'lucide-react'
-import { act, isNarrow, navigate, setState, setSubagentPanel, toast, useRemote, useStore } from '../store'
+import { act, isNarrow, navigate, setSessionDataPanel, setState, setSubagentPanel, toast, useRemote, useStore } from '../store'
 import type { TaskPresetSource, ThreadSummary, Turn } from '../types'
 import { copyText, workspaceLabel } from '../util'
 import { Composer } from './Composer'
@@ -13,6 +13,7 @@ import { SideChatPanel, SideChatToggle } from './SideChat'
 import { ConfirmDialog } from './Modal'
 import { TeamPanel, TeamToggle, useLedTeam, useTeam } from './TeamPanel'
 import { TurnView } from './TurnView'
+import { SessionDataPanel } from './SessionDataPanel'
 import { useConversationScroll } from './useConversationScroll'
 import { scoresUpTo } from '../../shared/usage-score.js'
 import { RenameInput } from './RenameInput'
@@ -31,7 +32,8 @@ function useGit(workspace: string, refreshKey: unknown) {
   return git
 }
 
-export function OpenInMenu({ workspace, task }: { workspace: string; task?: TaskPresetSource }) {
+/** `session`: the task 「セッションのデータ」 shows; `task`: one that can be handed to a worker. */
+export function OpenInMenu({ workspace, task, session }: { workspace: string; task?: TaskPresetSource; session?: boolean }) {
   const remote = useRemote()
   const targets = useStore((state) => state.server?.openTargets)
   return (
@@ -48,6 +50,7 @@ export function OpenInMenu({ workspace, task }: { workspace: string; task?: Task
     >
       {(close) => (
         <>
+          {session && <MenuItem icon={<Database size={14} />} label="セッションのデータ" onSelect={() => { close(); setSessionDataPanel(true) }} />}
           {!remote && targets?.terminal && (
             <MenuItem
               icon={<SquareTerminal size={14} />}
@@ -163,7 +166,7 @@ const Header = memo(function Header({ thread, presetOpen, onPresetToggle }: { th
         <TaskPresetToggle source={{ kind: 'thread', id: thread.id }} open={presetOpen} onToggle={onPresetToggle} />
         <SubagentToggle threadId={thread.id} />
         {sideChatTask(thread, panelTeam) && <SideChatToggle kind="thread" id={thread.id} />}
-        <OpenInMenu workspace={thread.workspace} task={!panelTeam && !thread.ab && !thread.preset ? { kind: 'thread', id: thread.id } : undefined} />
+        <OpenInMenu workspace={thread.workspace} session task={!panelTeam && !thread.ab && !thread.preset ? { kind: 'thread', id: thread.id } : undefined} />
         <Dropdown
           placement="bottom"
           align="right"
@@ -209,6 +212,7 @@ export function ThreadView({ threadId }: { threadId: string }) {
   const turns = useStore((state) => state.turns[threadId])
   const panelOpen = useStore((state) => state.subagentPanel)
   const sideOpen = useStore((state) => state.sideChatPanel)
+  const dataOpen = useStore((state) => state.sessionDataPanel)
   const [presetOpen, setPresetOpen] = useState(() => !isNarrow())
   const team = useLedTeam(threadId)
   // Keep the same team beside its leader and its children.
@@ -276,7 +280,9 @@ export function ThreadView({ threadId }: { threadId: string }) {
             </div>
           </div>
         </div>
-        {sideOpen && sideChatTask(thread, panelTeam) ? <SideChatPanel kind="thread" id={thread.id} workspace={thread.workspace} />
+        {dataOpen ? <SessionDataPanel kind="thread" id={thread.id} working={thread.status === 'running'} model={thread.model} effort={thread.effort}
+          usage={thread.usage} score={scores.at(-1) ?? thread.score} turns={turns} />
+          : sideOpen && sideChatTask(thread, panelTeam) ? <SideChatPanel kind="thread" id={thread.id} workspace={thread.workspace} />
           : panelTeam && teamPanel ? <TeamPanel team={panelTeam} /> : panelOpen && <SubagentPanel taskId={thread.id} workspace={thread.workspace} />}
         {presetOpen && <TaskPresetRuns source={{ kind: 'thread', id: thread.id }} onClose={() => setPresetOpen(false)} />}
       </div>

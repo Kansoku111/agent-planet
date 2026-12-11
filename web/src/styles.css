@@ -4349,6 +4349,82 @@ button.history-hit:hover { background: var(--bg-hover); }
   max-height: 200px;
 }
 
+/* 「セッションのデータ」: label on the left, its value or the turns on the right. */
+.session-data {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 14px;
+  min-height: 0;
+  padding: 12px 14px 16px;
+  overflow-y: auto;
+  font-size: 13px;
+}
+
+.session-data section {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.session-data-head,
+.session-data-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.session-data-head > :first-child {
+  flex: none;
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.session-data-row {
+  padding-left: 10px;
+}
+
+.session-data-name,
+.session-data-value {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.session-data-value {
+  text-align: right;
+}
+
+.session-data-note {
+  margin-left: 6px;
+  color: var(--text-subtle);
+  font-size: 11.5px;
+}
+
+.session-data-turns {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0 6px;
+  max-width: 60%;
+  color: var(--text-subtle);
+  font-size: 12px;
+}
+
+.session-data-turns .link-button:disabled {
+  color: inherit;
+  text-decoration: none;
+  cursor: default;
+  opacity: 1;
+}
+
+.session-data-error {
+  margin: 0;
+  color: var(--red);
+}
+
 @media (max-width: 860px) {
   .subagent-backdrop {
     display: block;

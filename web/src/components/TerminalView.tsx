@@ -23,6 +23,7 @@ import { SubagentPanel } from './SubagentPanel'
 import { SideChatPanel, SideChatToggle } from './SideChat'
 import { TaskPresetRuns, TaskPresetToggle } from './TaskPresets'
 import { TerminalChat, useConversation } from './TerminalChat'
+import { SessionDataPanel } from './SessionDataPanel'
 import { TerminalModelPicker } from './TerminalPickers'
 import { insertSkill, SkillPicker } from './SkillPicker'
 import { RenameInput } from './RenameInput'
@@ -143,7 +144,7 @@ function Header({ terminal, mode, onMode, onRestart, presetOpen, onPresetToggle 
         >
           {mode === 'chat' ? <SquareTerminal size={16} /> : <MessageSquare size={16} />}
         </button>
-        <OpenInMenu workspace={terminal.workspace} task={!terminal.team && !team ? { kind: 'terminal', id: terminal.id } : undefined} />
+        <OpenInMenu workspace={terminal.workspace} session task={!terminal.team && !team ? { kind: 'terminal', id: terminal.id } : undefined} />
         <Dropdown
           placement="bottom"
           align="right"
@@ -425,6 +426,7 @@ export function TerminalView({ terminalId }: { terminalId: string }) {
   const teamPanel = useStore((state) => state.teamPanel)
   const subagentPanel = useStore((state) => state.subagentPanel)
   const sideOpen = useStore((state) => state.sideChatPanel)
+  const dataOpen = useStore((state) => state.sessionDataPanel)
   const sizeRef = useRef<() => Size | null>(() => null)
 
   useEffect(() => {
@@ -783,7 +785,9 @@ export function TerminalView({ terminalId }: { terminalId: string }) {
             />
           )}
         </div>
-        {sideOpen && !team && !terminal.team ? <SideChatPanel kind="terminal" id={terminal.id} workspace={terminal.workspace} />
+        {dataOpen ? <SessionDataPanel kind="terminal" id={terminal.id} working={terminal.activity === 'running'} model={terminal.modelInUse ?? terminal.model}
+          effort={terminal.effortInUse ?? terminal.effort} score={terminal.score} turns={screen ? undefined : conversation.turns} />
+          : sideOpen && !team && !terminal.team ? <SideChatPanel kind="terminal" id={terminal.id} workspace={terminal.workspace} />
           : team && teamPanel ? <TeamPanel team={team} /> : subagentPanel && <SubagentPanel taskId={terminal.id} workspace={terminal.workspace} />}
         {presetOpen && <TaskPresetRuns source={{ kind: 'terminal', id: terminal.id }} onClose={() => setPresetOpen(false)} />}
       </div>

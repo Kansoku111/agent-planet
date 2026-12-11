@@ -245,6 +245,7 @@
 | `agentsMd.improve`（新版） | `{workspace}` | `{prompt, count}`。そのプロジェクトの会話での利用者の発言を材料にする | — |
 | `agentsMd.restore`（新版） | `{workspace}` | `{restored:true}` | — |
 | `subagents.list` | `{threadId}`（どの種類のタスク ID でもよい） | `{subagents: SubagentInfo[]}` | :67 |
+| `session.data`（新版） | `{kind: "thread"\|"terminal"\|"codex"\|"agy", taskId}` | `{turns, skills: [{name, read, turns: TurnRef[]}], compactions: {count, turns: TurnRef[]} \| null}`。`TurnRef` は `{n, id}`（1 から数えたターンの番号と、画面のターン ID。分からなければ `id: null`）。`compactions` は AG では `null`。保存済みの会話がまだ無いタスクは空の結果。features.md 2.4「セッションのデータ」。モデルは使わない | — |
 
 `thread.create` は成功すると設定の `lastWorkspace`、`defaultModel`、`defaultEffort`、`defaultPermissionMode`、`defaultToolMode`（新版で追加）、`workspaces` も更新する（保存の失敗は警告だけで、作成は成功扱い）。モデル・思考レベル・権限モード・`toolMode` は `thread.update` で変えたときも保存し、送信欄の PTC は新規タスクの画面で切り替えた時点で `settings.update` により保存する。指定が無い項目は変えない。
 

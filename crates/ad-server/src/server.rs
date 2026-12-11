@@ -300,6 +300,7 @@ pub fn start(config: ServerConfig, listener: TcpListener) -> anyhow::Result<Runn
         bridge,
         side_copies: side_copies.clone(),
         history,
+        session_turns: Default::default(),
         builtin_mcp,
         translator,
         improver,

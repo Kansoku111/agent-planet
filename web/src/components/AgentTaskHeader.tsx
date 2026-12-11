@@ -58,7 +58,7 @@ export function AgentTaskHeader({ mark, markClass = '', title, workspace, state,
     </div>
     <div className="header-right">
       {tools}
-      <OpenInMenu workspace={workspace} task={openTask} />
+      <OpenInMenu workspace={workspace} task={openTask} session />
       {hasActions && <Dropdown placement="bottom" align="right" width={200} trigger={({ toggle }) => (
         <button type="button" className="icon-button" aria-label="その他の操作" onClick={toggle}><MoreHorizontal size={16} /></button>
       )}>{(close) => <>

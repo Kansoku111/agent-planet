@@ -15,7 +15,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde_json::Value;
 
 use super::claude;
-use super::store::{HistoryStore, Kind, read_json, truthy};
+use super::store::{HistoryStore, Kind, read_json, safe_id, truthy};
 
 /// The kinds of task, as the project row starts them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -85,6 +85,11 @@ pub struct TurnRecord {
     /// Codex and Antigravity load a skill by reading its file.
     pub read: Vec<String>,
     pub reverted: bool,
+    /// The ID the window shows the turn under: this app's saved turn, or the entry that
+    /// starts a Claude Code turn (ad-claude's transcript names its turns the same way).
+    pub id: Option<String>,
+    /// How many times the conversation was compacted during the turn.
+    pub compactions: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -150,7 +155,6 @@ impl TurnCache {
             .retain(|file, _| looked_at.contains(file));
     }
 
-    #[cfg(test)]
     fn len(&self) -> usize {
         self.files
             .lock()
@@ -216,6 +220,15 @@ pub(crate) fn skill_files(input: &Value) -> Vec<String> {
     found
 }
 
+/// Rpi's note that it compacted the conversation (tasks/run.rs). Notes saved before the
+/// `compaction` mark (2026-12-11) are known by their words.
+fn compaction_notice(item: &Value) -> bool {
+    item["compaction"] == Value::Bool(true)
+        || item["text"]
+            .as_str()
+            .is_some_and(|text| text.starts_with("古い会話を要約しました"))
+}
+
 fn push_once(list: &mut Vec<String>, name: &str) {
     if !name.is_empty() && !list.iter().any(|seen| seen == name) {
         list.push(name.to_string());
@@ -231,6 +244,7 @@ pub(crate) fn saved_turns(turns: &Value, kind: TaskKind) -> Vec<TurnRecord> {
             at: millis(&turn["startedAt"]),
             request: text(&turn["user"]["text"]),
             reverted: truthy(&turn["revertedBy"]),
+            id: turn["id"].as_str().map(str::to_string),
             ..TurnRecord::default()
         };
         for item in turn["items"].as_array().into_iter().flatten() {
@@ -247,8 +261,14 @@ pub(crate) fn saved_turns(turns: &Value, kind: TaskKind) -> Vec<TurnRecord> {
                         record.reply = said;
                     }
                 }
+                Some("notice") if compaction_notice(item) => record.compactions += 1,
                 Some("tool") => {
                     let name = item["name"].as_str().unwrap_or_default();
+                    // Codex's own compaction, which GP saves as a tool item.
+                    if name == "contextCompaction" {
+                        record.compactions += 1;
+                        continue;
+                    }
                     if item["status"] == "failed" {
                         record.failed_tools.push(name.to_string());
                     }
@@ -329,29 +349,17 @@ impl HistoryStore {
                 .map_or("", |(_, id)| id)
                 .to_string();
             let parsed = cache.get(&file, || match &session.kind {
-                Kind::Terminal(_) => Ok(Parsed {
-                    title: String::new(),
-                    workspace: None,
-                    hidden: false,
-                    turns: Arc::new(claude::turns(&file)?),
-                }),
-                _ => {
-                    let saved = read_json(&file)?.unwrap_or_default();
+                Kind::Terminal(_) => read_transcript(&file),
+                _ => read_saved(&file, kind, |saved| {
                     let named = saved["id"].as_str() == Some(&id);
-                    let hidden = match &session.kind {
+                    match &session.kind {
                         Kind::Codex(_) => {
                             truthy(&saved["sideChat"]) || truthy(&saved["ab"]) || !named
                         }
                         Kind::Agy(_) => !named,
                         _ => false,
-                    };
-                    Ok(Parsed {
-                        title: saved["title"].as_str().unwrap_or_default().to_string(),
-                        workspace: saved["workspace"].as_str().map(str::to_string),
-                        hidden,
-                        turns: Arc::new(saved_turns(&saved["turns"], kind)),
-                    })
-                }
+                    }
+                }),
             });
             let Some(parsed) = parsed else {
                 continue;
@@ -383,6 +391,102 @@ impl HistoryStore {
         }
         cache.keep_only(&looked_at);
         Ok(found)
+    }
+}
+
+/// A Claude Code transcript: its title and folder are in this app's record of the task.
+fn read_transcript(file: &Path) -> anyhow::Result<Parsed> {
+    Ok(Parsed {
+        title: String::new(),
+        workspace: None,
+        hidden: false,
+        turns: Arc::new(claude::turns(file)?),
+    })
+}
+
+/// A conversation this app saved.
+fn read_saved(
+    file: &Path,
+    kind: TaskKind,
+    hidden: impl FnOnce(&Value) -> bool,
+) -> anyhow::Result<Parsed> {
+    let saved = read_json(file)?.unwrap_or_default();
+    Ok(Parsed {
+        title: saved["title"].as_str().unwrap_or_default().to_string(),
+        workspace: saved["workspace"].as_str().map(str::to_string),
+        hidden: hidden(&saved),
+        turns: Arc::new(saved_turns(&saved["turns"], kind)),
+    })
+}
+
+/// How many files [`HistoryStore::task_turns`] keeps read. The panel shows one task at a
+/// time; a Claude Code transcript can be hundreds of megabytes.
+const TASK_FILES_KEPT: usize = 8;
+
+impl HistoryStore {
+    /// One task's turns, for its panel 「セッションのデータ」 (`kind`: `thread`, `terminal`,
+    /// `codex` or `agy`). `None` while it has no saved conversation. Unlike
+    /// [`HistoryStore::recent_turns`] it reads hidden tasks too: the window asks only for one
+    /// it shows.
+    pub fn task_turns(
+        &self,
+        kind: &str,
+        id: &str,
+        cache: &TurnCache,
+    ) -> anyhow::Result<Option<SessionTurns>> {
+        anyhow::ensure!(safe_id(id), "不正な ID です");
+        let record = |file: &str, list: &str| -> anyhow::Result<Option<Value>> {
+            let mut index = read_json(&self.home.join(file))?.unwrap_or_default();
+            let Value::Array(records) = index[list].take() else {
+                return Ok(None);
+            };
+            Ok(records
+                .into_iter()
+                .find(|record| record["id"].as_str() == Some(id)))
+        };
+        let saved = |folder: &str| self.home.join(folder).join(format!("{id}.json"));
+        let (file, task_kind, record) = match kind {
+            "thread" => (
+                saved("threads"),
+                TaskKind::Rpi,
+                record("threads.json", "threads")?,
+            ),
+            "terminal" => {
+                let Some(record) = record("terminals.json", "terminals")? else {
+                    return Ok(None);
+                };
+                let Some(file) = self.claude_file(&record)? else {
+                    return Ok(None);
+                };
+                (file, TaskKind::Cl, Some(record))
+            }
+            "codex" => (saved("codex-tasks"), TaskKind::Gp, None),
+            "agy" => (saved("agy-tasks"), TaskKind::Ag, None),
+            other => anyhow::bail!("不明な種類のタスクです: {other}"),
+        };
+        let parsed = cache.get(&file, || match task_kind {
+            TaskKind::Cl => read_transcript(&file),
+            _ => read_saved(&file, task_kind, |_| false),
+        });
+        if cache.len() > TASK_FILES_KEPT {
+            cache.keep_only(&HashSet::from([file.clone()]));
+        }
+        let Some(parsed) = parsed else {
+            return Ok(None);
+        };
+        let field = |key: &str| {
+            record
+                .as_ref()
+                .and_then(|record| record[key].as_str())
+                .map(str::to_string)
+        };
+        Ok(Some(SessionTurns {
+            id: format!("{kind}:{id}"),
+            kind: task_kind,
+            title: field("title").unwrap_or(parsed.title),
+            workspace: field("workspace").or(parsed.workspace).unwrap_or_default(),
+            turns: parsed.turns,
+        }))
     }
 }
 
@@ -487,5 +591,97 @@ mod tests {
         assert_eq!(records[0].at, Some(1_796_013_409_883));
         assert_eq!(records[0].read, ["hodomia", "forma"]);
         assert_eq!(records[0].ending, Ending::Done);
+    }
+
+    #[test]
+    fn a_turn_keeps_its_id_and_counts_its_compactions() {
+        let turns = json!([{
+            "id": "t1", "status": "done", "user": { "text": "a" },
+            "items": [
+                { "type": "notice", "id": "n1", "level": "info",
+                  "text": "会話が長くなったため、古い部分を要約しています…" },
+                { "type": "notice", "id": "n2", "level": "info",
+                  "text": "古い会話を要約しました（約 9 → 1 トークン）。" },
+                { "type": "notice", "id": "n3", "level": "info", "text": "x", "compaction": true },
+                { "type": "tool", "id": "c", "name": "contextCompaction", "kind": "other",
+                  "status": "failed" },
+            ],
+        }]);
+        let records = saved_turns(&turns, TaskKind::Gp);
+        assert_eq!(records[0].id.as_deref(), Some("t1"));
+        assert_eq!(records[0].compactions, 3);
+        // Codex's compaction is not one of the turn's tools.
+        assert!(records[0].failed_tools.is_empty());
+    }
+
+    #[test]
+    fn one_task_is_read_by_its_kind_and_id() {
+        let home = std::env::temp_dir().join(format!("ad-history-task-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        for folder in ["threads", "codex-tasks"] {
+            std::fs::create_dir_all(home.join(folder)).unwrap();
+        }
+        let write = |path: &str, value: Value| {
+            std::fs::write(home.join(path), value.to_string()).unwrap();
+        };
+        write(
+            "threads.json",
+            json!({ "threads": [{ "id": "t", "title": "T", "workspace": "C:/w" }] }),
+        );
+        write(
+            "threads/t.json",
+            json!({ "id": "t", "turns": [{ "id": "x", "user": { "text": "hi" }, "items": [
+                { "type": "tool", "id": "s", "name": "skill", "kind": "other",
+                  "status": "completed", "input": { "name": "kfix" } },
+            ] }] }),
+        );
+        write(
+            "codex-tasks/g.json",
+            json!({ "id": "g", "title": "G", "workspace": "C:/g", "turns": [] }),
+        );
+        let transcript = home.join("c.jsonl");
+        let lines = [
+            json!({ "type": "user", "uuid": "u1", "message": { "content": "hi" } }),
+            json!({ "type": "system", "subtype": "compact_boundary", "uuid": "b1" }),
+            json!({ "type": "user", "isCompactSummary": true, "message": { "content": "SUMMARY" } }),
+        ];
+        let text: Vec<String> = lines.iter().map(Value::to_string).collect();
+        std::fs::write(&transcript, text.join("\n")).unwrap();
+        write(
+            "terminals.json",
+            json!({ "terminals": [{ "id": "c", "title": "C", "workspace": "C:/c",
+                "transcriptPath": transcript.to_string_lossy() }] }),
+        );
+        let store = HistoryStore::new(&home, "", None);
+        let cache = TurnCache::default();
+
+        let thread = store.task_turns("thread", "t", &cache).unwrap().unwrap();
+        assert_eq!((thread.kind, thread.title.as_str()), (TaskKind::Rpi, "T"));
+        assert_eq!(thread.workspace, "C:/w");
+        assert_eq!(thread.turns[0].id.as_deref(), Some("x"));
+        assert_eq!(thread.turns[0].loaded, ["kfix"]);
+
+        let codex = store.task_turns("codex", "g", &cache).unwrap().unwrap();
+        assert_eq!(
+            (codex.kind, codex.workspace.as_str()),
+            (TaskKind::Gp, "C:/g")
+        );
+
+        let terminal = store.task_turns("terminal", "c", &cache).unwrap().unwrap();
+        assert_eq!(terminal.kind, TaskKind::Cl);
+        assert_eq!(terminal.turns.len(), 1);
+        assert_eq!(terminal.turns[0].id.as_deref(), Some("u1"));
+        assert_eq!(terminal.turns[0].compactions, 1);
+
+        assert!(store.task_turns("agy", "none", &cache).unwrap().is_none());
+        assert!(
+            store
+                .task_turns("terminal", "none", &cache)
+                .unwrap()
+                .is_none()
+        );
+        assert!(store.task_turns("thread", "../t", &cache).is_err());
+        assert!(store.task_turns("team", "t", &cache).is_err());
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

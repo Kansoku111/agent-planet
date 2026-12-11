@@ -13,6 +13,7 @@ import { SideChatPanel, SideChatToggle } from './SideChat'
 import { TaskPresetRuns, TaskPresetToggle } from './TaskPresets'
 import { useConversationScroll } from './useConversationScroll'
 import { UsageRing } from './UsageRing'
+import { SessionDataPanel } from './SessionDataPanel'
 import { insertSkill, SkillPicker } from './SkillPicker'
 import { SubagentToggle } from './ThreadView'
 import { SubagentPanel } from './SubagentPanel'
@@ -51,6 +52,7 @@ export function AgyView({ taskId }: { taskId: string }) {
   const teamPanel = useStore((state) => state.teamPanel)
   const sideOpen = useStore((state) => state.sideChatPanel)
   const subagentPanel = useStore((state) => state.subagentPanel)
+  const dataOpen = useStore((state) => state.sessionDataPanel)
   const [presetOpen, setPresetOpen] = useState(() => !isNarrow())
   const draftKey = `agy:${taskId}`
   const [text, setText] = useDraft(draftKey)
@@ -130,7 +132,8 @@ export function AgyView({ taskId }: { taskId: string }) {
       </div><div className="composer-right"><UsageRing usage={task.usage} />{working
         ? <StopButton onStop={stop} />
         : <button type="button" className="send-button" title="送信" aria-label="送信" disabled={busy || uploading > 0 || (!text.trim() && !images.length)} onPointerDown={(event) => { event.preventDefault(); ime.confirm() }} onClick={() => void send()}><ArrowUp size={17} /></button>}</div></div>
-    </div></div></div></div>{sideOpen && !owned ? <SideChatPanel kind="agy" id={taskId} workspace={task.workspace} /> : team ? teamPanel && <TeamPanel team={team} /> : subagentPanel && <SubagentPanel taskId={taskId} workspace={task.workspace} />}
+    </div></div></div></div>{dataOpen ? <SessionDataPanel kind="agy" id={taskId} working={working} model={task.model} usage={task.usage} turns={turns} />
+      : sideOpen && !owned ? <SideChatPanel kind="agy" id={taskId} workspace={task.workspace} /> : team ? teamPanel && <TeamPanel team={team} /> : subagentPanel && <SubagentPanel taskId={taskId} workspace={task.workspace} />}
     {!owned && presetOpen && <TaskPresetRuns source={source} onClose={() => setPresetOpen(false)} />}</div>
   </div>
 }

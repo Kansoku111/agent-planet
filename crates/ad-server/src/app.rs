@@ -58,6 +58,8 @@ pub struct App {
     pub side_copies: Arc<SideCopies>,
     /// Local, browser-initiated conversation search; not exposed to the model's history MCP.
     pub history: ad_builtin_mcp::history::HistoryStore,
+    /// The task files 「セッションのデータ」 read last, while they stay the same.
+    pub session_turns: ad_builtin_mcp::history::TurnCache,
     /// The built-in MCP servers, and those the app serves itself.
     pub builtin_mcp: Arc<BuiltinMcp>,
     /// Japanese descriptions of skills, made when the user asks.

@@ -250,11 +250,12 @@ impl Turns {
         self.interrupted = false;
     }
 
-    fn start(&mut self, request: String, at: Option<i64>) {
+    fn start(&mut self, request: String, at: Option<i64>, entry: &Value) {
         self.close();
         self.current = Some(TurnRecord {
             at,
             request,
+            id: entry["uuid"].as_str().map(str::to_string),
             ..TurnRecord::default()
         });
     }
@@ -300,7 +301,7 @@ impl Turns {
                 if text.starts_with("[Request interrupted by user") {
                     self.interrupted = true;
                 } else if !text.trim().is_empty() {
-                    self.start(text.trim().to_string(), at);
+                    self.start(text.trim().to_string(), at, entry);
                 }
             }
             Some("attachment") => {
@@ -315,7 +316,12 @@ impl Turns {
                 }
                 match &mut self.current {
                     Some(turn) => turn.steers.push(text.to_string()),
-                    None => self.start(text.to_string(), at),
+                    None => self.start(text.to_string(), at, entry),
+                }
+            }
+            Some("system") if entry["subtype"] == "compact_boundary" => {
+                if let Some(turn) = &mut self.current {
+                    turn.compactions += 1;
                 }
             }
             Some("assistant") => {

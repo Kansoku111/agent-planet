@@ -24,6 +24,7 @@ pub mod ops;
 pub mod presets;
 pub mod rpc;
 pub mod server;
+pub mod session_data;
 pub mod setup;
 pub mod side_copies;
 pub mod skills;

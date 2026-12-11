@@ -45,6 +45,8 @@ export interface State {
   sideChatPicks: Record<string, SideChatPick>
   /** Whether the side chat shows beside an ordinary task (in place of the subagent panel). */
   sideChatPanel: boolean
+  /** Whether 「セッションのデータ」 shows beside the task, in place of the other panels. */
+  sessionDataPanel: boolean
   route: Route
   settingsOpen: SettingsTab | null
   projectDialog: boolean
@@ -181,6 +183,7 @@ let state: State = {
   sideChats: {},
   sideChatPicks: {},
   sideChatPanel: false,
+  sessionDataPanel: false,
   route: readRoute(),
   settingsOpen: null,
   projectDialog: false,
@@ -960,7 +963,7 @@ export async function startTeam(workspace: string, choices: TeamSettings, authCo
 
 /** Shows or hides the team panel beside a leader or child, and remembers the choice. */
 export function setTeamPanel(open: boolean) {
-  setState({ teamPanel: open })
+  setState({ teamPanel: open, ...(open ? { sessionDataPanel: false } : {}) })
   try {
     localStorage.setItem(TEAM_PANEL_KEY, open ? 'open' : 'closed')
   } catch {}
@@ -1030,7 +1033,7 @@ export async function loadSubagents(id: string) {
 
 /** Shows or hides the subagent panel, and remembers the choice. */
 export function setSubagentPanel(open: boolean, focus: string | null = getState().subagentFocus) {
-  setState({ subagentPanel: open, subagentFocus: focus, ...(open ? { sideChatPanel: false } : {}) })
+  setState({ subagentPanel: open, subagentFocus: focus, ...(open ? { sideChatPanel: false, sessionDataPanel: false } : {}) })
   try {
     localStorage.setItem(SUBAGENT_PANEL_KEY, open ? 'open' : 'closed')
   } catch {}
@@ -1197,7 +1200,15 @@ export function useRemote() {
 
 /** Shows or hides the side chat; it takes the place of the subagent panel while open. */
 export function setSideChatPanel(open: boolean) {
-  setState(open ? { sideChatPanel: true, subagentPanel: false } : { sideChatPanel: false })
+  setState(open ? { sideChatPanel: true, subagentPanel: false, sessionDataPanel: false } : { sideChatPanel: false })
+}
+
+/**
+ * Shows or hides 「セッションのデータ」. It closes the other panels for this window only: their
+ * saved choice stays, so the next start shows them as before.
+ */
+export function setSessionDataPanel(open: boolean) {
+  setState(open ? { sessionDataPanel: true, sideChatPanel: false, subagentPanel: false, teamPanel: false } : { sessionDataPanel: false })
 }
 
 export interface SideChatPick {

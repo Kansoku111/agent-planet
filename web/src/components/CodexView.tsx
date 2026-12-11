@@ -15,6 +15,7 @@ import { TeamPanel, TeamToggle } from './TeamPanel'
 import { TaskPresetRuns, TaskPresetToggle } from './TaskPresets'
 import { useConversationScroll } from './useConversationScroll'
 import { UsageRing } from './UsageRing'
+import { SessionDataPanel } from './SessionDataPanel'
 import { AgentTaskHeader, StopButton } from './AgentTaskHeader'
 import { insertSkill, SkillPicker } from './SkillPicker'
 import { UNUSABLE_CUSTOM_NAME, customModelOf, harnessCustoms } from '../model-selection'
@@ -29,6 +30,7 @@ export function CodexView({ taskId }: { taskId: string }) {
   const teamPanel = useStore((state) => state.teamPanel)
   const subagentPanel = useStore((state) => state.subagentPanel)
   const sideOpen = useStore((state) => state.sideChatPanel)
+  const dataOpen = useStore((state) => state.sessionDataPanel)
   const draftKey = `codex:${taskId}`
   const [text, setText] = useDraft(draftKey)
   const ime = useImeField()
@@ -134,6 +136,7 @@ export function CodexView({ taskId }: { taskId: string }) {
       </div><div className="composer-right"><UsageRing usage={task.usage} />{working && !text && !images.length && uploading === 0
         ? <StopButton onStop={stop} />
         : <button type="button" className="send-button" title={working ? '追加指示を送信' : '送信'} aria-label={working ? '追加指示を送信' : '送信'} disabled={busy || uploading > 0 || (!text.trim() && !images.length)} onPointerDown={(event) => { event.preventDefault(); ime.confirm() }} onClick={() => void send()}><ArrowUp size={17} /></button>}</div></div>
-    </div></div></div></div>{sideOpen && !owned ? <SideChatPanel kind="codex" id={taskId} workspace={task.workspace} /> : team && teamPanel ? <TeamPanel team={team} /> : subagentPanel && <SubagentPanel taskId={taskId} workspace={task.workspace} />}{presetOpen && <TaskPresetRuns source={{ kind: 'codex', id: taskId }} onClose={() => setPresetOpen(false)} />}</div>
+    </div></div></div></div>{dataOpen ? <SessionDataPanel kind="codex" id={taskId} working={working} model={task.model} effort={task.effort} usage={task.usage} score={task.score} turns={turns} />
+      : sideOpen && !owned ? <SideChatPanel kind="codex" id={taskId} workspace={task.workspace} /> : team && teamPanel ? <TeamPanel team={team} /> : subagentPanel && <SubagentPanel taskId={taskId} workspace={task.workspace} />}{presetOpen && <TaskPresetRuns source={{ kind: 'codex', id: taskId }} onClose={() => setPresetOpen(false)} />}</div>
   </div>
 }

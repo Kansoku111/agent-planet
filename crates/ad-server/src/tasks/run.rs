@@ -856,13 +856,18 @@ impl Turnkeeper {
                         size: self.model.context_window,
                     })
                     .filter(|context| context.size > 0);
-                    turn.items.push(Item::notice(
+                    let mut notice = Item::notice(
                         "info",
                         format!(
                             "古い会話を要約しました（約 {} → {} トークン）。",
                             record.tokens_before, record.tokens_after
                         ),
-                    ));
+                    );
+                    // Counted by 「セッションのデータ」 (ad-builtin-mcp history/scenes.rs).
+                    if let Item::Notice(notice) = &mut notice {
+                        notice.extra.insert("compaction".into(), true.into());
+                    }
+                    turn.items.push(notice);
                 }
                 self.show_context();
                 self.forget_instructions();

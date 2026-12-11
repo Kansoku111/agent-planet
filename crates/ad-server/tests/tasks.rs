@@ -1152,6 +1152,7 @@ async fn compact_summarizes_on_request_without_sending_the_command() {
     let said = turn["items"].to_string();
     assert!(said.contains("古い会話を要約しました"), "{said}");
     assert_eq!(turn["usage"]["requests"], 1);
+    let compacted = turn["id"].clone();
 
     script.push(Step::Text("次の返事"));
     window.ok("thread.send", send("次は？")).await;
@@ -1163,6 +1164,22 @@ async fn compact_summarizes_on_request_without_sending_the_command() {
         "{asked:?}"
     );
     assert_eq!(asked.last().unwrap(), "次は？");
+
+    // 「セッションのデータ」 counts the summary at its turn, not the one that failed. The
+    // conversation is saved a moment after the turn ends.
+    let ask = json!({ "kind": "thread", "taskId": thread });
+    let mut data = Value::Null;
+    for _ in 0..100 {
+        data = window.ok("session.data", ask.clone()).await;
+        if data["turns"] == 4 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        data["compactions"],
+        json!({ "count": 1, "turns": [{ "n": 3, "id": compacted }] })
+    );
 
     // A new task has nothing to summarize, and the model is not asked.
     let before = script.requests();
@@ -1401,6 +1418,69 @@ async fn a_used_skill_and_agents_md_are_improved_from_past_turns_and_put_back() 
     window.ok("agentsMd.restore", place).await;
     assert!(!agents.exists());
     assert_eq!(script.requests(), asked);
+    running.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn session_data_names_the_skills_a_task_loaded_by_turn() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    for name in ["review", "notes"] {
+        let skill = folder
+            .0
+            .join(format!("work/.claude/skills/{name}/SKILL.md"));
+        std::fs::create_dir_all(skill.parent().unwrap()).unwrap();
+        std::fs::write(
+            &skill,
+            format!("---\nname: {name}\ndescription: d\n---\nDo.\n"),
+        )
+        .unwrap();
+    }
+    let script = Script::new([
+        Step::Tool("skill", json!({ "name": "review" })),
+        Step::Text("レビューしました"),
+        Step::Text("メモしました"),
+    ]);
+    let (running, mut window) = start(&folder, &script).await;
+    let thread = create(&mut window, &work, "read-only", "PR をレビューして").await;
+    let first = window.turn_ended(&thread).await["id"].clone();
+    let send = json!({ "threadId": thread, "messageId": new_id(), "text": "/notes で残して", "images": [] });
+    window.ok("thread.send", send).await;
+    let second = window.turn_ended(&thread).await["id"].clone();
+
+    let ask = json!({ "kind": "thread", "taskId": thread });
+    let mut data = Value::Null;
+    for _ in 0..100 {
+        data = window.ok("session.data", ask.clone()).await;
+        if data["turns"] == 2 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        data,
+        json!({
+            "turns": 2,
+            "skills": [
+                { "name": "review", "read": false, "turns": [{ "n": 1, "id": first }] },
+                { "name": "notes", "read": false, "turns": [{ "n": 2, "id": second }] },
+            ],
+            "compactions": { "count": 0, "turns": [] },
+        })
+    );
+    // A task with nothing saved yet, and a kind the panel does not show.
+    let empty = window
+        .ok("session.data", json!({ "kind": "codex", "taskId": "none" }))
+        .await;
+    assert_eq!(
+        empty,
+        json!({ "turns": 0, "skills": [], "compactions": { "count": 0, "turns": [] } })
+    );
+    let unknown = window
+        .request("session.data", json!({ "kind": "team", "taskId": thread }))
+        .await
+        .unwrap_err();
+    assert_eq!(unknown, "不明な種類のタスクです");
     running.stop().await.unwrap();
 }
 

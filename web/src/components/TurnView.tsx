@@ -434,7 +434,7 @@ export const TurnView = memo(function TurnView({ turn, workspace, taskCost = nul
   ) : null
 
   return (
-    <section className="turn">
+    <section className="turn" data-turn-id={turn.id}>
       {!hideUser && (turn.user.notification
         ? <div className="turn-notification" title={turn.user.text}><Bell size={13} /><span>{turn.user.text.split('\n')[0]}</span></div>
         : <UserBubble text={turn.user.text} images={turn.user.images} plan={turn.user.plan} />)}
