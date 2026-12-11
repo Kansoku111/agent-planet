@@ -829,6 +829,17 @@ fn starred_team_tags_are_saved_by_tag() {
     save(json!({"31個目": {}})).unwrap();
     assert_eq!(store.get().team_tags.len(), 30);
     assert!(store.get().team_tags.iter().all(|t| t.tag != "docs"));
+    // A rename takes the old tag's place, also when the list is full.
+    save(json!({"指摘": {"harness": "短く", "from": "レビュー"}})).unwrap();
+    let first = &store.get().team_tags[0];
+    assert_eq!(
+        (first.tag.as_str(), first.harness.as_deref()),
+        ("指摘", Some("短く"))
+    );
+    assert_eq!(store.get().team_tags.len(), 30);
+    // Not onto another saved tag.
+    assert!(save(json!({"実装": {"from": "指摘"}})).is_err());
+    assert!(save(json!({"y": {"from": 1}})).is_err());
 }
 
 #[test]

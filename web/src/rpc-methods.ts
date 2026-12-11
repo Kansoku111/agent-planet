@@ -82,7 +82,7 @@ export type SettingsPatch = {
   /** Merged by name; null removes one. */
   teamPresets?: Record<string, Omit<TeamPreset, 'name'> | null>
   /** Merged by tag without case; null removes one. */
-  teamTags?: Record<string, Omit<TeamTag, 'tag'> | null>
+  teamTags?: Record<string, (Omit<TeamTag, 'tag'> & { /** The saved tag this one renames, keeping its place. */ from?: string }) | null>
   tmParentHarness?: string
   tmChildHarness?: string
   tmParentHarnessEnabled?: boolean

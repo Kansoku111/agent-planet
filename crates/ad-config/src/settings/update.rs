@@ -328,13 +328,14 @@ fn team_presets(next: &mut Settings, patch: &Map<String, Value>) -> Result<()> {
 
 /// Merged by tag as the team compares them (without case; `null` removes), so that one
 /// window's star cannot drop another's. A tag saved again keeps its place and takes the
-/// new spelling.
+/// new spelling; `from` names the tag it renames, whose place it takes.
 fn team_tags(next: &mut Settings, patch: &Map<String, Value>) -> Result<()> {
+    let position = |tags: &[TeamTag], tag: &str| {
+        tags.iter()
+            .position(|kept| same_tag(Some(&kept.tag), Some(tag)))
+    };
     for (tag, value) in patch {
-        let at = next
-            .team_tags
-            .iter()
-            .position(|kept| same_tag(Some(&kept.tag), Some(tag)));
+        let at = position(&next.team_tags, tag);
         if value.is_null() {
             if let Some(at) = at {
                 next.team_tags.remove(at);
@@ -342,10 +343,19 @@ fn team_tags(next: &mut Settings, patch: &Map<String, Value>) -> Result<()> {
             continue;
         }
         let starred = TeamTag::checked(tag, value)?;
-        match at {
-            Some(at) => next.team_tags[at] = starred,
-            None if next.team_tags.len() < MAX_TEAM_TAGS => next.team_tags.push(starred),
-            None => return Err(format!("☆を付けられるタグは {MAX_TEAM_TAGS} 個までです")),
+        let renamed = match value.get("from") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(from)) => {
+                position(&next.team_tags, from).filter(|&old| Some(old) != at)
+            }
+            Some(_) => return Err("タグの値が不正です".into()),
+        };
+        match (at, renamed) {
+            // Renaming onto another saved tag would drop one of them without asking.
+            (Some(_), Some(_)) => return Err(format!("タグ「{tag}」はすでにあります")),
+            (Some(at), None) | (None, Some(at)) => next.team_tags[at] = starred,
+            (None, None) if next.team_tags.len() < MAX_TEAM_TAGS => next.team_tags.push(starred),
+            (None, None) => return Err(format!("☆を付けられるタグは {MAX_TEAM_TAGS} 個までです")),
         }
     }
     Ok(())

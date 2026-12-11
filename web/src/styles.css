@@ -5517,6 +5517,14 @@ button.team-node:disabled {
 .team-role-starred .team-role-chip { margin-left: 0; }
 .team-role-starred .team-role-chip[aria-pressed="true"] { box-shadow: inset 0 0 0 1px var(--accent); }
 .team-role-starred .team-role-chip:disabled { opacity: 0.4; cursor: default; }
+.team-tag-row { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 4px; border: 0; border-radius: 6px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.team-tag-row:hover { background: var(--bg-hover); }
+.team-tag-row .team-role-chip { flex: none; margin-left: 0; }
+.team-tag-harness { flex: 1; min-width: 0; overflow: hidden; color: var(--text-muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.team-tag-edit { display: grid; gap: 6px; padding: 6px 0; }
+.team-tag-edit textarea { resize: vertical; font: inherit; }
+.team-tag-actions { display: flex; justify-content: flex-end; align-items: center; gap: 6px; }
+.team-tag-actions .team-tag-remove { margin-right: auto; }
 .team-models .team-warning { margin-top: 10px; }
 .team-models .account-head { flex-wrap: wrap; align-items: center; }
 .team-models .account-head h3 { white-space: nowrap; }

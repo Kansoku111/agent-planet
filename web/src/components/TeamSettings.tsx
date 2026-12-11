@@ -10,6 +10,7 @@ import { claudeEfforts, claudeModelName } from './TerminalPickers'
 import { ClaudeAuthConsent } from './ClaudeAuthConsent'
 import { TeamHarness } from './TeamHarness'
 import { TeamPresetMenu } from './TeamPresetMenu'
+import { TeamTagsCard } from './TeamTagsCard'
 import { imeComposing } from '../drafts'
 import { ModeSection } from './ModeSections'
 import { ModelField, type ModelGroup, groupsHold, holds, modelGroups } from './WorkflowModelField'
@@ -645,6 +646,7 @@ export function TeamSettings() {
           checked={config.batchReports !== false} onChange={(value) => save({ batchReports: value })} />
         <LeanChildrenSwitch config={config} onChange={save} />
         <TeamHarness mode="tm" />
+        <TeamTagsCard />
       </ModeSection>
       {apiSubagent && (
         <p className="team-warning">
