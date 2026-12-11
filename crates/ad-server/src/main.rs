@@ -106,6 +106,7 @@ fn ops_options(
             program: Some(exe.to_path_buf()),
             args: args.to_vec(),
             repository: env(update::release::REPOSITORY_ENV),
+            default_repository: Some(update::release::DEFAULT_REPOSITORY.to_string()),
             claude: Some(ClaudeOptions::system(exe.to_path_buf())),
             source: ad_server::ops::source::source_run(&options.home, exe),
             cargo: env(update::CARGO_ENV)

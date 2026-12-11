@@ -1,8 +1,8 @@
 //! Where new releases of this app come from, and getting one ready (the old
 //! server/app-update.js). A release is a zip made by scripts/pack-release.mjs.
 //!
-//! The Rust version has no published repository yet, so there is no built-in source: releases
-//! are looked for only where the user (or whoever ships the app) says.
+//! By default the app checks [`DEFAULT_REPOSITORY`]; [`REPOSITORY_ENV`] or the data folder's
+//! [`SOURCE_FILE`] overrides it.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -15,6 +15,8 @@ use tokio::io::AsyncWriteExt as _;
 
 use super::version;
 
+/// The default GitHub repository where official releases are published.
+pub const DEFAULT_REPOSITORY: &str = "Kansoku111/agent-planet";
 /// `owner/name` of the GitHub repository to take releases from.
 pub const REPOSITORY_ENV: &str = "AGENT_PLANET_UPDATE_REPO";
 /// The same in the data folder: `{"repository": "owner/name", "apiUrl": "..."}`; `apiUrl`
@@ -103,16 +105,28 @@ fn checked(repository: String, api: String) -> anyhow::Result<Source> {
 }
 
 impl Source {
-    /// The configured source; None (the default) when there is none, and the app then checks
-    /// nowhere for new releases of itself. `chosen` is [`REPOSITORY_ENV`].
-    pub fn read(home: &Path, chosen: Option<&str>) -> anyhow::Result<Option<Source>> {
+    /// The configured source: `chosen` ([`REPOSITORY_ENV`]), else the data folder's
+    /// [`SOURCE_FILE`], else `default` (the app passes [`DEFAULT_REPOSITORY`]; tests leave it
+    /// `None` so they stay offline).
+    pub fn read(
+        home: &Path,
+        chosen: Option<&str>,
+        default: Option<&str>,
+    ) -> anyhow::Result<Option<Source>> {
         if let Some(repository) = chosen.filter(|value| !value.is_empty()) {
             return checked(repository.to_string(), GITHUB_API.to_string()).map(Some);
         }
         let file = home.join(SOURCE_FILE);
         let bytes = match std::fs::read(&file) {
             Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return match default.filter(|value| !value.is_empty()) {
+                    Some(repository) => {
+                        checked(repository.to_string(), GITHUB_API.to_string()).map(Some)
+                    }
+                    None => Ok(None),
+                };
+            }
             Err(error) => return Err(error).context(format!("{SOURCE_FILE} を読めません")),
         };
         // Editors on Windows may write a byte order mark.
@@ -384,21 +398,37 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn there_is_no_source_unless_one_is_named() {
+    fn source_prefers_env_then_file_then_default() {
         let home = std::env::temp_dir().join(format!("ad-update-source-{}", std::process::id()));
         std::fs::create_dir_all(&home).unwrap();
-        assert_eq!(Source::read(&home, None).unwrap(), None);
-        assert_eq!(Source::read(&home, Some("")).unwrap(), None);
-        let named = Source::read(&home, Some("someone/app")).unwrap().unwrap();
+        assert_eq!(Source::read(&home, None, None).unwrap(), None);
+        assert_eq!(Source::read(&home, Some(""), None).unwrap(), None);
+        let fallback = Source::read(&home, None, Some(DEFAULT_REPOSITORY))
+            .unwrap()
+            .unwrap();
+        assert_eq!(fallback.repository, DEFAULT_REPOSITORY);
+        assert_eq!(fallback.api, GITHUB_API);
+        let named = Source::read(&home, Some("someone/app"), Some(DEFAULT_REPOSITORY))
+            .unwrap()
+            .unwrap();
+        assert_eq!(named.repository, "someone/app");
         assert_eq!(named.api, GITHUB_API);
 
         let save = |text: &str| std::fs::write(home.join(SOURCE_FILE), text).unwrap();
         save("\u{feff}{\"repository\":\"a/b\",\"apiUrl\":\"http://127.0.0.1:1234/\"}");
-        let local = Source::read(&home, None).unwrap().unwrap();
+        let local = Source::read(&home, None, Some(DEFAULT_REPOSITORY))
+            .unwrap()
+            .unwrap();
+        assert_eq!(local.repository, "a/b");
         assert_eq!(local.api, "http://127.0.0.1:1234");
         assert!(local.allows("http://127.0.0.1:1234/app.zip"));
         assert!(!local.allows("http://example.com/app.zip"));
         assert!(!named.allows("http://127.0.0.1:1234/app.zip"));
+        let overridden = Source::read(&home, Some("someone/app"), Some(DEFAULT_REPOSITORY))
+            .unwrap()
+            .unwrap();
+        assert_eq!(overridden.repository, "someone/app");
+        assert_eq!(overridden.api, GITHUB_API);
         for wrong in [
             "{\"repository\":\"a\"}",
             "{\"repository\":\"../b\"}",
@@ -409,7 +439,10 @@ mod tests {
             "not json",
         ] {
             save(wrong);
-            assert!(Source::read(&home, None).is_err(), "{wrong}");
+            assert!(
+                Source::read(&home, None, Some(DEFAULT_REPOSITORY)).is_err(),
+                "{wrong}"
+            );
         }
         std::fs::remove_dir_all(home).unwrap();
     }

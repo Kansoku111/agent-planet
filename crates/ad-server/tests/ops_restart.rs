@@ -254,7 +254,8 @@ async fn a_checkout_builds_its_program_and_keeps_running_when_that_fails() {
     assert_eq!(size(&copy), size(&built));
     assert_eq!(ui(), "ui 2");
     let window = Window::open(&second).await;
-    assert_eq!(window.hello["updates"]["app"], Value::Null);
+    assert_eq!(window.hello["updates"]["app"]["error"], Value::Null);
+    assert_eq!(window.hello["updates"]["app"]["method"], Value::Null);
     drop(window);
     // The copy of the build before is gone once the new one serves (the launcher removes it
     // right after it sees the server answer).

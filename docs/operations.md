@@ -19,17 +19,17 @@
 
 ## 配布
 
-`node scripts/pack-release.mjs` で `release/AgentPlanet-<版>-windows-x64.zip` を作る（版は `Cargo.toml` の `[workspace.package]`）。`--skip-build`、`--exe <ad-server.exe>`、`--out <フォルダ>`、`--tag v<版>` がある。
+`node scripts/pack-release.mjs` で `release/AgentPlanet-<版>-windows-x64.zip` を作る（版は `Cargo.toml` の `[workspace.package]`）。`--skip-build`、`--exe <ad-server.exe>`、`--dist <フォルダ>`、`--out <フォルダ>`、`--tag v<版>` がある。ビルドするとき画面は出力先の一時フォルダへ書くので、動いているチェックアウトの `web/dist` は上書きしない。
 
-中身は `AgentPlanet/` の下の `agent-planet.exe`、`web/dist/`、`ptc/`（PTC の実行エンジン。テストは除く。使うパッケージ acorn は `package.json` の dependencies なので、起動時と更新時の `npm ci --omit=dev` で入る）、`scripts/launch.vbs`、`scripts/install-shortcut.ps1`、`AgentPlanet.cmd`、`package.json`、`package-lock.json`、`README.md`、`THIRD_PARTY_NOTICES.md`、`release.json`（名前と版。配布版の目印）。
+中身は `AgentPlanet/` の下の `agent-planet.exe`、`web/dist/`、`ptc/`（PTC の実行エンジン。テストは除く。使うパッケージ acorn は `package.json` の dependencies なので、起動時と更新時の `npm ci --omit=dev` で入る）、`scripts/launch.vbs`、`scripts/install-shortcut.ps1`、`AgentPlanet.cmd`、`package.json`、`package-lock.json`、`LICENSE`、`README.md`、`THIRD_PARTY_NOTICES.md`、`THIRD_PARTY_LICENSES.md`（`scripts/third-party-licenses.mjs` が `agent-planet.exe` に組み込まれる Rust クレートと `web/dist/` にまとまる UI パッケージのライセンス一覧を生成する）、`release.json`（名前と版。配布版の目印）。
 
 npm のパッケージ（同梱の Codex と内蔵 MCP サーバー）は入れない。`launch` と更新が `npm ci --omit=dev` で入れる（`package-lock.json` が変わったときだけ。目印は `node_modules/.agent-desk-pi-lock`）。npm がなくてもアプリは起動するが、GP のタスクと一部の内蔵ツールは使えない。
 
 ## 更新
 
-### 取得元（既定はなし）
+### 取得元（既定は `Kansoku111/agent-planet`）
 
-新版の公開リポジトリはまだないので、指定しない限りアプリ自身の更新は確認しない（画面にも行が出ない）。
+既定では公開リポジトリ `Kansoku111/agent-planet` を確認する（テストでは既定を渡さないので外部に通信しない）。次の順で上書きできる:
 
 - 環境変数 `AGENT_PLANET_UPDATE_REPO=owner/name`（GitHub）
 - またはデータフォルダの `update-source.json`: `{"repository": "owner/name", "apiUrl": "https://…"}`（`apiUrl` は省略できる。https か、この PC の `http://127.0.0.1`）

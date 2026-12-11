@@ -5,10 +5,24 @@ AI エージェントのタスクやチームを並べて動かす Windows 向�
 ## 必要なもの
 
 - Windows 10 / 11（x64）と Microsoft Edge
-- Node.js 22.19 以上
-- Rust（stable）
+- Node.js 22.19 以上（Codex（GP）や内蔵ツールを使う場合。初回起動時に必要なパッケージを自動で入れます）
 
-## 入れ方
+## 入れ方（配布 zip）
+
+1. [Releases](https://github.com/Kansoku111/agent-planet/releases) から `AgentPlanet-<版>-windows-x64.zip` をダウンロードして展開します。
+2. `AgentPlanet.cmd` を開いて起動します。
+
+スタートメニューにショートカットを作るには、展開したフォルダで次を実行します。
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\install-shortcut.ps1
+```
+
+配布 zip から入れた場合、新しい版が出ると「設定 → 情報」からアプリ内で更新できます。
+
+## ソースからビルドする
+
+Rust（stable）と Node.js 22.19 以上が必要です。
 
 ```
 npm ci
@@ -21,4 +35,4 @@ npm run shortcut
 
 ## ライセンス
 
-MIT（[LICENSE](LICENSE)）。取り込んだ他のソフトウェアは [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+MIT（[LICENSE](LICENSE)）。取り込んだ他のソフトウェアは [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)（配布 zip には依存ライブラリのライセンス一覧 `THIRD_PARTY_LICENSES.md` も含まれます）。

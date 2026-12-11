@@ -1,15 +1,17 @@
 // Packs release/AgentPlanet-<version>-windows-x64.zip: what an install holds, as the app's
 // own update takes it (crates/ad-server/src/ops/update). The release build and the UI are made
-// first. The npm packages (the bundled Codex and two MCP servers) are not included: `launch`
-// and the update install them from package-lock.json.
-//   node scripts/pack-release.mjs [--skip-build] [--exe <ad-server.exe>] [--out <folder>]
-//                                 [--tag v<version>]
+// first (into a staging folder so the live web/dist is never overwritten). The npm packages
+// (the bundled Codex and two MCP servers) are not included: `launch` and the update install
+// them from package-lock.json.
+//   node scripts/pack-release.mjs [--skip-build] [--exe <ad-server.exe>] [--dist <folder>]
+//                                 [--out <folder>] [--tag v<version>]
 // CARGO_TARGET_DIR is honored. With --exe nothing is built by cargo.
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { generateThirdPartyLicenses } from './third-party-licenses.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const fail = (message) => {
@@ -18,11 +20,18 @@ const fail = (message) => {
 }
 
 const args = process.argv.slice(2)
-const options = { skipBuild: false, exe: null, out: path.join(root, 'release'), tag: null }
+const options = {
+  skipBuild: false,
+  exe: null,
+  dist: null,
+  out: path.join(root, 'release'),
+  tag: null,
+}
 for (let i = 0; i < args.length; i += 1) {
   const value = () => args[(i += 1)] ?? fail(`${args[i - 1]} needs a value`)
   if (args[i] === '--skip-build') options.skipBuild = true
   else if (args[i] === '--exe') options.exe = path.resolve(value())
+  else if (args[i] === '--dist') options.dist = path.resolve(value())
   else if (args[i] === '--out') options.out = path.resolve(value())
   else if (args[i] === '--tag') options.tag = value()
   else fail(`unknown option: ${args[i]}`)
@@ -36,21 +45,34 @@ const version = /^\[workspace\.package\][^[]*?^version\s*=\s*"([^"]+)"/ms.exec(c
 if (!version) fail('Cargo.toml has no [workspace.package] version')
 if (options.tag && options.tag !== `v${version}`) fail(`tag ${options.tag} does not match version ${version}`)
 
+const stage = path.join(options.out, 'stage')
+const app = path.join(stage, 'AgentPlanet')
+const stagedDist = path.join(stage, 'ui')
+fs.rmSync(stage, { recursive: true, force: true })
+fs.mkdirSync(path.join(app, 'scripts'), { recursive: true })
+
 if (!options.skipBuild) {
   const run = (file, argv, extra = {}) => execFileSync(file, argv, { cwd: root, stdio: 'inherit', ...extra })
-  run(process.execPath, [path.join('node_modules', 'vite', 'bin', 'vite.js'), 'build', '--config', 'web/vite.config.ts'])
+  // Build into a staging folder instead of web/dist, which a running source checkout may serve live.
+  if (!options.dist) {
+    run(process.execPath, [
+      path.join('node_modules', 'vite', 'bin', 'vite.js'),
+      'build',
+      '--config',
+      'web/vite.config.ts',
+      '--outDir',
+      stagedDist,
+      '--emptyOutDir',
+    ])
+  }
   if (!options.exe) run('cargo', ['build', '--release', '-p', 'ad-server'])
 }
 const target = path.resolve(root, process.env.CARGO_TARGET_DIR || 'target')
 const exe = options.exe ?? path.join(target, 'release', 'ad-server.exe')
 if (!fs.existsSync(exe)) fail(`the program is missing: ${exe}`)
-const dist = path.join(root, 'web', 'dist')
-if (!fs.existsSync(path.join(dist, 'index.html'))) fail('web/dist is missing; build the UI first')
+const dist = options.dist ?? (options.skipBuild ? path.join(root, 'web', 'dist') : stagedDist)
+if (!fs.existsSync(path.join(dist, 'index.html'))) fail(`built UI is missing: ${dist}`)
 
-const stage = path.join(options.out, 'stage')
-const app = path.join(stage, 'AgentPlanet')
-fs.rmSync(stage, { recursive: true, force: true })
-fs.mkdirSync(path.join(app, 'scripts'), { recursive: true })
 const copy = (from, to) => fs.cpSync(from, path.join(app, to), { recursive: true, preserveTimestamps: true })
 copy(exe, 'agent-planet.exe')
 copy(dist, path.join('web', 'dist'))
@@ -63,11 +85,12 @@ fs.cpSync(path.join(root, 'ptc'), path.join(app, 'ptc'), {
   filter: (source) => !source.endsWith('.test.mjs'),
 })
 for (const file of [
-  'AgentPlanet.cmd', 'README.md', 'THIRD_PARTY_NOTICES.md', 'package.json', 'package-lock.json',
+  'AgentPlanet.cmd', 'LICENSE', 'README.md', 'THIRD_PARTY_NOTICES.md', 'package.json', 'package-lock.json',
   path.join('scripts', 'launch.vbs'), path.join('scripts', 'install-shortcut.ps1'),
 ]) {
   copy(path.join(root, file), file)
 }
+fs.writeFileSync(path.join(app, 'THIRD_PARTY_LICENSES.md'), generateThirdPartyLicenses(root), 'utf8')
 fs.writeFileSync(
   path.join(app, 'release.json'),
   `${JSON.stringify({ name: 'agent-planet', version, builtAt: new Date().toISOString() }, null, 2)}\n`,

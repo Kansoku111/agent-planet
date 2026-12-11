@@ -57,6 +57,9 @@ pub struct UpdateOptions {
     pub args: Vec<String>,
     /// [`release::REPOSITORY_ENV`]; without it the data folder's `update-source.json` counts.
     pub repository: Option<String>,
+    /// Fallback repository when neither `repository` nor `update-source.json` is set (tests leave
+    /// this `None`; `src/main.rs` sets [`release::DEFAULT_REPOSITORY`]).
+    pub default_repository: Option<String>,
     /// Where the user's Claude Code and agy are.
     pub claude: Option<ClaudeOptions>,
     pub npm_registry: String,
@@ -74,6 +77,7 @@ impl Default for UpdateOptions {
             program: None,
             args: Vec::new(),
             repository: None,
+            default_repository: None,
             claude: None,
             npm_registry: NPM_REGISTRY.to_string(),
             agy_manifests: AGY_MANIFESTS.to_string(),
@@ -312,7 +316,11 @@ impl Updates {
     }
 
     fn source(&self) -> anyhow::Result<Option<Source>> {
-        Source::read(&self.home, self.options.repository.as_deref())
+        Source::read(
+            &self.home,
+            self.options.repository.as_deref(),
+            self.options.default_repository.as_deref(),
+        )
     }
 
     /// The app's own row: `found` is the source's newest release, when one was looked for.

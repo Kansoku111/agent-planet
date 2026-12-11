@@ -57,7 +57,7 @@ pub const HELP: &str =
   AGENT_PLANET_REMOTE_ADDRESSES   addresses for phones instead of Tailscale's, comma
                                   separated; only this PC's loopback or Tailscale addresses
   AGENT_PLANET_UPDATE_REPO        owner/name of the GitHub repository to take updates from
-                                  (default: none, or the data folder's update-source.json)";
+                                  (default: Kansoku111/agent-planet, or update-source.json)";
 
 pub fn parse(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> anyhow::Result<Command> {
     let mut port = None;
