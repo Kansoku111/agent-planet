@@ -59,13 +59,6 @@ pub enum ToolMode {
     Ptc,
 }
 
-/// A model the user picked to continue with when another route runs out of usage.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FallbackRoute {
-    pub model: String,
-    pub effort: String,
-}
-
 /// What normal Codex (GP) tasks start with.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -332,7 +325,6 @@ pub struct Settings {
     /// A model value such as `["openai-codex","gpt-6-luna"]`.
     pub default_model: Option<String>,
     pub default_effort: String,
-    pub usage_fallback_routes: Option<Vec<FallbackRoute>>,
     pub default_permission_mode: PermissionMode,
     pub default_tool_mode: ToolMode,
     pub codex_defaults: Option<CodexDefaults>,
@@ -390,7 +382,6 @@ impl Default for Settings {
             usd_jpy_rate: None,
             default_model: None,
             default_effort: "medium".into(),
-            usage_fallback_routes: None,
             default_permission_mode: PermissionMode::WorkspaceWrite,
             default_tool_mode: ToolMode::Native,
             codex_defaults: None,

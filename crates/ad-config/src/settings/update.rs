@@ -10,11 +10,10 @@ use serde_json::{Map, Value};
 use super::team::is_claude_model;
 use super::{
     CUSTOM_MODEL_CALLS_MAX, CUSTOM_MODEL_CHECK_MAX, CUSTOM_MODEL_NAME_MAX, CUSTOM_MODELS_MAX,
-    CustomInstructionItem, CustomModel, FallbackRoute, InstructionTargets,
-    LOCAL_LLM_MAX_CONTEXT_WINDOW, LOCAL_LLM_MAX_INSTRUCTION_BYTES, LOCAL_LLM_MAX_MAX_OUTPUT,
-    LOCAL_LLM_MIN_CONTEXT_WINDOW, LOCAL_LLM_MIN_MAX_OUTPUT, LocalLlmSettings, LocalLlmThinking,
-    MAX_TEAM_PRESETS, Settings, SideChatChoice, SubagentRoute, SubagentRoutes, TeamPreset, Theme,
-    ToolMode, UsageCurrency,
+    CustomInstructionItem, CustomModel, InstructionTargets, LOCAL_LLM_MAX_CONTEXT_WINDOW,
+    LOCAL_LLM_MAX_INSTRUCTION_BYTES, LOCAL_LLM_MAX_MAX_OUTPUT, LOCAL_LLM_MIN_CONTEXT_WINDOW,
+    LOCAL_LLM_MIN_MAX_OUTPUT, LocalLlmSettings, LocalLlmThinking, MAX_TEAM_PRESETS, Settings,
+    SideChatChoice, SubagentRoute, SubagentRoutes, TeamPreset, Theme, ToolMode, UsageCurrency,
 };
 use crate::model_value::{current_model_value, harness_of, parse_model_value};
 
@@ -65,15 +64,6 @@ pub(super) fn apply(settings: &mut Settings, patch: &Value) -> Result<()> {
     let current = settings.clone();
     let next = settings;
 
-    if let Some(value) = patch.get("usageFallbackRoutes") {
-        // A stale editor must not overwrite another window's billing choices.
-        let latest =
-            serde_json::to_value(&current.usage_fallback_routes).map_err(|e| e.to_string())?;
-        if patch.get("usageFallbackRoutesBase") != Some(&latest) {
-            return Err("フォールバック設定が別の画面で更新されました。編集内容を控え、最新の設定を読み直してください。".into());
-        }
-        next.usage_fallback_routes = Some(fallback_routes(value)?);
-    }
     if let Some(value) = patch.get("modelVisibility") {
         // Merged per model, so quick toggles cannot undo each other.
         for (model, visible) in record(value, "modelVisibility")? {
@@ -263,41 +253,6 @@ fn thousands(number: usize) -> String {
     } else {
         number.to_string()
     }
-}
-
-fn fallback_routes(value: &Value) -> Result<Vec<FallbackRoute>> {
-    let list = value
-        .as_array()
-        .filter(|list| list.len() <= 20)
-        .ok_or("フォールバックは20件以内で指定してください")?;
-    let mut providers = HashSet::new();
-    list.iter()
-        .map(|route| {
-            let invalid = "フォールバックのモデル・推論レベルが不正です";
-            let model = route["model"]
-                .as_str()
-                .filter(|m| length(m) <= 1000)
-                .ok_or(invalid)?;
-            let model = current_model_value(model);
-            // Claude Code and the Anthropic API are separate sign-in and billing routes.
-            let provider = match model.strip_prefix("claude:") {
-                Some("") => return Err(invalid.to_owned()),
-                Some(_) => "claude-code".to_owned(),
-                None => parse_model_value(&model).ok_or(invalid)?.0,
-            };
-            let effort = route["effort"]
-                .as_str()
-                .filter(|e| length(e) <= 100)
-                .ok_or(invalid)?;
-            if !providers.insert(provider) {
-                return Err("同じ接続先には1つのフォールバックモデルを選んでください".to_owned());
-            }
-            Ok(FallbackRoute {
-                model,
-                effort: effort.to_owned(),
-            })
-        })
-        .collect()
 }
 
 fn skill_name(name: &str) -> Result<()> {

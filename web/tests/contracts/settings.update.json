@@ -3,12 +3,10 @@
     "patch": {
       "agentTeams": {
         "batchReports": false,
-        "fallbackEffort": "low",
         "leader": {
           "effort": "high"
         },
         "leaderBypass": true,
-        "leaderFallback": "claude:sonnet",
         "leaderProvider": "deepseek",
         "leanChildren": true,
         "maxChildren": 3,
@@ -151,17 +149,6 @@
       "tmParentHarness": "Give each child its acceptance criteria.",
       "tmParentHarnessEnabled": false,
       "usageCurrency": "JPY",
-      "usageFallbackRoutes": [
-        {
-          "effort": "high",
-          "model": "[\"anthropic\",\"claude-opus-5-5\"]"
-        },
-        {
-          "effort": "medium",
-          "model": "claude:sonnet"
-        }
-      ],
-      "usageFallbackRoutesBase": null,
       "usdJpyRate": 150.5
     }
   },
@@ -169,7 +156,6 @@
     "settings": {
       "agentTeams": {
         "batchReports": false,
-        "fallbackEffort": "low",
         "gptLeader": {
           "effort": "high",
           "model": null
@@ -179,7 +165,6 @@
           "model": "opus"
         },
         "leaderBypass": true,
-        "leaderFallback": "claude:sonnet",
         "leaderProvider": "deepseek",
         "leanChildren": true,
         "maxChildren": 3,
@@ -343,16 +328,6 @@
       "tmParentHarness": "Give each child its acceptance criteria.",
       "tmParentHarnessEnabled": false,
       "usageCurrency": "JPY",
-      "usageFallbackRoutes": [
-        {
-          "effort": "high",
-          "model": "[\"anthropic\",\"claude-opus-5-5\"]"
-        },
-        {
-          "effort": "medium",
-          "model": "claude:sonnet"
-        }
-      ],
       "usdJpyRate": 150.5,
       "workspaces": []
     }

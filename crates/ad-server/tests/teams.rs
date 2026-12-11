@@ -25,8 +25,6 @@ use futures::stream::BoxStream;
 use serde_json::{Value, json};
 
 const MODEL: &str = r#"["local-llm","scripted"]"#;
-/// Another name for the scripted model, for a leader's fallback.
-const SECOND: &str = r#"["local-llm","scripted-2"]"#;
 const LEAD: &str = "lead";
 const TOOL: &str = "mcp__agent-team__";
 
@@ -281,18 +279,13 @@ impl Setup for ScriptSetup {
     fn catalog(&self) -> Value {
         json!({ "providers": { "local-llm": "ローカル LLM" }, "effortsByModel": {},
             "fallbackEfforts": [], "models": [{ "value": MODEL, "provider": "local-llm",
-            "id": "scripted", "name": "台本モデル", "description": null },
-            { "value": SECOND, "provider": "local-llm", "id": "scripted-2", "name": "台本モデル2",
-              "description": null }] })
+            "id": "scripted", "name": "台本モデル", "description": null }] })
     }
 
     fn select(&self, model: &str, effort: &str) -> anyhow::Result<Selection> {
         // A custom model's own turns run on its orchestrator.
         let model = if model == PAIR_VALUE { MODEL } else { model };
-        anyhow::ensure!(
-            model == MODEL || model == SECOND,
-            "このモデルは利用できません: {model}"
-        );
+        anyhow::ensure!(model == MODEL, "このモデルは利用できません: {model}");
         Ok(Selection {
             provider: self.0.clone(),
             model: ModelRef {
@@ -1359,20 +1352,8 @@ async fn an_antigravity_leader_runs_its_team_over_acp() {
         (!running.app.agy.models().is_empty()).then_some(())
     })
     .await;
-    // The fallback the user saved: an AGY leader moves to it on a usage limit.
-    running
-        .app
-        .backend
-        .settings
-        .mutate(|settings| {
-            settings.agent_teams.leader_fallback = "claude:haiku".into();
-            settings.agent_teams.fallback_effort = "low".into();
-            Ok(())
-        })
-        .unwrap();
     let leader = |model: &str| {
         choices(json!({ "leaderProvider": "agy", "leaderBypass": true,
-            "leaderFallback": "claude:haiku", "fallbackEffort": "low",
             "rpiLeader": { "provider": "agy", "model": model } }))
     };
     let refused = window
@@ -1399,14 +1380,8 @@ async fn an_antigravity_leader_runs_its_team_over_acp() {
         json!({ "id": team.id, "role": "leader" })
     );
     assert_eq!(created["agy"]["mode"], "full-access");
-    assert_eq!(
-        summary(&running, &team)["config"]["leaderFallback"],
-        "claude:haiku"
-    );
     let saved = running.app.backend.settings.get().agent_teams.clone();
     assert_eq!(saved.leader_provider, "agy");
-    assert_eq!(saved.leader_fallback, "claude:haiku");
-    assert_eq!(saved.fallback_effort, "low");
     let hello = Window::open(&running).await.hello;
     assert!(
         hello["agyTasks"]
@@ -1496,18 +1471,6 @@ async fn an_antigravity_leader_runs_its_team_over_acp() {
         refused.unwrap_err(),
         "チームの実行設定はチーム設定から変更してください"
     );
-    // Nothing is moved to AGY on a usage limit.
-    let refused = window
-        .request(
-            "team.create",
-            json!({ "workspace": work, "choices": choices(json!({
-                "leaderFallback": "agy:gemini-test-low", "fallbackEffort": "" })) }),
-        )
-        .await;
-    assert_eq!(
-        refused.unwrap_err(),
-        "Antigravity はフォールバック先にできません"
-    );
     eventually("the leader at rest", || {
         (!running.app.agy_tasks.running(&team.leader)).then_some(())
     })
@@ -1520,7 +1483,7 @@ async fn an_antigravity_leader_runs_its_team_over_acp() {
     running.stop().await.unwrap();
 }
 
-/// A team led by AGY, without approvals or a fallback of its own.
+/// A team led by AGY, without approvals.
 #[cfg(windows)]
 fn agy_led(patch: Value) -> Value {
     let mut leader = json!({ "leaderProvider": "agy", "leaderBypass": true,
@@ -1578,7 +1541,6 @@ async fn the_user_moves_an_antigravity_leader_and_back() {
     let change = json!({ "teamId": team.id, "model": MODEL, "effort": "medium" });
     window.ok("team.changeLeader", change).await;
     let now = new_leader(&running, &team, &first, "thread").await;
-    assert_eq!(now["leaderFallbackUsed"], Value::Null, "{now}");
     team.leader = now["leaderId"].as_str().unwrap().to_string();
     let heard = script
         .lead_heard("ユーザーがリーダーをあなたに切り替えました")
@@ -1645,52 +1607,6 @@ async fn the_user_moves_an_antigravity_leader_and_back() {
 
 #[cfg(windows)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_usage_limit_moves_an_antigravity_leader_to_the_users_fallback() {
-    let folder = Folder::new();
-    let work = workspace(&folder);
-    let script = Script::new();
-    script.push(LEAD, [Step::Text("続けます")]);
-    let extras = Extras {
-        claude: Some(fake_claude()),
-        ..Extras::default()
-    };
-    let (running, mut window) = start_with(&folder, &script, &extras).await;
-    eventually("agy's models", || {
-        (!running.app.agy.models().is_empty()).then_some(())
-    })
-    .await;
-    let fallback = json!({ "leaderFallback": MODEL, "fallbackEffort": "medium" });
-    let mut team = create_team(
-        &mut window,
-        json!({ "workspace": work, "choices": agy_led(fallback) }),
-    )
-    .await;
-    let first = team.leader.clone();
-    window
-        .ok(
-            "agy.task.send",
-            json!({ "taskId": first, "text": "quota まで数えて" }),
-        )
-        .await;
-    let now = new_leader(&running, &team, &first, "thread").await;
-    team.leader = now["leaderId"].as_str().unwrap().to_string();
-    let heard = script
-        .lead_heard("利用上限のためリーダーが切り替わりました")
-        .await;
-    assert!(
-        heard.last().contains("quota まで数えて"),
-        "{}",
-        heard.last()
-    );
-    let now = settled(&running, &team).await;
-    assert_eq!(now["leaderFallbackUsed"], true, "{now}");
-    assert_eq!(now["leaderFallbackError"], Value::Null, "{now}");
-    assert!(running.app.agy_tasks.meta(&first).unwrap().archived);
-    running.stop().await.unwrap();
-}
-
-#[cfg(windows)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_claude_child_does_not_run_on_a_sign_in_nobody_confirmed() {
     let folder = Folder::new();
     let work = workspace(&folder);
@@ -1716,7 +1632,7 @@ async fn a_claude_child_does_not_run_on_a_sign_in_nobody_confirmed() {
         .await;
     let refused = window
         .request(
-            "fallback.confirmClaude",
+            "claude.confirmAuth",
             json!({ "workspace": work, "confirmation": { "challenge": shown["challenge"] } }),
         )
         .await;
@@ -2423,25 +2339,6 @@ async fn a_claude_code_terminal_leads_its_team() {
     running.stop().await.unwrap();
 }
 
-/// A team led by the fake claude, with the user's consent to how it is paid.
-#[cfg(windows)]
-async fn terminal_team(window: &mut Window, work: &Path, patch: Value) -> Team {
-    let mut leader = choices(json!({ "leaderProvider": "claude",
-        "leader": { "model": "haiku", "effort": "low" } }));
-    if let Value::Object(patch) = patch {
-        leader.as_object_mut().unwrap().extend(patch);
-    }
-    let shown = window
-        .ok("team.claudeAuth", json!({ "workspace": work }))
-        .await;
-    create_team(
-        window,
-        json!({ "workspace": work, "choices": leader,
-            "authConfirmation": { "challenge": shown["challenge"] } }),
-    )
-    .await
-}
-
 /// Until the team has a leader of `kind` other than `old`, not switching any more.
 #[cfg(windows)]
 async fn new_leader(running: &Running, team: &Team, old: &str, kind: &str) -> Value {
@@ -2488,7 +2385,6 @@ async fn the_user_moves_the_leader_to_claude_code_and_back() {
     change["authConfirmation"] = json!({ "challenge": shown["challenge"] });
     window.ok("team.changeLeader", change).await;
     let now = new_leader(&running, &team, &first, "terminal").await;
-    assert_eq!(now["leaderFallbackUsed"], Value::Null, "{now}");
     team.leader = now["leaderId"].as_str().unwrap().to_string();
     let heard = terminal_heard(
         &mut window,
@@ -2561,143 +2457,6 @@ async fn the_user_moves_the_leader_to_claude_code_and_back() {
             .then_some(())
     })
     .await;
-    running.stop().await.unwrap();
-}
-
-#[cfg(windows)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_usage_limit_moves_a_claude_code_leader_to_the_users_fallback() {
-    let folder = Folder::new();
-    let work = workspace(&folder);
-    let script = Script::new();
-    script.push(LEAD, [Step::Text("続けます")]);
-    let extras = Extras {
-        claude: Some(fake_claude()),
-        ..Extras::default()
-    };
-    let (running, mut window) = start_with(&folder, &script, &extras).await;
-    let fallback = json!({ "leaderFallback": MODEL, "fallbackEffort": "medium" });
-    let mut team = terminal_team(&mut window, &work, fallback).await;
-    let first = team.leader.clone();
-    eventually("the leader ready", || {
-        terminal_status(&running, &team).ready.then_some(())
-    })
-    .await;
-    window
-        .ok(
-            "terminal.send",
-            json!({ "terminalId": first, "text": "limit まで数えて" }),
-        )
-        .await;
-    let now = new_leader(&running, &team, &first, "thread").await;
-    team.leader = now["leaderId"].as_str().unwrap().to_string();
-    let heard = script
-        .lead_heard("利用上限のためリーダーが切り替わりました")
-        .await;
-    assert!(
-        heard.last().contains("limit まで数えて"),
-        "{}",
-        heard.last()
-    );
-    assert!(
-        heard
-            .last()
-            .contains("the leader model and runtime changed after a usage limit"),
-        "{}",
-        heard.last()
-    );
-    let now = settled(&running, &team).await;
-    assert_eq!(now["leaderFallbackUsed"], true, "{now}");
-    assert_eq!(now["leaderFallbackError"], Value::Null, "{now}");
-    assert!(running.app.claude.summary(&first).unwrap().archived);
-    assert_ne!(
-        running.app.claude.status(&first).unwrap().state,
-        ad_claude::manager::RunState::Running
-    );
-    running.stop().await.unwrap();
-}
-
-#[cfg(windows)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_usage_limit_moves_the_leader_to_claude_code() {
-    let folder = Folder::new();
-    let work = workspace(&folder);
-    let script = Script::new();
-    script.push(LEAD, [Step::Error("You've hit your usage limit.")]);
-    let extras = Extras {
-        claude: Some(fake_claude()),
-        ..Extras::default()
-    };
-    let (running, mut window) = start_with(&folder, &script, &extras).await;
-    let fallback = json!({ "leaderFallback": "claude:haiku", "fallbackEffort": "low" });
-    let shown = window
-        .ok("team.claudeAuth", json!({ "workspace": work }))
-        .await;
-    let mut team = create_team(
-        &mut window,
-        json!({ "workspace": work, "choices": choices(fallback),
-            "authConfirmation": { "challenge": shown["challenge"] } }),
-    )
-    .await;
-    let first = team.leader.clone();
-    tell_leader(&mut window, &team, "数えて").await;
-    let now = new_leader(&running, &team, &first, "terminal").await;
-    team.leader = now["leaderId"].as_str().unwrap().to_string();
-    let heard = terminal_heard(
-        &mut window,
-        &team.leader,
-        "利用上限のためリーダーが切り替わりました",
-    )
-    .await;
-    assert!(heard.contains("数えて"), "{heard}");
-    let args = terminal_starts(&folder).pop().unwrap();
-    assert_eq!(after(&args, "--model"), "haiku");
-    assert_eq!(after(&args, "--effort"), "low");
-    eventually("the switch ending", || {
-        let now = summary(&running, &team);
-        (now["leaderFallbackUsed"] == true && now["leaderFallbackError"] == Value::Null)
-            .then_some(())
-    })
-    .await;
-    assert!(running.app.tasks.record(&first).unwrap().archived);
-    running.stop().await.unwrap();
-}
-
-/// The user's message the leader takes up again on another model stays the user's: the
-/// leader may still pause the goal, which in a turn the app started (a report) it may not.
-#[tokio::test]
-async fn a_leader_moved_by_a_usage_limit_still_has_the_users_word_for_its_goal() {
-    let folder = Folder::new();
-    let work = workspace(&folder);
-    let script = Script::new();
-    // The goal's ID is made with the message; a stale one is refused only after the check
-    // of who may change the goal.
-    let pause = json!({ "goal_id": "elsewhere", "revision": 1, "action": "pause" });
-    script.push(
-        LEAD,
-        [
-            Step::Error("You've hit your usage limit."),
-            Step::Tool("update_goal", pause),
-            Step::Text("止めました"),
-        ],
-    );
-    let (running, mut window) = start(&folder, &script).await;
-    let fallback = json!({ "leaderFallback": SECOND, "fallbackEffort": "medium" });
-    let team = create_team(
-        &mut window,
-        json!({ "workspace": work, "choices": choices(fallback) }),
-    )
-    .await;
-    tell_leader(&mut window, &team, "/goal 数える").await;
-    let heard = script.lead_heard("stale goal ref").await;
-    assert!(
-        heard.has("利用上限のため指定されたモデルへ切り替えました"),
-        "{:?}",
-        heard.texts()
-    );
-    assert!(!heard.has("requires a direct human turn"));
-    let now = settled(&running, &team).await;
-    assert_eq!(now["leaderFallbackUsed"], true, "{now}");
     running.stop().await.unwrap();
 }
 

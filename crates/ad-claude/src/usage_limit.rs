@@ -1,20 +1,6 @@
 //! Telling a spent usage limit from other failures (the old leader-usage-limit.js). A bare
 //! HTTP 429 is not one: it can be a passing rate limit.
 
-use sha2::{Digest, Sha256};
-
-/// What a prompt the app wrote for a switch says. A turn it began never leads to another
-/// switch.
-pub const FALLBACK_MARK: &str = "[Agent Desk 利用上限フォールバック]";
-
-/// How a prompt is told apart without keeping its text: SHA-256 (hex) of it, trimmed.
-pub fn prompt_hash(text: &str) -> String {
-    Sha256::digest(text.trim())
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
-}
-
 const SIGNS: [&str; 6] = [
     "subscription_sharing_usage_limit_exceeded",
     "subscription sharing usage limit",

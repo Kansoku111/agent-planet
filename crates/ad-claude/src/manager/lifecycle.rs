@@ -76,21 +76,11 @@ pub struct NewTask {
     pub size: Option<Size>,
     pub model: Option<Option<String>>,
     pub effort: Option<Option<String>>,
-    /// Set for a switch's new task.
-    pub switch: Option<SwitchTarget>,
     /// Set for a team's leader: its mark (`{id, role}`), and the check it passed.
     pub team: Option<(Value, Cleared)>,
     /// The custom model (`custom:<id>`) the user starts it as. Left out with `model`, the
     /// task takes the last choice, custom or not.
     pub custom: Option<String>,
-}
-
-/// The task a switch makes: hidden until [`Manager::reveal`].
-#[derive(Debug)]
-pub struct SwitchTarget {
-    pub title: String,
-    /// What it was made from (`{kind, id, turnId}`).
-    pub from: Value,
 }
 
 /// A size for a terminal nobody has shown yet.
@@ -117,10 +107,6 @@ impl Manager {
             bail!("アプリを終了しています");
         }
         let code_mode = self.options().host.settings().code_mode && self.code_mode_consented();
-        let (title, from) = match task.switch {
-            Some(switch) => (launch::user_title(&switch.title), Some(switch.from)),
-            None => (None, None),
-        };
         let (team, cleared) = task.team.unzip();
         let host = &self.options().host;
         let chosen = task.custom.is_some();
@@ -141,10 +127,8 @@ impl Manager {
         let mut record = Record {
             id: id.clone(),
             workspace: task.workspace.clone(),
-            renamed: title.is_some(),
-            title: title.unwrap_or_else(|| launch::DEFAULT_TITLE.to_string()),
-            usage_fallback_pending: from.is_some(),
-            usage_fallback_from: from,
+            renamed: false,
+            title: launch::DEFAULT_TITLE.to_string(),
             session_id: uuid::Uuid::new_v4().to_string(),
             created_at: now,
             updated_at: now,
@@ -478,7 +462,6 @@ impl Manager {
                 prompt_pending: prompt.is_some(),
                 trust_required: false,
                 question: None,
-                usage_turn: None,
                 dialog_revision: 0,
                 stop_requested: false,
                 replacing: false,
@@ -524,8 +507,6 @@ impl Manager {
     ) -> anyhow::Result<Summary> {
         let mut state = self.state();
         state.record(id).ok_or_else(not_found)?;
-        state.refuse_handed_over(id)?;
-        state.call_off_switch(id);
         if state.closing {
             bail!("アプリを終了しています");
         }
@@ -568,14 +549,12 @@ impl Manager {
         };
         let (generation, size, mut exited) = {
             let mut state = self.state();
-            state.refuse_handed_over(id)?;
             // A team's leader starts with its team's own tools, which leave no worker.
             if matches!(custom, Some(Some(_)))
                 && state.record(id).and_then(super::team_of).is_some()
             {
                 bail!("チームのタスクではカスタムモデルを使えません");
             }
-            state.call_off_switch(id);
             let record = state.record(id).ok_or_else(not_found)?;
             // A model chosen on its own ends the custom model; a custom model brings its own.
             let custom = match (custom, &model) {
@@ -673,19 +652,8 @@ impl Manager {
     }
 
     pub fn stop(&self, id: &str) -> anyhow::Result<Summary> {
-        self.state().refuse_preparing(id)?;
-        self.end_process(id)
-    }
-
-    /// Stops a switch's new task, hidden or not.
-    pub fn stop_for_switch(&self, id: &str) -> anyhow::Result<Summary> {
-        self.end_process(id)
-    }
-
-    fn end_process(&self, id: &str) -> anyhow::Result<Summary> {
         let mut state = self.state();
         state.record(id).ok_or_else(not_found)?;
-        state.call_off_switch(id);
         if let Some(live) = state.live.get_mut(id).filter(|live| live.alive) {
             let background = live.background.len(Instant::now());
             tracing::info!(
@@ -706,7 +674,6 @@ impl Manager {
         pinned: Option<bool>,
     ) -> anyhow::Result<Summary> {
         let mut state = self.state();
-        state.refuse_preparing(id)?;
         let record = state.record_mut(id).ok_or_else(not_found)?;
         if let Some(title) = title.and_then(launch::user_title) {
             record.title = title;
@@ -726,24 +693,10 @@ impl Manager {
 
     /// Deletes a task. Claude Code's own record of the conversation stays.
     pub fn remove(&self, id: &str) -> anyhow::Result<Value> {
-        self.state().refuse_preparing(id)?;
-        Ok(self.delete(id))
-    }
-
-    /// Deletes the hidden task of a switch that did not happen.
-    pub fn discard_for_switch(&self, id: &str) {
-        self.delete(id);
-    }
-
-    fn delete(&self, id: &str) -> Value {
         let mut state = self.state();
         if state.record(id).is_none() {
-            return json!({ "removed": false });
+            return Ok(json!({ "removed": false }));
         }
-        let hidden = state
-            .record(id)
-            .is_some_and(|record| record.usage_fallback_pending);
-        state.switches.remove(id);
         if let Some(mut live) = state.live.remove(id) {
             super::prompts::end(&mut live, None);
             if live.alive {
@@ -767,11 +720,9 @@ impl Manager {
                 .join(format!("{id}.md")),
         );
         self.save(&state);
-        if !hidden {
-            self.options()
-                .host
-                .event(Event::Removed { id: id.to_string() });
-        }
-        json!({ "removed": true })
+        self.options()
+            .host
+            .event(Event::Removed { id: id.to_string() });
+        Ok(json!({ "removed": true }))
     }
 }

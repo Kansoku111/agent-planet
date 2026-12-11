@@ -95,7 +95,6 @@
 | `codexDefaults` | `null` | GP の前回の選択。新版は `custom?`（前回選んだ `custom:<id>`）も持つ |
 | `agyDefaults` | `null` | 新版で追加。AG の前回の選択 `{model, mode, custom?}`（`model` は推論レベルを含む ID、`null` は AGY の既定。`custom` は `custom:<id>`）。チームのリーダーは変えない |
 | `sideChatChoices` | `{}` | 新版で追加。`{thread?, codex?, terminal?, agy?}` それぞれ `{model, effort}`。新しいサイドチャットの最初の選択（その種類で最後に選んだもの） |
-| `usageFallbackRoutes` | `null` | `[{model, effort}]` 順の利用上限フォールバック |
 | `workspaces` / `hiddenProjects` / `lastWorkspace` | `[]` / `[]` / `null` | 絶対パス。`workspaces` は 30 件まで |
 | `projectNames` / `projectColors` | `{}` / `{}` | キーは絶対パス。色は番号（0〜23）、`-1` は色なし。起動時とプロジェクトが一覧に加わるときに、未割り当てへ使われていない色を割り当てる（全色が使用中なら最も少ない色）。画面は他のプロジェクトの色を選べなくする（全色が使用中なら選べる） |
 | `notifications` | `true` | |
@@ -112,7 +111,7 @@
 | `localLlm` | `{baseURL:null,models:[],…}` | `models:[{id,contextWindow?,maxTokens?}]`。キーは credentials 側。新版では設定 → ローカル LLM タブでコンテキスト・ツール削減（`basicTools`, `builtinMcp`, `externalMcp`, `skillCatalog`, `instructionMaxBytes`, `goals`, `subagents`, `webSearch`, `compactPrompt`, `aggressivePrune`）、ローカル用パーソナライズ（`applyPersonalize`, `customInstructions`, `ptcInstructions`）、モデル・推論上書き（`contextWindow`, `maxOutput`, `thinking`, `thinkingReplayChars`, `supportsImages`, `temperature`）を持つ。既定は軽量コーディング（基本ツール＋Web 検索＋指示ファイル 8KB のみオン、MCP・Skills カタログ・パーソナライズ・その他の補助機能はオフ） |
 | `customModels` | `[]` | 新版のみ。設定 → カスタムモデル。`[{id, name, orchestrator, worker, workerEffort, maxCalls, checkCommand}]`（20 個まで）。`id` は英小文字・数字・`-`（64 文字まで）で、選んだタスクのモデルは `custom:<id>`。`name` は 1 行 40 文字まで・重複不可。`orchestrator`・`worker` はこのアプリ自身のモデル（`["provider","id"]`）、`claude:<id>`、`codex:<id>`、`agy:<id>`（`custom:` は入れられない）。指揮役の種類で、使うタスクの種類（通常・CL・GP・AG）が決まる。`workerEffort` は空なら作業役の既定。`maxCalls`（既定 6、1〜30）は 1 回の依頼で作業役に頼める回数。`checkCommand`（4,000 字まで、空なら実行しない）は作業役がファイルを変えた回の後にタスクの権限で実行する（変更がないと分かった回は実行しない）。更新は一覧全体を `customModelsBase`（編集を始めたときの一覧）と一緒に送り、食い違えば拒否 |
 | `commandCodeZdr` | `false` | |
-| `agentTeams` | `TEAM_DEFAULTS`（`team-config.js:52-100`） | `models: [{provider, model, effort, tag?, harness?}]`（子に使えるモデル。24 個まで。**既定は空**。`tag` は新版のみの役割名（12 文字まで・1 行）、`harness` はその役の子への指示（500 字まで）。どちらも空なら書かない。同じモデル・推論レベルでもタグが違えば並べられる（タグは大文字小文字を区別しない））、`leaderProvider`、`toolMode`（既定 `ptc`）、`leader`、`gptLeader`、`dshLeader`（新版は `rpiLeader` として読む。チームの保存も同じ）、`leaderBypass`、`maxChildren`（6）、`batchReports`、`leanChildren`、`personalizeMode` など。旧版と 2026-11 までの新版は子のモデルを二通り（`modelMode` が `free` なら一覧 `freeModels`、それ以外はプロバイダーごとの `{enabled, low, mid}`）で持っていた。`models` が無い保存は読み込みで一覧に直す: チームの保存は使っていた方（低・中なら、オンのプロバイダーのオンでモデルがある枠）、アプリの設定は `freeModels` が空でなければそれを残す。低・中の GPT のモデルでリーダーにしていた場合は `gptLeader.model` に移す。新版はプロバイダー `agy`（Antigravity）を足した。`leaderProvider: "agy"` のときのモデルは `rpiLeader: {provider:"agy", model}`（リーダーは AG タスク。フォールバック先には AGY 以外を使う）。子のプロバイダーには新版のみ `custom`（`model` はカスタムモデルの `id`、`effort` は指揮役のもの）もある。リーダーには使えない |
+| `agentTeams` | `TEAM_DEFAULTS`（`team-config.js:52-100`） | `models: [{provider, model, effort, tag?, harness?}]`（子に使えるモデル。24 個まで。**既定は空**。`tag` は新版のみの役割名（12 文字まで・1 行）、`harness` はその役の子への指示（500 字まで）。どちらも空なら書かない。同じモデル・推論レベルでもタグが違えば並べられる（タグは大文字小文字を区別しない））、`leaderProvider`、`toolMode`（既定 `ptc`）、`leader`、`gptLeader`、`dshLeader`（新版は `rpiLeader` として読む。チームの保存も同じ）、`leaderBypass`、`maxChildren`（6）、`batchReports`、`leanChildren`、`personalizeMode` など。旧版と 2026-11 までの新版は子のモデルを二通り（`modelMode` が `free` なら一覧 `freeModels`、それ以外はプロバイダーごとの `{enabled, low, mid}`）で持っていた。`models` が無い保存は読み込みで一覧に直す: チームの保存は使っていた方（低・中なら、オンのプロバイダーのオンでモデルがある枠）、アプリの設定は `freeModels` が空でなければそれを残す。低・中の GPT のモデルでリーダーにしていた場合は `gptLeader.model` に移す。新版はプロバイダー `agy`（Antigravity）を足した。`leaderProvider: "agy"` のときのモデルは `rpiLeader: {provider:"agy", model}`（リーダーは AG タスク）。子のプロバイダーには新版のみ `custom`（`model` はカスタムモデルの `id`、`effort` は指揮役のもの）もある。リーダーには使えない |
 | `teamPresets` | `[]` | 新版のみ。チームの子の構成を名前で保存したもの `[{name, maxChildren, models}]`（`models` は `agentTeams.models` と同じ形で、タグとハーネスも持つ）（保存した順。20 個まで、名前は 40 文字まで）。`agentTeams` はチームを始めるたびに置き換わるので別に持つ。リーダーは含まない |
 | `tmParentHarness` / `tmChildHarness` と `…Enabled` | `""` / `true` | チームの親・子にだけ読ませる指示 |
 | `modelAutoUpdate` / `dshUpdateChannel` | `true` / `"latest"` | `dshUpdateChannel` は新版では読み込みで捨てる |
@@ -144,7 +143,6 @@ Thread = {
   score?,                          // UsageScore {points, priced, unpriced}
   team?: {id, childId?, role?},    // チームが持つタスク
   preset?: {runId, browser},
-  fallbackTo?: {kind, id}, usageFallbackFrom?, usageFallbackPending?, usageFallbackPreparing?, usageFallbackInterrupted?,
   sideChatOf?: {kind, id},         // サイドチャット用の内部タスク
   carryover?: "permission"|"resume-failed",  // 次の送信で会話の要約を引き継ぐ
   restoreNote?, ab?                // ab は AB の作業用（飛ばす）
@@ -152,7 +150,7 @@ Thread = {
 ```
 
 - `status` と `pendingApproval` は保存しない（読み込みで `idle` / `false`）。
-- 読み込み時の移行（`threads.js:120-146`）: `toolMode` がなければ `native`、`chat-web` は `read-only`、`usageFallbackPending` は `usageFallbackInterrupted`、`usageFallbackPreparing` は消す。
+- 読み込み時の移行（`threads.js:120-146`）: `toolMode` がなければ `native`、`chat-web` は `read-only`。
 - 受領記録が壊れている、または存在するはずのタスクがないと読み込みは失敗する。
 
 #### `threads/<id>.json` と `<id>.live.json`
@@ -176,9 +174,7 @@ Turn = {
   items: Item[],
   usage?: TurnUsage, totalScore?: UsageScore,
   outputSpeed?,                    // done のものだけ保存
-  executedModel?, usageFallbackRoutes?,
-  usageFallback?: {status: "pending"|"started"|"failed"|"interrupted", model, effort, sourceTurnId?},
-  selectionChangedDuringRun?
+  executedModel?
 }
 Item =
   | {type: "agent"|"thought", id, text}
@@ -253,7 +249,7 @@ JSON としては読めても形が合わない記録（`turns` が配列でな�
 { defaults: {model, effort, custom?},
   terminals: [{ id, workspace, title, renamed, sessionId, transcriptPath, createdAt, updatedAt, archived, pinned?,
     model: string|null, effort: string|null, custom? /* 新版のみ。`custom:<id>`。model は指揮役 */, team?: {id, role, childId?}, codeMode?,
-    usageFallbackFrom?, usageFallbackInterrupted?, usageFallbackError?, fallbackTo?, score?, responseScores? }] }
+    score?, responseScores? }] }
 ```
 
 形の合わない記録（`id`・`workspace` が文字列でないなど）は読み飛ばし、次の保存で消える前に元の一覧の写しを `terminals.broken-<時刻>.json` に残して知らせる（新版。一覧ごと読めないときは同じ名前へ退避する）。
@@ -274,7 +270,6 @@ Team = { id, secret /* MCP の認証。取り込むなら作り直す */, worksp
   config /* agentTeams と同じ形。toolMode が無ければ native、personalizeMode が無ければ all */,
   createdAt, updatedAt, seq,
   children: Child[], queue /* リーダーに届ける報告 */, asks /* 利用者への質問 */,
-  usageFallbackRoutes?, sharedFallbackPolicy?, leaderFallback* /* 切り替えの状態 */,
   scoreMembers?, claudeAuthConsent?, stopped?, stopVersion?,
   execution? /* eco。取り込まない */, observer?, observerOutbox? /* 対象外 */ }
 Child = { id, name, title, provider, model, effort: string|null,   // 古い保存の tier は読み飛ばさず残すだけで使わない
@@ -286,7 +281,7 @@ Child = { id, name, title, provider, model, effort: string|null,   // 古い保�
 ```
 
 - 読み込みでは `queue` から `kind:"approval"` を落とす。
-- `folder` は子の作業フォルダー（cwd）で、子の起動（どの種類でも、タスク・Codex・Claude/AGY のセッション）、`send`、閉じた子・再起動後の再開、利用上限のフォールバック、画像サーバーの許可、プリセットの守り（そのフォルダーで走るプリセットと子が重ならないようにする）に使う。子はどの種類も全権で動く（自前は full-access、Codex は danger-full-access、Claude は bypassPermissions）ので、このフォルダーで隔離はしない。フィールドの無い古い記録はチームのフォルダーで動く。
+- `folder` は子の作業フォルダー（cwd）で、子の起動（どの種類でも、タスク・Codex・Claude/AGY のセッション）、`send`、閉じた子・再起動後の再開、画像サーバーの許可、プリセットの守り（そのフォルダーで走るプリセットと子が重ならないようにする）に使う。子はどの種類も全権で動く（自前は full-access、Codex は danger-full-access、Claude は bypassPermissions）ので、このフォルダーで隔離はしない。フィールドの無い古い記録はチームのフォルダーで動く。
 - 保存では、リーダーに渡している途中の報告を `resent:true` を付けて `queue` の先頭に戻して書く。
 - 上は要点だけ。チームを移すときは `teams.js` の `create` / `spawn` 周辺と `teams-store.js` を読み直して項目を確定する。
 - `teams/<teamId>/`: `mcp.json`、`leader.md`、`<childId>.md`（子への指示）、`<childId>-image-mcp.json`、`report-<id>.md`（子の報告の全文）。履歴として価値があるのは `report-*.md`。

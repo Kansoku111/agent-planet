@@ -455,7 +455,7 @@ mod claude_code {
             .await;
         let confirm = json!({ "workspace": work,
             "confirmation": { "challenge": shown["challenge"] } });
-        window.ok("fallback.confirmClaude", confirm).await;
+        window.ok("claude.confirmAuth", confirm).await;
         let flags = || {
             let run = print_runs(&log).pop().unwrap();
             (
@@ -573,7 +573,7 @@ mod claude_code {
             .await;
         let confirm = json!({ "workspace": work,
             "confirmation": { "challenge": shown["challenge"] } });
-        window.ok("fallback.confirmClaude", confirm).await;
+        window.ok("claude.confirmAuth", confirm).await;
 
         let turn = ask(&mut window, "terminal", &task, "何をした?").await;
         assert_eq!(turn["status"], "done", "{turn}");

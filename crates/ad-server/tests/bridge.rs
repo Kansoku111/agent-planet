@@ -328,7 +328,7 @@ async fn an_ordinary_task_delegates_to_claude_code_once_its_sign_in_is_agreed_to
     let shown = window.ok("team.claudeAuth", ask).await;
     let confirm = json!({ "workspace": work,
         "confirmation": { "challenge": shown["challenge"] } });
-    window.ok("fallback.confirmClaude", confirm).await;
+    window.ok("claude.confirmAuth", confirm).await;
 
     script
         .steps

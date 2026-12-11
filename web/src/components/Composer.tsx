@@ -48,7 +48,7 @@ export const Composer = memo(function Composer({ thread, autoFocus }: { thread?:
   // A team's tasks run as the team decides, and a preset's worker as its start screen chose.
   const ptcSwitchable = !thread?.team && !thread?.preset
   // A retired model (OpenScale) is never sent: the user picks a model first.
-  const canSend = !thread?.fallbackTo && (text.trim().length > 0 || attachments.length > 0) && uploading === 0 && !sending && Boolean(model) && !isRetiredModel(model)
+  const canSend = (text.trim().length > 0 || attachments.length > 0) && uploading === 0 && !sending && Boolean(model) && !isRetiredModel(model)
 
   const addFiles = async (files: File[]) => {
     for (const file of files) {
@@ -198,7 +198,6 @@ export const Composer = memo(function Composer({ thread, autoFocus }: { thread?:
               })
             }} />
           )}
-          {!thread?.fallbackTo && <>
           <ModelPicker custom value={model} onChange={setModel} onHarness={thread ? undefined : startCustomTask} />
           <EffortPicker model={model} value={effort} onChange={setEffort} />
           <PermissionPicker value={permissionMode} onChange={setMode} existing={Boolean(thread?.sessionId)} disabled={running} />
@@ -217,7 +216,6 @@ export const Composer = memo(function Composer({ thread, autoFocus }: { thread?:
               }}
             />
           )}
-          </>}
         </div>
         <div className="composer-right">
           {routed?.includes('"openai-codex"') && <ChatGptLimitChip />}

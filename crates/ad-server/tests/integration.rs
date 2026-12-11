@@ -23,8 +23,6 @@ mod claude;
 mod contracts;
 #[path = "custom_models.rs"]
 mod custom_models;
-#[path = "fallback.rs"]
-mod fallback;
 #[path = "files.rs"]
 mod files;
 #[path = "gp.rs"]

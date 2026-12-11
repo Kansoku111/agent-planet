@@ -1,6 +1,6 @@
 //! The saved list of Claude Code tasks. The shape follows the old app's
-//! terminals.json; fields this version does not use (a team's, a usage
-//! fallback's) are kept as they are.
+//! terminals.json; fields this version does not use (a team's, etc.) are kept
+//! as they are.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -39,23 +39,6 @@ pub struct Record {
     /// only with Code Mode on.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub code_mode: bool,
-    /// A switch's new task: hidden until the work was handed to it.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub usage_fallback_pending: bool,
-    /// A switch from this task is being made.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub usage_fallback_preparing: bool,
-    /// The app ended while a switch was made.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub usage_fallback_interrupted: bool,
-    /// The task a switch made this one from (`{kind, id, turnId}`).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub usage_fallback_from: Option<Value>,
-    /// The task this one's work moved to (`{kind, id}`): this one is not started again.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub fallback_to: Option<Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub usage_fallback_error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub score: Option<Score>,
     #[serde(

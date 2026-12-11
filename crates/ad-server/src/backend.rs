@@ -8,7 +8,7 @@ use std::time::Duration;
 use ad_config::catalog::{Billing, Endpoints};
 use ad_config::factory::ProviderEndpoints;
 use ad_config::model_value::{Harness, custom_model_id, harness_of, parse_model_value};
-use ad_config::settings::{CustomModel, FallbackRoute, LocalLlmSettings, ToolMode};
+use ad_config::settings::{CustomModel, LocalLlmSettings, ToolMode};
 use ad_config::{
     Accounts, ApiKeyKind, BuildError, Catalog, CredentialFile, ProviderFactory, Settings,
     SettingsStore, Snapshot, accounts_view,
@@ -416,14 +416,6 @@ impl Setup for Backend {
             enabled: settings.subagents_enabled,
             route: settings.subagent_routes.rpi.clone(),
         }
-    }
-
-    fn fallback_routes(&self) -> Vec<FallbackRoute> {
-        self.settings
-            .get()
-            .usage_fallback_routes
-            .clone()
-            .unwrap_or_default()
     }
 
     /// A model hidden in 設定 → モデル is not offered either.

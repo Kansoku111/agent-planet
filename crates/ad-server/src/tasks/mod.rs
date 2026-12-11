@@ -13,9 +13,7 @@ pub mod approval;
 mod command;
 mod ending;
 mod errors;
-pub(crate) mod fallback;
 mod goal;
-mod handoff;
 mod mcp;
 pub mod model;
 pub mod one_shot;
@@ -33,12 +31,10 @@ mod transcript;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
 use ad_agent::{Agent, InstructionSettings, ProjectInstructions};
-use ad_config::settings::FallbackRoute;
 use ad_core::{CancellationToken, ContentBlock, PermissionMode, Tool, ToolContext, UserMessage};
 use ad_sandbox::{SandboxOptions, SandboxRunner};
 use anyhow::{Context as _, anyhow, bail};
@@ -55,9 +51,6 @@ use crate::ops::usage::Usage;
 use crate::setup::Setup;
 use crate::skills::{self, Skill, SkillTool};
 use approval::{Answer, Ask};
-pub(crate) use fallback::choose as choose_route;
-pub use handoff::{ClaudeTarget, ClaudeTargets, Guard};
-pub(crate) use handoff::{carryover_text, has_goal_history};
 use model::{
     CreateReceipt, Decision, FileRef, Index, Item, NEW_TITLE, Payload, Permission, Receipt,
     ReceiptStatus, SendKind, SideChatOf, SteerItem, Thread, ToolStatus, Transcript, Turn,
@@ -74,8 +67,6 @@ const NOT_FOUND: &str = "タスクが見つかりません";
 const CLOSING: &str = "アプリを終了しています";
 const REMOVING: &str = "タスクを削除しています";
 const MISMATCH: &str = "同じ messageId に異なるメッセージは送信できません";
-/// A task the old app handed over to a CL task goes on there.
-const HANDED_OVER: &str = "このタスクは切り替え済みです。切り替え先で続けてください";
 const MAX_TITLE_CHARS: usize = 48;
 const MAX_RENAME_CHARS: usize = 120;
 /// How long a stopping server waits for running turns to close.
@@ -107,16 +98,8 @@ enum Origin {
     /// A side chat's question. `context` is what it goes with: the model reads it before
     /// the message, and the conversation does not show it.
     SideChat { context: String },
-    /// The app, after switching the model because of a usage limit; `from` is the turn the
-    /// limit stopped.
-    Switch { from: String, to: FallbackRoute },
-    /// The app, carrying a Claude Code task's work over after a usage limit; `from` says
-    /// where it came from.
-    Takeover { from: Value },
-    /// The app, writing to a task an agent team or a preset owns. `users`: it sends the
-    /// user's own message again (a team's leader moved to another model), so that the turn
-    /// is the user's for the goal.
-    App { users: bool },
+    /// The app, writing to a task an agent team or a preset owns.
+    App,
 }
 
 /// The parameters of `thread.update`.
@@ -170,12 +153,6 @@ struct LiveTask {
     /// Set for the hidden task of a side chat: the windows hear of it as that.
     side_chat: Option<SideChatOf>,
     turn_id: String,
-    /// The model the turn started with.
-    model: String,
-    /// The user chose another model or reasoning level while it ran.
-    reselected: AtomicBool,
-    /// The app wrote the turn's message, not the user (`run::Job::from_app`).
-    from_app: bool,
     cancel: CancellationToken,
     state: Mutex<LiveState>,
     /// Wakes the run to publish and save what a request changed.
@@ -193,10 +170,6 @@ struct LiveTask {
 impl LiveTask {
     fn lock(&self) -> MutexGuard<'_, LiveState> {
         lock(&self.state)
-    }
-
-    fn reselected(&self) -> bool {
-        self.reselected.load(Ordering::SeqCst)
     }
 
     /// Adds a line to the running turn.
@@ -242,8 +215,6 @@ pub struct Tasks {
     /// Orders the writes of `threads.json`.
     writing_index: Mutex<()>,
     live: Mutex<HashMap<String, Arc<LiveTask>>>,
-    /// Tasks whose model is being switched after a usage limit; cancelling calls it off.
-    switching: Mutex<HashMap<String, CancellationToken>>,
     operations: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Creations are serialized, so that one creation key makes one task.
     creating: tokio::sync::Mutex<()>,
@@ -257,7 +228,6 @@ pub struct Tasks {
     builtin_mcp: OnceLock<Arc<BuiltinMcp>>,
     usage: OnceLock<Arc<Usage>>,
     bridge: OnceLock<Arc<dyn subagents::SubagentBridge>>,
-    claude_targets: OnceLock<Arc<dyn ClaudeTargets>>,
     owner: OnceLock<Arc<dyn owner::Owner>>,
     side: side_chat::SideChats,
     closing: CancellationToken,
@@ -272,12 +242,7 @@ impl Tasks {
         setup: Arc<dyn Setup>,
     ) -> anyhow::Result<Arc<Self>> {
         let store = Store::new(&paths.home);
-        let (mut index, recovery) = store.load_index()?;
-        if handoff::close_cut_off(&mut index.threads)
-            && let Err(error) = store.save_index(&index)
-        {
-            tracing::warn!("cannot save the task list: {error:#}");
-        }
+        let (index, recovery) = store.load_index()?;
         let sandbox = Arc::new(SandboxRunner::new(SandboxOptions::new(
             paths.home.join("sandbox"),
         )));
@@ -295,7 +260,6 @@ impl Tasks {
             index: Mutex::new(index),
             writing_index: Mutex::new(()),
             live: Mutex::default(),
-            switching: Mutex::default(),
             operations: Mutex::default(),
             creating: tokio::sync::Mutex::new(()),
             removing: Mutex::default(),
@@ -306,7 +270,6 @@ impl Tasks {
             builtin_mcp: OnceLock::new(),
             usage: OnceLock::new(),
             bridge: OnceLock::new(),
-            claude_targets: OnceLock::new(),
             owner: OnceLock::new(),
             side: Default::default(),
             closing: CancellationToken::new(),
@@ -378,9 +341,9 @@ impl Tasks {
             .collect())
     }
 
-    /// Whether a turn is running, or about to.
+    /// Whether a turn is running.
     pub fn busy(&self) -> bool {
-        !lock(&self.live).is_empty() || !lock(&self.switching).is_empty()
+        !lock(&self.live).is_empty()
     }
 
     /// The tasks of the user's own with a turn running. A side chat, a team's task and a
@@ -492,7 +455,7 @@ impl Tasks {
     /// Every task, the most recently changed first (for the hello frame).
     pub fn summaries(&self) -> Vec<Value> {
         let mut threads = lock(&self.index).threads.clone();
-        threads.retain(|thread| thread.side_chat_of.is_none() && !handoff::is_hidden(thread));
+        threads.retain(|thread| thread.side_chat_of.is_none());
         threads.sort_by_key(|thread| std::cmp::Reverse(thread.updated_at));
         threads
             .iter()
@@ -505,7 +468,7 @@ impl Tasks {
 
     fn publish_thread(&self, id: &str) {
         let _order = lock(&self.publishing);
-        let Some(thread) = self.thread(id).filter(|thread| !handoff::is_hidden(thread)) else {
+        let Some(thread) = self.thread(id) else {
             return;
         };
         if let Some(of) = &thread.side_chat_of {
@@ -520,7 +483,7 @@ impl Tasks {
             Some(of) => &of.id,
             None => &live.thread_id,
         };
-        if self.is_pending(&live.thread_id) || !self.hub.watched(viewed) {
+        if !self.hub.watched(viewed) {
             return;
         }
         let _order = lock(&self.publishing);
@@ -533,20 +496,10 @@ impl Tasks {
         }
     }
 
-    /// A turn of an ordinary task that is not the running one.
-    fn publish_other_turn(&self, id: &str, turn: &Turn) {
-        if self.is_pending(id) || !self.hub.watched(id) {
-            return;
-        }
-        let _order = lock(&self.publishing);
-        self.hub
-            .broadcast("turn", json!({ "threadId": id, "turn": turn }));
-    }
-
     /// The live rate goes on its own, without the whole turn.
     fn publish_speed(&self, live: &LiveTask, speed: Option<&speed::Speed>) {
         // A side chat has no frame for it; its turns carry the rate.
-        if live.side_chat.is_some() || self.is_pending(&live.thread_id) {
+        if live.side_chat.is_some() {
             return;
         }
         let _order = lock(&self.publishing);
@@ -625,17 +578,8 @@ impl Tasks {
 
     /// The saved conversation.
     async fn transcript_of(&self, id: &str) -> anyhow::Result<Transcript> {
-        let switching = |id: &str| lock(&self.switching).contains_key(id);
-        // Asked before and after the read: a switch may start or end meanwhile.
-        let before = switching(id);
         let (store, owner) = (self.store.clone(), id.to_string());
-        let mut transcript = blocking(move || store.load_transcript(&owner)).await?;
-        if !before && !switching(id) {
-            for turn in &mut transcript.turns {
-                fallback::close_interrupted(turn);
-            }
-        }
-        Ok(transcript)
+        blocking(move || store.load_transcript(&owner)).await
     }
 
     /// `thread.get`.
@@ -811,8 +755,8 @@ impl Tasks {
             tool: tool_name.clone(),
             input,
         });
-        // A team's child asks its leader, and a takeover not yet in place stays unseen.
-        if child || self.is_pending(&live.thread_id) {
+        // A team's child asks its leader.
+        if child {
             return;
         }
         let title = thread.map(|thread| thread.title).unwrap_or_default();
@@ -911,11 +855,6 @@ fn ended_turn(
         error: turn.error.as_ref().map(|error| error.message.clone()),
         raw_error,
         answer: answer.unwrap_or_default(),
-        user_text: turn.user.text.clone(),
-        user_images: turn.user.images.clone(),
-        model: live.model.clone(),
-        reselected: live.reselected(),
-        from_app: live.from_app,
         score: turn
             .usage
             .as_ref()
@@ -950,13 +889,6 @@ fn steer_replay(receipt: &Receipt, payload: &Payload) -> anyhow::Result<Value> {
         reply["steered"] = true.into();
     }
     Ok(reply)
-}
-
-fn handed_over(thread: &Thread) -> bool {
-    thread
-        .extra
-        .get("fallbackTo")
-        .is_some_and(|to| !to.is_null())
 }
 
 fn check_not_empty(payload: &Payload) -> anyhow::Result<()> {

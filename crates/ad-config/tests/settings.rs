@@ -34,7 +34,6 @@ fn a_new_install_has_the_old_apps_shape() {
         "usdJpyRate",
         "defaultModel",
         "defaultEffort",
-        "usageFallbackRoutes",
         "defaultPermissionMode",
         "defaultToolMode",
         "codexDefaults",
@@ -231,10 +230,6 @@ fn a_rejected_update_changes_nothing() {
             "別の画面で更新されました",
         ),
         (
-            json!({"usageFallbackRoutes": []}),
-            "別の画面で更新されました",
-        ),
-        (
             json!({"customModels": [], "customModelsBase": [1]}),
             "別の画面で更新されました",
         ),
@@ -334,22 +329,6 @@ fn a_rejected_update_changes_nothing() {
         before
     );
     assert_eq!(store.get().theme, ad_config::settings::Theme::Light);
-}
-
-#[test]
-fn usage_fallback_routes_follow_the_old_rules() {
-    let home = tempfile::tempdir().unwrap();
-    let (store, _) = open(home.path());
-    let routes = json!([{"model": "claude:opus", "effort": ""}, {"model": r#"["openai-codex","gpt-6-luna"]"#, "effort": "low"}]);
-    store
-        .update(&json!({"usageFallbackRoutes": routes, "usageFallbackRoutesBase": null}))
-        .unwrap();
-    let base = serde_json::to_value(&store.get().usage_fallback_routes).unwrap();
-    let same = json!([{"model": "claude:a", "effort": ""}, {"model": "claude:b", "effort": ""}]);
-    let error = store
-        .update(&json!({"usageFallbackRoutes": same, "usageFallbackRoutesBase": base}))
-        .unwrap_err();
-    assert!(error.to_string().contains("同じ接続先"));
 }
 
 #[test]

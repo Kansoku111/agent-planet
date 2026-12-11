@@ -56,9 +56,6 @@ export interface AgyTaskSummary {
 
 export interface ThreadSummary {
   preset?: { runId: string; browser?: boolean }
-  fallbackTo?: { kind: 'terminal'; id: string }
-  usageFallbackFrom?: { kind: 'terminal'; id: string }
-  usageFallbackInterrupted?: boolean
   /** A worker of AB (removed 2026-11-28): kept hidden. */
   ab?: { runId: string; jobId: string }
   id: string
@@ -110,10 +107,6 @@ export interface TerminalSummary {
   /** What Claude Code reports using (its hooks), also after a `/model` typed in the terminal. */
   modelInUse: string | null
   effortInUse: string | null
-  usageFallbackFrom?: { kind: 'thread'; id: string; turnId: string }
-  usageFallbackInterrupted?: boolean
-  fallbackTo?: { kind: 'thread'; id: string }
-  usageFallbackError?: string
   /** An agent team's leader or Claude child (server/teams.js); null for a task of its own. */
   team: { id: string; role: 'leader' | 'child'; childId?: string } | null
 }
@@ -194,8 +187,6 @@ export interface TeamSummary {
   /** The team's own settings: chosen when it started, changed in its panel since. */
   config?: TeamSettings
   toolModeBusy?: boolean
-  leaderFallbackUsed?: boolean; leaderFallbackError?: string; sharedFallbackPolicy?: boolean
-  usageFallbackRoutes?: { model: string; effort: string }[]
   /** A team of eco (removed 2026-11-28): shown and deleted only. */
   retiredEco?: boolean
   createdAt: number
@@ -223,7 +214,6 @@ export interface TeamSettings {
   gptLeader: { model: string | null; effort: string | null }
   /** Leaders on other Rpi routes; older settings lack this field. */
   rpiLeader?: { provider: Exclude<TeamLeaderProvider, 'claude' | 'gpt'>; model: string; effort: string | null } | null
-  leaderFallback?: string; fallbackEffort?: string
   toolMode?: ToolMode
   personalizeMode?: TeamPersonalizeMode
   /** The models and reasoning levels the leader may start children on. */
@@ -464,7 +454,6 @@ export interface Settings extends UsageDisplay {
   theme: Theme
   defaultModel: string | null
   defaultEffort: string
-  usageFallbackRoutes?: { model: string; effort: string }[] | null
   defaultPermissionMode: PermissionMode
   defaultToolMode?: ToolMode
   codexDefaults?: Pick<CodexTaskSummary, 'model' | 'effort' | 'permissionMode'> | null

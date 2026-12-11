@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use ad_config::pricing::Pricing;
-use ad_config::settings::{CustomModel, FallbackRoute, LocalLlmSettings};
+use ad_config::settings::{CustomModel, LocalLlmSettings};
 use ad_core::{ModelRef, Provider};
 use ad_mcp::McpServerConfig;
 use serde_json::Value;
@@ -63,12 +63,6 @@ pub trait Setup: Send + Sync + 'static {
     /// Whether ordinary tasks may start subagents, and where they run. Read at every use.
     fn subagents(&self) -> SubagentSettings {
         SubagentSettings::default()
-    }
-
-    /// 設定「利用上限の切り替え先」, in the user's order. Empty: a task a usage limit stops
-    /// stays stopped.
-    fn fallback_routes(&self) -> Vec<FallbackRoute> {
-        Vec::new()
     }
 
     /// Whether the picker offers this model.

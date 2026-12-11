@@ -231,8 +231,6 @@ pub struct TeamSettings {
     pub leader: LeaderChoice,
     pub gpt_leader: LeaderChoice,
     pub rpi_leader: Option<TeamModel>,
-    pub leader_fallback: String,
-    pub fallback_effort: String,
     pub leader_bypass: bool,
     pub max_children: u32,
     /// Retired providers that earlier saved settings still turned on for children.
@@ -259,8 +257,6 @@ impl Default for TeamSettings {
                 effort: Some("high".into()),
             },
             rpi_leader: None,
-            leader_fallback: String::new(),
-            fallback_effort: String::new(),
             leader_bypass: true,
             max_children: 6,
             retired_providers: Vec::new(),
@@ -415,8 +411,6 @@ impl TeamSettings {
                 }
             }
         }
-        next.leader_fallback = text("leaderFallback").unwrap_or_default().to_owned();
-        next.fallback_effort = text("fallbackEffort").unwrap_or_default().to_owned();
         let flag =
             |key: &str, fallback: bool| value.get(key).and_then(Value::as_bool).unwrap_or(fallback);
         next.leader_bypass = flag("leaderBypass", next.leader_bypass);
@@ -505,20 +499,6 @@ impl TeamSettings {
                 .filter(|mode| PERSONALIZE_MODES.contains(mode))
                 .ok_or("パーソナライズの適用範囲が不正です")?
                 .to_owned();
-        }
-        for (key, max) in [("leaderFallback", 1000), ("fallbackEffort", 100)] {
-            let Some(value) = patch.get(key) else {
-                continue;
-            };
-            let text = value
-                .as_str()
-                .filter(|text| text.encode_utf16().count() <= max)
-                .ok_or("フォールバック設定が不正です")?;
-            if key == "leaderFallback" {
-                next.leader_fallback = crate::model_value::current_model_value(text);
-            } else {
-                next.fallback_effort = text.to_owned();
-            }
         }
         if let Some(value) = patch.get("leader") {
             let leader =

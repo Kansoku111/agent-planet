@@ -334,8 +334,6 @@ async fn every_settings_tab_saves_what_it_sends() {
         json!({ "favoriteSkills": { "plan": true } }),
         // 使用量
         json!({ "usageCurrency": "JPY", "usdJpyRate": 150.5 }),
-        json!({ "usageFallbackRoutes": [{ "model": &model, "effort": "low" }],
-            "usageFallbackRoutesBase": null }),
         // 情報
         json!({ "modelAutoUpdate": false }),
     ];
@@ -365,10 +363,6 @@ async fn every_settings_tab_saves_what_it_sends() {
         ("skillButtons", json!(["review", "plan"])),
         ("usageCurrency", json!("JPY")),
         ("usdJpyRate", json!(150.5)),
-        (
-            "usageFallbackRoutes",
-            json!([{ "model": &model, "effort": "low" }]),
-        ),
         ("modelAutoUpdate", json!(false)),
     ] {
         assert_eq!(saved[key], expected, "{key}");

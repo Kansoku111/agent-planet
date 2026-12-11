@@ -8,7 +8,6 @@ import { DROP_TYPE, ROUTE_KINDS, routeTargets, routesOf, savedModelName, targetG
 import { Dropdown, MenuItem } from '../Popover'
 import { CLAUDE_CODE, ModelField, groupsHold, modelGroups } from '../WorkflowModelField'
 import { TaskPresetModels } from '../TaskPresets'
-import { UsageFallbackSettings } from './UsageFallbackSettings'
 
 function contextLabel(tokens: number) {
   return tokens >= 1_000_000 ? `${tokens / 1_000_000}M` : `${Math.round(tokens / 1000)}K`
@@ -257,10 +256,8 @@ function ModelVisibility() {
 }
 
 export function ModelsSettings({ contextOptions }: { contextOptions: number[] }) {
-  const server = useStore((state) => state.server)
   return (
     <div className="settings-section">
-      {server && <UsageFallbackSettings server={server} />}
       <ModelVisibility />
       <ContextSizes contextOptions={contextOptions} />
       <TaskPresetModels />

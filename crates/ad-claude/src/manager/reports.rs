@@ -153,8 +153,6 @@ impl Manager {
             .is_some_and(|change| live.background.apply(&change, Instant::now(), now_ms()));
         let mut save = false;
         let mut title = String::new();
-        // A switch's hidden task: no window knows it, so nothing is announced of its end.
-        let mut hidden = false;
         if let Some(record) = state.record_mut(id) {
             if let Some(session) = effect.session
                 && is_session_id(&session)
@@ -174,27 +172,13 @@ impl Manager {
                 save = true;
             }
             title = record.title.clone();
-            hidden = record.usage_fallback_pending;
-        }
-        if event == "UserPromptSubmit" {
-            let routes = self.options().host.settings().usage_fallback_routes;
-            super::fallback::turn_started(state, id, input, routes);
-            if let Some(record) = state.record_mut(id)
-                && record.usage_fallback_error.take().is_some()
-            {
-                save = true;
-            }
-        } else if event == "Stop"
-            && let Some(live) = state.live.get_mut(id)
-        {
-            live.usage_turn = None;
         }
         if save {
             self.save(state);
         }
         // Told first: a team tells a report its leader took from a prompt of the user's
         // own, and hears of a failed turn before the idle leader takes the next report.
-        if !hidden && let Some(report) = turn_report(event, input) {
+        if let Some(report) = turn_report(event, input) {
             self.options().host.event(Event::Hook {
                 id: id.to_string(),
                 report,
@@ -212,16 +196,13 @@ impl Manager {
         if effect.finished {
             self.refresh_score(id);
             self.options().host.turn_ended();
-            if before != Activity::Idle && !hidden {
+            if before != Activity::Idle {
                 self.options().host.event(Event::TurnFinished {
                     id: id.to_string(),
                     title,
                     failed: effect.failed,
                 });
             }
-        }
-        if event == "StopFailure" {
-            self.limit_reported(state, id, input);
         }
         true
     }

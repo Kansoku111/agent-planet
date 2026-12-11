@@ -832,11 +832,11 @@ async fn the_way_claude_code_is_paid_is_shown_and_confirmed() {
             "apiProvider": "firstParty" })
     );
     assert_eq!(shown["confirmed"], false);
-    let unconfirmed = window.request("fallback.confirmClaude", ask.clone()).await;
+    let unconfirmed = window.request("claude.confirmAuth", ask.clone()).await;
     assert_eq!(unconfirmed.unwrap_err(), ad_claude::auth::AUTH_REQUIRED);
     let confirm = json!({ "workspace": work,
         "confirmation": { "challenge": shown["challenge"] } });
-    let confirmed = window.ok("fallback.confirmClaude", confirm).await;
+    let confirmed = window.ok("claude.confirmAuth", confirm).await;
     assert_eq!(confirmed, json!({ "confirmed": true }));
     let saved = folder.paths().home.join("claude-auth-consent.json");
     let saved: Value = serde_json::from_slice(&std::fs::read(saved).unwrap()).unwrap();

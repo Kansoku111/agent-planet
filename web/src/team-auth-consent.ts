@@ -12,7 +12,7 @@ export function needsClaudeAuth(config: TeamSettings, team?: TeamSummary, custom
   const claudeCustom = (id: string) => customs.some((custom) => custom.id === id
     && [custom.orchestrator, custom.worker].some((role) => role.startsWith('claude:')))
   const claudeChild = (config.models ?? []).some((model) => model.provider === 'claude' || (model.provider === 'custom' && claudeCustom(model.model)))
-  return (team ? team.leaderKind === 'terminal' : config.leaderProvider === 'claude') || claudeChild || Boolean(config.leaderFallback?.startsWith('claude:'))
+  return (team ? team.leaderKind === 'terminal' : config.leaderProvider === 'claude') || claudeChild
 }
 
 /** A displayed challenge alone is not consent, including for unknown auth. */

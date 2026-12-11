@@ -17,7 +17,6 @@ use serde_json::{Value, json};
 use super::{AfterReply, Ctx, Reply, Router};
 use crate::app::App;
 use crate::attachments;
-use crate::claude::fallback;
 use crate::hub::Client;
 
 const BAD_TEXT: &str = "回答は制御文字を含まない8000文字以内のテキストにしてください";
@@ -119,27 +118,9 @@ fn respond(ctx: &Ctx, params: &Value) -> Reply {
     Ok(json!({ "sent": true }))
 }
 
-/// A task a usage limit's switch made runs Claude Code without the user having started it,
-/// so each start of it needs their consent to how Claude Code is paid (the old
-/// fallbackPreflight). `starts`: whether this request would start it in that state.
-async fn consented(
-    app: &App,
-    id: &str,
-    starts: impl FnOnce(RunState) -> bool,
-) -> anyhow::Result<()> {
-    let Ok(task) = app.claude.summary(id) else {
-        return Ok(());
-    };
-    if task.usage_fallback_from.is_some() && starts(task.state) {
-        fallback::check_consent(app, &task.workspace).await?;
-    }
-    Ok(())
-}
-
 /// Sends `prompt` to a task the app's restart cut off: Claude Code starts again with it, as
 /// `terminal.restart` and `terminal.send` would one after the other.
 pub(crate) async fn continue_with(app: &App, id: &str, prompt: &str) -> anyhow::Result<()> {
-    consented(app, id, |_| true).await?;
     preset_guard(app, id)?;
     // A reconnected window showing the task starts it (`terminal.attach`) without a prompt.
     if app.claude.summary(id)?.state == RunState::Running {
@@ -151,7 +132,7 @@ pub(crate) async fn continue_with(app: &App, id: &str, prompt: &str) -> anyhow::
     Ok(())
 }
 
-/// The user's consent outside a team (the shared fallback list).
+/// The user's consent to how Claude Code is paid outside a team (side chats, custom workers).
 async fn confirm_auth(ctx: Ctx, params: Value) -> Reply {
     let folder = super::teams::folder(text(&params, "workspace"))?;
     if let Some(confirmation) = super::teams::confirmation(&params["confirmation"])? {
@@ -166,13 +147,11 @@ async fn confirm_auth(ctx: Ctx, params: Value) -> Reply {
 }
 
 pub fn register(router: &mut Router) {
-    router.add("fallback.confirmClaude", confirm_auth);
+    router.add("claude.confirmAuth", confirm_auth);
     router.add("terminal.create", |ctx, params| async move {
         create(&ctx, &params)
     });
     router.add("terminal.attach", |ctx, params| async move {
-        // Only a task not started since the app started is started by showing it.
-        consented(&ctx.app, id(&params), |state| state == RunState::Stopped).await?;
         // A team's leader passes its own check before such a start.
         let status = claude(&ctx).status(id(&params));
         let cleared = match status.is_some_and(|status| status.state == RunState::Stopped) {
@@ -270,7 +249,6 @@ pub fn register(router: &mut Router) {
             .get("size")
             .filter(|size| !size.is_null())
             .map(|size| clamp_size(Some(size)));
-        consented(&ctx.app, id(&params), |_| true).await?;
         let cleared = claude(&ctx).clear_start(id(&params)).await?;
         let viewer = Some(ctx.client.id);
         task(claude(&ctx).restart_cleared(id(&params), viewer, size, None, cleared)?)
@@ -279,7 +257,6 @@ pub fn register(router: &mut Router) {
         let model = choice(&params, "model", "このモデルは指定できません")?;
         let effort = choice(&params, "effort", "この推論レベルは指定できません")?;
         let custom = choice(&params, "custom", "このカスタムモデルは指定できません")?;
-        consented(&ctx.app, id(&params), |_| true).await?;
         task(
             claude(&ctx)
                 .configure(id(&params), Some(ctx.client.id), model, effort, custom)

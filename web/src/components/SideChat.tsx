@@ -85,7 +85,7 @@ export const SideChatPanel = memo(function SideChatPanel({ kind, id, workspace }
     if (busy || running || !ready || !sent.trim()) return
     setBusy(true)
     if (claude && auth.confirmation) {
-      const confirmed = await act('fallback.confirmClaude', { workspace, confirmation: auth.confirmation })
+      const confirmed = await act('claude.confirmAuth', { workspace, confirmation: auth.confirmation })
       // A confirmation answers one inspection: look again either way.
       setAuthRevision((value) => value + 1)
       if (!confirmed) { setBusy(false); return }

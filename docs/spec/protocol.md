@@ -107,7 +107,7 @@
 
 | 状況 | 画面の動き |
 |---|---|
-| 送る条件 | タスクが `idle`（利用者が再送を選んだ場合は `error` も可）で、`fallbackTo` がない。タスクごとに 1 件ずつ。RPC のタイムアウトは 30 秒。 |
+| 送る条件 | タスクが `idle`（利用者が再送を選んだ場合は `error` も可）。タスクごとに 1 件ずつ。RPC のタイムアウトは 30 秒。 |
 | `sending` / `uncertain` が残っている | `thread.messageStatus` で照合する。`accepted` → 消す、`missing` → `queued` に戻す、それ以外 → `uncertain`。`uncertain` は自動で再送しない。 |
 | 割り込み（steer） | タスクが `running` のときだけ。`{steered:false}` が返れば `queued` に戻す。 |
 | `RequestError` | 照合して、残っていれば `failed`。 |
@@ -347,9 +347,9 @@
 | メソッド | 引数 | 戻り値 | 行（teams.js） |
 |---|---|---|---|
 | `team.claudeAuth` | `{workspace, teamId?}` | `ClaudeAuthInspection` | :70（:755） |
-| `fallback.confirmClaude` | `{workspace, confirmation: ClaudeAuthConfirmation}` | `{confirmed:true}` | :71（:768） |
+| `claude.confirmAuth` | `{workspace, confirmation: ClaudeAuthConfirmation}` | `{confirmed:true}` | :71（:768） |
 | `team.create` | `{workspace, size, choices, authConfirmation?}` | `{team, terminal? \| thread? \| codex? \| agy?}`（リーダーの種類による。`agy` は新版のみ）。選んだ構成を `settings.agentTeams` に保存する | :72（:792） |
-| `team.update` | `{teamId, patch, authConfirmation?}`。`patch` のうち使うのは `models`、`maxChildren`、`toolMode`、`retiredProviders`、`leaderFallback`、`fallbackEffort` | `{team}` | :84（:1661） |
+| `team.update` | `{teamId, patch, authConfirmation?}`。`patch` のうち使うのは `models`、`maxChildren`、`toolMode`、`retiredProviders` | `{team}` | :84（:1661） |
 | `team.changeLeader` | `{teamId, model, effort, authConfirmation?}`。Codex のリーダーは不可。`model` は `agy:<id>` も可（推論レベルは ID に含むので `effort` は使わない） | `{team}` | :85（:1707） |
 | `team.approve` | `{teamId, approvalId, allow}` | `{team}` | :88（:1488） |
 | `team.dismissAsk` | `{teamId, askId}` | `{team}` | :89（:1496） |
@@ -371,7 +371,7 @@ eco（削除済み）のチームは、操作系がすべて `RETIRED_ECO` の�
 
 新版では対象のタスクを `taskId` で送る（`{kind, taskId, ...}`）。旧版の `{kind, id}` は、JSON-RPC の要求番号の `id` に上書きされ、旧版の画面からは動かなかったとみられるため。下の表の `id` は旧版の記録。
 
-`terminal`（CL タスク）のサイドチャットは画面なしの Claude Code で動く。新版は、支払い方法が確認されていないと `sideChat.send` を断る（`team.claudeAuth` と `fallback.confirmClaude` で確認する。サイドチャット欄に同じ確認欄がある）。旧版は確かめていなかったが、`claude -p` は環境変数の API キーを確認なしで使うため。
+`terminal`（CL タスク）のサイドチャットは画面なしの Claude Code で動く。新版は、支払い方法が確認されていないと `sideChat.send` を断る（`team.claudeAuth` と `claude.confirmAuth` で確認する。サイドチャット欄に同じ確認欄がある）。旧版は確かめていなかったが、`claude -p` は環境変数の API キーを確認なしで使うため。
 
 `agy` は本編の ACP セッションを複製せず、別の読み取り専用 agy を使う。最初の質問に会話の抜粋、その後は新しい動きを添える。`model` は推論レベルを含んだ agy の ID（`null` は agy の既定）、`effort` は使わない。
 
@@ -414,7 +414,7 @@ eco（削除済み）のチームは、操作系がすべて `RETIRED_ECO` の�
 | `state.get`（画面は未使用。テストが状態を読み直すのに使う） | `{}` | `AppState` | :1029 |
 | `state.ping`（新版。既存 WebSocket の疎通確認） | `{}` | `null` | — |
 | `state.watch`（新版。`turn`・`codexTurn`・`agyTurn`・`agentTurn`・`sideChatTurn`・`subagent` 等の詳細通知を閲覧中タスク ID に絞る。`ids` 省略時は全購読） | `{ids?: string[]}` | `null` | — |
-| `settings.update` | `{patch}`。検証は `settings.js:141-332`。`usageFallbackRoutes` と `customInstructionItems` は、`…Base`（画面が元にした値）が現在値と違えば拒否（別の画面の変更を消さないため）。`modelVisibility` はキー単位で併合。新版の `teamPresets` は名前単位で併合し（`{"名前": {maxChildren, models}}`、`null` で削除）、同じ名前は順番を変えずに上書きする | `{settings}` | :1031 |
+| `settings.update` | `{patch}`。検証は `settings.js:141-332`。`customInstructionItems` と `customModels` は、`…Base`（画面が元にした値）が現在値と違えば拒否（別の画面の変更を消さないため）。`modelVisibility` はキー単位で併合。新版の `teamPresets` は名前単位で併合し（`{"名前": {maxChildren, models}}`、`null` で削除）、同じ名前は順番を変えずに上書きする | `{settings}` | :1031 |
 | `app.restart` | `{}` | `null` | :1039 |
 | `remote.set` † | `{enabled}` | `{remoteAccess}` | :1045 |
 | `remote.rotate` † | `{}`（token を作り直し、接続中のスマホを切る） | `{remoteAccess}` | :1059 |
@@ -492,6 +492,6 @@ eco（削除済み）のチームは、操作系がすべて `RETIRED_ECO` の�
 
 - 型には削除済みの `ab` が残っている。新版は送らなくてよい（省略可の項目）。`retiredEco` は廃止したエコモードのチームを表示・削除するために送る。
 - `Settings` の型に `favoriteSkills` と `fastModePeriods` がない（保存と hello には入る）。
-- 保存する `Turn` には型にない `executedModel`、`usageFallbackRoutes`、`usageFallback`、`selectionChangedDuringRun`、`user.messageId` がある。
+- 保存する `Turn` には型にない `executedModel`、`user.messageId` がある。
 - `TurnUsage` は camelCase（`cacheRead` など）で `requests`、`cost`、`score`、`models` を持つ。`ad-core` の `Usage`（`input/output/cache_read/cache_write/reasoning`）とは形が違うので、ad-server で対応づける。
 - 承認（`PermissionOption`、`ToolItem.permission`、`permission.respond`）に当たる型は `ad-core` にまだない。実行を止めて待つ場所は ad-agent の `Hooks::before_tool_call` にある（[features.md](features.md) の 3 章と 5 章）。

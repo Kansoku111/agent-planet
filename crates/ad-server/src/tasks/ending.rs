@@ -13,10 +13,7 @@ impl Tasks {
             .and_then(|model| ad_config::model_value::parse_model_value(&model))
             .map(|(provider, _)| provider)
             .unwrap_or_default();
-        let selected = self
-            .thread(&live.thread_id)
-            .map(|thread| (thread.model, thread.effort));
-        let (status, context, planned) = {
+        let (status, context) = {
             let mut state = live.lock();
             let waiting = match std::mem::replace(&mut state.agent, AgentSlot::Closing) {
                 AgentSlot::Preparing(waiting) => waiting.len(),
@@ -52,10 +49,7 @@ impl Tasks {
             turn.stop_reason = ending.stop_reason.map(str::to_string);
             turn.error = error;
             turn.drop_unsettled_speed();
-            let planned = (status == TurnStatus::Error && live.side_chat.is_none() && !closing)
-                .then(|| fallback::plan(turn, live, selected))
-                .flatten();
-            (status, state.recorder.context, planned)
+            (status, state.recorder.context)
         };
         // A stop, a failure or a cut-off answer ends the goal's own continuation.
         if status != TurnStatus::Done || ending.stop_reason == Some("max_tokens") {
@@ -82,13 +76,6 @@ impl Tasks {
         if let Err(error) = self.save_index().await {
             tracing::warn!("cannot save the task list: {error:#}");
         }
-        // Marked before the turn leaves `live`, so that the app never looks idle between
-        // the two.
-        let switch = planned.map(|planned| {
-            let cancel = CancellationToken::new();
-            lock(&self.switching).insert(live.thread_id.clone(), cancel.clone());
-            (planned, cancel)
-        });
         let ended = self
             .owner()
             .is_some()
@@ -99,10 +86,7 @@ impl Tasks {
         self.publish_thread(&live.thread_id);
         let thread = self.thread(&live.thread_id);
         // A team's child reports to its leader.
-        if live.side_chat.is_none()
-            && !self.is_pending(&live.thread_id)
-            && !thread.as_ref().is_some_and(owner::is_team_child)
-        {
+        if live.side_chat.is_none() && !thread.as_ref().is_some_and(owner::is_team_child) {
             let title = thread.map(|thread| thread.title).unwrap_or_default();
             self.hub.broadcast(
                 "notify",
@@ -123,8 +107,5 @@ impl Tasks {
             self.tell_owner(owner::Heard::Finished(Box::new(ended)));
         }
         live.done.send_replace(true);
-        if let Some((planned, cancel)) = switch {
-            self.spawn_switch(live.thread_id.clone(), planned, cancel);
-        }
     }
 }

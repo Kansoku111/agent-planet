@@ -10,9 +10,6 @@ impl Tasks {
         let Some(thread) = self.thread(id) else {
             return Ok(());
         };
-        if handoff::is_hidden(&thread) {
-            bail!(handoff::NOT_YET);
-        }
         if self.closing.is_cancelled() {
             bail!(CLOSING);
         }
@@ -54,8 +51,6 @@ impl Tasks {
         // Read before deleting, to find the attachments. A damaged conversation can still be
         // deleted; its attachments stay.
         let files = match self.transcript_of(id).await {
-            // A switch's two tasks share the attachments; neither deletes them.
-            Ok(_) if handoff::shares_attachments(thread) => Vec::new(),
             Ok(transcript) => attachment_files(&transcript),
             Err(error) => {
                 tracing::warn!("cannot read the conversation to delete: {error:#}");
@@ -94,7 +89,7 @@ impl Tasks {
         }
         lock(&self.instructions).remove(id);
         lock(&self.operations).remove(id);
-        if thread.side_chat_of.is_none() && !handoff::is_hidden(thread) {
+        if thread.side_chat_of.is_none() {
             let _order = lock(&self.publishing);
             self.hub.broadcast("removed", json!({ "threadId": id }));
         }

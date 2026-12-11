@@ -2,7 +2,6 @@
 //! built-in MCP servers and image generation, and to the windows. The requests are in
 //! `rpc/terminals.rs`; the paths Claude Code's hooks report to are in [`hooks`].
 
-pub mod fallback;
 pub mod hooks;
 mod settings;
 
@@ -14,8 +13,8 @@ use ad_builtin_mcp::ServerSpec;
 use ad_claude::auth::Auth;
 use ad_claude::launch::{self, Env};
 use ad_claude::manager::{
-    CustomLaunch, Environment, Event, FindClaude, HookReport, Host, Lease, LimitedTurn, Manager,
-    Options, Refusal, TaskMcp, TaskSettings, TeamLaunch, Timing,
+    CustomLaunch, Environment, Event, FindClaude, HookReport, Host, Lease, Manager, Options,
+    Refusal, TaskMcp, TaskSettings, TeamLaunch, Timing,
 };
 use ad_claude::pty::NativePty;
 use ad_claude::usage::{Pricer, Rates};
@@ -82,8 +81,6 @@ enum Report {
     /// What teams hear of a task that may be their leader.
     Team(TerminalReport),
     TurnEnded,
-    /// A usage limit stopped a task's turn.
-    UsageLimit(String, Box<LimitedTurn>),
 }
 
 /// What the manager needs from the server.
@@ -282,10 +279,6 @@ impl Host for ServerHost {
         let message = match event {
             // Only the teams and presets follow it.
             Event::Hook { .. } => return,
-            Event::UsageLimit { id, turn } => {
-                let _ = self.reports.send(Report::UsageLimit(id, turn));
-                return;
-            }
             Event::Terminal(terminal) => ("terminal", json!({ "terminal": terminal })),
             Event::Removed { id } => {
                 let _ = self.reports.send(Report::Removed(id.clone()));
@@ -332,7 +325,7 @@ fn preset_signal(event: &Event) -> Option<TerminalSignal> {
                 failed: error.is_some(),
             },
         },
-        Event::ApprovalNeeded { .. } | Event::UsageLimit { .. } => return None,
+        Event::ApprovalNeeded { .. } => return None,
     })
 }
 
@@ -344,7 +337,7 @@ fn team_report(event: &Event) -> Option<TerminalReport> {
             id: id.clone(),
             report: report.clone(),
         },
-        Event::ApprovalNeeded { .. } | Event::TurnFinished { .. } | Event::UsageLimit { .. } => {
+        Event::ApprovalNeeded { .. } | Event::TurnFinished { .. } => {
             return None;
         }
     })
@@ -468,12 +461,6 @@ pub fn start(
                     }
                 }
                 Report::TurnEnded => gp.ordinary_turn_ended(),
-                // The app is there: no task's Claude Code starts before it.
-                Report::UsageLimit(task, turn) => {
-                    if let Some(app) = slot.get().and_then(Weak::upgrade) {
-                        fallback::spawn(app, task, *turn);
-                    }
-                }
             }
         }
     });

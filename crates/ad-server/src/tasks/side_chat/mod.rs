@@ -30,7 +30,7 @@ use serde_json::{Map, Value, json};
 
 use self::log::{Cursor, Given};
 use super::model::{Payload, SideChatOf, Thread, Turn, now_ms};
-use super::{Changes, LiveTask, Origin, Tasks, blocking, handoff, lock, model};
+use super::{Changes, LiveTask, Origin, Tasks, blocking, lock, model};
 
 const MAX_QUESTION: usize = 20_000;
 /// The kinds of task, as the windows and `side-chats.json` name them.
@@ -386,11 +386,7 @@ impl Tasks {
         let title = match kind {
             THREAD => self
                 .thread(id)
-                .filter(|thread| {
-                    ordinary(thread)
-                        && !handoff::is_hidden(thread)
-                        && !lock(&self.removing).contains(id)
-                })
+                .filter(|thread| ordinary(thread) && !lock(&self.removing).contains(id))
                 .map(|thread| thread.title),
             _ => self.side.engines()?.source(kind, id),
         };

@@ -157,13 +157,7 @@ impl Tasks {
         }
         check_not_empty(&payload)?;
         let from_user = matches!(origin, Origin::User);
-        let from_app = matches!(origin, Origin::App { users: false });
-        if from_user && handoff::is_hidden(&thread) {
-            bail!(handoff::NOT_YET);
-        }
-        if from_user && handed_over(&thread) {
-            bail!(HANDED_OVER);
-        }
+        let from_app = matches!(origin, Origin::App);
         if let Some(owner) = self.owner() {
             owner.guard(&thread)?;
         }
@@ -213,7 +207,7 @@ impl Tasks {
         }
 
         let turn_id = format!("turn-{}", uuid::Uuid::new_v4());
-        let mut turn = Turn {
+        let turn = Turn {
             id: turn_id.clone(),
             started_at: now_ms(),
             ended_at: None,
@@ -231,22 +225,6 @@ impl Tasks {
             output_speed: None,
             extra: Map::new(),
         };
-        match &origin {
-            // As they are now: a change made while the turn runs applies from the next one.
-            // A team's tasks follow the team's own fallback (teams/fallback.rs).
-            Origin::User if side_chat::ordinary(&thread) && owner::team_of(&thread).is_none() => {
-                let routes = self.setup.fallback_routes();
-                if !routes.is_empty() {
-                    turn.extra.insert(fallback::ROUTES.into(), json!(routes));
-                }
-            }
-            Origin::Switch { from, to } => fallback::mark_continuation(&mut turn, from, to),
-            // Also keeps the turn from leading to another switch.
-            Origin::Takeover { from } => {
-                turn.extra.insert(fallback::STATE.into(), from.clone());
-            }
-            Origin::User | Origin::SideChat { .. } | Origin::App { .. } => {}
-        }
         let receipt = Receipt {
             message_id,
             payload: payload.clone(),
@@ -257,23 +235,12 @@ impl Tasks {
         let reply = receipt.reply();
         let mut transcript = previous.clone();
         let earlier_turns = !transcript.turns.is_empty();
-        // Saved together with the new turn, so that one switch makes at most one.
-        let switched = match &origin {
-            Origin::Switch { from, to } => fallback::mark_started(&mut transcript.turns, from, to),
-            Origin::User
-            | Origin::SideChat { .. }
-            | Origin::Takeover { .. }
-            | Origin::App { .. } => None,
-        };
         transcript.turns.push(turn);
         transcript.receipts.push(receipt);
         let live = Arc::new(LiveTask {
             thread_id: id.to_string(),
             side_chat: thread.side_chat_of.clone(),
             turn_id,
-            model: thread.model.clone().unwrap_or_default(),
-            reselected: AtomicBool::new(false),
-            from_app,
             cancel: CancellationToken::new(),
             state: Mutex::new(LiveState {
                 transcript,
@@ -324,9 +291,6 @@ impl Tasks {
             return Err(error.context("送信内容を保存できませんでした"));
         }
         self.publish_thread(id);
-        if let Some(turn) = &switched {
-            self.publish_other_turn(id, turn);
-        }
         self.publish_turn(&live);
         let job = Job {
             thread: self.thread(id).context(NOT_FOUND)?,
@@ -492,9 +456,6 @@ impl Tasks {
 
     /// `thread.cancel`.
     pub fn cancel(&self, id: &str) {
-        if let Some(switch) = lock(&self.switching).get(id) {
-            switch.cancel();
-        }
         if let Some(live) = self.live_task(id) {
             live.cancel.cancel();
         }
@@ -505,9 +466,6 @@ impl Tasks {
         let operation = self.operation(id);
         let _operation = operation.lock().await;
         let thread = self.check_open(id)?;
-        if handoff::is_hidden(&thread) {
-            bail!(handoff::NOT_YET);
-        }
         // A preset's worker runs as the start screen chose it.
         let preset = thread
             .extra
@@ -542,23 +500,6 @@ impl Tasks {
             }
             _ => None,
         };
-        let other_choice = changes
-            .model
-            .as_ref()
-            .is_some_and(|model| !model.is_empty() && thread.model.as_ref() != Some(model))
-            || changes
-                .effort
-                .as_ref()
-                .is_some_and(|effort| *effort != thread.effort);
-        let other_mode = changes
-            .permission_mode
-            .is_some_and(|mode| mode != thread.permission_mode);
-        if (other_choice || other_mode) && handed_over(&thread) {
-            bail!(HANDED_OVER);
-        }
-        if other_choice && let Some(live) = self.live_task(id) {
-            live.reselected.store(true, Ordering::SeqCst);
-        }
         self.edit(id, |thread| {
             if let Some(title) = changes.title {
                 let title: String = title.trim().chars().take(MAX_RENAME_CHARS).collect();

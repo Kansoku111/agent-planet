@@ -50,9 +50,6 @@ export type SettingsPatch = {
   sideChatChoices?: Partial<Record<SideChatKind, Choice>>
   /** Merged by kind; a new target drops the model not given with it. */
   subagentRoutes?: Partial<Record<RouteParent, Partial<SubagentRoute>>>
-  /** The whole list, refused unless `usageFallbackRoutesBase` is the list the edit started from. */
-  usageFallbackRoutes?: { model: string; effort: string }[]
-  usageFallbackRoutesBase?: Settings['usageFallbackRoutes']
   /** The whole list, refused unless `customInstructionItemsBase` is the list the edit started from. */
   customInstructionItems?: CustomInstructionItem[]
   customInstructionItemsBase?: CustomInstructionItem[]

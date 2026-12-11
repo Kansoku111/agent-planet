@@ -243,14 +243,6 @@ fn rename_deepseek(saved: &mut Map<String, Value>) {
         }
     }
     rename(saved.get_mut("defaultModel"));
-    for route in saved
-        .get_mut("usageFallbackRoutes")
-        .and_then(Value::as_array_mut)
-        .into_iter()
-        .flatten()
-    {
-        rename(route.get_mut("model"));
-    }
     for key in ["taskPresets", "subagentRoutes"] {
         for entry in saved
             .get_mut(key)
@@ -261,11 +253,6 @@ fn rename_deepseek(saved: &mut Map<String, Value>) {
             rename(entry.get_mut("model"));
         }
     }
-    rename(
-        saved
-            .get_mut("agentTeams")
-            .and_then(|teams| teams.get_mut("leaderFallback")),
-    );
     if let Some(Value::Object(visibility)) = saved.get_mut("modelVisibility") {
         let renamed = std::mem::take(visibility)
             .into_iter()

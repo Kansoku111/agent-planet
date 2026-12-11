@@ -59,13 +59,6 @@ pub struct TurnEnded {
     pub raw_error: Option<String>,
     /// The last reply of the turn.
     pub answer: String,
-    /// The app wrote the turn's message (a team's report, say), not the user.
-    pub from_app: bool,
-    pub user_text: String,
-    pub user_images: Vec<FileRef>,
-    /// The model the turn started with, and whether another was chosen while it ran.
-    pub model: String,
-    pub reselected: bool,
     /// The turn's usage score, if it was priced.
     pub score: Option<Value>,
     /// The app is stopping, which cut the turn off.
@@ -169,9 +162,9 @@ impl Tasks {
         }
     }
 
-    /// Whether a turn runs, or the task is being switched to another model.
+    /// Whether a turn runs.
     pub fn running(&self, id: &str) -> bool {
-        super::lock(&self.live).contains_key(id) || super::lock(&self.switching).contains_key(id)
+        super::lock(&self.live).contains_key(id)
     }
 
     pub fn exists(&self, id: &str) -> bool {
@@ -288,21 +281,7 @@ impl Tasks {
         message_id: String,
     ) -> anyhow::Result<Value> {
         let payload = Payload { text, images };
-        self.send_with(id, payload, message_id, super::Origin::App { users: false })
-            .await
-    }
-
-    /// [`Tasks::send_from_app`] with the user's own message again, after the app moved the
-    /// task to another model: the turn is the user's for the goal, as the first one was.
-    pub async fn send_again_for_user(
-        self: &Arc<Self>,
-        id: &str,
-        text: String,
-        images: Vec<FileRef>,
-    ) -> anyhow::Result<Value> {
-        let payload = Payload { text, images };
-        let message_id = uuid::Uuid::new_v4().to_string();
-        self.send_with(id, payload, message_id, super::Origin::App { users: true })
+        self.send_with(id, payload, message_id, super::Origin::App)
             .await
     }
 

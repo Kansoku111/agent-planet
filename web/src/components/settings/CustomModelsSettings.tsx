@@ -69,7 +69,7 @@ function CustomModelList({ server }: { server: AppState }) {
     if (saving || stale || problem || (usesClaude && !auth.ready)) return
     setSaving(true)
     try {
-      if (usesClaude && !await act('fallback.confirmClaude', { workspace, confirmation: auth.confirmation })) return
+      if (usesClaude && !await act('claude.confirmAuth', { workspace, confirmation: auth.confirmation })) return
       const trimmed = models.map((model) => ({ ...model, name: model.name.trim(), checkCommand: model.checkCommand.trim() }))
       const result = await act('settings.update', { patch: { customModels: trimmed, customModelsBase: base } })
       if (result) {

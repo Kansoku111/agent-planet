@@ -434,7 +434,7 @@ export function TerminalChat({ terminal, turns, omitted, loaded, error, settling
       {terminal.state === 'running' && terminal.activity === 'approval' && (
         <DialogCard key={terminal.id} terminalId={terminal.id} onShowScreen={onShowScreen} />
       )}
-      {terminal.state === 'stopped' && !terminal.fallbackTo && (
+      {terminal.state === 'stopped' && (
         <div className="terminal-note terminal-chat-note">
           <span>Claude Code は止まっています</span>
           <button type="button" className="button" onClick={onRestart}>会話を再開</button>

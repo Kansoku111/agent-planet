@@ -136,7 +136,6 @@ impl Thread {
         summary["status"] = status.into();
         summary["pendingApproval"] = pending_approval.into();
         summary["toolMode"] = tool_mode_of(self).into();
-        super::handoff::hide_switch(&mut summary);
         summary
     }
 }

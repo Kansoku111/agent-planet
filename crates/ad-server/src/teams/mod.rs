@@ -16,7 +16,7 @@ mod approvals;
 mod children;
 mod deliver;
 mod events;
-mod fallback;
+mod leader_switch;
 pub mod model;
 pub mod prompts;
 mod report;
@@ -50,7 +50,7 @@ use crate::tasks::model::Thread;
 use crate::tasks::owner::{self, Heard};
 use model::{Child, ChildKind, LeaderKind, QueueItem, Team};
 
-pub(crate) use fallback::workflow_effort;
+pub(crate) use leader_switch::workflow_effort;
 pub use terminal::TerminalReport;
 pub(crate) use tools::{effort_supported, levels_in};
 pub use user::{CreateRequest, LeaderChange};
@@ -257,14 +257,7 @@ impl Teams {
         .context("チームの子の記録を開けません")?;
         let file = paths.home.join(TEAMS_FILE);
         let (saved, recovery) = read_saved(&file)?;
-        let (mut teams, unread) = model::restore(&saved);
-        for team in &mut teams {
-            if std::mem::take(&mut team.leader_fallback_pending) {
-                team.leader_fallback_error = Some(
-                    "切り替え中にアプリが終了しました。リーダーと作業状態を確認してください".into(),
-                );
-            }
-        }
+        let (teams, unread) = model::restore(&saved);
         let (events, inbox) = mpsc::unbounded_channel();
         let teams = Arc::new_cyclic(|me| Teams {
             me: me.clone(),
@@ -621,18 +614,6 @@ impl Teams {
                 "id": ask.id, "at": ask.at, "text": ask.text, "childId": ask.child_id,
             })).collect::<Vec<_>>(),
         });
-        if team.shared_fallback_policy {
-            summary["sharedFallbackPolicy"] = true.into();
-            if let Some(routes) = &team.usage_fallback_routes {
-                summary["usageFallbackRoutes"] = json!(routes);
-            }
-        }
-        if team.leader_fallback_used {
-            summary["leaderFallbackUsed"] = true.into();
-        }
-        if let Some(error) = &team.leader_fallback_error {
-            summary["leaderFallbackError"] = error.as_str().into();
-        }
         if team.is_retired_eco() {
             summary["retiredEco"] = true.into();
         }

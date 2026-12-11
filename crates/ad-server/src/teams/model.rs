@@ -178,13 +178,6 @@ pub struct Ask {
     pub done: bool,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub struct Route {
-    pub model: String,
-    #[serde(default)]
-    pub effort: String,
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RetiredLeader {
     pub id: String,
@@ -218,16 +211,6 @@ pub struct Team {
     pub queue: Vec<QueueItem>,
     #[serde(default)]
     pub asks: Vec<Ask>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub usage_fallback_routes: Option<Vec<Route>>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub shared_fallback_policy: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub leader_fallback_used: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub leader_fallback_pending: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub leader_fallback_error: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub retired_leaders: Vec<RetiredLeader>,
     /// What each member's task has cost, kept when the task is removed.

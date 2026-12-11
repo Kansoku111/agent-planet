@@ -217,7 +217,7 @@ impl Teams {
         let Some(team) = self.team(team_id) else {
             return;
         };
-        if team.is_retired_eco() || team.delivery_failed || team.leader_fallback_error.is_some() {
+        if team.is_retired_eco() || team.delivery_failed {
             return;
         }
         if team.leader_kind == LeaderKind::Terminal {
@@ -466,7 +466,7 @@ impl Teams {
             bail!(super::SWITCHED_AWAY);
         }
         if state.switching.contains(&team.id) {
-            bail!(super::fallback::SWITCHING);
+            bail!(super::leader_switch::SWITCHING);
         }
         if team.leader_id != task_id {
             bail!(super::SWITCHED_AWAY);

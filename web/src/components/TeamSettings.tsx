@@ -12,12 +12,9 @@ import { TeamHarness } from './TeamHarness'
 import { TeamPresetMenu } from './TeamPresetMenu'
 import { imeComposing } from '../drafts'
 import { ModeSection } from './ModeSections'
-import { FallbackSummary } from './FallbackSummary'
 import { ModelField, type ModelGroup, groupsHold, holds, modelGroups } from './WorkflowModelField'
 import { Dropdown, MenuDivider, MenuHeading, MenuItem } from './Popover'
 import { needsClaudeAuth, type AuthConsentState } from '../team-auth-consent'
-import { workflowEffortSupported, workflowLevels } from '../../shared/workflow-effort.js'
-import { usageFallbackChoice } from '../../shared/usage-fallback.js'
 import { MAX_CHILDREN_LIMIT, MAX_TEAM_MODELS, TEAM_ROLE_HARNESS_MAX, TEAM_TAG_MAX } from '../../shared/team-limits.js'
 import { usesClaudeApi } from '../subagent-routes'
 import { PtcToggle, ptcUnavailable } from './PtcToggle'
@@ -462,21 +459,11 @@ export function TeamStartDialog({ workspace }: { workspace: string }) {
   const close = () => setState({ teamStart: null })
   if (!server || !draft) return null
   const change: Change = (patch) => setDraft((current) => (current ? applyPatch(current, patch) : current))
-  const leaderModel = draft.leaderProvider === 'claude' ? draft.leader.model : draft.leaderProvider === 'gpt' ? gptLeaderModel(draft) : draft.rpiLeader?.model
-  const leaderValue = leaderModel ? modelValue({ provider: draft.leaderProvider, model: leaderModel }) : draft.leaderProvider === 'claude' ? 'claude:' : ''
-  const shared = Array.isArray(server.settings.usageFallbackRoutes)
-  const target = shared ? usageFallbackChoice(server.settings.usageFallbackRoutes, leaderValue) : null
-  const fallback = shared ? target?.model ?? '' : draft.leaderFallback ?? ''
-  const effort = shared ? target?.effort ?? '' : draft.fallbackEffort ?? ''
-  const needsAuth = needsClaudeAuth({ ...draft, leaderFallback: fallback }, undefined, server.settings.customModels) || Boolean(server.settings.usageFallbackRoutes?.some((route) => route.model.startsWith('claude:')))
-  // Then the consent has to say that it is for the fallback, which this dialog does not show.
-  const fallbackOnlyAuth = !needsClaudeAuth({ ...draft, leaderFallback: '' }, undefined, server.settings.customModels)
-  const noFallback = draft.leaderProvider === 'codex'
-  const fallbackReady = !fallback || (!noFallback && !fallback.startsWith('agy:') && !fallback.startsWith('codex:') && fallback !== leaderValue && groupsHold(teamModelGroups(server), fallback) && workflowEffortSupported(effort, workflowLevels(server.catalog, fallback)))
+  const needsAuth = needsClaudeAuth(draft, undefined, server.settings.customModels)
   // A retired leader, or the children's removed settings, must be fixed first: nothing is started in its place.
   const blocked = isRetiredProvider(draft.leaderProvider) || retiredChildBlock(draft)
   const start = async () => {
-    if (!fallbackReady || blocked || (needsAuth && !auth.ready)) return
+    if (blocked || (needsAuth && !auth.ready)) return
     setStarting(true)
     const started = await startTeam(workspace, draft, needsAuth ? auth.confirmation : undefined)
     setStarting(false)
@@ -492,11 +479,6 @@ export function TeamStartDialog({ workspace }: { workspace: string }) {
         </p>
         <p className="muted">Claude の自動処理には「Claude（API）」の子を推奨します。選択は自動で変更せず、API 利用は従量課金です。</p>
         <LeaderSection server={server} config={draft} onChange={change} />
-        {/* The fallback is not shown here; only a choice that keeps the team from starting is. */}
-        {!fallbackReady && <p className="team-warning">
-          {noFallback ? `${PROVIDER_NAME[draft.leaderProvider]}リーダーは利用上限時の切り替えに対応していないため` : '利用上限時の切り替え先が使えないため'}、始められません。
-          <button type="button" className="link-button" onClick={() => setState({ settingsOpen: 'models' })}>設定 → モデルを開く</button>
-        </p>}
         <section className="account-card">
           <ChildCount config={draft} onChange={change} />
           <LeanChildrenSwitch config={draft} onChange={change} />
@@ -515,11 +497,11 @@ export function TeamStartDialog({ workspace }: { workspace: string }) {
             <BypassSwitch config={draft} onChange={change} />
           </section>
         )}
-        {needsAuth && <ClaudeAuthConsent key={authRevision} workspace={workspace} fallback={fallbackOnlyAuth} onChange={setAuth} />}
+        {needsAuth && <ClaudeAuthConsent key={authRevision} workspace={workspace} onChange={setAuth} />}
       </div>
       <div className="modal-actions">
         <button type="button" className="button" onClick={close}>キャンセル</button>
-        <button type="button" className="button primary" disabled={starting || !draft.models?.length || !fallbackReady || blocked || (needsAuth && !auth.ready)} onClick={() => void start()}>始める</button>
+        <button type="button" className="button primary" disabled={starting || !draft.models?.length || blocked || (needsAuth && !auth.ready)} onClick={() => void start()}>始める</button>
       </div>
     </Modal>
   )
@@ -561,9 +543,6 @@ export function TeamConfigDialog({ team, onClose }: { team: TeamSummary; onClose
   const leaderToClaude = leaderChanged && nextLeader.model.startsWith('claude:')
   const needsAuth = needsClaudeAuth(draft, team, server.settings.customModels) || leaderToClaude
   const showAuth = needsAuth || team.children.some((child) => child.kind === 'agent' && child.state !== 'removed')
-  const teamTarget = team.sharedFallbackPolicy && Array.isArray(team.usageFallbackRoutes) && !team.leaderFallbackUsed ? usageFallbackChoice(team.usageFallbackRoutes, currentLeader) : null
-  const teamFallback = teamTarget?.model ?? (team.sharedFallbackPolicy && Array.isArray(team.usageFallbackRoutes) && !team.leaderFallbackUsed ? '' : draft.leaderFallback ?? '')
-  const teamFallbackEffort = teamTarget?.effort ?? (team.sharedFallbackPolicy && Array.isArray(team.usageFallbackRoutes) && !team.leaderFallbackUsed ? '' : draft.fallbackEffort ?? '')
   // Removed settings the team cannot run with are cleared before saving, so the leader does not switch while the rest is refused.
   const retiredBlock = retiredChildBlock(draft)
   // The server refuses a PTC change while the team's tasks work.
@@ -607,10 +586,6 @@ export function TeamConfigDialog({ team, onClose }: { team: TeamSummary; onClose
         </section>
         <RetiredOn config={draft} onChange={change} />
         <ChildModels server={server} config={draft} onChange={change} />
-        {team.leaderKind === 'codex' ? <p className="muted">Codexリーダーのフォールバックには対応していません。</p>
-          : <FallbackSummary server={server} value={teamFallback} effort={teamFallbackEffort} shared={Boolean(team.sharedFallbackPolicy)}
-            sourceSelected={Boolean(currentLeader)} disabled={saving} frozen />}
-        {team.leaderFallbackUsed && <p className="muted">このチームではフォールバックを使用済みです。</p>}
         {!draft.models?.length && <p className="team-warning">子に使うモデルを少なくとも一つ選んでください。</p>}
         {showAuth && <ClaudeAuthConsent key={authRevision} workspace={team.workspace} teamId={team.id} onChange={setAuth} />}
       </div>

@@ -12,7 +12,7 @@ use super::children::resume_key;
 use super::deliver::Extra;
 use super::model::LeaderKind;
 use super::prompts::{self, describe_tool};
-use super::{Asked, Teams, add_member_score, fallback};
+use super::{Asked, Teams, add_member_score};
 use crate::tasks::model::TurnStatus;
 use crate::tasks::owner::{Heard, TurnEnded};
 
@@ -49,7 +49,6 @@ impl Teams {
             };
             state.working_leaders.remove(&team_id);
             if let Some(team) = state.team_mut(&team_id) {
-                team.leader_fallback_error = None;
                 for ask in &mut team.asks {
                     ask.done = true;
                 }
@@ -85,15 +84,6 @@ impl Teams {
             };
             if team.leader_kind != LeaderKind::Thread {
                 return;
-            }
-            if ended.status == TurnStatus::Error {
-                if self.start_fallback(&team_id, &ended) {
-                    self.lock().working_leaders.remove(&team_id);
-                    self.save().await;
-                    return;
-                }
-                let text = error_text.as_deref().unwrap_or_default();
-                self.note_fallback_failed(&team_id, text, ended.error.as_deref());
             }
             self.on_leader_finished(&team_id).await;
             return;
@@ -351,7 +341,7 @@ impl Teams {
             AgyEvent::Finished {
                 task_id,
                 status,
-                error,
+                error: _,
             } => {
                 if status == "stopped" && self.closing() {
                     return;
@@ -364,15 +354,6 @@ impl Teams {
                     .is_some_and(|team| team.leader_kind == LeaderKind::Agy)
                 {
                     return;
-                }
-                if status == "error" {
-                    let error = error.unwrap_or_default();
-                    if self.start_replacing_fallback(&team_id, &error) {
-                        self.lock().working_leaders.remove(&team_id);
-                        self.save().await;
-                        return;
-                    }
-                    self.note_fallback_failed(&team_id, &error, None);
                 }
                 self.on_leader_finished(&team_id).await;
             }
@@ -406,20 +387,6 @@ impl Teams {
             };
             if team.leader_kind != LeaderKind::Codex {
                 return;
-            }
-            if status == "error"
-                && error.as_deref().is_some_and(fallback::is_usage_limit)
-                && (!team.settings().leader_fallback.is_empty()
-                    || team
-                        .usage_fallback_routes
-                        .as_ref()
-                        .is_some_and(|routes| !routes.is_empty()))
-                && let Some(team) = self.lock().team_mut(&team_id)
-            {
-                team.leader_fallback_error = Some(
-                    "Codexリーダーのフォールバックはまだ利用できません。モデルと作業状態を確認してください。"
-                        .into(),
-                );
             }
             self.on_leader_finished(&team_id).await;
             return;

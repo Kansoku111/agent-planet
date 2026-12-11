@@ -16,8 +16,8 @@ use serde_json::{Map, Value, json};
 
 use super::children::resume_key;
 use super::deliver::Extra;
-use super::model::{Child, ChildKind, Followup, LeaderKind, Route, Team};
-use super::{RETIRED, Teams, fallback, now_ms, prompts, retired_message, tools};
+use super::model::{Child, ChildKind, Followup, LeaderKind, Team};
+use super::{RETIRED, Teams, now_ms, prompts, retired_message, tools};
 use crate::tasks::owner::OwnedTask;
 
 const LEADER_TITLE: &str = "エージェントチーム";
@@ -46,14 +46,7 @@ pub struct LeaderChange {
 
 /// The settings keys a running team's panel may change.
 fn changeable(patch: &Value) -> Value {
-    let keys = [
-        "models",
-        "maxChildren",
-        "retiredProviders",
-        "leaderFallback",
-        "fallbackEffort",
-        "toolMode",
-    ];
+    let keys = ["models", "maxChildren", "retiredProviders", "toolMode"];
     let mut allowed = Map::new();
     for key in keys {
         if let Some(value) = patch.get(key) {
@@ -131,7 +124,7 @@ impl Teams {
         let settings = app.backend.settings.get();
         let saved = &settings.agent_teams;
         let patch = request.choices.as_object().cloned().unwrap_or_default();
-        let mut config = saved
+        let config = saved
             .merged(&Value::Object(patch))
             .map_err(|reason| anyhow!(reason))?;
         config.check_children().map_err(|reason| anyhow!(reason))?;
@@ -179,11 +172,6 @@ impl Teams {
             children: Vec::new(),
             queue: Vec::new(),
             asks: Vec::new(),
-            usage_fallback_routes: None,
-            shared_fallback_policy: false,
-            leader_fallback_used: false,
-            leader_fallback_pending: false,
-            leader_fallback_error: None,
             retired_leaders: Vec::new(),
             score_members: Map::new(),
             stopped: false,
@@ -191,30 +179,6 @@ impl Teams {
             extra: Map::new(),
             delivery_failed: false,
         };
-        let routes = app.setup.fallback_routes();
-        if !routes.is_empty() {
-            // The whole ordered list is kept, so that a later change of the leader's model
-            // still passes over the provider whose limit was reached.
-            let routes: Vec<Route> = routes
-                .into_iter()
-                .map(|route| Route {
-                    model: route.model,
-                    effort: route.effort,
-                })
-                .collect();
-            let choice = fallback::choose_route(&routes, &current);
-            config.leader_fallback = choice.map(|route| route.model.clone()).unwrap_or_default();
-            config.fallback_effort = choice.map(|route| route.effort.clone()).unwrap_or_default();
-            team.usage_fallback_routes = Some(routes);
-            team.shared_fallback_policy = true;
-        }
-        if !config.leader_fallback.is_empty() {
-            config.fallback_effort =
-                self.check_fallback(kind, &config.leader_fallback, &config.fallback_effort)?;
-            if config.leader_fallback == current {
-                bail!("フォールバック先はリーダーと別のモデルを選んでください");
-            }
-        }
         if let Some(confirmation) = &request.auth {
             self.confirm_claude(Path::new(&workspace), confirmation, None)
                 .await?;
@@ -230,8 +194,7 @@ impl Teams {
             LeaderKind::Thread => self.lead_with_task(team, &config, current, effort).await?,
             LeaderKind::Agy => self.lead_with_agy(team, &config, &model).await?,
         };
-        let keep_fallback = !app.setup.fallback_routes().is_empty();
-        self.remember(&config, &workspace, keep_fallback)?;
+        self.remember(&config, &workspace)?;
         self.changed(&id).await;
         let mut result = reply;
         result["team"] = self.summary(&id).context(super::NOT_FOUND)?;
@@ -467,12 +430,7 @@ impl Teams {
     }
 
     /// The chosen composition is what the next team starts with.
-    fn remember(
-        &self,
-        config: &TeamSettings,
-        workspace: &str,
-        keep_fallback: bool,
-    ) -> anyhow::Result<()> {
+    fn remember(&self, config: &TeamSettings, workspace: &str) -> anyhow::Result<()> {
         let app = self.app()?;
         let before = app.config_view();
         let mine = app.backend.my_pc().to_path_buf();
@@ -482,13 +440,7 @@ impl Teams {
             {
                 settings.workspaces.insert(0, workspace.to_string());
             }
-            let mut next = config.clone();
-            // A choice resolved from the shared list is no preference of the team's own.
-            if keep_fallback {
-                next.leader_fallback = settings.agent_teams.leader_fallback.clone();
-                next.fallback_effort = settings.agent_teams.fallback_effort.clone();
-            }
-            settings.agent_teams = next;
+            settings.agent_teams = config.clone();
             Ok(())
         })?;
         app.publish_config(&before);
@@ -510,8 +462,7 @@ impl Teams {
         Ok(json!({ "team": team }))
     }
 
-    /// `team.update`: child choices are reported to the leader; a fallback only affects a
-    /// later limit.
+    /// `team.update`: child choices are reported to the leader.
     pub async fn update_config(
         self: &Arc<Self>,
         team_id: &str,
@@ -525,32 +476,9 @@ impl Teams {
         }
         let team = self.editable(team_id)?;
         let current = team.settings();
-        let mut next = current
+        let next = current
             .merged(&changeable(patch))
             .map_err(|reason| anyhow!(reason))?;
-        let fallback_changed = next.leader_fallback != current.leader_fallback
-            || next.fallback_effort != current.fallback_effort;
-        if fallback_changed {
-            if team.shared_fallback_policy {
-                bail!("このチームのフォールバックは開始時の共通設定で固定されています");
-            }
-            if self.lock().switching.contains(team_id) || team.leader_fallback_pending {
-                bail!("リーダーの切り替え中はフォールバックを変更できません");
-            }
-            if team.leader_fallback_used {
-                bail!("このチームではフォールバックを使用済みです");
-            }
-            if !next.leader_fallback.is_empty() {
-                next.fallback_effort = self.check_fallback(
-                    team.leader_kind,
-                    &next.leader_fallback,
-                    &next.fallback_effort,
-                )?;
-                if self.leader_model(&team).as_deref() == Some(next.leader_fallback.as_str()) {
-                    bail!("フォールバック先はリーダーと別のモデルを選んでください");
-                }
-            }
-        }
         next.check_children().map_err(|reason| anyhow!(reason))?;
         let tool_mode_changed = next.tool_mode != current.tool_mode;
         if tool_mode_changed {

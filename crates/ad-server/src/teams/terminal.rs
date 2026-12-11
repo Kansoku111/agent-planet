@@ -426,10 +426,7 @@ impl Teams {
                     HookReport::Prompt { team_marks, .. } => {
                         self.on_leader_prompt(&team_id, &id, &team_marks).await;
                     }
-                    HookReport::Stopped { error: Some(error) } => {
-                        self.on_leader_failed(&team_id, &error).await;
-                    }
-                    HookReport::Stopped { error: None } => {}
+                    HookReport::Stopped { .. } => {}
                 }
             }
         }
@@ -508,16 +505,6 @@ impl Teams {
         if changed {
             self.changed(team_id).await;
         }
-    }
-
-    /// A turn of the leader ended on an API error (its StopFailure hook).
-    async fn on_leader_failed(self: &Arc<Self>, team_id: &str, error: &str) {
-        if self.start_replacing_fallback(team_id, error) {
-            self.lock().working_leaders.remove(team_id);
-            return self.save().await;
-        }
-        self.note_fallback_failed(team_id, error, None);
-        self.changed(team_id).await;
     }
 }
 

@@ -10,9 +10,6 @@ pub fn for_tasks(settings: &Settings) -> TaskSettings {
         instructions: settings.custom_instructions(true),
         code_mode: settings.claude_code_mode,
         subagents: subagents(settings),
-        usage_fallback_routes: serde_json::json!(
-            settings.usage_fallback_routes.clone().unwrap_or_default()
-        ),
     }
 }
 
