@@ -325,10 +325,11 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
         && local.as_ref().is_none_or(|local| local.web_search);
     let mcp_scope = policy.as_ref().map_or(McpScope::All, |policy| policy.mcp);
     let escalation = !side && policy.as_ref().is_none_or(|policy| policy.escalation);
-    // PTC replaces the built-in tools with `js`; everything else the turn offers stays. A team
-    // turn without the built-in tools gets no `js` either. Without Node the turn fails with the
+    // PTC replaces the built-in tools with `js`; everything else the turn offers stays. A lean
+    // team child (`builtin_tools` off) loses only the built-in MCP servers and keeps `js`; only
+    // a local model without the basic tools gets neither. Without Node the turn fails with the
     // reason: it never runs native instead (docs/ptc.md).
-    let ptc_turn = match ptc::is_ptc(&thread) && builtin_tools_on && basic_tools_on {
+    let ptc_turn = match ptc::is_ptc(&thread) && basic_tools_on {
         true => Some(ptc::Turn {
             setup: tasks
                 .ptc

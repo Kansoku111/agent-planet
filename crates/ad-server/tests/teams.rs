@@ -919,7 +919,8 @@ async fn a_team_set_to_ptc_runs_its_tasks_with_js() {
 }
 
 /// Claude through the app's own agent (`claudeApi`) is a task like the others: a team set to
-/// PTC gives its leader and children `js` on the Anthropic provider, not the built-in tools.
+/// PTC gives its leader and children `js` on the Anthropic provider, not the built-in tools. A
+/// lean child loses the built-in MCP servers only: it used to run native without a word.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_claude_api_team_set_to_ptc_runs_its_tasks_with_js() {
     let folder = Folder::new();
@@ -940,6 +941,7 @@ async fn a_claude_api_team_set_to_ptc_runs_its_tasks_with_js() {
         &mut window,
         json!({ "workspace": work, "choices": choices(json!({
             "toolMode": "ptc",
+            "leanChildren": true,
             "leaderProvider": "claudeApi",
             "rpiLeader": { "provider": "claudeApi", "model": "scripted-claude", "effort": "medium" },
             "models": [{ "provider": "claudeApi", "model": "scripted-claude", "effort": "medium" }],
