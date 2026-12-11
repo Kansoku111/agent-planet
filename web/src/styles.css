@@ -737,12 +737,23 @@ select:focus {
   flex: 1;
 }
 
-.nav-button kbd {
-  opacity: 0;
+/* The newest tasks of any project, each on its project's color. */
+.recent-tasks {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 
-.nav-button:hover kbd {
-  opacity: 1;
+.recent-tasks ul {
+  margin: 0;
+  padding: 0;
+  border-radius: 8px;
+  list-style: none;
+}
+
+.recent-tasks .tinted {
+  background: hsl(var(--group-hue) calc(var(--group-saturation) + 10%) var(--group-lightness) / var(--group-tint));
 }
 
 .search {
@@ -1059,13 +1070,13 @@ select:focus {
   color: var(--text);
 }
 
-.task-group .thread-button {
+:is(.task-group, .recent-tasks) .thread-button {
   padding-left: 33px;
 }
 
 /* A row that starts with its kind's mark (CL, GP, AG, TM) puts the mark where the others leave
    space, so every title starts at the same place. */
-.task-group .thread-button:has(> .cl-mark:first-child) {
+:is(.task-group, .recent-tasks) .thread-button:has(> .cl-mark:first-child) {
   padding-left: 10px;
 }
 
@@ -1119,8 +1130,8 @@ select:focus {
 
 .task-tree.selecting { user-select: none; }
 .task-tree.selecting .task-group-actions { position: static; opacity: 1; }
-.task-tree.selecting .thread-checkbox + .thread-button { padding-left: 8px; }
-.task-tree.selecting .thread-checkbox + .thread-button:has(> .cl-mark:first-child) { padding-left: 8px; }
+:is(.task-tree, .recent-tasks).selecting .thread-checkbox + .thread-button { padding-left: 8px; }
+:is(.task-tree, .recent-tasks).selecting .thread-checkbox + .thread-button:has(> .cl-mark:first-child) { padding-left: 8px; }
 
 .thread-row.selected {
   background: var(--bg-active);
@@ -1136,7 +1147,7 @@ select:focus {
   cursor: pointer;
 }
 
-.task-tree.selecting .thread-row:hover .thread-time { visibility: visible; }
+:is(.task-tree, .recent-tasks).selecting .thread-row:hover .thread-time { visibility: visible; }
 
 .thread-button {
   display: flex;
@@ -4489,11 +4500,11 @@ button.history-hit:hover { background: var(--bg-hover); }
   font-size: 9px;
 }
 
-.task-group .terminal-row .thread-button {
+:is(.task-group, .recent-tasks) .terminal-row .thread-button {
   padding-left: 10px;
 }
 
-.task-tree.selecting .terminal-row .thread-checkbox + .thread-button {
+:is(.task-tree, .recent-tasks).selecting .terminal-row .thread-checkbox + .thread-button {
   padding-left: 8px;
 }
 

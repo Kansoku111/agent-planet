@@ -2,11 +2,11 @@ import { createPortal } from 'react-dom'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import {
   Archive, ArchiveRestore, ArrowLeft, Folder, FolderOpen, FolderPlus, Loader2, Monitor, MoreHorizontal, PanelLeftClose, Palette, Pencil, Plus,
-  CheckSquare, ChevronDown, ChevronUp, Copy, History, Pin, PinOff, Search, Settings, Sparkles, SquarePen, Trash2, X,
+  CheckSquare, ChevronDown, ChevronUp, Copy, History, Pin, PinOff, Search, Settings, Sparkles, Trash2, X,
 } from 'lucide-react'
 import { act, getState, isNarrow, navigate, request, setState, startAgyTask, startCodexTask, startTerminal, toast, useStore } from '../store'
 import { includesTeamLeader, selectThreadRange } from '../thread-selection'
-import { groupRows, visibleRows, MAX_ROWS, VISIBLE_ROWS } from '../task-rows'
+import { groupRows, recentRows, visibleRows, MAX_ROWS, VISIBLE_ROWS } from '../task-rows'
 import { threadMarkdown } from '../thread-transcript'
 import { ConfirmDialog, Modal } from './Modal'
 import { ProjectColorDialog } from './ProjectColorDialog'
@@ -16,7 +16,7 @@ import { PROJECT_COLORS, projectColor } from '../projectColors'
 import { Dropdown, MenuItem } from './Popover'
 import { openProjectDialog } from './ProjectDialog'
 import { teamNeedsUser, useLedTeam } from './TeamPanel'
-import { usePresetWorking } from './TaskPresets'
+import { presetRunActive, usePresetWorking } from './TaskPresets'
 import { RenameInput } from './RenameInput'
 import { HistorySearch } from './HistorySearch'
 import { ImproveKindItems } from './ImproveMenu'
@@ -109,6 +109,36 @@ function CopyHistoryDialog({ text, onClose }: { text: string; onClose: () => voi
 }
 
 const childWorking = (team: ReturnType<typeof useLedTeam>) => Boolean(team?.children.some((child) => child.state === 'running' || child.state === 'approval'))
+
+// A team's children show in their leader's panel, not as tasks of their own.
+const listedThread = (thread: ThreadSummary) => !thread.team?.childId && !thread.ab && !thread.preset
+const listedCodex = (task: CodexTaskSummary) => !task.ab && (!task.team || task.team.role === 'leader')
+
+type TaskRowData = ReturnType<typeof groupRows>[number]
+
+/** What the row itself shows as under way: a turn, background work or a pending approval. */
+function rowWorking(row: TaskRowData) {
+  if (row.thread) return row.thread.status === 'running' || Boolean(row.thread.pendingApproval)
+  if (row.codex) return row.codex.status === 'running' || Boolean(row.codex.pendingApproval)
+  if (row.agy) return row.agy.state === 'running' || Boolean(row.agy.pendingApproval)
+  const terminal = row.terminal!
+  return terminal.state === 'running' && (terminal.activity === 'running' || terminal.activity === 'approval' || terminal.background > 0)
+}
+
+function groupTint(color: number) {
+  const chosen = color >= 0 ? PROJECT_COLORS[color] : undefined
+  return chosen
+    ? { '--group-hue': chosen.hue, '--group-saturation': `${chosen.saturation}%`, '--group-lightness': `${chosen.lightness}%` } as CSSProperties
+    : undefined
+}
+
+function TaskRow({ row, activeId, selection }: { row: TaskRowData; activeId: string | null; selection: ThreadSelection }) {
+  const active = activeId === row.id
+  if (row.thread) return <ThreadRow thread={row.thread} active={active} selection={selection} />
+  if (row.codex) return <CodexRow task={row.codex} active={active} selection={selection} />
+  if (row.agy) return <AgyRow task={row.agy} active={active} selection={selection} />
+  return <TerminalRow terminal={row.terminal!} active={active} selection={selection} />
+}
 
 function ThreadStatus({ thread }: { thread: ThreadSummary }) {
   // A GPT team leader also shows what its children are doing, as a Claude leader does.
@@ -490,10 +520,7 @@ const TaskGroup = memo(function TaskGroup({ group, collapsed, onToggle, expanded
   }
   const Icon = group.pc ? Monitor : open && hasRows ? FolderOpen : Folder
   const color = group.color
-  const chosen = color >= 0 ? PROJECT_COLORS[color] : undefined
-  const tint = chosen
-    ? { '--group-hue': chosen.hue, '--group-saturation': `${chosen.saturation}%`, '--group-lightness': `${chosen.lightness}%` } as CSSProperties
-    : undefined
+  const tint = groupTint(color)
   return (
     <section className={`task-group ${tint ? 'tinted' : ''}`} style={tint}>
       <div className="task-group-head">
@@ -613,11 +640,7 @@ const TaskGroup = memo(function TaskGroup({ group, collapsed, onToggle, expanded
               </button>
             </li>
           )}
-          {shownRows.map((row) => (row.thread
-            ? <ThreadRow key={row.id} thread={row.thread} active={activeId === row.id} selection={selection} />
-            : row.codex ? <CodexRow key={row.id} task={row.codex} active={activeId === row.id} selection={selection} />
-            : row.agy ? <AgyRow key={row.id} task={row.agy} active={activeId === row.id} selection={selection} />
-            : <TerminalRow key={row.id} terminal={row.terminal!} active={activeId === row.id} selection={selection} />))}
+          {shownRows.map((row) => <TaskRow key={row.id} row={row} activeId={activeId} selection={selection} />)}
         </ul>
       )}
       {open && more > 0 && !searching && (
@@ -642,6 +665,8 @@ export function Sidebar() {
   const names = useStore((state) => state.server?.settings.projectNames)
   const colors = useStore((state) => state.server?.settings.projectColors)
   const accounts = useStore((state) => state.server?.accounts)
+  const teams = useStore((state) => state.server?.teams)
+  const presets = useStore((state) => state.server?.taskPresets)
   const updateOffered = useStore((state) => {
     const updates = state.server?.updates
     return Boolean(updates && (updates.app?.available || updates.codex.available || updates.claude.available || updates.agy.available))
@@ -676,10 +701,9 @@ export function Sidebar() {
       }
       return map
     }
-    // A team's children show in their leader's panel, not as tasks of their own.
-    const threadsByWs = byWorkspace(threads.filter((thread) => !thread.team?.childId && !thread.ab && !thread.preset && shown(thread)))
+    const threadsByWs = byWorkspace(threads.filter((thread) => listedThread(thread) && shown(thread)))
     const terminalsByWs = byWorkspace(terminals.filter((terminal) => shown(terminal)))
-    const codexByWs = byWorkspace(codex.filter((task) => !task.ab && (!task.team || task.team.role === 'leader') && shown(task)))
+    const codexByWs = byWorkspace(codex.filter((task) => listedCodex(task) && shown(task)))
     const agyByWs = byWorkspace(agy.filter((task) => shown(task)))
     // My PC first, then projects in recent-use order, then any project only a task remembers.
     const order = [myPc, ...workspaces, ...threads.map((thread) => thread.workspace), ...terminals.map((terminal) => terminal.workspace), ...codex.map((task) => task.workspace), ...agy.map((task) => task.workspace)].filter(Boolean)
@@ -706,6 +730,24 @@ export function Sidebar() {
       ? result.filter(any)
       : result.filter((group) => group.pc || any(group) || savedWorkspaces.has(group.path))
   }, [threads, terminals, codex, agy, workspaces, hiddenProjects, myPc, names, colors, needle, archived])
+
+  // Kept out of search and the archive view, so the top of the sidebar stays put while typing.
+  const recent = useMemo(() => {
+    const hidden = new Set(hiddenProjects)
+    const live = (task: { archived: boolean; workspace: string }) => !task.archived && (task.workspace === myPc || !hidden.has(task.workspace))
+    const rows = groupRows({
+      threads: threads.filter((thread) => listedThread(thread) && live(thread)),
+      terminals: terminals.filter(live),
+      codex: codex.filter((task) => listedCodex(task) && live(task)),
+      agy: agy.filter(live),
+    })
+    // A leader also counts as working while its children work, as its row's spinner shows.
+    const busy = new Set([
+      ...(teams ?? []).filter((team) => teamNeedsUser(team) || childWorking(team)).map((team) => team.leaderId),
+      ...(presets ?? []).filter(presetRunActive).map((run) => run.source.id),
+    ])
+    return recentRows(rows, (row) => busy.has(row.id) || rowWorking(row))
+  }, [threads, terminals, codex, agy, hiddenProjects, myPc, teams, presets])
 
   // Search/archive changes cannot leave hidden tasks selected for deletion.
   const activeId = route.view === 'thread' || route.view === 'terminal' || route.view === 'codex' || route.view === 'agy' ? route.id : null
@@ -826,11 +868,14 @@ export function Sidebar() {
           <PanelLeftClose size={16} />
         </button>
       </div>
-      <button type="button" className="nav-button" onClick={() => navigate({ view: 'home' })}>
-        <SquarePen size={15} />
-        <span>新しいタスク</span>
-        <kbd>Ctrl N</kbd>
-      </button>
+      {recent.length > 0 && (
+        <div className={`recent-tasks ${selecting ? 'selecting' : ''}`} aria-label="最近のタスク">
+          {recent.map((row) => {
+            const tint = groupTint(projectColor(colors, row.workspace))
+            return <ul key={row.id} className={tint ? 'tinted' : undefined} style={tint}><TaskRow row={row} activeId={activeId} selection={selection} /></ul>
+          })}
+        </div>
+      )}
       <div className="search">
         <Search size={14} aria-hidden="true" />
         <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="タスクを検索" aria-label="タスクを検索" />
