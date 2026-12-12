@@ -1,4 +1,5 @@
 // The file and shell helpers a cell sees as globals.
+import { isUtf8 } from 'node:buffer'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
@@ -65,6 +66,13 @@ export async function write(file, text) {
   return 'wrote ' + file + ' (' + text.split('\n').length + ' lines' + (crlf ? ', \\r\\n kept' : '') + ')'
 }
 
+// Both edits rewrite the entire file. Decoding invalid bytes as U+FFFD would also corrupt untouched lines.
+async function readForEdit(file, operation) {
+  const bytes = await fsp.readFile(file)
+  if (!isUtf8(bytes)) throw new Error(`${operation}: ${file} is not valid UTF-8; file left unchanged`)
+  return bytes.toString('utf8')
+}
+
 // Exact match first. Failing that, a unique match of whole lines that differ only in surrounding
 // whitespace, as Codex's apply_patch also allows; a miss returns the closest lines with numbers,
 // which saves the round trip of reading the file again (most failed rota calls were such misses).
@@ -88,7 +96,7 @@ export async function edit(file, oldText, newText, { all = false } = {}) {
   if (typeof oldText !== 'string' || typeof newText !== 'string') throw new Error(`edit: oldText and newText must be strings (got ${typeof oldText}, ${typeof newText}${dataHint(oldText, newText)})`)
   // An empty oldText matched blank lines in the whitespace-tolerant pass below and rewrote them.
   if (!oldText) throw new Error('edit: oldText is empty; to add text, include the lines next to where it goes, or use write')
-  const text = await fsp.readFile(file, 'utf8')
+  const text = await readForEdit(file, 'edit')
   const crlf = usesCrlf(text)
   const body = crlf ? text.replace(/\r\n/g, '\n') : text
   oldText = oldText.replace(/\r\n/g, '\n'); newText = newText.replace(/\r\n/g, '\n')
@@ -325,7 +333,7 @@ export async function view(file, from = 1, count) {
 export async function editLines(file, from, to, newText) {
   if (typeof file !== 'string') throw new Error(`editLines: file must be a string (got ${typeof file}${dataHint(file)})`)
   if (typeof newText !== 'string') throw new Error(`editLines: newText must be a string (got ${typeof newText}${dataHint(newText)})`)
-  const text = await fsp.readFile(file, 'utf8')
+  const text = await readForEdit(file, 'editLines')
   const crlf = usesCrlf(text)
   const { lines, endsWithNewline } = splitLines(text)
   if (!Number.isInteger(from) || !Number.isInteger(to) || from < 1 || to < from - 1 || to > lines.length) throw new Error('editLines: lines ' + from + '-' + to + ' are not in ' + file + ' (' + lines.length + ' lines; toLine = fromLine - 1 inserts before fromLine, so ' + (lines.length + 1) + ', ' + lines.length + ' appends)')

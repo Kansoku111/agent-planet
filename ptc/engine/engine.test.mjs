@@ -102,6 +102,28 @@ test('what a timer prints or throws after its call returned shows with the next 
   assert.match(output, /^\[printed after the previous call returned:\]\nlate\n\[uncaught exception\] Error: later/)
   assert.match(output, /\[this call:\]\n1$/)
 })
+for (const [name, code] of [
+  ['edit', "await edit(data, 'n=1', 'n=2')"],
+  ['editLines', "await editLines(data, 2, 2, 'n=2')"],
+]) {
+  test(`${name} refuses invalid UTF-8 without changing any bytes`, async () => {
+    const file = `${name}-sjis.txt`
+    const original = Buffer.from('name=\x82\xa0\r\nn=1\r\n', 'latin1') // あ in Shift_JIS
+    fs.writeFileSync(path.join(dir, file), original)
+    const reply = await run(code, file)
+    assert.deepEqual(fs.readFileSync(path.join(dir, file)), original, reply.output)
+    assert.equal(reply.ok, false)
+    assert.match(reply.output, /not valid UTF-8/)
+    assert.equal(reply.changes, undefined)
+  })
+  test(`${name} keeps a UTF-8 BOM, a literal U+FFFD and CRLF`, async () => {
+    const file = `${name}-utf8.txt`
+    fs.writeFileSync(path.join(dir, file), '\uFEFFname=あ\uFFFD\r\nn=1\r\n')
+    const reply = await run(code, file)
+    assert.equal(reply.ok, true, reply.output)
+    assert.deepEqual(fs.readFileSync(path.join(dir, file)), Buffer.from('\uFEFFname=あ\uFFFD\r\nn=2\r\n'))
+  })
+}
 test('edit refuses an empty oldText and removes whole lines matched ignoring indentation', async () => {
   fs.writeFileSync(path.join(dir, 'e.txt'), 'a\nb\n')
   assert.match((await run("await edit('e.txt', '', 'x')")).output, /oldText is empty/)
