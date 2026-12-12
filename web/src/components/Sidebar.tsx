@@ -469,8 +469,7 @@ const TaskGroup = memo(function TaskGroup({ group, collapsed, onToggle, expanded
   }
   const improveAgents = async (kind: ImproveKind) => {
     try {
-      const { prompt } = await request<{ prompt: string }>('agentsMd.improve', { workspace: group.path })
-      await openImproveTask(kind, group.path, prompt)
+      await openImproveTask(kind, group.path)
     } catch (reason) {
       toast(requestErrorMessage(reason), 'error')
     }

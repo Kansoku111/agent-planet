@@ -175,8 +175,7 @@ export function SkillsSettings() {
     if (!workspace) return
     setImproving(skill.file)
     try {
-      const { prompt } = await request<{ prompt: string }>('skills.improve', { workspace, file: skill.file, target: skill.target })
-      await openImproveTask(kind, workspace, prompt)
+      await openImproveTask(kind, workspace, skill)
     } catch (reason) {
       toast(requestErrorMessage(reason), 'error')
     }

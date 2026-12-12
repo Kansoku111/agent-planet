@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react'
+import { memo, useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react'
 import { ArrowUp, Clock3, CornerDownRight, Loader2, Paperclip, Square, X } from 'lucide-react'
 import { act, isTouch, removeQueued, retryQueued, sendMessage, setState, startCustomTask, startThread, steerQueued, uploadAttachment, useStore } from '../store'
 import type { Attachment, PermissionMode, ThreadSummary } from '../types'
@@ -9,7 +9,7 @@ import { PtcToggle } from './PtcToggle'
 import { AttachmentStrip } from './AttachmentStrip'
 import { ChatGptLimitChip } from './ChatGptUsage'
 import { insertSkill, SkillPicker } from './SkillPicker'
-import { composerDraftKey, getDraft, imeComposing, useDraft } from '../drafts'
+import { composerDraftKey, getDraft, holdNewComposer, imeComposing, useDraft } from '../drafts'
 
 export const Composer = memo(function Composer({ thread, autoFocus }: { thread?: ThreadSummary; autoFocus?: boolean }) {
   const key = composerDraftKey(thread?.id)
@@ -23,6 +23,12 @@ export const Composer = memo(function Composer({ thread, autoFocus }: { thread?:
   const [dragging, setDragging] = useState(false)
   const input = useRef<HTMLTextAreaElement>(null)
   const fileInput = useRef<HTMLInputElement>(null)
+
+  // Keep the field reserved across the render that replaces an upload with its file.
+  const inUse = attachments.length > 0 || uploading > 0 || sending
+  useLayoutEffect(() => {
+    if (inUse) return holdNewComposer(key)
+  }, [key, inUse])
 
   useEffect(() => {
     setAttachments([])
@@ -52,10 +58,15 @@ export const Composer = memo(function Composer({ thread, autoFocus }: { thread?:
 
   const addFiles = async (files: File[]) => {
     for (const file of files) {
+      const finishUpload = holdNewComposer(key)
       setUploading((count) => count + 1)
-      const saved = await uploadAttachment(file)
-      setUploading((count) => count - 1)
-      if (saved) setAttachments((list) => [...list, saved])
+      try {
+        const saved = await uploadAttachment(file)
+        if (saved) setAttachments((list) => [...list, saved])
+      } finally {
+        setUploading((count) => count - 1)
+        finishUpload?.()
+      }
     }
   }
 
@@ -63,18 +74,22 @@ export const Composer = memo(function Composer({ thread, autoFocus }: { thread?:
     if (!canSend) return
     const sentText = text
     const sentAttachments = attachments
+    const finishSend = holdNewComposer(key)
     setSending(true)
-    const ok = thread
-      ? await sendMessage(thread.id, text.trim(), attachments)
-      : await startThread(text.trim(), attachments)
-    setSending(false)
-    if (ok) {
+    try {
+      const ok = thread
+        ? await sendMessage(thread.id, text.trim(), attachments)
+        : await startThread(text.trim(), attachments)
+      if (!ok) return
       // What was typed or attached while the message was on its way is the next one.
       if (getDraft(key) === sentText) updateText('')
       setAttachments((list) => (list === sentAttachments ? [] : list))
       // A phone puts the keyboard away so the answer has the screen.
       if (isTouch()) input.current?.blur()
       else input.current?.focus()
+    } finally {
+      setSending(false)
+      finishSend?.()
     }
   }
 

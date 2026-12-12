@@ -12,6 +12,19 @@ export const getDraft = (key: string) => drafts.get(key) ?? ''
 /** The field of an Rpi task, or of the new task (`new`). */
 export const composerDraftKey = (threadId?: string) => `compose:${threadId ?? 'new'}`
 
+// Files live in the mounted composer, not the text map. Its uploads and sends can
+// overlap, and can outlive the view, so each releases only its own hold.
+const newComposerHolds = new Set<symbol>()
+
+export function holdNewComposer(key: string) {
+  if (key !== composerDraftKey()) return
+  const hold = Symbol()
+  newComposerHolds.add(hold)
+  return () => { newComposerHolds.delete(hold) }
+}
+
+export const newComposerInUse = () => newComposerHolds.size > 0 || getDraft(composerDraftKey()) !== ''
+
 /** A key pressed while an IME is composing (Japanese input confirms with Enter): it must not send or save. */
 export const imeComposing = (event: KeyboardEvent) => event.nativeEvent.isComposing || event.keyCode === 229
 

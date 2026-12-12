@@ -1,9 +1,9 @@
 // Improving a skill or a project's AGENTS.md (docs/spec/features.md 2.4): the server writes
 // the material and answers the request text; this opens a new task of the kind the user
 // picked with the text in its message field. Nothing is sent until the user sends it.
-import { composerDraftKey, getDraft, setDraft } from './drafts'
+import { composerDraftKey, getDraft, newComposerInUse, setDraft } from './drafts'
 import { unsentFate, type UnsentKind } from './improve-unsent'
-import { getState, navigate, request, setState, startAgyTask, startCodexTask, startTerminal, subscribe } from './store'
+import { getState, navigate, request, setState, startAgyTask, startCodexTask, startTerminal, subscribe, toast } from './store'
 
 export type ImproveKind = 'rpi' | 'cl' | 'gp' | 'ag'
 
@@ -67,8 +67,21 @@ function lastRpiChoice() {
   return own.reduce<(typeof own)[number] | undefined>((latest, thread) => (!latest || thread.updatedAt > latest.updatedAt ? thread : latest), undefined)
 }
 
-/** Opens a new task of `kind` in `workspace` with `prompt` in its field, unsent. */
-export async function openImproveTask(kind: ImproveKind, workspace: string, prompt: string) {
+function canOpenImproveTask(kind: ImproveKind) {
+  if (kind !== 'rpi' || !newComposerInUse()) return true
+  toast('新規タスクの入力欄が使用中のため、改善依頼を開けません')
+  return false
+}
+
+/** Opens an unsent request to improve a skill or the project's AGENTS.md. */
+export async function openImproveTask(kind: ImproveKind, workspace: string, skill?: { file: string; target: string }) {
+  // Preparing the request writes material on the server. Avoid it for an occupied
+  // field, and check again in case the user started a draft while we waited.
+  if (!canOpenImproveTask(kind)) return
+  const { prompt } = skill
+    ? await request<{ prompt: string }>('skills.improve', { workspace, file: skill.file, target: skill.target })
+    : await request<{ prompt: string }>('agentsMd.improve', { workspace })
+  if (!canOpenImproveTask(kind)) return
   setState({ settingsOpen: null })
   if (kind === 'rpi') {
     const last = lastRpiChoice()
