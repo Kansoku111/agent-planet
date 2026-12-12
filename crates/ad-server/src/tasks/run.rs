@@ -1225,6 +1225,14 @@ impl Hooks for TaskHooks {
         output
     }
 
+    fn allow_empty_response(&self, last: Option<&Message>) -> bool {
+        // A team tool can ask the leader to end its turn and wait. A user message
+        // or a failed call still needs an answer, even with a child running.
+        matches!(last, Some(Message::ToolResult(result))
+            if !result.is_error && result.tool_name.starts_with("mcp__agent-team__"))
+            && self.goals.parked()
+    }
+
     fn classify_error(&self, message: &AssistantMessage) -> ad_agent::ErrorKind {
         classify(message)
     }

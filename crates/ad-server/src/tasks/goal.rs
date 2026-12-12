@@ -306,6 +306,12 @@ impl GoalRun {
         self.origin().observe(messages, from_team);
     }
 
+    pub(super) fn parked(&self) -> bool {
+        self.tasks
+            .owner()
+            .is_some_and(|owner| owner.goal_parked(&self.thread_id))
+    }
+
     /// The model would stop here: the next round, while the goal goes on.
     ///
     /// It does not wait between changing the goal and answering, so that an instruction
@@ -325,11 +331,7 @@ impl GoalRun {
             return EndDecision::Finish;
         }
         // A team's leader waiting for reports takes no round; the goal stays armed.
-        if self
-            .tasks
-            .owner()
-            .is_some_and(|owner| owner.goal_parked(&self.thread_id))
-        {
+        if self.parked() {
             return EndDecision::Finish;
         }
         enum Next {

@@ -462,6 +462,52 @@ async fn settled(running: &Running, team: &Team) -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_waiting_leader_does_not_retry_silence_or_wake_for_settings() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let script = Script::new();
+    script.push(LEAD, [spawn("alpha", "local"), Step::Text("")]);
+    script.push("alpha", [Step::Hang]);
+    let (running, mut window) = start(&folder, &script).await;
+    let team = create_team(
+        &mut window,
+        json!({ "workspace": work, "choices": choices(json!({ "maxChildren": 2 })) }),
+    )
+    .await;
+    tell_leader(&mut window, &team, "数えて").await;
+    eventually("the leader waiting for alpha", || {
+        (!script.requests("alpha").is_empty() && !running.app.tasks.running(&team.leader))
+            .then_some(())
+    })
+    .await;
+    assert_eq!(script.requests(LEAD).len(), 2, "no retry after delegation");
+    let updated = window
+        .ok(
+            "team.update",
+            json!({ "teamId": team.id, "patch": { "maxChildren": 1 } }),
+        )
+        .await;
+    assert_eq!(updated["team"]["delivery"], "idle");
+
+    // A direct question still needs an answer, even with a child working.
+    script.push(LEAD, [Step::Text(""), Step::Text("作業中です")]);
+    tell_leader(&mut window, &team, "進捗は？").await;
+    let question = script.lead_heard("進捗は？").await;
+    assert!(question.system.contains("At most 1 children"));
+    eventually("the leader answering", || {
+        (!running.app.tasks.running(&team.leader)).then_some(())
+    })
+    .await;
+    assert_eq!(script.requests(LEAD).len(), 4);
+    window
+        .ok("team.stopAll", json!({ "teamId": team.id }))
+        .await;
+    script.lead_heard("ユーザーが全停止で止めました").await;
+    settled(&running, &team).await;
+    running.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_leader_hears_its_childs_report_and_answers_its_approval() {
     let folder = Folder::new();
     let work = workspace(&folder);

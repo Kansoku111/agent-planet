@@ -464,7 +464,7 @@ impl Teams {
         Ok(json!({ "team": team }))
     }
 
-    /// `team.update`: child choices are reported to the leader.
+    /// `team.update`: change the choices available to the leader.
     pub async fn update_config(
         self: &Arc<Self>,
         team_id: &str,
@@ -492,7 +492,6 @@ impl Teams {
             self.app()?.tasks.tool_mode(Some(&next.tool_mode))?;
         }
         let catalog = self.app()?.team_catalog();
-        let before = leader_label(&current, &catalog);
         let saved = serde_json::to_value(&next)?;
         if let Some(team) = self.lock().team_mut(team_id) {
             team.config = saved;
@@ -507,7 +506,11 @@ impl Teams {
                 .await?;
         }
         self.emit(team_id);
-        if leader_label(&next, &catalog) != before {
+        // A thread gets the current choices in its system prompt on every turn. A
+        // separate no-reply notice would start a paid turn just to acknowledge it.
+        if team.leader_kind != LeaderKind::Thread
+            && leader_label(&next, &catalog) != leader_label(&current, &catalog)
+        {
             let mut lines = vec![format!(
                 "ユーザーがこのチームの設定を変えました。いまから使えるモデル（同時に開ける子は {} 人まで）:",
                 next.max_children

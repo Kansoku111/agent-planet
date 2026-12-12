@@ -130,6 +130,12 @@ pub trait Hooks: Send + Sync + 'static {
         EndDecision::Finish
     }
 
+    /// 本文もツール呼び出しもない正常終了を、再送せずに受け入れるか。
+    /// `last` はこの要求でモデルに渡した最後のメッセージ。
+    fn allow_empty_response(&self, _last: Option<&Message>) -> bool {
+        false
+    }
+
     /// 失敗した応答の扱い。プロバイダー固有の判定がある場合に差し替える。
     fn classify_error(&self, message: &AssistantMessage) -> ErrorKind {
         classify_error(message)

@@ -677,7 +677,13 @@ impl Run {
                 {
                     Some(ErrorKind::ContextOverflow)
                 }
-                StopReason::Stop if is_empty_response(&reply) => {
+                StopReason::Stop
+                    if is_empty_response(&reply)
+                        && !self
+                            .shared
+                            .hooks
+                            .allow_empty_response(context.messages.last()) =>
+                {
                     reply.stop_reason = StopReason::Error;
                     reply.error = Some(format!(
                         "{EMPTY_RESPONSE_ERROR}: the model returned an empty response"
