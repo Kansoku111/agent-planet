@@ -13,7 +13,6 @@ use serde::{Deserialize, Serialize};
 use super::apply::Files;
 use crate::app::App;
 use crate::instance::{read_json, write_json};
-use crate::tasks::model::Payload;
 
 /// Sent as the next message. Marked as the app's own, like a team's automatic resume.
 pub const TEXT: &str = "[Agent Desk] アプリの再起動で作業が中断されたため、自動で再開しました。中断したところから続けてください。";
@@ -114,14 +113,11 @@ pub async fn continue_all(app: Arc<App>, cut: Vec<Cut>) {
 
 async fn continue_one(app: &App, task: &Cut) -> anyhow::Result<()> {
     match task.kind {
-        Kind::Thread => {
-            let payload = Payload {
-                text: TEXT.into(),
-                images: Vec::new(),
-            };
-            let message = uuid::Uuid::new_v4().to_string();
-            app.tasks.send(&task.id, payload, message).await.map(drop)
-        }
+        Kind::Thread => app
+            .tasks
+            .send_from_app(&task.id, TEXT.into(), Vec::new())
+            .await
+            .map(drop),
         Kind::Terminal => crate::rpc::continue_terminal(app, &task.id, TEXT).await,
         Kind::Codex => crate::rpc::continue_codex(app, &task.id, TEXT).await,
         Kind::Agy => crate::rpc::continue_agy(app, &task.id, TEXT).await,

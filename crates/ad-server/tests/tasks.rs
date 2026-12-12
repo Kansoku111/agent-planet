@@ -951,6 +951,58 @@ async fn a_task_the_restart_cut_off_continues_by_itself() {
 }
 
 #[tokio::test]
+async fn automatic_continuation_after_a_restart_cannot_change_or_rearm_the_goal() {
+    use ad_server::ops::update::resume;
+
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let script = Script::new([Step::Hang]);
+    let (running, mut window) = start(&folder, &script).await;
+    let thread = create(&mut window, &work, "read-only", "/goal 調べ物").await;
+    window
+        .wait_for("the interrupted answer", |frame| {
+            frame["event"] == "turn"
+                && frame["threadId"] == thread
+                && frame["turn"]["items"][0]["text"] == "考え中"
+        })
+        .await;
+    resume::record(&running.app);
+    drop(window);
+    running.stop().await.unwrap();
+
+    let cut = resume::take(&folder.paths().home, true);
+    let (running, mut window) = start(&folder, &script).await;
+    let goal = || running.app.tasks.record(&thread).unwrap().goal.unwrap();
+    let before = goal();
+    assert!(!before.armed);
+    let edit = json!({
+        "goal_id": before.id, "revision": before.revision,
+        "action": "edit", "objective": "別の調べ物"
+    });
+    // Use the latest revision even if an update succeeds. Try resume before pause:
+    // a paused goal cannot be resumed by the model even in a human turn.
+    script.push(Step::Tool("get_goal", json!({})));
+    script.push(Step::Tool("update_goal", edit));
+    script.push(Step::Goal("resume"));
+    script.push(Step::Goal("pause"));
+    script.push(Step::Text("続きです"));
+    resume::continue_all(running.app.clone(), cut).await;
+    let turn = window.turn_ended(&thread).await;
+    let after = goal();
+    running.stop().await.unwrap();
+
+    assert_eq!(turn["status"], "done", "{turn}");
+    assert_eq!(turn["user"]["text"], resume::TEXT);
+    let tools = tool_items(&turn);
+    assert_eq!(tools.len(), 4, "{turn}");
+    for tool in &tools[1..] {
+        let output = tool["output"].as_str().unwrap();
+        assert!(output.contains("requires a direct human turn"), "{tools:?}");
+    }
+    assert_eq!(after, before);
+}
+
+#[tokio::test]
 async fn a_missing_model_fails_instead_of_switching() {
     let folder = Folder::new();
     let work = workspace(&folder);
