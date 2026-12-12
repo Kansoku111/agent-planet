@@ -8,14 +8,14 @@ use std::path::Path;
 use std::sync::Arc;
 
 use ad_core::{CommandResult, ContentBlock, Message, PermissionMode, Tool, ToolOutput};
-use ad_ptc::{EngineSetup, Host, JsTool, Profile, PromptInfo, ShCall, ShellFlavor};
+use ad_ptc::{EngineSetup, Host, JsTool, PromptInfo, ShCall, ShellFlavor};
 use async_trait::async_trait;
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 
 use super::approval::{self, Answer, Ask};
 use super::model::{self, Thread};
-use super::run::{LOCAL_LLM, Shell};
+use super::run::Shell;
 use super::{LiveTask, Tasks};
 
 /// The item name of a cell's command.
@@ -24,14 +24,6 @@ pub const COMMAND_ITEM: &str = "sh";
 /// Whether the task's turns use PTC.
 pub fn is_ptc(thread: &Thread) -> bool {
     model::tool_mode_of(thread) == model::PTC && thread.side_chat_of.is_none()
-}
-
-/// Whose texts a turn on `provider` gets (docs/ptc.md, 「プロファイル」).
-pub fn profile(provider: &str) -> Profile {
-    match provider == LOCAL_LLM {
-        true => Profile::Local,
-        false => Profile::Hosted,
-    }
 }
 
 /// Whether the model has used `js` in this conversation.
@@ -45,7 +37,6 @@ pub fn used_js(history: &[Message]) -> bool {
 }
 
 pub struct Turn<'a> {
-    pub profile: Profile,
     pub setup: EngineSetup,
     pub mode: PermissionMode,
     pub shell: &'a Shell,
@@ -55,7 +46,6 @@ pub struct Turn<'a> {
 impl Turn<'_> {
     fn info(&self) -> PromptInfo<'_> {
         PromptInfo {
-            profile: self.profile,
             mode: self.mode,
             shell: match self.shell.kind {
                 ad_tools::ShellKind::Pwsh => ShellFlavor::PowerShell,
@@ -169,17 +159,5 @@ impl Host for TurnHost {
         }
         self.live.changed.notify_one();
         text
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_profile_follows_the_provider_of_the_turn() {
-        assert_eq!(profile(LOCAL_LLM), Profile::Local);
-        assert_eq!(profile("chatgpt"), Profile::Hosted);
-        assert_eq!(profile("deepseek"), Profile::Hosted);
     }
 }
