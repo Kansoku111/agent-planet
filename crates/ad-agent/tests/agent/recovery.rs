@@ -63,6 +63,29 @@ async fn transient_failures_are_retried_with_backoff() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn steering_during_backoff_is_included_in_the_retry() {
+    let provider = FakeProvider::new([
+        failure("503 service unavailable"),
+        text("preview"),
+        text("unused"),
+    ]);
+    let agent = builder(&provider).build();
+    let mut events = agent.subscribe();
+    let run = agent.prompt(user_message("edit")).unwrap();
+    until(&mut events, "retry Transient 1").await;
+
+    agent.steer(user_message("preview only")).unwrap();
+    let outcome = run.wait().await;
+
+    assert_eq!(provider.sent(1), ["user:edit", "user:preview only"]);
+    assert_eq!(outcome.status, RunStatus::Completed);
+    assert_eq!(
+        briefs(&agent.messages()),
+        ["user:edit", "user:preview only", "assistant:preview"]
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn permanent_failures_are_not_retried() {
     for error in [
         "401 unauthorized",

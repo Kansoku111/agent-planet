@@ -282,12 +282,6 @@ impl Run {
                 return self.end(RunStatus::Aborted);
             }
             self.compact_if_needed().await;
-            if self.cancel.is_cancelled() {
-                return self.end(RunStatus::Aborted);
-            }
-            // 要約している間に届いた分も、この要求に入れる。
-            let steering = self.take_steering();
-            self.commit_user_input(steering);
 
             let turn = match self.request().await {
                 Ok(turn) => turn,
@@ -637,6 +631,12 @@ impl Run {
     async fn request(&mut self) -> Result<Turn, RunStatus> {
         let mut retries = 0;
         loop {
+            if self.cancel.is_cancelled() {
+                return Err(RunStatus::Aborted);
+            }
+            // 要約中や再試行待ちに届いた割り込みも、次の要求に入れる。
+            let steering = self.take_steering();
+            self.commit_user_input(steering);
             let current = setup(&self.shared);
             let messages = match transformed(
                 &self.shared,

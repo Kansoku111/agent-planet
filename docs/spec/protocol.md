@@ -109,7 +109,7 @@
 |---|---|
 | 送る条件 | タスクが `idle`（利用者が再送を選んだ場合は `error` も可）。タスクごとに 1 件ずつ。RPC のタイムアウトは 30 秒。 |
 | `sending` / `uncertain` が残っている | `thread.messageStatus` で照合する。`accepted` → 消す、`missing` → `queued` に戻す、それ以外 → `uncertain`。`uncertain` は自動で再送しない。 |
-| 割り込み（steer） | タスクが `running` のときだけ。`{steered:false}` が返れば `queued` に戻す。 |
+| 割り込み（steer） | タスクが `running` のときだけ。`{steered:false}` が返れば `queued` に戻す。新版の通常タスクは、再試行の待機中や文脈超過の要約中に受け付けた割り込みも、次のモデルへの再要求に含める。 |
 | `RequestError` | 照合して、残っていれば `failed`。 |
 
 サーバー側の義務（`threads.js`）:
