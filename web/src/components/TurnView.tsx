@@ -138,6 +138,7 @@ const ToolRow = memo(function ToolRow({ item, workspace }: { item: ToolItem; wor
           <span className="tool-icon">{running ? <Loader2 size={14} className="spin" /> : <Icon size={14} />}</span>
           <span className="tool-verb">{summary.verb}</span>
           {summary.target && <code className="tool-target">{summary.target}</code>}
+          {summary.calls !== undefined && <span className="tool-calls">×{summary.calls}</span>}
           {summary.added !== undefined && (summary.added > 0 || (summary.removed ?? 0) > 0) && (
             <span className="tool-counts">
               <span className="plus">+{summary.added}</span>

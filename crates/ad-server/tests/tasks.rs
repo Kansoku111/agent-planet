@@ -1466,6 +1466,7 @@ async fn session_data_names_the_skills_a_task_loaded_by_turn() {
                 { "name": "notes", "read": false, "turns": [{ "n": 2, "id": second }] },
             ],
             "compactions": { "count": 0, "turns": [] },
+            "ptc": null,
         })
     );
     // A task with nothing saved yet, and a kind the panel does not show.
@@ -1474,7 +1475,7 @@ async fn session_data_names_the_skills_a_task_loaded_by_turn() {
         .await;
     assert_eq!(
         empty,
-        json!({ "turns": 0, "skills": [], "compactions": { "count": 0, "turns": [] } })
+        json!({ "turns": 0, "skills": [], "compactions": { "count": 0, "turns": [] }, "ptc": null })
     );
     let unknown = window
         .request("session.data", json!({ "kind": "team", "taskId": thread }))

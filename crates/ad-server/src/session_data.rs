@@ -1,8 +1,9 @@
 //! 「セッションのデータ」, the panel the 「開く」 menu opens beside a task: the skills it loaded
 //! and how often its conversation was compacted, from its saved turns
 //! (docs/spec/features.md 2.4). Names and counts only: no tool input or output, no summary.
+//! Also how many helper calls PTC put in each `js` call, as the engine counted them.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use ad_builtin_mcp::history::{TaskKind, TurnRecord};
 use serde_json::{Value, json};
@@ -90,10 +91,34 @@ pub fn summarize(kind: TaskKind, turns: &[TurnRecord], known: &HashSet<&str>) ->
     json!({
         "turns": turns.len(),
         "skills": skills,
+        "ptc": ptc(turns),
         // Antigravity does not say when it compacts.
         "compactions": (kind != TaskKind::Ag)
             .then(|| json!({ "count": compactions, "turns": compacted })),
     })
+}
+
+/// The `js` calls and the helper calls in them: the average and the largest are over the calls
+/// the engine counted, `calls - counted` saved none. Null without a counted call: a count
+/// guessed from the code would leave out the model's own functions (2026-12-12).
+fn ptc(turns: &[TurnRecord]) -> Value {
+    let calls: usize = turns.iter().map(|turn| turn.js_calls).sum();
+    let counted = turns.iter().flat_map(|turn| &turn.js_ops);
+    let mut ops: BTreeMap<&str, u64> = BTreeMap::new();
+    let (mut cells, mut total, mut max) = (0, 0, 0);
+    for cell in counted {
+        let sum: u64 = cell.values().sum();
+        cells += 1;
+        total += sum;
+        max = max.max(sum);
+        for (name, n) in cell {
+            *ops.entry(name).or_default() += n;
+        }
+    }
+    if cells == 0 {
+        return Value::Null;
+    }
+    json!({ "calls": calls, "counted": cells, "total": total, "max": max, "ops": ops })
 }
 
 #[cfg(test)]
@@ -149,6 +174,31 @@ mod tests {
             ])
         );
         assert_eq!(data["compactions"]["count"], 0);
+        assert_eq!(data["ptc"], Value::Null);
+    }
+
+    #[test]
+    fn ptc_counts_only_the_calls_the_engine_counted() {
+        let ops = |pairs: &[(&str, u64)]| pairs.iter().map(|(k, v)| (k.to_string(), *v)).collect();
+        let mut first = turn("a", "x");
+        first.js_calls = 3;
+        first.js_ops = vec![ops(&[("view", 4), ("sh", 1)]), ops(&[])];
+        let mut second = turn("b", "y");
+        second.js_calls = 1;
+        second.js_ops = vec![ops(&[("edit", 17), ("sh", 1)])];
+        let data = summarize(TaskKind::Rpi, &[first, second], &HashSet::new());
+        assert_eq!(
+            data["ptc"],
+            json!({ "calls": 4, "counted": 3, "total": 23, "max": 18,
+                    "ops": { "edit": 17, "sh": 2, "view": 4 } })
+        );
+        // Calls saved before the count say nothing.
+        let mut old = turn("c", "z");
+        old.js_calls = 5;
+        assert_eq!(
+            summarize(TaskKind::Rpi, &[old], &HashSet::new())["ptc"],
+            Value::Null
+        );
     }
 
     #[test]

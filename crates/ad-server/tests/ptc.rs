@@ -315,6 +315,21 @@ async fn a_ptc_task_gets_js_relays_its_commands_and_keeps_its_names() {
     assert!(command["output"].as_str().unwrap().contains("hello"));
     assert_eq!(js["input"]["code"].as_str().unwrap().lines().count(), 1);
     assert_eq!(js["output"], "hello");
+    // With how often each call used a helper, and their sum in 「セッションのデータ」.
+    assert_eq!(js["ops"], json!({ "sh": 1 }), "{turn}");
+    let ask = json!({ "kind": "thread", "taskId": id });
+    let mut data = Value::Null;
+    for _ in 0..100 {
+        data = window.ok("session.data", ask.clone()).await;
+        if data["turns"] == 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        data["ptc"],
+        json!({ "calls": 2, "counted": 2, "total": 1, "max": 1, "ops": { "sh": 1 } })
+    );
 
     // The next new task starts with the same choice.
     let settings = window.ok("state.get", json!({})).await["settings"].clone();

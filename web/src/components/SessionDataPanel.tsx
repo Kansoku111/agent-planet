@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Loader2, X } from 'lucide-react'
 import { isNarrow, request, setSessionDataPanel } from '../store'
 import type { Turn, UsageScore } from '../types'
-import { formatTokens } from '../util'
+import { formatTokens, ptcOps } from '../util'
 import { UsageCost } from './UsageCost'
 
 export type SessionKind = 'thread' | 'terminal' | 'codex' | 'agy'
@@ -15,6 +15,8 @@ interface SessionData {
   turns: number
   skills: { name: string; read: boolean; turns: TurnRef[] }[]
   compactions: { count: number; turns: TurnRef[] } | null
+  /** PTC's js calls and the helper calls in the `counted` ones; null when none was counted. */
+  ptc: { calls: number; counted: number; total: number; max: number; ops: Record<string, number> } | null
 }
 
 /** Beyond this many, a row shows its first and last turns. */
@@ -38,9 +40,21 @@ function TurnLinks({ refs, shown }: { refs: TurnRef[]; shown: Set<string> }) {
   </span>
 }
 
+function PtcRow({ ptc }: { ptc: NonNullable<SessionData['ptc']> }) {
+  const average = ptc.total / ptc.counted
+  const unknown = ptc.calls - ptc.counted
+  const title = [ptcOps(ptc.ops)?.text, unknown > 0 && `記録なし ${unknown}回`].filter(Boolean).join('\n')
+  return <section>
+    <div className="session-data-head">
+      <span>PTC</span>
+      <span title={title}>{ptc.calls}回 · 平均 {average.toFixed(1)} · 最大 {ptc.max}</span>
+    </div>
+  </section>
+}
+
 /**
  * The panel the 「開く」 menu opens beside a task: the skills it loaded, its context and
- * compactions, model and cost. The server reads the saved conversation, so it is asked again
+ * compactions, how much PTC put in each call, model and cost. The server reads the saved conversation, so it is asked again
  * when the task starts or stops working.
  */
 export function SessionDataPanel({ kind, id, working, model, effort, usage, score, turns }: {
@@ -106,6 +120,7 @@ export function SessionDataPanel({ kind, id, working, model, effort, usage, scor
               {value.compactions.turns.length > 0 && <TurnLinks refs={value.compactions.turns} shown={shown} />}
             </div>}
           </section>}
+          {value.ptc && <PtcRow ptc={value.ptc} />}
           {model && <section>
             <div className="session-data-head"><span>モデル</span><span className="session-data-value">{effort ? `${model} / ${effort}` : model}</span></div>
           </section>}

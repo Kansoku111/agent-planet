@@ -181,7 +181,9 @@ Item =
   | {type: "agent"|"thought", id, text}
   | {type: "tool", id, name, kind, status: "pending"|"in_progress"|"completed"|"failed",
      input?, output?: string /* 24000 字を超える分は中間を省略 */, startedAt?, endedAt?, locations?,
-     parentCallId?, rootCallId? /* PTC の子呼び出し */, decision?: "allowed"|"rejected"|"cancelled"}
+     parentCallId?, rootCallId? /* PTC の子呼び出し */, decision?: "allowed"|"rejected"|"cancelled",
+     changes? /* 新版: PTC の js が変えたファイル。[{path, diff, added, removed, created?, truncated?}]（ptc/engine/PROTOCOL.md） */,
+     ops? /* 新版: PTC の js が各関数を呼んだ回数。{view: 5, sh: 1}。2026-12-12 より前の保存と、時間切れで終わった呼び出しには無い */}
   | {type: "notice", level, text, compaction?: true /* 新版: 会話を要約した知らせ */}
   | {type: "plan", id: "plan", entries}   // 削除済みの Plan。表示だけ
   | {type: "steer", id, text, images, at, messageId?, delivery?}

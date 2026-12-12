@@ -2,7 +2,7 @@
 // ptc/engine/changes.js through crates/ad-ptc), run by Node, which strips the types.
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { fileChanges, summarizeTool } from '../src/util.ts'
+import { fileChanges, ptcOps, summarizeTool } from '../src/util.ts'
 
 const workspace = 'F:\\w'
 // As the engine sends them: absolute paths, the diff cut to its hunks, exact counts.
@@ -59,4 +59,15 @@ test("the turn's file list adds up js changes with the other edits, also from a 
     { path: 'notes.md', added: 500, removed: 0, created: true },
     { path: 'b.ts', added: 2, removed: 1, created: false },
   ])
+})
+
+test('a js call shows how many helper calls it made, most used first in its detail', () => {
+  const summary = summarizeTool(js({ ops: { sh: 1, edit: 17, fsRead: 2, view: 0 } }), workspace)
+  assert.equal(summary.calls, 20)
+  assert.match(summary.detail.text, /\n\/\/ edit 17 · readFile 2 · sh 1\n/)
+  // One call or none is no batch; a call saved without the count shows none.
+  assert.equal(summarizeTool(js({ ops: { view: 1 } }), workspace).calls, undefined)
+  assert.equal(summarizeTool(js({ ops: {} }), workspace).calls, undefined)
+  assert.equal(summarizeTool(js({}), workspace).calls, undefined)
+  assert.equal(ptcOps(null), null)
 })

@@ -37,7 +37,7 @@ test('starts with version 2', async () => {
 })
 test('names survive between cells; the reply carries the cell id', async () => {
   await run('const a = 40; function f(x) { return x + 2 }')
-  assert.deepEqual(await run('f(a)'), { id: 2, ok: true, output: '42' })
+  assert.deepEqual(await run('f(a)'), { id: 2, ok: true, output: '42', ops: {} })
 })
 test('a thrown error is ok: false and keeps earlier names', async () => {
   const reply = await run('const kept = 1; missing.x')
@@ -165,6 +165,31 @@ test('the reply lists the files a cell changed through write, edit and editLines
   ])
   // c2.txt was written with the text it had, so it is not listed; a cell that writes nothing has no changes.
   assert.equal((await run("await read('c1.txt', 1, 1)")).changes, undefined)
+})
+test('ops counts every helper call the cell made, also inside its own functions, loops and failures', async () => {
+  fs.writeFileSync(path.join(dir, 'ops.txt'), 'a\nb\n')
+  // Not a source file name, so the fs reads take none of the notes a later test counts on.
+  fs.writeFileSync(path.join(dir, 'ops.dat'), 'x')
+  // A function declared in one cell and called in a later one counts in the later one.
+  await run("const twice = async (f) => { await view(f, 1, 1); await view(f, 2, 1) }")
+  const reply = await run([
+    "await twice('ops.txt')",
+    "for (const f of ['ops.txt', 'ops.txt']) await read(f)",
+    "await Promise.all([grep('a', { path: 'ops.txt' }), find('ops.*')])",
+    "await edit('ops.txt', 'b', 'c')",
+    "await sh('echo x')",
+    "await fsp.readFile('ops.dat', 'utf8'); require('fs').writeFileSync('ops2.dat', 'x')",
+    "await edit('ops.txt', 'missing', 'y').catch(() => {})",
+    "'ok'",
+  ].join('; '))
+  assert.equal(reply.output, 'ok')
+  assert.deepEqual(reply.ops, { view: 2, read: 2, grep: 1, find: 1, edit: 2, sh: 1, fsRead: 1, fsWrite: 1 })
+  // The helpers' own reads (view rereads through read, edit reads its file) are not counted again.
+  assert.deepEqual((await run("await view('ops.txt')")).ops, { view: 1 })
+  // What ran before a throw is counted.
+  const failed = await run("await read('ops.txt'); missing.x; await read('ops.txt')")
+  assert.equal(failed.ok, false)
+  assert.deepEqual(failed.ops, { read: 1 })
 })
 test('a cell that throws still lists what it changed, and a large diff is cut while its counts stay exact', async () => {
   fs.writeFileSync(path.join(dir, 'big.txt'), '')

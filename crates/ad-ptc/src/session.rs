@@ -472,11 +472,18 @@ impl Session {
                         }
                         let mut output = ToolOutput::text(text);
                         output.is_error = message["ok"] != true;
-                        // The files the cell changed through write/edit/editLines, for the UI's
-                        // edit marks (PROTOCOL.md); never shown to the model.
-                        let changes = message.get("changes").filter(|list| list.is_array());
-                        if let Some(changes) = changes {
-                            output.details = Some(json!({ "changes": changes }));
+                        // For the UI, never shown to the model (PROTOCOL.md): the files the cell
+                        // changed through write/edit/editLines, for the edit marks, and how often it
+                        // called each helper.
+                        let mut details = serde_json::Map::new();
+                        if let Some(changes) = message.get("changes").filter(|list| list.is_array()) {
+                            details.insert("changes".into(), changes.clone());
+                        }
+                        if let Some(ops) = message.get("ops").filter(|ops| ops.is_object()) {
+                            details.insert("ops".into(), ops.clone());
+                        }
+                        if !details.is_empty() {
+                            output.details = Some(Value::Object(details));
                         }
                         return output;
                     }

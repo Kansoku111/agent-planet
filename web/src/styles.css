@@ -1930,6 +1930,13 @@ select:focus {
   font-size: 12px;
 }
 
+.tool-calls {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
 .plus {
   color: var(--green);
 }

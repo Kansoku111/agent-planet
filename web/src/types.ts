@@ -263,6 +263,8 @@ export interface ToolItem {
   decision?: 'allowed' | 'rejected' | 'cancelled'
   /** The files a PTC `js` cell changed (ptc/engine/PROTOCOL.md): `{path, diff, added, removed, created?, truncated?}` each. */
   changes?: unknown
+  /** How often a PTC `js` cell called each helper (ptc/engine/PROTOCOL.md): `{view: 5, sh: 1}`. */
+  ops?: unknown
 }
 
 export interface TextItem {

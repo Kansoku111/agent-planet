@@ -167,6 +167,26 @@ interface ToolSummary {
   images?: string[]
   /** Where the tool saved its file, relative to the workspace. */
   savedPath?: string
+  /** How many helper calls a PTC js cell made, when more than one. */
+  calls?: number
+}
+
+/** The engine's names for the fs calls it counts, as a cell writes them. */
+const OP_NAMES: Record<string, string> = { fsRead: 'readFile', fsWrite: 'writeFile' }
+
+/**
+ * How often a PTC js cell called each helper (`ops` of ptc/engine/PROTOCOL.md, also summed by
+ * `session.data`): the sum, and the names most used first. Null for a call saved without it.
+ */
+export function ptcOps(value: unknown): { total: number; text: string } | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const counts = Object.entries(value)
+    .filter((entry): entry is [string, number] => typeof entry[1] === 'number' && entry[1] > 0)
+    .sort((a, b) => b[1] - a[1])
+  return {
+    total: counts.reduce((sum, [, n]) => sum + n, 0),
+    text: counts.map(([name, n]) => `${OP_NAMES[name] ?? name} ${n}`).join(' · '),
+  }
 }
 
 const PREVIEW_LINE = /^\[agent-desk-preview\] ([a-f0-9-]+\.(?:png|jpg|webp))$/gm
@@ -401,21 +421,25 @@ function computeSummary(item: ToolItem, workspace?: string | null): ToolSummary 
     return { icon: 'image', verb: '画像を生成', target: firstLine(str(input.prompt ?? '')), detail: text ? { kind: 'code', text } : null, images, savedPath }
   }
 
-  // PTC's js tool (crates/ad-ptc): the code, the data passed beside it, then what it printed.
-  // Its commands are items of their own (name "sh", parentCallId), shown by the branch below.
+  // PTC's js tool (crates/ad-ptc): the code, the data passed beside it, how often it called each
+  // helper, then what it printed. Its commands are items of their own (name "sh", parentCallId),
+  // shown by the branch below.
   if (name === 'js') {
     const code = str(input.code)
     const data = input.data === undefined || input.data === null ? '' : JSON.stringify(input.data, null, 2)
     const shownData = data.length > 20_000 ? `${data.slice(0, 20_000)}\n…` : data
-    const parts = [code, shownData && `// data\n${shownData}`, output && `// 出力\n${output}`].filter(Boolean)
+    const ops = ptcOps(item.ops)
+    const parts = [code, shownData && `// data\n${shownData}`, ops && ops.text && `// ${ops.text}`, output && `// 出力\n${output}`].filter(Boolean)
     const detail = { kind: 'code' as const, text: parts.join('\n\n') }
+    const calls = ops && ops.total > 1 ? { calls: ops.total } : {}
     // The files it changed through write/edit/editLines, as the edit tools show theirs; also when it threw afterwards.
     const changes = patchChanges(item.changes)
-    if (!changes?.length) return { icon: 'terminal', verb: 'JavaScript', target: firstLine(code), detail }
+    if (!changes?.length) return { icon: 'terminal', verb: 'JavaScript', target: firstLine(code), detail, ...calls }
     return {
       icon: 'terminal',
       verb: 'JavaScript',
       target: firstLine(code),
+      ...calls,
       added: changes.reduce((sum, change) => sum + change.added, 0),
       removed: changes.reduce((sum, change) => sum + change.removed, 0),
       files: changes.map((change) => ({ path: relativePath(change.path, workspace), lines: unifiedLines(change.diff, change.truncated) })),

@@ -383,13 +383,14 @@ impl Recorder {
             }
             tool.output = Some(output_text(result));
             tool.ended_at = Some(now_ms());
-            // What a `js` cell changed (crates/ad-ptc): the UI shows its +N −M and diffs from it.
-            if let Some(changes) = result
-                .details
-                .as_ref()
-                .and_then(|details| details.get("changes"))
-            {
-                tool.extra.insert("changes".into(), changes.clone());
+            // What a `js` cell changed (crates/ad-ptc), for its +N −M and diffs, and how often it
+            // called each helper, for its count and 「セッションのデータ」.
+            if let Some(details) = result.details.as_ref() {
+                for key in ["changes", "ops"] {
+                    if let Some(value) = details.get(key) {
+                        tool.extra.insert(key.into(), value.clone());
+                    }
+                }
             }
         }
         self.open.remove(call_id);

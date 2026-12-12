@@ -91,6 +91,13 @@ function declare(names, value) {
 Object.defineProperty(globalThis, '__ptcDeclare', { value: declare })
 
 let cellWrites = null
+// How often the running cell called each helper, for the UI (the reply's ops, PROTOCOL.md). Counted
+// as each call starts, also when it throws: a native agent would have spent a tool call on it too.
+// A helper calls the others through their imports, never through these names, so nothing is counted
+// twice. A call that starts after the cell returned (from a timer) is not counted.
+let cellOps = null
+const countOp = (name) => { if (cellOps) cellOps[name] = (cellOps[name] ?? 0) + 1 }
+const counted = (name, fn) => (...args) => { countOp(name); return fn(...args) }
 // The text each file had before the cell's first write to it, for the changes in the reply.
 let changes = null
 const noteWrite = (file) => { if (cellWrites && typeof file === 'string') cellWrites.add(file) }
@@ -164,8 +171,9 @@ function endingsBeforeSync(name, data) {
 }
 const cellFsp = {
   ...fsp,
-  async readFile(file, options) { const out = await fsp.readFile(file, options); noteFsRead(file, out); return out },
+  async readFile(file, options) { countOp('fsRead'); const out = await fsp.readFile(file, options); noteFsRead(file, out); return out },
   async writeFile(file, data, options) {
+    countOp('fsWrite')
     const name = fileArg(file), crlf = await endingsBefore(name, data)
     if (name) await keepBefore(name)
     await fsp.writeFile(file, data, options)
@@ -175,8 +183,9 @@ const cellFsp = {
 const cellFs = {
   ...fs,
   promises: cellFsp,
-  readFileSync(file, options) { const out = fs.readFileSync(file, options); noteFsRead(file, out); return out },
+  readFileSync(file, options) { countOp('fsRead'); const out = fs.readFileSync(file, options); noteFsRead(file, out); return out },
   writeFileSync(file, data, options) {
+    countOp('fsWrite')
     const name = fileArg(file), crlf = endingsBeforeSync(name, data)
     if (name) changes?.keep(name, true)
     fs.writeFileSync(file, data, options)
@@ -186,7 +195,11 @@ const cellFs = {
 const nodeRequire = createRequire(path.join(process.cwd(), 'repl.js'))
 const cellRequire = Object.assign((id) => id === 'fs' || id === 'node:fs' ? cellFs : id === 'fs/promises' || id === 'node:fs/promises' ? cellFsp : nodeRequire(id), { resolve: nodeRequire.resolve, cache: nodeRequire.cache, main: nodeRequire.main })
 
-const helpers = { sh, read: trackedRead, write: trackedWrite, edit: trackedEdit, find, grep, view: trackedView, editLines: trackedEditLines, fs: cellFs, fsp: cellFsp, path, require: cellRequire }
+const helpers = {
+  sh: counted('sh', sh), read: counted('read', trackedRead), write: counted('write', trackedWrite), edit: counted('edit', trackedEdit),
+  find: counted('find', find), grep: counted('grep', grep), view: counted('view', trackedView), editLines: counted('editLines', trackedEditLines),
+  fs: cellFs, fsp: cellFsp, path, require: cellRequire,
+}
 Object.assign(globalThis, helpers)
 // A cell that declared a helper's name (const view = await fsp.readFile(...), function read(p) {...})
 // replaced the helper for every later call: qwen4 did so with view in its 15th call of Q24 and had no
@@ -223,6 +236,8 @@ async function run({ id, code, data }) {
   changes = changed
   const notes = new Set()
   cellNotes = notes
+  const ops = {}
+  cellOps = ops
   let value, error
   try {
     const wrapped = transform(code)
@@ -241,6 +256,7 @@ async function run({ id, code, data }) {
     cellWrites = null
     changes = null
     cellNotes = null
+    cellOps = null
   }
   const parts = [...logs]
   if (value !== undefined) parts.push(show(value))
@@ -257,7 +273,8 @@ async function run({ id, code, data }) {
   // Only for the UI (the host does not give it to the model); a host that does not know the field
   // ignores it. A failure here must not cost the reply.
   const files = await changed.collect().catch(() => [])
-  send({ id, ok: !error, output: clip(parts.join('\n') || '(no output)'), ...(files.length ? { changes: files } : {}) })
+  // ops is always there, {} for a cell that called nothing: a reply without it is one the host could not count.
+  send({ id, ok: !error, output: clip(parts.join('\n') || '(no output)'), ...(files.length ? { changes: files } : {}), ops })
 }
 
 process.on('unhandledRejection', (e) => { logs.push('[unhandled rejection] ' + (e?.stack ?? e)) })

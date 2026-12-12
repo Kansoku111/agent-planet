@@ -160,6 +160,11 @@ async fn names_persist_and_sh_goes_through_the_runner() {
         Path::new(changes[0]["path"].as_str().unwrap()).ends_with("ws/a.txt"),
         "{changes}"
     );
+    // How often it called each helper, for the UI's count.
+    assert_eq!(
+        first.details.as_ref().unwrap()["ops"],
+        json!({ "write": 1 })
+    );
 
     // Two commands at once, each relayed and answered while the cell runs.
     let code =
@@ -169,6 +174,11 @@ async fn names_persist_and_sh_goes_through_the_runner() {
     assert!(
         shown.contains("42") && shown.contains("'one'") && shown.contains("[exit 3]"),
         "{shown}"
+    );
+    // A cell that changed nothing still says what it called.
+    assert_eq!(
+        second.details.as_ref().unwrap(),
+        &json!({ "ops": { "sh": 2 } })
     );
     let seen = host.seen.lock().unwrap().clone();
     assert!(

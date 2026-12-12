@@ -7,7 +7,7 @@
 //! and a file read once is kept until it changes: Claude Code's transcripts alone can be
 //! hundreds of megabytes.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -90,6 +90,12 @@ pub struct TurnRecord {
     pub id: Option<String>,
     /// How many times the conversation was compacted during the turn.
     pub compactions: usize,
+    /// The PTC `js` calls that ended in the turn.
+    pub js_calls: usize,
+    /// For each of them that says so, how often it called each helper (`ops` of
+    /// ptc/engine/PROTOCOL.md). Calls saved before 2026-12-12, cut off by a timeout or lost with
+    /// the engine have none.
+    pub js_ops: Vec<BTreeMap<String, u64>>,
 }
 
 #[derive(Clone, Debug)]
@@ -271,6 +277,17 @@ pub(crate) fn saved_turns(turns: &Value, kind: TaskKind) -> Vec<TurnRecord> {
                     }
                     if item["status"] == "failed" {
                         record.failed_tools.push(name.to_string());
+                    }
+                    // A cell's commands are items of their own (`sh` under `parentCallId`).
+                    let ended = matches!(item["status"].as_str(), Some("completed" | "failed"));
+                    if name == "js" && ended && item["parentCallId"].is_null() {
+                        record.js_calls += 1;
+                        if let Some(ops) = item["ops"].as_object() {
+                            let ops = ops
+                                .iter()
+                                .filter_map(|(name, n)| Some((name.clone(), n.as_u64()?)));
+                            record.js_ops.push(ops.collect());
+                        }
                     }
                     let input = input_of(item);
                     match name {
@@ -532,6 +549,26 @@ mod tests {
         }
         assert_eq!(records[1].ending, Ending::Cancelled);
         assert!(records[1].reverted);
+    }
+
+    #[test]
+    fn ptc_calls_keep_their_helper_counts_and_their_commands_are_not_calls() {
+        let turns = json!([{
+            "id": "t1", "status": "done", "user": { "text": "x" },
+            "items": [
+                { "type": "tool", "id": "a", "name": "js", "status": "completed",
+                  "input": { "code": "SECRET CODE" }, "ops": { "view": 3, "sh": 1 } },
+                { "type": "tool", "id": "a/sh-1", "parentCallId": "a", "name": "sh", "status": "completed" },
+                // Saved before the count, or cut off by a timeout.
+                { "type": "tool", "id": "b", "name": "js", "status": "failed" },
+                { "type": "tool", "id": "c", "name": "js", "status": "in_progress" },
+            ],
+        }]);
+        let records = saved_turns(&turns, TaskKind::Rpi);
+        assert_eq!(records[0].js_calls, 2);
+        let counted = BTreeMap::from([("sh".to_string(), 1), ("view".to_string(), 3)]);
+        assert_eq!(records[0].js_ops, [counted]);
+        assert!(!format!("{records:?}").contains("SECRET CODE"));
     }
 
     #[test]
