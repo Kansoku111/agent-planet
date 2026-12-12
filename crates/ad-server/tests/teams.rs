@@ -35,6 +35,8 @@ enum Step {
     Text(&'static str),
     /// A tool call with these arguments.
     Tool(&'static str, Value),
+    /// Answer the approval in the message the leader just received.
+    Approve(&'static str, bool),
     /// Fails the request with this error.
     Error(&'static str),
     /// Waits to be stopped.
@@ -209,7 +211,7 @@ fn events(step: &Step, call: &str) -> Vec<StreamEvent> {
             message.error = Some(error.to_string());
             vec![StreamEvent::Start, StreamEvent::Error { message }]
         }
-        Step::Hang => unreachable!(),
+        Step::Hang | Step::Approve(..) => unreachable!(),
     }
 }
 
@@ -227,24 +229,36 @@ impl Provider for Script {
         cancel: CancellationToken,
     ) -> anyhow::Result<BoxStream<'static, StreamEvent>> {
         let agent = agent_of(&context.system_prompt, &context.messages);
-        let call = {
-            let mut requests = self.requests.lock().unwrap();
-            requests.push(Request {
-                agent: agent.clone(),
-                provider: model.provider.clone(),
-                system: context.system_prompt.clone(),
-                tools: context.tools.iter().map(|tool| tool.name.clone()).collect(),
-                messages: context.messages.clone(),
-            });
-            format!("call-{}", requests.len())
-        };
-        let step = self
+        let mut step = self
             .lanes
             .lock()
             .unwrap()
             .get_mut(&agent)
             .and_then(VecDeque::pop_front)
             .unwrap_or(Step::Text("（台本の終わり）"));
+        let request = Request {
+            agent,
+            provider: model.provider.clone(),
+            system: context.system_prompt.clone(),
+            tools: context.tools.iter().map(|tool| tool.name.clone()).collect(),
+            messages: context.messages.clone(),
+        };
+        if let Step::Approve(child, allow) = step {
+            let notice = request.last();
+            let id = notice
+                .lines()
+                .find_map(|line| line.strip_prefix("approval_id: "))
+                .expect("approval_id in the leader's message");
+            step = team_tool(
+                "approve",
+                json!({ "child": child, "approval_id": id, "allow": allow }),
+            );
+        }
+        let call = {
+            let mut requests = self.requests.lock().unwrap();
+            requests.push(request);
+            format!("call-{}", requests.len())
+        };
         if let Step::Hang = step {
             let end = futures::stream::once(async move {
                 cancel.cancelled().await;
@@ -524,7 +538,7 @@ async fn a_leader_hears_its_childs_report_and_answers_its_approval() {
                 json!({ "child": "alpha", "message": "ファイルを書いてください" }),
             ),
             Step::Text("また待ちます"),
-            team_tool("approve", json!({ "child": "alpha", "allow": true })),
+            Step::Approve("alpha", true),
             Step::Text("許可しました"),
             team_tool("close", json!({ "child": "alpha" })),
             Step::Text("完了です"),
@@ -1237,6 +1251,20 @@ async fn claude_children_report_and_take_the_users_messages() {
         "{prompt}"
     );
 
+    // A legacy denial can still give a Claude child instructions. A denial addressed
+    // to a specific approval must not turn into an unrelated message to that child.
+    let wrong = json!({ "child": "c1", "allow": false, "message": "別の操作の理由",
+        "approval_id": uuid::Uuid::new_v4().to_string() });
+    let legacy = json!({ "child": "c1", "allow": false, "message": "変更は不要です" });
+    script.push(
+        LEAD,
+        [team_tool("approve", wrong), team_tool("approve", legacy)],
+    );
+    tell_leader(&mut window, &team, "理由を伝えて").await;
+    script.lead_heard("理由: 変更は不要です").await;
+    let now = settled(&running, &team).await;
+    assert_eq!(child_of(&now, "c1")["reports"], 2, "{now}");
+
     // The user writes to the child: a second message waits while it works, and the user
     // can give it to the running turn.
     let message = |text: &str| json!({ "teamId": team.id, "childId": child_id, "text": text });
@@ -1900,9 +1928,9 @@ async fn codex_children_report_and_their_leader_answers_what_they_ask() {
     script.push(
         LEAD,
         [
-            team_tool("approve", json!({ "child": "x1", "allow": true })),
+            Step::Approve("x1", true),
             Step::Text("許可しました"),
-            team_tool("approve", json!({ "child": "x1", "allow": false })),
+            Step::Approve("x1", false),
             Step::Text("拒否しました"),
         ],
     );
@@ -1970,6 +1998,80 @@ async fn codex_children_report_and_their_leader_answers_what_they_ask() {
         done.last()
     );
     settled(&running, &team).await;
+    running.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_late_leader_approval_does_not_allow_the_childs_next_call() {
+    let folder = Folder::new();
+    let script = Script::new();
+    script.push(
+        LEAD,
+        [
+            spawn("x1", "codex"),
+            spawn("other", "local"),
+            Step::Text("待ちます"),
+        ],
+    );
+    script.push("other", [Step::Text("調査できました")]);
+    let extras = Extras {
+        codex: Some(Fake::new(&folder)),
+        ..Extras::default()
+    };
+    let (running, mut window) = start_with(&folder, &script, &extras).await;
+    let codex = json!({ "models": models(&[("codex", "gpt-6-luna", Some("low"))]) });
+    let team = create_team(
+        &mut window,
+        json!({ "workspace": workspace(&folder), "choices": choices(codex) }),
+    )
+    .await;
+    tell_leader(&mut window, &team, "Codex に任せて").await;
+    script.lead_heard("Hello from the fake.").await;
+    script.lead_heard("調査できました").await;
+    let child = child_of(&settled(&running, &team).await, "x1");
+    let tell = json!({ "teamId": team.id, "childId": child["id"], "text": "approve して" });
+    window.ok("team.message", tell).await;
+
+    // The leader saw the command, but the user answered it first in the panel.
+    script.lead_heard("git push").await;
+    let first = settled(&running, &team).await["approvals"][0]["id"].clone();
+    let deny = |id: &Value| json!({ "teamId": team.id, "approvalId": id, "allow": false });
+    window.ok("team.approve", deny(&first)).await;
+    script.lead_heard("outside the workspace").await;
+    let waiting = settled(&running, &team).await["approvals"].clone();
+    assert_eq!(waiting.as_array().unwrap().len(), 1, "{waiting}");
+    assert_ne!(waiting[0]["id"], first);
+
+    // A stale or missing ID, or even the right ID with the wrong child, cannot decide it.
+    for args in [
+        json!({ "child": "x1", "approval_id": first, "allow": true }),
+        json!({ "child": "x1", "allow": true }),
+        json!({ "child": "other", "approval_id": waiting[0]["id"],
+            "allow": false, "message": "別の操作の理由" }),
+    ] {
+        let before = script.requests(LEAD).len();
+        script.push(LEAD, [team_tool("approve", args.clone())]);
+        tell_leader(&mut window, &team, "先ほどのコマンドに回答して").await;
+        let result = eventually("the leader's approve result", || {
+            script
+                .requests(LEAD)
+                .into_iter()
+                .skip(before)
+                .find(|request| matches!(request.messages.last(), Some(Message::ToolResult(_))))
+        })
+        .await;
+        let now = settled(&running, &team).await;
+        assert_eq!(now["approvals"], waiting, "{args}: {}", result.last());
+    }
+    assert_eq!(
+        script.requests("other").len(),
+        1,
+        "no denial sent to the wrong child"
+    );
+    window.ok("team.approve", deny(&waiting[0]["id"])).await;
+    script
+        .lead_heard(r#"approvals: [{"decision":"decline"},{"decision":"decline"}]"#)
+        .await;
     running.stop().await.unwrap();
 }
 

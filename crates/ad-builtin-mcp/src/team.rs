@@ -97,15 +97,16 @@ pub fn tool_defs() -> Vec<ToolDef> {
         ),
         ToolDef::new(
             "approve",
-            "Answer a child that is stopped waiting for an approval (you were told what it wants to do).",
+            "Answer one pending approval request from a child.",
             json!({
                 "type": "object",
                 "properties": {
                     "child": child(),
+                    "approval_id": { "type": "string", "description": "Copy the approval_id shown with this exact operation in the child's approval request, not the report number." },
                     "allow": { "type": "boolean", "description": "true to allow, false to deny." },
                     "message": { "type": "string", "description": "When denying: why, and what the child should do instead." },
                 },
-                "required": ["child", "allow"],
+                "required": ["child", "approval_id", "allow"],
             }),
         ),
         ToolDef::new(
@@ -220,6 +221,20 @@ mod tests {
             spawn.spec.parameters
         );
         assert_eq!(spawn.spec.parameters["required"], json!(["title", "task"]));
+        let approve = server
+            .list_tools()
+            .await
+            .into_iter()
+            .find(|def| def.spec.name == "approve")
+            .unwrap();
+        assert_eq!(
+            approve.spec.parameters["properties"]["approval_id"]["type"],
+            "string"
+        );
+        assert_eq!(
+            approve.spec.parameters["required"],
+            json!(["child", "approval_id", "allow"])
+        );
         let ok = server
             .call_tool("spawn", json!({ "title": "a" }), CallContext::default())
             .await

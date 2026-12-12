@@ -161,13 +161,14 @@ fn parts(
             [
                 Some(format!("{head} {who}が承認待ちで止まっています{rest}")),
                 task.clone(),
+                item.approval_id.as_ref().map(|id| format!("approval_id: {id}")),
                 Some(format!("操作: {}", item.text)),
             ]
             .into_iter()
             .flatten()
             .collect(),
             Some(
-                "承認は、許可するなら approve（allow: true）、拒否するなら allow: false と理由を送ってください。あなたにも判断できないときは ask_user でユーザーに確認してください。",
+                "操作ごとに、子の名前（child）とその操作の approval_id を指定して approve で回答してください。許可は allow: true、拒否は allow: false と理由（message）を送ります。判断できないときは ask_user でユーザーに確認してください。",
             ),
         ),
         _ => (vec![format!("{head} {}", item.text)], None),
@@ -248,6 +249,23 @@ mod tests {
         assert_eq!(
             message,
             "[Agent Desk チーム] #abcdef01 子「子1」（モデル・低）から報告が届きました\n業務: 調査\n---\n全文…\n（保存済みの続きは read_report で読めます。保存上限があります。）\n---\n合格なら close、直してほしい点や追加の作業は send で同じ子に送ってください。"
+        );
+    }
+
+    #[test]
+    fn batched_approvals_keep_each_id_with_its_operation() {
+        let mut first = item("approval", "first");
+        first.approval_id = Some("id-a".into());
+        let mut second = item("approval", "second");
+        second.approval_id = Some("id-b".into());
+        let message = reports_message(&team(), &[first, second], &|_| "m".into());
+        assert!(
+            message.contains("approval_id: id-a\n操作: first"),
+            "{message}"
+        );
+        assert!(
+            message.contains("approval_id: id-b\n操作: second"),
+            "{message}"
         );
     }
 

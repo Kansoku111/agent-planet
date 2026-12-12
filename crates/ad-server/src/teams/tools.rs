@@ -868,24 +868,17 @@ impl Teams {
         // The reason of a denial goes to the child as its next message: an answer to an
         // approval has no room for it.
         let reason = text_of(args, "message");
-        let approval = self
-            .lock()
-            .approvals
-            .iter()
-            .filter(|approval| approval.child_id == child.id)
-            .min_by_key(|approval| approval.at)
-            .cloned();
         let name = &child.name;
         let team = self.require(team_id)?;
         let guard = self.guard_of(&team);
-        let Some(approval) = approval else {
-            // A Claude child is never asked (what it could not do is in its report): its
-            // denial's reason still goes to it.
-            if allow || reason.is_empty() || child.closed || child.kind != ChildKind::Agent {
-                return Ok(format!(
-                    "子「{name}」が待っている承認はありません（すでに解決済みです）。"
-                ));
-            }
+        // Older leaders could send a denial's reason to a Claude child, which reports
+        // blocked actions instead of asking. Never forward a decision that names an ID.
+        if args.get("approval_id").is_none()
+            && child.kind == ChildKind::Agent
+            && !child.closed
+            && !allow
+            && !reason.is_empty()
+        {
             let message = format!("承認が要る操作は許可しません。理由: {reason}");
             self.send_child(
                 team_id,
@@ -896,9 +889,23 @@ impl Teams {
             return Ok(format!(
                 "子「{name}」が待っている承認はありません。拒否の理由は子に送りました。"
             ));
-        };
-        self.settle(&approval.id, allow).await?;
-        let tool = &approval.tool;
+        }
+        // The user may have answered in the panel while the leader was deciding.
+        // The same child may now be asking about a different operation.
+        let id = args["approval_id"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .context("この操作の承認通知にある approval_id を指定してください")?;
+        let tool = self
+            .lock()
+            .approvals
+            .iter()
+            .find(|a| a.team_id == team_id && a.child_id == child.id && a.id == id)
+            .map(|a| a.tool.clone())
+            .with_context(|| {
+                format!("子「{name}」は指定された approval_id の承認を待っていません")
+            })?;
+        self.settle(id, allow).await?;
         if allow || reason.is_empty() {
             let did = if allow { "許可" } else { "拒否" };
             return Ok(format!("子「{name}」の「{tool}」を{did}しました。"));
