@@ -108,6 +108,201 @@ fn a_scene_runs_until_the_next_use_of_the_same_skill() {
     assert_eq!(later, [vec!["違う"], vec!["よし"]]);
 }
 
+const REPORT: &str = "[Agent Desk チーム] #abcdef01 子「調査」から報告が届きました\n業務: 調査\n---\n/kfix を確認\n---";
+
+fn pasted(text: &str) -> String {
+    format!("<pasted_content id=\"ab12\">\n{text}\n</pasted_content id=\"ab12\">")
+}
+
+#[test]
+fn app_messages_are_neither_user_requests_nor_skill_invocations() {
+    use crate::presets::{model::Kind, model::tests::run, protocol};
+    use crate::teams::prompts;
+
+    let mut turns = vec![
+        turn(
+            0,
+            "[Context from Agent Planet] This conversation continues in a new session (the user switched the leader to another model and runtime).\n<previous_conversation>\n/kfix\n</previous_conversation>\nContinue from here with the request below.\n\n[Agent Desk] ユーザーがリーダーをあなたに切り替えました。上記の会話は前のリーダーとの抜粋です。",
+        ),
+        turn(1, &prompts::child_task("子", "調査", "/kfix")),
+        turn(2, &pasted(&prompts::cli_task("調査", "/kfix"))),
+        turn(3, "[リーダーから]\n/kfix で続行"),
+        turn(4, REPORT),
+        turn(
+            5,
+            &format!("[Agent Desk チーム] 2 件がまとめて届きました。\n\n{REPORT}\n\n{REPORT}"),
+        ),
+        turn(
+            6,
+            &format!(
+                "（Agent Planet の再起動の前に渡しかけた報告です。すでに受け取っていれば、この内容は無視してください。）\n{REPORT}"
+            ),
+        ),
+        turn(
+            7,
+            "[Agent Desk] 一時的なエラーで作業が止まったため、自動で再開しました。止まったところから続けてください。",
+        ),
+        turn(8, crate::ops::update::resume::TEXT),
+        turn(9, "[Agent Desk: 委託の指示]\n依頼:\n/kfix"),
+        turn(
+            10,
+            "This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.\n/kfix",
+        ),
+    ];
+    for kind in [Kind::Review, Kind::Delegate] {
+        let run = run(kind, None);
+        turns.push(turn(11, &pasted(&protocol::prepare_prompt(&run))));
+        turns.push(turn(
+            12,
+            &format!(
+                "[Agent Desk: {}の結果 / {}]\n状態: completed\n検証: 未実行\n/kfix",
+                kind.label(),
+                run.id
+            ),
+        ));
+    }
+    let auto = session(TaskKind::Cl, turns);
+    let (text, count) = agents_material("w", &[&auto], 0);
+    assert_eq!(count, 0);
+    assert!(!text.contains("## 会話"));
+    assert!(counts(&[auto], &["kfix"].into(), 0).is_empty());
+}
+
+#[test]
+fn only_additions_survive_the_preset_prompts_including_multiline_input() {
+    use crate::presets::{model::Kind, model::tests::run, protocol};
+
+    for (kind, mode) in [
+        (Kind::Review, None),
+        (Kind::Review, Some("opinion")),
+        (Kind::Delegate, None),
+    ] {
+        let mut run = run(kind, mode);
+        run.instruction = format!(
+            "冒頭の指定\n\n{}\n/kfix で末尾の指定",
+            "あ".repeat(LONG_TEXT + 1)
+        );
+        let request = protocol::prepare_prompt(&run).replace('\n', "\r\n");
+        // On a retry the first worker message may also carry the user's reply (presets/actions).
+        let reply = "[Agent Desk: 委託の指示]\n依頼:\n自動の要約 /other\n\nアプリが最後に実行する検証:\n[]\n未選択の場合は検証未実行です。自分で必要な確認は省略しないでください。\n\n追記の一行目\n二行目";
+        let sessions = [session(
+            TaskKind::Cl,
+            vec![turn(1, &pasted(&request)), turn(2, reply)],
+        )];
+        let known = ["kfix", "other"].into();
+        assert_eq!(
+            counts(&sessions, &known, 0),
+            BTreeMap::from([("kfix".into(), 1)])
+        );
+        let (agents, count) = agents_material("w", &[&sessions[0]], 0);
+        assert_eq!(count, 2);
+        let skill = skill_material("kfix", &scenes(&sessions, "kfix", &known, 0));
+        for text in [agents, skill] {
+            assert!(text.contains("追加指示"));
+            assert!(text.contains("> 冒頭の指定"));
+            assert!(text.contains("> /kfix で末尾の指定"));
+            assert!(text.contains("> 追記の一行目\n> 二行目"));
+            for absent in [
+                "pasted_content",
+                "Agent Desk",
+                "自動の要約",
+                "needs_input",
+                "task-preset",
+            ] {
+                assert!(!text.contains(absent), "{absent}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_pasted_transcript_is_context_not_another_request_but_its_tail_matters() {
+    let replay = pasted(&format!(
+        "ここまでの記録:\n# 前の作業\n\n- 作業フォルダ: C:/work\n- モデル: m\n\n## ユーザー\n\n/kfix 古い要望\n\n## エージェント\n\n{}\n今回はこちらを実行して",
+        "古い返答".repeat(5600)
+    ));
+    let direct = pasted("/kfix 普通の貼り付け。本文に [Agent Desk チーム] や独立レビューと書いた");
+    let mut copied = turn(2, &replay);
+    copied.id = Some("copy-turn".into());
+    copied.loaded.push("kfix".into());
+    let mut other = turn(3, &replay);
+    other.steers.push("[リーダーから]\n/kfix".into());
+    let sessions = [session(TaskKind::Cl, vec![turn(1, &direct), copied, other])];
+    let known = ["kfix"].into();
+    assert_eq!(counts(&sessions, &known, 0).get("kfix"), Some(&2));
+    let (agents, count) = agents_material("w", &[&sessions[0]], 0);
+    assert_eq!(count, 1);
+    let skill = skill_material("kfix", &scenes(&sessions, "kfix", &known, 0));
+    for text in [agents, skill] {
+        assert!(text.contains("> /kfix 普通の貼り付け"));
+        assert_eq!(text.matches("今回はこちらを実行して").count(), 2);
+        assert!(text.contains("参考") && text.contains("中略"));
+        assert!(text.contains("Cl:1") && text.contains("copy-turn"));
+        assert!(!text.contains("pasted_content"));
+        assert!(!text.contains("[リーダーから]"));
+    }
+}
+
+#[test]
+fn a_skill_call_before_a_copied_title_is_live_but_the_rest_is_reference_only() {
+    for (kind, sigil) in [(TaskKind::Cl, '/'), (TaskKind::Gp, '$')] {
+        let copy = format!(
+            "# 作業の記録 {sigil}old\n\n- 作業フォルダ: C:/work\n- モデル: m\n\n## ユーザー\n\n{sigil}old\n\n## エージェント\n\n{}\n今回は表にして",
+            "返答".repeat(LONG_TEXT)
+        );
+        let call = pasted(&format!("{sigil}table {copy}"));
+        let note = format!("これが前回の記録です。\n{copy}");
+        let sessions = [session(kind, vec![turn(1, &call), turn(2, &note)])];
+        let known = ["table", "old"].into();
+        assert_eq!(
+            counts(&sessions, &known, 0),
+            BTreeMap::from([("table".into(), 1)])
+        );
+        let (agents, count) = agents_material("w", &[&sessions[0]], 0);
+        assert_eq!(count, 0);
+        let skill = skill_material("table", &scenes(&sessions, "table", &known, 0));
+        for text in [agents, skill] {
+            assert!(text.contains(&format!("> {sigil}table # 作業の記録")));
+            assert!(text.contains("> これが前回の記録です。"));
+            assert_eq!(text.matches("参考・混在").count(), 2);
+            assert_eq!(text.matches("今回は表にして").count(), 2);
+        }
+    }
+}
+
+#[test]
+fn tool_use_survives_an_automatic_request_and_notices_do_not_use_up_the_five_turns() {
+    let mut first = turn(1, REPORT);
+    first.read.push("kfix".into());
+    first.id = Some("turn-a".into());
+    first.reply = "検証の結果".into();
+    first.steers = vec!["[リーダーから]\n$other".into(), "実行中の訂正".into()];
+    let mut turns = vec![first];
+    turns.extend((2..10).map(|at| turn(at, "[リーダーから]\n$kfix を使って")));
+    let mut next = turn(10, REPORT);
+    next.id = Some("turn-b".into());
+    next.steers = vec![pasted("後続の訂正")];
+    turns.push(next);
+    turns.extend((2..=6).map(|n| turn(n + 10, &format!("後続{n}"))));
+    let sessions = [session(TaskKind::Gp, turns)];
+    let found = scenes(&sessions, "kfix", &["kfix", "other"].into(), 0);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].later.len(), 5);
+    let skill = skill_material("kfix", &found);
+    assert!(skill.contains("自動") && skill.contains("> 検証の結果"));
+    assert!(skill.contains("> 後続5") && !skill.contains("> 後続6"));
+    let hidden = session(TaskKind::Cl, vec![turn(0, REPORT)]);
+    let (agents, count) = agents_material("w", &[&hidden, &sessions[0]], 0);
+    assert_eq!(count, 7);
+    assert!(!agents.contains("Cl:1"));
+    for text in [agents, skill] {
+        for kept in ["Gp:1", "turn-a", "turn-b", "> 実行中の訂正", "> 後続の訂正"] {
+            assert!(text.contains(kept), "{kept}");
+        }
+        assert!(!text.contains("リーダーから") && !text.contains("abcdef01"));
+    }
+}
+
 /// A data folder with one task of each kind, in the shapes the app saves.
 struct Home(PathBuf);
 
@@ -325,6 +520,49 @@ fn the_material_has_the_chosen_parts_of_every_kind_and_nothing_else() {
         .err()
         .unwrap();
     assert!(error.to_string().contains("使われていません"));
+}
+
+#[test]
+fn only_references_can_be_checked_but_notifications_alone_make_no_material() {
+    let now = chrono::Utc::now().timestamp_millis();
+    let home = data_folder(now);
+    let work = home.0.join("another");
+    std::fs::create_dir_all(&work).unwrap();
+    let history = HistoryStore::new(&home.0, "unused", Some(home.0.join("claude")));
+    let improver = Improver::new(&home.0, history);
+    let save = |turns: Vec<Value>| {
+        write(
+            home.0.join("agy-tasks/a2.json"),
+            &json!({"id": "a2", "workspace": work, "turns": turns}),
+        );
+    };
+    let notice = saved_turn(now - 2, REPORT, vec![]);
+    save(vec![notice.clone()]);
+    assert!(improver.agents(&work, now).is_err());
+
+    // Even a copy of the improvement request itself isn't the improvement task.
+    let earlier = agents_prompt(
+        &improver.dir.join("agents-test.md"),
+        &work.join("AGENTS.md"),
+        1,
+    );
+    let copied = format!(
+        "# 転載\n\n- 作業フォルダ: C:/work\n\n## ユーザー\n\n{earlier}\n\n実際はこっちを確認して"
+    );
+    let unclear = "[Agent Desk: 独立レビュー / 不明]\n不完全な文でも末尾を残す";
+    save(vec![
+        notice,
+        saved_turn(now - 1, &copied, vec![]),
+        saved_turn(now, unclear, vec![]),
+    ]);
+    let prepared = improver.agents(&work, now).unwrap();
+    assert_eq!(prepared.count, 0);
+    assert!(prepared.prompt.contains("反例") && prepared.prompt.contains("二重に数えない"));
+    let material = std::fs::read_to_string(prepared.material).unwrap();
+    assert!(material.contains("会話ID: agy:a2"));
+    assert!(material.contains(&format!("turn ID: t{now}")));
+    assert!(material.contains("実際はこっちを確認して") && material.contains("不完全な文"));
+    assert!(!material.contains("abcdef01"));
 }
 
 #[test]
