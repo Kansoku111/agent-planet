@@ -1,9 +1,9 @@
 import { useState, type ReactNode } from 'react'
 import { ChevronRight } from 'lucide-react'
 
-/** 設定 → エージェントチーム: one card per launch mode (TM), closed until opened. */
+/** 設定 → エージェントチーム: one card per launch mode (TM), open until closed. */
 export function ModeSection({ mark, name, children }: { mark: string; name: string; children: ReactNode }) {
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useState(true)
   return (
     <section className="account-card mode-section">
       <button type="button" className={`mode-section-head ${open ? 'open' : ''}`} aria-expanded={open} onClick={() => setOpen(!open)}>
