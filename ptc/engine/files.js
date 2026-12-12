@@ -192,10 +192,19 @@ function options(second) {
 async function* candidates(where, glob, all, budget) {
   const roots = Array.isArray(where) ? where : [where ?? '.']
   const test = globTest(glob)
-  for (const root of roots) {
+  for (const given of roots) {
+    // path: '' is the task folder, as it is for path.resolve.
+    const root = given === '' ? '.' : given
     const stat = await fsp.stat(root).catch(() => null)
-    // code and path as fs gives them, so that the engine can name the path the model probably meant.
-    if (!stat) throw Object.assign(new Error('no such file or folder: ' + root + ' (paths are relative to ' + process.cwd() + ')'), { code: 'ENOENT', path: String(root) })
+    // A search in a place that is not there finds nothing and says so; it used to throw. Models
+    // search folders they guess ('tests', 'docs', a file named after a card): 21 of GPT-6 Luna's 51
+    // failed calls in 803 were such paths, and GPT-6.2 Sol lost calls of five and six steps to one
+    // (2026-12-12). The other steps of the call now run.
+    if (!stat) {
+      const near = await nearestPaths(root).catch(() => [])
+      note('no such file or folder: ' + root + (near.length ? '; did you mean ' + near.join(' or ') + '?' : '') + ' (nothing was searched there; paths are relative to ' + process.cwd() + ')')
+      continue
+    }
     if (stat.isFile()) { yield { file: rel(root), named: true }; continue }
     for await (const f of walkFiles(root, all, budget)) if (test(posix(path.relative(root, f)))) yield { file: rel(f), named: false }
     if (budget.stopped) return

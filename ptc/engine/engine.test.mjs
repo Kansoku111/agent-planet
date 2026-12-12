@@ -337,12 +337,25 @@ test('a missing path gets the nearest one that exists', async () => {
   assert.equal(typo.ok, false)
   assert.match(typo.output, /^Error: ENOENT[\s\S]*\n\[note: did you mean near\/作業場\/game\/logic\/hand\.ts\?\]$/)
   assert.match((await run("await fsp.readFile('near/作業場/game/hand.ts', 'utf8')")).output, /\[note: did you mean near\/作業場\/game\/logic\/hand\.ts\?\]$/)
-  assert.match((await run("await grep('x', {path: 'near/作業场'})")).output, /\[note: did you mean near\/作業場\?\]$/)
+  // A search goes on past a place that is not there: the rest of the call still runs.
+  const search = await run("console.log(await grep('x', {path: 'near/作業场'})); console.log((await find('*.ts', ['near/nowhere', 'near'])).join('|')); (await grep('x', {path: ''})).total > 0")
+  assert.equal(search.ok, true)
+  assert.match(search.output, /^\(0 matches in 0 files\)\nnear\/作業場\/game\/logic\/hand\.ts\ntrue\n\[note: no such file or folder: near\/作業场; did you mean near\/作業場\? \(nothing was searched there; [^\n]*\]\n\[note: no such file or folder: near\/nowhere \(nothing was searched there; /)
   assert.doesNotMatch((await run("await read('near/nothing-like-it.ts')")).output, /did you mean/)
   // Another version is not a typo, and a program that did not start is not a path.
   fs.writeFileSync(path.join(dir, 'near/v1.md'), 'x\n')
   assert.doesNotMatch((await run("await read('near/v2.md')")).output, /did you mean/)
   assert.doesNotMatch((await run("require('child_process').execFileSync('neaar')")).output, /did you mean/)
+})
+test('triple quotes and a missing data argument get a note on how to pass text', async () => {
+  const quotes = await run("const old = '''a\nb'''; old")
+  assert.equal(quotes.ok, false)
+  assert.match(quotes.output, /^SyntaxError[\s\S]*\[note: JavaScript has no ''' or """ strings: pass multi-line text in the data argument/)
+  const none = await run("await write('nodata.txt', data.text)")
+  assert.match(none.output, /^TypeError[\s\S]*\[note: this call was sent without a data argument, so data is undefined/)
+  // With data, or without either mistake, nothing is added.
+  assert.doesNotMatch((await run('data.missing.x', { text: 'a' })).output, /without a data argument/)
+  assert.doesNotMatch((await run('const s = "a')).output, /JavaScript has no/)
 })
 test('a mostly \\n file keeps \\n through write and edit, and a binary write is not in the changes', async () => {
   fs.writeFileSync(path.join(dir, 'mix.ts'), 'line1\nline2\nconst s = "a\r\nb"\nline4\n')

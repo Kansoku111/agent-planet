@@ -251,6 +251,10 @@ async function run({ id, code, data }) {
       const near = await nearestPaths(e.path).catch(() => [])
       if (near.length) notes.add('did you mean ' + near.join(' or ') + '?')
     }
+    // Two failures GPT-6 Luna repeated with the same code (2026-12-12): Python's triple quotes around
+    // the old and new text of an edit (6 of its 7 syntax errors), and data.x in a call sent without data.
+    if (e?.name === 'SyntaxError' && /'''|"""/.test(code)) notes.add("JavaScript has no ''' or \"\"\" strings: pass multi-line text in the data argument (data.old), or write it between backticks")
+    if (data === undefined && e instanceof TypeError && /\bdata\b/.test(code) && /undefined/.test(e.message)) notes.add('this call was sent without a data argument, so data is undefined: send the texts as data beside code')
   } finally {
     restoreHelpers(notes)
     cellWrites = null
