@@ -18,6 +18,6 @@ mod session;
 mod tool;
 
 pub use locate::{EngineSetup, Locator};
-pub use prompt::{PromptInfo, ShellFlavor, instructions, tool_description};
+pub use prompt::{Profile, PromptInfo, ShellFlavor, instructions, tool_description};
 pub use session::{Engines, Limits, TURN_NOTE};
 pub use tool::{Host, JsTool, NoHost, ShCall, TOOL_NAME};

@@ -12,9 +12,23 @@ pub enum ShellFlavor {
     Bash,
 }
 
+/// Whose habits the texts are written for. PTC stays one tool mode (`ptc`); the profile follows
+/// the model of each turn, so a team whose leader and children run different models gives each its
+/// own texts. The engine and its helpers are the same for all of them: a task that changes its
+/// model keeps its variables.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Profile {
+    /// Local LLMs: the wording worked out on qwen4 (docs/ptc.md, from 2026-12-07).
+    Local,
+    /// Every other model. It has no texts of its own yet and gets the local ones until they are
+    /// written from runs on a hosted model (docs/ptc.md, 「プロファイル」).
+    Hosted,
+}
+
 /// What the texts depend on.
 #[derive(Clone, Debug)]
 pub struct PromptInfo<'a> {
+    pub profile: Profile,
     pub mode: PermissionMode,
     pub shell: ShellFlavor,
     /// What `sh` runs, as users know it: "Windows PowerShell 5.1", "PowerShell 7", "bash".
@@ -54,6 +68,19 @@ impl PromptInfo<'_> {
 
 /// The description of the `js` tool.
 pub fn tool_description(info: &PromptInfo) -> String {
+    match info.profile {
+        Profile::Local | Profile::Hosted => local_description(info),
+    }
+}
+
+/// The base system prompt of a PTC task, instead of the one native tasks get.
+pub fn instructions(info: &PromptInfo, cwd: &Path) -> String {
+    match info.profile {
+        Profile::Local | Profile::Hosted => local_instructions(info, cwd),
+    }
+}
+
+fn local_description(info: &PromptInfo) -> String {
     // "Put everything into one call: the edits together, the tests with them" (ptc-zero's wording, for
     // frontier models) made a local 35B model plan whole batches in its head: from call 30 on it
     // thought to its 6k budget eleven times, averaging 1.8k thinking tokens a call against 190 without
@@ -110,13 +137,12 @@ pub fn tool_description(info: &PromptInfo) -> String {
     text
 }
 
-/// The base system prompt of a PTC task, instead of the one native tasks get.
 // The batching paragraph used to say only what may share a call ("steps you already know can share a
 // call"). Told plainly what to put in one call (the files a search found, the edits and the tests),
 // qwen4 finished the lab's seven small tasks about 30% faster with fewer calls, and thought no longer
 // per call (F:\ptc-lab, 2026-12-09; docs/ptc.md). Once it then fixed a reported loophole after three
 // minutes without trying the case, so the paragraph also says batching does not replace checking.
-pub fn instructions(info: &PromptInfo, cwd: &Path) -> String {
+fn local_instructions(info: &PromptInfo, cwd: &Path) -> String {
     let platform = match std::env::consts::OS {
         "windows" => "Windows",
         "macos" => "macOS",
@@ -154,6 +180,7 @@ mod tests {
 
     fn info(mode: PermissionMode, shell_name: &str, escalation: bool) -> PromptInfo<'_> {
         PromptInfo {
+            profile: Profile::Local,
             mode,
             shell: ShellFlavor::PowerShell,
             shell_name,
@@ -208,5 +235,17 @@ mod tests {
         assert!(text.contains("The task folder is C:/work; the js tool runs there"));
         assert!(text.contains("Work only inside the task folder"));
         assert!(text.contains("${, and a quoted string"));
+    }
+
+    #[test]
+    fn hosted_models_keep_the_local_texts_until_they_have_their_own() {
+        let local = info(PermissionMode::WorkspaceWrite, "PowerShell 7", true);
+        let hosted = PromptInfo {
+            profile: Profile::Hosted,
+            ..local.clone()
+        };
+        assert_eq!(tool_description(&hosted), tool_description(&local));
+        let cwd = Path::new("C:/work");
+        assert_eq!(instructions(&hosted, cwd), instructions(&local, cwd));
     }
 }

@@ -331,6 +331,7 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
     // reason: it never runs native instead (docs/ptc.md).
     let ptc_turn = match ptc::is_ptc(&thread) && basic_tools_on {
         true => Some(ptc::Turn {
+            profile: ptc::profile(&selection.model.provider),
             setup: tasks
                 .ptc
                 .setup()
