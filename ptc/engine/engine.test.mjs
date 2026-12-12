@@ -225,6 +225,17 @@ test('grep returns matches that print as file:line: text and can be computed wit
   fs.writeFileSync(path.join(dir, 'x.lock'), 'ad-ptc 1\n')
   assert.match((await run("await grep('ad-ptc', {path: 'x.lock'})")).output, /\(1 match in 1 file\)$/)
 })
+test('a string pattern that does not compile is searched with its parentheses, or all of it, as plain text', async () => {
+  // 'condemn\(|CONDEMN =' in a cell is the string "condemn(|CONDEMN =".
+  const parens = await run("await grep('condemn\\(|CONDEMN =', {path: 'nav/src/deep/a.ts'})")
+  assert.equal(parens.ok, true)
+  assert.match(parens.output, /^nav\/src\/deep\/a\.ts:1: export const CONDEMN = 1\nnav\/src\/deep\/a\.ts:3: function condemn\(\) \{\}\n\(2 matches in 1 file\)\n\[note: the pattern is not a regular expression \(Unterminated group\), so \( and \) were searched as plain characters; /)
+  fs.writeFileSync(path.join(dir, 'plain.txt'), 'a[1 (x\nb\n')
+  const plain = await run("await grep('a[1 (', {path: 'plain.txt'})")
+  assert.match(plain.output, /^plain\.txt:1: a\[1 \(x\n\(1 match in 1 file\)\n\[note: the pattern is not a regular expression \([^)]+\), so it was searched as plain text; /)
+  // A RegExp, and a string that compiles, are searched as given.
+  assert.doesNotMatch((await run("await grep(/condemn\\(/, {path: 'nav/src/deep/a.ts'})")).output, /note:/)
+})
 test('view numbers lines and editLines replaces, inserts, appends and refuses lines out of range', async () => {
   fs.writeFileSync(path.join(dir, 'v.txt'), 'one\r\ntwo\r\nthree\r\n')
   assert.equal((await run("await view('v.txt', 2, 1)")).output, 'v.txt (lines 2-2 of 3)\n2: two')

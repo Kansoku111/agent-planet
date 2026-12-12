@@ -233,10 +233,32 @@ export async function find(glob, second) {
   return printable(shown, (l) => [...l, '(' + files.length + (files.length === 1 ? ' file)' : ' files)')].join('\n'))
 }
 
+// A pattern written as a string loses its backslashes to JavaScript first: grep('applyWill\\(|getTargets\\(')
+// arrives as "applyWill(|getTargets(" and does not compile. 59 calls of GPT-6.3 Astra and GPT-6 Luna ended
+// so (2026-12-12), each losing the reads that shared the call. Such a pattern is searched with its
+// parentheses as plain characters, which is what every one of those calls meant; if that does not
+// compile either, as plain text. The note says which, and how to write it.
+function searchRegex(pattern, flags) {
+  if (pattern instanceof RegExp) return new RegExp(pattern.source, flags)
+  const source = String(pattern)
+  try { return new RegExp(source, flags) } catch (e) {
+    const why = String(e.message).replace(/^Invalid regular expression: \/.*\/[a-z]*: /s, '')
+    const how = "in a JavaScript string a backslash must be doubled ('foo\\\\('), or pass a RegExp (/foo\\(/)"
+    try {
+      const re = new RegExp(source.replace(/\\.|[()]/g, (m) => m.length === 2 ? m : '\\' + m), flags)
+      note('the pattern is not a regular expression (' + why + '), so ( and ) were searched as plain characters; ' + how)
+      return re
+    } catch {
+      note('the pattern is not a regular expression (' + why + '), so it was searched as plain text; ' + how)
+      return new RegExp(source.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), flags)
+    }
+  }
+}
+
 export async function grep(pattern, second) {
   const { path: where, glob, ignoreCase = false, context = 0, max = 100, all = false } = options(second)
   const flags = (pattern instanceof RegExp ? pattern.flags.replace(/[gy]/g, '') : '') + (ignoreCase && !(pattern instanceof RegExp && pattern.flags.includes('i')) ? 'i' : '')
-  const re = new RegExp(pattern instanceof RegExp ? pattern.source : String(pattern), flags)
+  const re = searchRegex(pattern, flags)
   const cut = (l) => l.length > 400 ? l.slice(0, 400) + ' …' : l
   const matches = [], perFile = new Map(), budget = newBudget()
   let total = 0, scanned = 0

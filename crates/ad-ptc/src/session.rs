@@ -48,6 +48,11 @@ pub struct Limits {
     /// Engines kept at once. Each is a Node process of some 40 MB; beyond this the one unused
     /// the longest is ended (its task is told on its next turn).
     pub max_engines: usize,
+    /// An engine used this recently is never ended for the limit: its task is probably between
+    /// two calls of one turn. With 9 to 18 tasks working at once and no such rule, the limit
+    /// ended engines mid-turn in 28% of a model's calls (755 of 2,714), and calls that used a
+    /// name from an earlier call failed (docs/ptc.md, 2026-12-12).
+    pub keep_recent: Duration,
 }
 
 impl Default for Limits {
@@ -57,6 +62,7 @@ impl Default for Limits {
             max_cell_timeout: Duration::from_secs(3600),
             ready_within: Duration::from_secs(120),
             max_engines: 8,
+            keep_recent: Duration::from_secs(600),
         }
     }
 }
@@ -148,7 +154,8 @@ impl Engines {
         owes.then_some(TURN_NOTE)
     }
 
-    /// Ends the engines unused the longest beyond the limit, except `keep`'s and busy ones.
+    /// Ends the engines unused the longest beyond the limit, except `keep`'s, busy ones and
+    /// those used within `keep_recent`.
     fn trim(&self, keep: &str) {
         let sessions: Vec<(String, Arc<Session>)> = lock(&self.sessions)
             .iter()
@@ -162,7 +169,10 @@ impl Engines {
                 continue;
             }
             running += 1;
-            if key != keep && !flags.busy {
+            let recent = flags
+                .last_used
+                .is_some_and(|used| used.elapsed() < self.limits.keep_recent);
+            if key != keep && !flags.busy && !recent {
                 idle.push((flags.last_used, session.clone()));
             }
         }

@@ -393,6 +393,7 @@ async fn stopping_and_timing_out_end_the_engine_and_the_model_hears_of_it() {
 async fn only_so_many_engines_are_kept() {
     let limits = Limits {
         max_engines: 2,
+        keep_recent: Duration::ZERO,
         ..Limits::default()
     };
     let Some(fixture) = Fixture::new(limits) else {
@@ -415,6 +416,31 @@ async fn only_so_many_engines_are_kept() {
             .turn_note("a", PermissionMode::WorkspaceWrite, &fixture.ws, true),
         Some(TURN_NOTE)
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn engines_in_recent_use_outlive_the_limit() {
+    let limits = Limits {
+        max_engines: 2,
+        ..Limits::default()
+    };
+    let Some(fixture) = Fixture::new(limits) else {
+        return;
+    };
+    let ctx = fixture.ctx(PermissionMode::WorkspaceWrite);
+    for key in ["a", "b", "c"] {
+        let tool = fixture.tool(key, Arc::new(NoHost));
+        call(&tool, &ctx, json!({ "code": "globalThis.kept = 1" })).await;
+    }
+    assert!(
+        ["a", "b", "c"]
+            .iter()
+            .all(|key| fixture.engines.running(key))
+    );
+    // The first task's names are still there on its next call.
+    let tool = fixture.tool("a", Arc::new(NoHost));
+    let output = text(&call(&tool, &ctx, json!({ "code": "kept" })).await);
+    assert_eq!(output, "1");
 }
 
 #[tokio::test(flavor = "multi_thread")]
