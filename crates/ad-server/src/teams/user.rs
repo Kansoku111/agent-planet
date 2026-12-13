@@ -506,7 +506,7 @@ impl Teams {
                 .await?;
         }
         self.emit(team_id);
-        // A thread gets the current choices in its system prompt on every turn. A
+        // A thread gets the current choices in its system prompt on every request. A
         // separate no-reply notice would start a paid turn just to acknowledge it.
         if team.leader_kind != LeaderKind::Thread
             && leader_label(&next, &catalog) != leader_label(&current, &catalog)

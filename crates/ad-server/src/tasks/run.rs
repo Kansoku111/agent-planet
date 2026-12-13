@@ -26,7 +26,7 @@ use super::approval::{self, Answer, Ask, Escalatable, Grants};
 use super::command::Command;
 use super::goal::{self, GoalRun};
 use super::model::{Item, Thread, TurnStatus};
-use super::owner::McpScope;
+use super::owner::{McpScope, RefreshPrompt};
 use super::speed::{self, Speed, SpeedMeter};
 use super::store::Store;
 use super::subagents::{self, BridgeContext, Lead, Mailbox, Plan, Team, WorkerContext};
@@ -562,9 +562,14 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
     if let Some(text) = &mcp.instructions {
         system = format!("{system}\n\n{text}");
     }
-    if let Some(text) = policy.as_ref().and_then(|policy| policy.prompt.as_ref()) {
-        system = format!("{system}\n\n{text}");
-    }
+    // Remember the exact section we inserted; matching text could also appear in
+    // project or user instructions, which must stay untouched.
+    let owner_section = policy.as_ref().and_then(|p| p.prompt.as_ref()).map(|text| {
+        system.push_str("\n\n");
+        let start = system.len();
+        system.push_str(text);
+        start..system.len()
+    });
     let personal = personal_instructions(
         tasks.setup.as_ref(),
         local.as_ref(),
@@ -587,6 +592,7 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
         settings.compaction.threshold_cap = Some(cap);
     }
     let hooks = Arc::new(TaskHooks {
+        owner_prompt: owner_section.zip(policy.and_then(|p| p.refresh_prompt)),
         history: history_store,
         grants,
         asks,
@@ -1173,6 +1179,7 @@ fn apply_pruned(saved: &mut [Message], replaced: Vec<PrunedResult>) -> anyhow::R
 }
 
 struct TaskHooks {
+    owner_prompt: Option<(std::ops::Range<usize>, RefreshPrompt)>,
     history: Option<History>,
     grants: Arc<Grants>,
     asks: mpsc::UnboundedSender<Ask>,
@@ -1186,6 +1193,14 @@ struct TaskHooks {
 impl Hooks for TaskHooks {
     fn tool_history(&self) -> Option<&dyn ad_agent::ToolHistory> {
         self.history.as_ref().map(|history| history as _)
+    }
+
+    fn refresh_system_prompt(&self, prompt: &mut String) {
+        if let Some((section, refresh)) = &self.owner_prompt
+            && let Some(text) = refresh()
+        {
+            prompt.replace_range(section.clone(), &text);
+        }
     }
 
     /// Changes nothing: it shows the goal tools who asked for the coming response.

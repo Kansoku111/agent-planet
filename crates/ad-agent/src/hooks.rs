@@ -123,6 +123,9 @@ pub trait Hooks: Send + Sync + 'static {
         output
     }
 
+    /// 要求ごとにシステムプロンプトのコピーを更新する。要約やトークン見積もりにも使う。
+    fn refresh_system_prompt(&self, _prompt: &mut String) {}
+
     /// モデルに送る直前のメッセージを変える。履歴は変わらない。エラーを返すと
     /// 実行は失敗で終わる。
     async fn transform_context(

@@ -13,7 +13,7 @@ use ad_claude::headless::{Cli, Extras, NewSession};
 use ad_codex::Image;
 use ad_codex::runner::{NewTask as CodexTask, Patch};
 use ad_config::model_value::CUSTOM_PREFIX;
-use ad_config::settings::CUSTOM_PROVIDER;
+use ad_config::settings::{CUSTOM_PROVIDER, TeamSettings};
 use ad_core::PermissionMode;
 use anyhow::{Context as _, anyhow, bail};
 use serde_json::{Map, Value, json};
@@ -330,6 +330,7 @@ impl Teams {
                     &self.harness(Side::Child),
                     child_role(&team, child).as_role(),
                 )),
+                refresh_prompt: None,
                 personalize: self.personalizes(&team, false),
                 goals: false,
                 builtin_tools: !self.lean(&team, child),
@@ -343,9 +344,25 @@ impl Teams {
         if mark["role"] != "leader" || team.leader_kind != LeaderKind::Thread {
             return None;
         }
+        let teams = self.weak();
+        let id = team.id.clone();
+        let initial = team.config.clone();
+        let render = self.leader_renderer(&team, false);
         Some(TurnPolicy {
             tools: tools::native(self.weak(), &team.id),
-            prompt: Some(self.leader_prompt(&team, false)),
+            prompt: Some(render(&team.settings())),
+            refresh_prompt: Some(Box::new(move || {
+                let teams = teams.upgrade()?;
+                let settings = {
+                    let state = teams.lock();
+                    let current = state.team(&id)?;
+                    if current.config == initial {
+                        return None;
+                    }
+                    current.settings()
+                };
+                Some(render(&settings))
+            })),
             personalize: self.personalizes(&team, true),
             goals: true,
             builtin_tools: true,
@@ -358,20 +375,32 @@ impl Teams {
     }
 
     pub(super) fn leader_prompt(&self, team: &Team, codex: bool) -> String {
-        let settings = team.settings();
+        self.leader_renderer(team, codex)(&team.settings())
+    }
+
+    // Keep the turn's harness and catalog: looking up model names should not read
+    // accounts again on every request after a change to the child limit.
+    fn leader_renderer(
+        &self,
+        team: &Team,
+        codex: bool,
+    ) -> impl Fn(&TeamSettings) -> String + use<> {
+        let workspace = team.workspace.clone();
         let catalog = self
             .app()
             .map(|app| app.team_catalog())
             .unwrap_or(Value::Null);
         let harness = self.harness(Side::Parent);
-        prompts::leader_prompt(&prompts::LeaderPrompt {
-            workspace: &team.workspace,
-            max_children: settings.max_children,
-            models: &prompts::model_lines(&settings, &catalog),
-            codex,
-            lean: settings.lean_children,
-            harness: &harness,
-        })
+        move |settings| {
+            prompts::leader_prompt(&prompts::LeaderPrompt {
+                workspace: &workspace,
+                max_children: settings.max_children,
+                models: &prompts::model_lines(settings, &catalog),
+                codex,
+                lean: settings.lean_children,
+                harness: &harness,
+            })
+        }
     }
 
     /// The file a Claude child reads its instructions from, rewritten before each turn so

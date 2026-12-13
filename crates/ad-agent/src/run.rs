@@ -65,7 +65,8 @@ fn setup(shared: &Shared) -> RequestSetup {
         history: state.messages.clone(),
     };
     drop(state);
-    // ツールの実装を呼ぶので、ロックの外で行う。
+    // フックやツールの実装を呼ぶので、ロックの外で行う。
+    shared.hooks.refresh_system_prompt(&mut setup.system_prompt);
     setup.specs = setup.tools.iter().map(|tool| tool.spec()).collect();
     setup
 }

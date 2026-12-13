@@ -39,6 +39,8 @@ enum Step {
     Approve(&'static str, bool),
     /// Fails the request with this error.
     Error(&'static str),
+    /// Hold a response until the panel has changed the team settings.
+    Paused(Arc<tokio::sync::Notify>, Box<Step>),
     /// Waits to be stopped.
     Hang,
 }
@@ -211,7 +213,7 @@ fn events(step: &Step, call: &str) -> Vec<StreamEvent> {
             message.error = Some(error.to_string());
             vec![StreamEvent::Start, StreamEvent::Error { message }]
         }
-        Step::Hang | Step::Approve(..) => unreachable!(),
+        Step::Hang | Step::Approve(..) | Step::Paused(..) => unreachable!(),
     }
 }
 
@@ -259,6 +261,10 @@ impl Provider for Script {
             requests.push(request);
             format!("call-{}", requests.len())
         };
+        if let Step::Paused(resume, next) = step {
+            resume.notified().await;
+            step = *next;
+        }
         if let Step::Hang = step {
             let end = futures::stream::once(async move {
                 cancel.cancelled().await;
@@ -473,6 +479,45 @@ async fn settled(running: &Running, team: &Team) -> Value {
         quiet.then_some(now)
     })
     .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_running_leader_sees_the_current_limit_after_each_tool() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let script = Script::new();
+    let resume = Arc::new(tokio::sync::Notify::new());
+    let status = Step::Paused(resume.clone(), Box::new(team_tool("status", json!({}))));
+    script.push(LEAD, [status.clone(), status, Step::Text("確認しました")]);
+    let (running, mut window) = start(&folder, &script).await;
+    let team = create_team(
+        &mut window,
+        json!({ "workspace": work, "choices": choices(json!({ "maxChildren": 2 })) }),
+    )
+    .await;
+    tell_leader(&mut window, &team, "枠を確認して").await;
+    let first = script.lead_heard("枠を確認して").await;
+    assert!(first.system.contains("At most 2 children"));
+    for (old, limit) in [(2, 4), (4, 1)] {
+        let mut patch = json!({ "maxChildren": limit });
+        if limit == 1 {
+            patch["models"] = models(&[]);
+            patch["models"][0]["tag"] = json!("調査役");
+        }
+        window
+            .ok("team.update", json!({ "teamId": team.id, "patch": patch }))
+            .await;
+        resume.notify_one();
+        let next = script
+            .lead_heard(&format!("開いている子: 0 / {limit} 人"))
+            .await;
+        assert!(next.system.contains(&format!("At most {limit} children")));
+        assert!(!next.system.contains(&format!("At most {old} children")));
+        assert_eq!(next.system.contains("調査役"), limit == 1);
+    }
+    settled(&running, &team).await;
+    assert_eq!(script.requests(LEAD).len(), 3);
+    running.stop().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

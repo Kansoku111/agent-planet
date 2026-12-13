@@ -33,6 +33,7 @@ pub(super) fn policy(thread: &Thread) -> Option<TurnPolicy> {
     Some(TurnPolicy {
         tools: Vec::new(),
         prompt: Some(WORKER_ROLE.into()),
+        refresh_prompt: None,
         personalize: true,
         goals: false,
         builtin_tools: false,

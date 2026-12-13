@@ -164,7 +164,7 @@ pub fn leader_prompt(prompt: &LeaderPrompt<'_>) -> String {
     lines.push("By default omit model, provider and effort when calling spawn: Agent Planet uses the selected choices evenly. If the user or the parent harness specifies a model, provider or reasoning level, pass the requested choice to spawn instead (effort null is the default level). Only the models listed below are available; use status for the current list.".into());
     lines.extend_from_slice(prompt.models);
     lines.push(format!(
-        "At most {} children can be open at once; `status` shows the team.",
+        "At most {} children can be open at once. Even idle children count until closed. The user can change this limit and the available models while you work; newer team settings and `status` supersede older values.",
         prompt.max_children
     ));
     lines.extend(

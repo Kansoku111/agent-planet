@@ -15,12 +15,16 @@ use serde_json::{Map, Value, json};
 use super::Tasks;
 use super::model::{self, FileRef, Payload, Thread, TurnStatus};
 
+/// A replacement for the owner's section, or None to keep the turn's original text.
+pub type RefreshPrompt = Box<dyn Fn() -> Option<String> + Send + Sync>;
+
 /// How a turn of an owned task runs, besides what every task gets.
 pub struct TurnPolicy {
     /// The leader's team tools.
     pub tools: Vec<Arc<dyn Tool>>,
     /// Added to the system prompt where MCP servers' instructions go.
     pub prompt: Option<String>,
+    pub refresh_prompt: Option<RefreshPrompt>,
     /// The user's custom instructions apply.
     pub personalize: bool,
     /// Goals: a leader may have one, a child never.
