@@ -508,6 +508,21 @@ async fn transient_summary_errors_are_retried() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn whitespace_retries_are_also_bounded_during_compaction() {
+    let error = ad_agent::ARGUMENT_RUNAWAY_ERROR;
+    let provider = FakeProvider::new((0..4).map(|_| failure(error)));
+    let history = long_history(1000);
+    let agent = builder(&provider).messages(history.clone()).build();
+
+    assert_eq!(
+        agent.compact(None).await,
+        Err(AgentError::Compaction(error.into()))
+    );
+    assert_eq!(provider.requests().len(), 3);
+    assert_eq!(agent.messages(), history);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_summary_interrupted_by_abort_leaves_the_history_unchanged() {
     let history = long_history(2000);
     let provider = FakeProvider::new([Script::Steps(vec![Step::AwaitCancel])]);

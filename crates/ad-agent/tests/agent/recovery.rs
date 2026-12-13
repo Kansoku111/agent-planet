@@ -268,25 +268,66 @@ async fn a_repeating_tool_argument_is_cut_off_and_retried_without_running_it() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn endless_whitespace_in_an_argument_is_not_retried() {
-    let provider = FakeProvider::new([runaway(&" ".repeat(1000), 12), text("unused")]);
-    let agent = builder(&provider).build();
+async fn whitespace_retries_discard_partial_calls_even_across_a_network_error() {
+    let log = Log::default();
+    let provider = FakeProvider::new([
+        runaway(&" ".repeat(1000), 12),
+        failure("503 service unavailable"),
+        runaway(&"\n".repeat(1000), 12),
+        text("fine"),
+    ]);
+    let agent = builder(&provider)
+        .tools(vec![FakeTool::mutating("write", Behaviour::Echo, &log)])
+        .build();
+    let mut events = agent.subscribe();
 
     let outcome = agent.prompt(user_message("q")).unwrap().wait().await;
 
-    assert!(
-        matches!(&outcome.status, RunStatus::Failed(e) if e.starts_with(ARGUMENT_RUNAWAY_ERROR)),
-        "{:?}",
-        outcome.status
-    );
-    assert_eq!(provider.requests().len(), 1);
-    // 切れた呼び出しは実行せず、結果を足して対にしておく。
-    assert!(
-        briefs(&agent.messages())
-            .last()
-            .unwrap()
-            .starts_with("error:x:Not executed")
-    );
+    assert_eq!(outcome.status, RunStatus::Completed);
+    assert!(entries(&log).is_empty());
+    assert_eq!(briefs(&agent.messages()), ["user:q", "assistant:fine"]);
+    let requests = provider.requests();
+    assert!(requests[0].cancel.is_cancelled() && requests[2].cancel.is_cancelled());
+    for n in 1..4 {
+        assert_eq!(provider.sent(n), ["user:q"]);
+        assert_eq!(requests[n].model, requests[0].model);
+    }
+    let events = drain(&mut events);
+    let retries: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            Event::Retrying {
+                attempt,
+                max_attempts,
+                delay_ms,
+                ..
+            } => Some((*attempt, *max_attempts, *delay_ms)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(retries, [(1, 2, 500), (2, 5, 1000), (2, 2, 2000)]);
+    assert_eq!(replay(vec![], &events), agent.messages());
+}
+
+#[tokio::test(start_paused = true)]
+async fn whitespace_retries_stop_at_two_or_the_lower_configured_limit() {
+    for (limit, expected) in [(8, 2), (1, 1), (0, 0)] {
+        let provider = FakeProvider::new((0..4).map(|_| runaway(&" ".repeat(1000), 12)));
+        let mut settings = settings();
+        settings.retry.max_retries = limit;
+        let agent = builder(&provider).settings(settings).build();
+
+        let outcome = agent.prompt(user_message("q")).unwrap().wait().await;
+
+        assert!(
+            matches!(&outcome.status, RunStatus::Failed(e) if e.starts_with(ARGUMENT_RUNAWAY_ERROR))
+        );
+        assert_eq!(provider.requests().len(), 1 + expected);
+        // 切れた呼び出しは実行せず、最後の失敗だけに結果を足して対にしておく。
+        let history = briefs(&agent.messages());
+        assert_eq!(history.len(), 3);
+        assert!(history[2].starts_with("error:x:Not executed"));
+    }
 }
 
 struct RetryEverything;

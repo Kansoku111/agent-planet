@@ -11,6 +11,8 @@ use std::time::Duration;
 use ad_core::{AssistantMessage, StopReason};
 use regex::Regex;
 
+use crate::argument_guard::{ARGUMENT_REPEAT_ERROR, ARGUMENT_RUNAWAY_ERROR};
+
 /// このクレートが作るエラー文の目印。分類が文面の偶然の一致に左右されないようにする。
 pub const IDLE_TIMEOUT_ERROR: &str = "AGENT_STREAM_IDLE_TIMEOUT";
 pub const TRUNCATED_STREAM_ERROR: &str = "AGENT_STREAM_TRUNCATED";
@@ -73,6 +75,50 @@ impl RetryPolicy {
             .unwrap_or(0);
         let unit = f64::from(nanos % 1_000_000) / 1_000_000.0;
         capped.mul_f64((1.0 + self.jitter * (unit * 2.0 - 1.0)).max(0.0))
+    }
+}
+
+/// 1 応答分。空白の暴走は長い生成を繰り返さないよう、通常の再試行枠のうち
+/// 最大 2 回までにする。途中に通信エラーが挟まっても数え直さない。
+#[derive(Default)]
+pub(crate) struct RetryAttempts {
+    total: u32,
+    whitespace: u32,
+}
+
+pub(crate) struct Retry {
+    pub attempt: u32,
+    pub max_attempts: u32,
+    pub delay: Duration,
+}
+
+impl RetryAttempts {
+    pub fn next(&mut self, policy: &RetryPolicy, message: &AssistantMessage) -> Option<Retry> {
+        const WHITESPACE_RETRIES: u32 = 2;
+        if self.total >= policy.max_retries {
+            return None;
+        }
+        let (attempt, max_attempts) = if message
+            .error
+            .as_deref()
+            .is_some_and(|e| e.starts_with(ARGUMENT_RUNAWAY_ERROR))
+        {
+            if self.whitespace >= WHITESPACE_RETRIES {
+                return None;
+            }
+            let remaining = policy.max_retries - self.total;
+            let max = WHITESPACE_RETRIES.min(self.whitespace + remaining);
+            self.whitespace += 1;
+            (self.whitespace, max)
+        } else {
+            (self.total + 1, policy.max_retries)
+        };
+        self.total += 1;
+        Some(Retry {
+            attempt,
+            max_attempts,
+            delay: policy.delay(self.total),
+        })
     }
 }
 
@@ -217,12 +263,8 @@ static TRANSIENT: LazyLock<Regex> = LazyLock::new(|| {
 
 /// エラー文から扱いを決める。
 pub fn classify_error_text(error: &str) -> ErrorKind {
-    use crate::argument_guard::{ARGUMENT_REPEAT_ERROR, ARGUMENT_RUNAWAY_ERROR};
-    // 空白の暴走は送り直さない。繰り返しは、旧版と同じく止めて送り直す。
-    if error.starts_with(ARGUMENT_RUNAWAY_ERROR) {
-        return ErrorKind::Permanent;
-    }
     if [
+        ARGUMENT_RUNAWAY_ERROR,
         ARGUMENT_REPEAT_ERROR,
         IDLE_TIMEOUT_ERROR,
         TRUNCATED_STREAM_ERROR,
@@ -323,7 +365,7 @@ mod tests {
             ("WebSocket closed 1009 message too big", Permanent),
             ("something unknown", Permanent),
             ("AGENT_STREAM_IDLE_TIMEOUT: no data for 600s", Transient),
-            ("AGENT_TOOL_ARGUMENT_RUNAWAY: whitespace", Permanent),
+            ("AGENT_TOOL_ARGUMENT_RUNAWAY: whitespace", Transient),
             ("AGENT_TOOL_ARGUMENT_REPEAT: 3 characters", Transient),
         ];
         for (text, expected) in cases {

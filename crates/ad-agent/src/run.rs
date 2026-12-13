@@ -23,7 +23,9 @@ use crate::history::{
 use crate::hooks::{ContextPurpose, EndDecision, EndInfo, TurnDecision, TurnInfo};
 use crate::repetition::RepetitionTracker;
 use crate::request::{StreamLimits, collect};
-use crate::retry::{EMPTY_RESPONSE_ERROR, ErrorKind, is_empty_overflow, is_silent_overflow};
+use crate::retry::{
+    EMPTY_RESPONSE_ERROR, ErrorKind, RetryAttempts, is_empty_overflow, is_silent_overflow,
+};
 use crate::tools::{ABORTED_TEXT, Call, execute_batch, reject_all};
 
 const TRUNCATED_CALL_TEXT: &str = "was not executed: the response hit the output token limit, so \
@@ -629,7 +631,7 @@ impl Run {
     /// 応答を 1 つ得て履歴に入れる。再試行と文脈超過からの回復もここで行う。
     /// 中断や失敗も応答として返り、`Err` は要求を作れなかった場合だけ。
     async fn request(&mut self) -> Result<Turn, RunStatus> {
-        let mut retries = 0;
+        let mut retries = RetryAttempts::default();
         loop {
             if self.cancel.is_cancelled() {
                 return Err(RunStatus::Aborted);
@@ -726,16 +728,15 @@ impl Run {
                         continue;
                     }
                 }
-                Some(ErrorKind::Transient) if retries < self.shared.settings.retry.max_retries => {
-                    retries += 1;
-                    let delay = self.shared.settings.retry.delay(retries);
-                    let max = self.shared.settings.retry.max_retries;
+                Some(ErrorKind::Transient)
+                    if let Some(retry) = retries.next(&self.shared.settings.retry, &reply) =>
+                {
                     self.discard(
                         &reply,
                         RetryReason::Transient,
-                        retries,
-                        max,
-                        delay.as_millis() as u64,
+                        retry.attempt,
+                        retry.max_attempts,
+                        retry.delay.as_millis() as u64,
                     );
                     tokio::select! {
                         biased;
@@ -743,7 +744,7 @@ impl Run {
                             reply.stop_reason = StopReason::Aborted;
                             reply.error = None;
                         }
-                        _ = tokio::time::sleep(delay) => continue,
+                        _ = tokio::time::sleep(retry.delay) => continue,
                     }
                 }
                 _ => {}

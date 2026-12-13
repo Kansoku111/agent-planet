@@ -26,7 +26,7 @@ const SLIPS: usize = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Runaway {
-    /// 文字列の外の空白が続いた。送り直さない。
+    /// 文字列の外の空白が続いた。
     Whitespace,
     /// 短い並びの繰り返し。この応答を止めて送り直す。
     Repetition { period: usize },
@@ -36,7 +36,7 @@ impl Runaway {
     pub fn error_text(self) -> String {
         match self {
             Runaway::Whitespace => format!(
-                "{ARGUMENT_RUNAWAY_ERROR}: ツール引数で空白のみの出力が続いたため停止しました。自動再送は行いません。"
+                "{ARGUMENT_RUNAWAY_ERROR}: ツール引数で空白のみの出力が続いたため、この応答を打ち切りました。"
             ),
             Runaway::Repetition { period } => format!(
                 "{ARGUMENT_REPEAT_ERROR}: ツール引数で{period}文字の同じ並びが繰り返されたため、この応答を止めて再試行します。"

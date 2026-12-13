@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::history::add_usage;
 use crate::prune::PrunePolicy;
 use crate::request::{StreamLimits, collect};
-use crate::retry::{ErrorKind, RetryPolicy};
+use crate::retry::{ErrorKind, RetryAttempts, RetryPolicy};
 
 /// 会話の推論レベルを要約の要求にも付けるか。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -428,7 +428,7 @@ pub(crate) async fn summarize(
     };
 
     let mut usage = Usage::default();
-    let mut attempt = 0;
+    let mut retries = RetryAttempts::default();
     let mut shortened = false;
     loop {
         let reply = collect(
@@ -449,19 +449,18 @@ pub(crate) async fn summarize(
         };
         match reply.stop_reason {
             StopReason::Aborted => return Err(failure("summarization was aborted".into(), true)),
-            StopReason::Error => {
-                let error = reply.error.clone().unwrap_or_default();
-                if attempt >= retry.max_retries || classify(&reply) != ErrorKind::Transient {
-                    return Err(failure(error, false));
-                }
-                attempt += 1;
+            StopReason::Error
+                if classify(&reply) == ErrorKind::Transient
+                    && let Some(next) = retries.next(retry, &reply) =>
+            {
                 tokio::select! {
                     _ = cancel.cancelled() => {
                         return Err(failure("summarization was aborted".into(), true));
                     }
-                    _ = tokio::time::sleep(retry.delay(attempt)) => {}
+                    _ = tokio::time::sleep(next.delay) => {}
                 }
             }
+            StopReason::Error => return Err(failure(reply.error.unwrap_or_default(), false)),
             StopReason::Length if !shortened && cap > 0 => {
                 shortened = true;
                 if let Some(Message::User(last)) = context.messages.last_mut() {
