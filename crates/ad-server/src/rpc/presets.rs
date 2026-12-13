@@ -1,4 +1,4 @@
-//! Task presets (delegating, and a review by another model). The work is in
+//! Task presets (delegation and independent review). The work is in
 //! [`crate::presets`]; these read the requests.
 //!
 //! As in the old app, none of them is limited to this PC (docs/spec/protocol.md §1.4).

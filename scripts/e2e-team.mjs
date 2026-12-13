@@ -1,7 +1,8 @@
 // An agent team and a delegated task through the built UI in a headless browser, against a fake
 // OpenAI-compatible server on 127.0.0.1 (connected as the local LLM): delegate a task from its
 // menu → the parent writes the brief → the worker writes a file → the typed check runs → the
-// result is returned to the parent; then start a team in the same folder → the leader spawns a
+// result is returned to the parent → the same model gives an independent opinion in a new
+// session; then start a team in the same folder → the leader spawns a
 // child → the child's report reaches the leader. No real model is called.
 //
 //   npm run build && cargo build -p ad-server && node scripts/e2e-team.mjs
@@ -46,10 +47,13 @@ function plan(messages) {
   const asked = textOf(last)
   if (agent === 'child') return { text: '子の報告: 3 件でした。' }
   if (agent === 'worker') {
-    if (last.role !== 'tool') return { tool: { name: 'write', arguments: { file_path: 'e2e-preset.txt', content: 'from the worker\n' } } }
-    const id = messages.map(textOf).join('\n').match(/"requestId":"([0-9a-f-]{36})"/)[1]
-    const result = { version: 1, requestId: id, status: 'complete', remaining: '', blocker: '', summary: 'e2e-preset.txt を作りました。' }
-    return { text: `作りました。\n${block(result)}` }
+    const input = messages.map(textOf).join('\n')
+    const opinion = input.includes('opinion worker')
+    if (!opinion && last.role !== 'tool') return { tool: { name: 'write', arguments: { file_path: 'e2e-preset.txt', content: 'from the worker\n' } } }
+    const id = input.match(/"requestId":"([0-9a-f-]{36})"/)[1]
+    const summary = opinion ? '内容に問題はありません。' : 'e2e-preset.txt を作りました。'
+    const result = { version: 1, requestId: id, status: 'complete', remaining: '', blocker: '', summary }
+    return { text: `${summary}\n${block(result)}` }
   }
   if (agent === 'leader') {
     if (last.role === 'tool') return { text: 'alpha の報告を待ちます。' }
@@ -61,9 +65,10 @@ function plan(messages) {
       },
     }
   }
-  if (asked.includes('別モデルへ渡す短い指示')) {
-    const id = asked.match(/\[Agent Desk: 子に委託 \/ ([0-9a-f-]{36})\]/)[1]
-    const brief = { version: 1, requestId: id, kind: 'delegate', status: 'ready', brief: 'e2e-preset.txt を作る', questions: '' }
+  const preset = asked.match(/\[Agent Desk: (子に委託|独立レビュー) \/ ([0-9a-f-]{36})\]/)
+  if (preset) {
+    const kind = preset[1] === '子に委託' ? 'delegate' : 'review'
+    const brief = { version: 1, requestId: preset[2], kind, status: 'ready', brief: kind === 'delegate' ? 'e2e-preset.txt を作る' : 'e2e-preset.txt を評価する', questions: '' }
     return { text: `指示をまとめました。\n${block(brief)}` }
   }
   if (asked.includes('[Agent Desk: 子に委託の結果')) return { text: '委託の結果を受け取りました。' }
@@ -185,7 +190,7 @@ try {
   const value = JSON.stringify(['local-llm', MODEL])
   await call('settings.update', {
     patch: {
-      taskPresets: { delegate: { model: value, effort: '' } },
+      taskPresets: { delegate: { model: value, effort: '' }, reviewSelected: { model: value, effort: '' } },
       agentTeams: { leaderProvider: 'local', rpiLeader: { provider: 'local', model: MODEL, effort: null }, models: [{ provider: 'local', model: MODEL, effort: null }] },
     },
   })
@@ -240,6 +245,14 @@ try {
   await idle()
   await shot('5-returned')
 
+  // Independent review with the one local model that both the parent and the delegate used.
+  await press('.main-header button.button.ghost', '開く')
+  await press('button.menu-item .menu-label', '独立レビュー')
+  await press('.preset-form button.primary:not([disabled])', '始める')
+  await see('内容に問題はありません。')
+  await until('the opinion to reach the parent', () => requests.some((body) => agentOf(body.messages) === 'task'
+    && textOf(body.messages.at(-1)).includes('[Agent Desk: 独立レビューの結果')))
+
   // A team in the same folder: the leader spawns a child and hears its report.
   await press('button[aria-label$="でエージェントチームを始める"]')
   await until('the team dialog', () => exists('.team-start-modal button.primary:not([disabled])'))
@@ -283,4 +296,4 @@ if (problems.length) {
   console.error(`FAILED (${problems.length})\n- ${problems.join('\n- ')}`)
   process.exit(1)
 }
-console.log('ok: delegate, check, diff, return to the parent, team start, spawn and report all worked')
+console.log('ok: delegate, check, diff, return to the parent, same-model review, team start, spawn and report all worked')

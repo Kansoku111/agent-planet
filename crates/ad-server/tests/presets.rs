@@ -24,7 +24,7 @@ use futures::StreamExt;
 use futures::stream::BoxStream;
 use serde_json::{Value, json};
 
-/// The parent's model, and another for a review, which must not be the parent's.
+/// Two local models, so the parent and worker can use the same or different selections.
 const MODEL: &str = r#"["local-llm","scripted"]"#;
 const REVIEWER: &str = r#"["local-llm","reviewer"]"#;
 const PARENT: &str = "parent";
@@ -546,7 +546,7 @@ async fn a_delegate_works_is_checked_sent_back_and_returned_to_its_parent() {
     assert!(log.contains("found"), "{log}");
 
     // The brief was asked of the parent alone; the worker had none of its conversation.
-    let asked = script.heard(PARENT, "別モデルへ渡す短い指示").await;
+    let asked = script.heard(PARENT, "[Agent Desk: 子に委託 / ").await;
     assert!(asked.last().contains("小さく"));
     let worker = script.requests(WORKER);
     assert!(worker[0].has("work.txt と done.txt を作る"));
@@ -767,47 +767,15 @@ async fn a_stop_that_cannot_be_saved_still_stops_the_worker() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_opinion_is_only_read_and_goes_back_by_itself() {
+async fn a_same_model_opinion_is_read_only_and_goes_back_by_itself() {
     let folder = Folder::new();
     let work = workspace(&folder);
     let script = Script::new();
     let (running, mut window) = start(&folder, &script, &Extras::default()).await;
     let source = parent(&mut window, &script, &work).await;
     choose(&mut window, "reviewSelected", MODEL, "medium").await;
-    let request = |id: String| {
-        json!({ "requestId": id, "source": thread_source(&source), "kind": "review",
-            "reviewMode": "opinion" })
-    };
-    // The parent's own model is no independent opinion.
-    let refused = window
-        .request("preset.create", request(new_id()))
-        .await
-        .unwrap_err();
-    assert_eq!(
-        refused,
-        "独立レビューには実装とは別のモデルを選択してください"
-    );
-    // A request that names the harness reads Rpi's own review model; `dsh` was its old name.
-    let named = |harness: &str| {
-        json!({ "requestId": new_id(), "source": thread_source(&source), "kind": "review",
-            "reviewMode": "opinion", "harness": harness })
-    };
-    let refused = window
-        .request("preset.create", named("dsh"))
-        .await
-        .unwrap_err();
-    assert_eq!(refused, "ハーネスの選択が不正です");
-    choose(&mut window, "reviewRpi", MODEL, "medium").await;
-    let refused = window
-        .request("preset.create", named("rpi"))
-        .await
-        .unwrap_err();
-    assert_eq!(
-        refused,
-        "独立レビューには実装とは別のモデルを選択してください"
-    );
-
-    choose(&mut window, "reviewSelected", REVIEWER, "high").await;
+    let request = json!({ "requestId": new_id(), "source": thread_source(&source), "kind": "review",
+        "reviewMode": "opinion", "expectedModel": MODEL, "expectedEffort": "medium" });
     script.push(
         PARENT,
         [
@@ -819,7 +787,7 @@ async fn an_opinion_is_only_read_and_goes_back_by_itself() {
         WORKER,
         [Step::Report("complete", "", "", "方針で問題ありません")],
     );
-    let created = window.ok("preset.create", request(new_id())).await;
+    let created = window.ok("preset.create", request).await;
     let id = created["run"]["id"].as_str().unwrap().to_string();
     let run = run_where(&mut window, &id, "delivered", |run| {
         run["deliveredAt"].is_number()
@@ -829,12 +797,69 @@ async fn an_opinion_is_only_read_and_goes_back_by_itself() {
     assert_eq!(run["permissionMode"], "read-only");
     assert_eq!(run["changedFiles"], json!([]), "{run:#}");
     assert_eq!(run["verification"]["status"], "unverified", "{run:#}");
-    let task = run["worker"]["id"].as_str().unwrap().to_string();
+    let task = run["worker"]["id"].as_str().unwrap();
+    assert_ne!(task, source);
     let thread = window.ok("thread.get", json!({ "threadId": task })).await;
+    assert_eq!(thread["thread"]["model"], MODEL);
     assert_eq!(thread["thread"]["permissionMode"], "read-only");
-    assert_eq!(thread["thread"]["effort"], "high");
+    assert_eq!(thread["thread"]["effort"], "medium");
+    let reviewer = script.heard(WORKER, "方針の是非を評価する").await;
+    assert!(!reviewer.has("直す方針を決めました"));
     let report = script.heard(PARENT, "方針で問題ありません").await;
     assert!(report.last().contains("独立レビュー"), "{}", report.last());
+    running.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_review_can_reuse_a_completed_delegates_model_in_a_new_thread() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let script = Script::new();
+    let (running, mut window) = start(&folder, &script, &Extras::default()).await;
+    let source = parent(&mut window, &script, &work).await;
+    choose(&mut window, "delegate", REVIEWER, "high").await;
+    choose(&mut window, "reviewRpi", REVIEWER, "high").await;
+    script.push(
+        PARENT,
+        [Step::Brief("内容を確認する"), Step::Brief("誤記を直す")],
+    );
+    let file = work.join("kept.txt").to_string_lossy().into_owned();
+    script.push(
+        WORKER,
+        [
+            Step::Report("complete", "", "", "確認しました"),
+            Step::Write(file.leak(), "after\n"),
+            Step::Report("complete", "", "", "修正しました"),
+        ],
+    );
+    let request = json!({ "requestId": new_id(), "source": thread_source(&source),
+        "kind": "delegate", "permissionMode": "danger-full-access" });
+    let created = window.ok("preset.create", request).await;
+    let id = created["run"]["id"].as_str().unwrap();
+    let delegate = in_phase(&mut window, id, "completed").await;
+
+    // A request that names the harness reads Rpi's own review model; `dsh` was its old name.
+    let named = |harness: &str| {
+        json!({ "requestId": new_id(), "source": thread_source(&source), "kind": "review",
+            "reviewMode": "fix", "harness": harness, "permissionMode": "danger-full-access" })
+    };
+    let refused = window
+        .request("preset.create", named("dsh"))
+        .await
+        .unwrap_err();
+    assert_eq!(refused, "ハーネスの選択が不正です");
+    let created = window.ok("preset.create", named("rpi")).await;
+    let id = created["run"]["id"].as_str().unwrap();
+    let review = in_phase(&mut window, id, "completed").await;
+    assert_eq!(review["model"], delegate["model"]);
+    assert_ne!(review["worker"]["id"], delegate["worker"]["id"]);
+    assert!(review["deliveredAt"].is_null());
+    assert_eq!(
+        std::fs::read_to_string(work.join("kept.txt")).unwrap(),
+        "after\n"
+    );
+    let reviewer = script.heard(WORKER, "誤記を直す").await;
+    assert!(!reviewer.has("確認しました"));
     running.stop().await.unwrap();
 }
 
@@ -1224,8 +1249,6 @@ async fn a_claude_code_terminal_parent_is_asked_in_its_terminal() {
 const BUSY_PARENT: &str = "元タスクが待機中になってから操作してください（作業中・承認待ち）";
 #[cfg(windows)]
 const NO_DEEPSEEK: &str = "Antigravity のタスクの会話は DeepSeek 系へ渡せないため、担当・レビューに使えません。モデルを選び直してください。";
-#[cfg(windows)]
-const AGY_DEFAULT_UNKNOWN: &str = "Antigravity のタスクの既定モデルは確かめられないため、Antigravity のモデルでは独立レビューできません。このタスクのモデルを選んでから始めてください。";
 /// The brief the fake agy gives: it echoes the request, whose example block carries this.
 #[cfg(windows)]
 const EXAMPLE_BRIEF: &str = "委託指示";
@@ -1377,11 +1400,40 @@ async fn an_agy_task_is_the_parent_of_a_delegate_and_gets_its_report_back() {
     running.stop().await.unwrap();
 }
 
-/// What an Antigravity task may not start: DeepSeek's models (its conversation goes nowhere
-/// near them), its own model as the independent reviewer, and any preset while it works.
 #[cfg(windows)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_agy_task_refuses_deepseek_its_own_model_and_any_preset_while_it_works() {
+async fn an_agy_reviewer_can_use_the_parents_model_or_another_level() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let script = Script::new();
+    let extras = Extras {
+        claude: true,
+        ..Extras::default()
+    };
+    let (running, mut window) = start(&folder, &script, &extras).await;
+    agy_listed(&running).await;
+    choose(&mut window, "reviewSelected", "agy:gemini-test-high", "").await;
+    for model in [Some("gemini-test-high"), Some("gemini-test-low"), None] {
+        let source = agy_parent(&mut window, &work, model, "方針を決めて").await;
+        let request = json!({ "requestId": new_id(), "source": agy_source(&source),
+            "kind": "review", "reviewMode": "opinion" });
+        let created = window.ok("preset.create", request).await;
+        let id = created["run"]["id"].as_str().unwrap();
+        // The fake echoes the brief instead of returning a result block.
+        let run = in_phase(&mut window, id, "needs-attention").await;
+        assert_eq!(run["sourceModel"], json!(model), "{run:#}");
+        assert_eq!(run["model"], "agy:gemini-test-high");
+        assert!(
+            run["report"].as_str().unwrap().starts_with("echo: "),
+            "{run:#}"
+        );
+    }
+    running.stop().await.unwrap();
+}
+
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agy_task_refuses_deepseek_and_any_preset_while_it_works() {
     let folder = Folder::new();
     let work = workspace(&folder);
     let script = Script::new();
@@ -1426,43 +1478,6 @@ async fn an_agy_task_refuses_deepseek_its_own_model_and_any_preset_while_it_work
         .await
         .unwrap_err();
     assert_eq!(refused, NO_DEEPSEEK);
-
-    // The task's own model, or the same model at another level, is no independent opinion.
-    choose(&mut window, "reviewSelected", "agy:gemini-test-high", "").await;
-    let refused = window
-        .request("preset.create", request_for("review", Some("opinion")))
-        .await
-        .unwrap_err();
-    assert_eq!(
-        refused,
-        "独立レビューには実装とは別のモデルを選択してください"
-    );
-    choose(&mut window, "reviewSelected", "agy:gemini-test-low", "").await;
-    let refused = window
-        .request("preset.create", request_for("review", Some("opinion")))
-        .await
-        .unwrap_err();
-    assert_eq!(
-        refused,
-        "独立レビューには実装とは別のモデルを選択してください"
-    );
-
-    // On AGY's own default the app cannot tell the models apart: the user chooses one first.
-    let default_task = agy_parent(&mut window, &work, None, "方針を決めて").await;
-    let got = window
-        .ok("agy.task.get", json!({ "taskId": default_task }))
-        .await;
-    assert_eq!(got["task"]["model"], Value::Null, "{got:#}");
-    choose(&mut window, "reviewSelected", "agy:gemini-test-high", "").await;
-    let refused = window
-        .request(
-            "preset.create",
-            json!({ "requestId": new_id(), "source": agy_source(&default_task),
-                "kind": "review", "reviewMode": "opinion" }),
-        )
-        .await
-        .unwrap_err();
-    assert_eq!(refused, AGY_DEFAULT_UNKNOWN);
 
     // Busy: a preset waits for the task's turn to end.
     choose(&mut window, "delegate", MODEL, "medium").await;

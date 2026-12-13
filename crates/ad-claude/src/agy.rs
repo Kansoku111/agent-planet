@@ -255,6 +255,16 @@ mod tests {
     }
 
     #[test]
+    fn the_model_family_drops_only_reasoning_levels() {
+        assert_eq!(model_family("gemini-4-neon-xhigh"), "gemini-4-neon");
+        assert_eq!(model_family("claude-opus-5-5-low"), "claude-opus-5-5");
+        assert_eq!(
+            model_family("gemini-pro-orchestrator-neon"),
+            "gemini-pro-orchestrator-neon"
+        );
+    }
+
+    #[test]
     fn a_read_only_worker_is_denied_writing_commands_and_credits() {
         assert_eq!(worker_args(true), ["--dangerously-skip-permissions"]);
         assert!(!read_only(&worker_args(true)));
