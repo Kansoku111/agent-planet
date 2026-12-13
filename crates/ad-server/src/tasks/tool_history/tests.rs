@@ -153,5 +153,36 @@ async fn bounded_lookup_across_a_restart_and_planes() {
     let mut js = folder.history("task");
     js.ptc = true;
     let all = js.recall(read).await.unwrap();
-    assert_eq!(all.content[0], r.content[0]);
+    assert_eq!(text_of(&all), format!("header\n{line}Needle\n日本語\n"));
+    assert_ne!(all.content[0], r.content[0], "only the model saw a preview");
+}
+
+#[tokio::test]
+async fn previews_only_replace_stored_text_and_keep_diagnostics_and_instructions() {
+    let folder = Folder::new();
+    let h = folder.history("task");
+    let full = format!(
+        "header {}\nerror: useful\n{} footer",
+        "字".repeat(5000),
+        "😺".repeat(6000)
+    );
+    let mut r = result("bash", "old tail");
+    let rules = ContentBlock::text("<system-reminder>project rules</system-reminder>");
+    r.content.push(rules.clone());
+    h.record(
+        &mut r,
+        &Value::Null,
+        Some(json!({"exitCode":1,"archiveText":full})),
+    )
+    .await;
+    let id = &r.archive.unwrap().id;
+    let ContentBlock::Text { text } = &r.content[0] else {
+        panic!()
+    };
+    assert!(text.chars().count() < 8000);
+    for required in ["header", "footer", "error: useful", "exit 1", id] {
+        assert!(text.contains(required));
+    }
+    assert_eq!(r.content[1], rules);
+    assert_eq!(h.files.load(id).unwrap().text, full);
 }

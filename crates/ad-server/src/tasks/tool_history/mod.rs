@@ -7,6 +7,7 @@ mod storage;
 mod tests;
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use ad_agent::ToolHistory;
 use ad_core::{ContentBlock, ToolArchive, ToolResultMessage};
@@ -17,7 +18,7 @@ use super::{Store, blocking};
 pub(super) use storage::delete;
 use storage::{Entry, Files};
 
-const MAX_TEXT: usize = 1024 * 1024;
+const MAX_TEXT: usize = ad_ptc::ARCHIVE_LIMIT;
 const MAX_IMAGES: usize = 5 * 1024 * 1024;
 
 #[derive(Clone)]
@@ -27,6 +28,17 @@ pub(super) struct History {
 }
 
 impl History {
+    pub fn runner(
+        sandbox: &Arc<ad_sandbox::SandboxRunner>,
+        history: Option<&Self>,
+    ) -> Arc<ad_sandbox::SandboxRunner> {
+        if history.is_some() {
+            Arc::new(sandbox.with_output_limit(MAX_TEXT))
+        } else {
+            sandbox.clone()
+        }
+    }
+
     pub fn open(store: &Store, session: &str, ptc: bool) -> Option<Self> {
         // Internal switch for comparing the same tasks with the previous behaviour.
         if std::env::var_os("AGENT_PLANET_TOOL_HISTORY").is_some_and(|s| s == "0") {
@@ -137,7 +149,7 @@ impl Entry {
         } else {
             None
         };
-        let mut full = if matches!(tool, "js" | "pwsh" | "bash") {
+        let mut full = if matches!(tool, "js" | "pwsh" | "bash" | "grep") {
             details
                 .as_object_mut()
                 .and_then(|d| d.remove("archiveText"))
@@ -151,8 +163,7 @@ impl Entry {
         if matches!(tool, "pwsh" | "bash") && details["truncated"] == true && full.is_none() {
             return None;
         }
-        let exit = details["exitCode"].as_i64();
-        let failed = result.is_error || exit.is_some_and(|n| n != 0) || details["timedOut"] == true;
+        let mut exit = details["exitCode"].as_i64();
         let mut text = String::new();
         let mut images = Vec::new();
         let mut image_bytes = 0;
@@ -182,6 +193,17 @@ impl Entry {
                 _ => return None,
             }
         }
+        // A JS cell itself succeeds when sh reports a nonzero exit. If the command text
+        // was returned, surface the shell's terminal marker in recall.errors() too.
+        if tool == "js" && details["ops"]["sh"].as_u64().unwrap_or(0) > 0 {
+            exit = text
+                .lines()
+                .next_back()
+                .and_then(|line| line.strip_prefix("[exit "))
+                .and_then(|n| n.strip_suffix(']'))
+                .and_then(|n| n.parse().ok());
+        }
+        let failed = result.is_error || exit.is_some_and(|n| n != 0) || details["timedOut"] == true;
         if images.is_empty()
             && (text.is_empty()
                 || (!failed
@@ -201,6 +223,45 @@ impl Entry {
             text,
             images,
         })
+    }
+
+    /// This is the model's first view of an oversized result. Keep both ends, a few
+    /// diagnostics from the omitted part and an exact way back, not an LLM summary.
+    fn preview(&self, marker: &str, restored: bool) -> Option<String> {
+        let count = self.text.chars().count();
+        if count <= 8192 {
+            // A grep with many tiny hits may have fit after all, despite the row cap.
+            return restored.then(|| format!("{}\n{marker}", self.text));
+        }
+        let start = self.text.char_indices().nth(4096)?.0;
+        let end = self.text.char_indices().rev().nth(2047)?.0;
+        let mut excerpt = self.text[..start].to_string();
+        excerpt.push_str(&format!(
+            "\n[... middle shortened; {count} characters total ...]\n"
+        ));
+        if self.failed || matches!(self.tool.as_str(), "pwsh" | "bash" | "js") {
+            for line in self.text[start..end]
+                .lines()
+                .filter(|line| {
+                    let line = line
+                        .chars()
+                        .take(180)
+                        .collect::<String>()
+                        .to_ascii_lowercase();
+                    ["error", "failed", "exception", "panic", "エラー"]
+                        .iter()
+                        .any(|s| line.contains(s))
+                })
+                .take(3)
+            {
+                excerpt.extend(line.chars().take(180));
+                excerpt.push('\n');
+            }
+        }
+        excerpt.push_str(&self.text[end..]);
+        excerpt.push('\n');
+        excerpt.push_str(marker);
+        Some(excerpt)
     }
 
     fn marker(&self, id: &str, ptc: bool) -> String {
@@ -238,14 +299,39 @@ impl ToolHistory for History {
         arguments: &Value,
         details: Option<Value>,
     ) {
-        let Some(entry) = Entry::capture(result, arguments, details.unwrap_or_default()) else {
+        let details = details.unwrap_or_default();
+        let restored = details["archiveText"].is_string();
+        let Some(entry) = Entry::capture(result, arguments, details) else {
             return;
         };
         let files = self.files.clone();
-        let Ok(id) = blocking(move || files.save(&entry)).await else {
+        let ptc = self.ptc;
+        let Ok((id, preview)) = blocking(move || {
+            let id = files.save(&entry)?;
+            let preview = entry.preview(&entry.marker(&id, ptc), restored);
+            Ok((id, preview))
+        })
+        .await
+        else {
             tracing::debug!(target: "ad_agent::context", "archive unavailable; keeping result");
             return;
         };
+        if let Some(preview) = preview {
+            // Only shorten tool text. Project instructions are separate blocks and images
+            // must reach the model at least once before the age-based policy can touch them.
+            let mut preview = Some(preview);
+            result.content.retain_mut(|block| {
+                if let ContentBlock::Text { text } = block
+                    && !text.starts_with("<system-reminder>")
+                {
+                    let Some(short) = preview.take() else {
+                        return false;
+                    };
+                    *text = short;
+                }
+                true
+            });
+        }
         result.archive = Some(ToolArchive {
             id,
             evicted_at: None,

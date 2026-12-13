@@ -389,6 +389,36 @@ fn render(files: Vec<FileMatches>, partial: bool, skipped: &[String]) -> ToolOut
         }
         json!({ "shape": "matches", "files": groups, "truncated": truncated, "total": total })
     });
+    // Preserve matches already collected beyond the UI's first 250, without relaxing the
+    // search limits. Partial results still say so, even in the archived version.
+    if total > shown
+        && let Some(details) = output.details.as_mut()
+    {
+        use std::fmt::Write as _;
+        let mut body = String::new();
+        'groups: for file in &files {
+            let _ = writeln!(body, "{}", file.shown);
+            for found in &file.matches {
+                let _ = writeln!(body, "Line {}: {}", found.line_number, found.line);
+                if body.len() > MAX_COLLECTED_BYTES {
+                    break 'groups;
+                }
+            }
+        }
+        if body.len() <= MAX_COLLECTED_BYTES {
+            let mut full = if partial {
+                search::partial_text(&body, total, "matches")
+            } else {
+                format!("Found {total} matches\n\n{body}")
+            };
+            if !skipped.is_empty() {
+                full.push_str(&format!("\n(Not searched: {})", skipped.join(", ")));
+            }
+            details["archiveText"] = Value::String(full);
+        } else {
+            details["archiveIncomplete"] = Value::Bool(true);
+        }
+    }
     if let (false, Some(details)) = (skipped.is_empty(), output.details.as_mut()) {
         details["skipped"] = json!(skipped);
     }

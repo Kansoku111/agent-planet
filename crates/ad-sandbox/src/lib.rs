@@ -93,6 +93,17 @@ impl SandboxRunner {
         Self { options, grants }
     }
 
+    /// Use a different bounded capture size for a task with an output archive. Share the
+    /// same grants and confinement; other callers keep their usual (smaller) tail limit.
+    pub fn with_output_limit(&self, max_output_bytes: usize) -> Self {
+        let mut options = self.options.clone();
+        options.max_output_bytes = max_output_bytes;
+        Self {
+            options,
+            grants: self.grants.clone(),
+        }
+    }
+
     /// The shell that commands in `mode` run in. Tool descriptions should use
     /// this: on Windows a confined mode can end up with Windows PowerShell 5.1
     /// where full access gets PowerShell 7, because the Microsoft Store build

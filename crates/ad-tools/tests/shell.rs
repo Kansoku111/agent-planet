@@ -103,7 +103,9 @@ async fn keeps_only_the_tail_of_long_output() {
     assert!(shown.len() <= 64_000 + 60, "{}", shown.len());
     assert!(!shown.contains("START"));
     assert!(shown.ends_with("END\n[output truncated; full output: (unavailable)]"));
-    assert_eq!(output.details.unwrap()["truncated"], true);
+    let details = output.details.unwrap();
+    assert_eq!(details["truncated"], true);
+    assert_eq!(details["archiveText"], long);
 }
 
 #[tokio::test]

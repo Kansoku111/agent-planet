@@ -1165,7 +1165,14 @@ async fn compact_summarizes_on_request_without_sending_the_command() {
     let thread = create(&mut window, &work, "read-only", "長いファイルを読んで").await;
     window.turn_ended(&thread).await;
 
-    // The summary fails: the long result stays cut, and is saved so.
+    // The very first request already had a recoverable preview, so manual compaction
+    // doesn't need to cut it a second time, even if the summary fails.
+    assert!(
+        script
+            .texts(1)
+            .iter()
+            .any(|text| text.contains("recall action=read"))
+    );
     script.push(Step::Fail("401 unauthorized"));
     let send = |text: &str| json!({ "threadId": thread, "messageId": new_id(), "text": text, "images": [] });
     window
@@ -1180,7 +1187,10 @@ async fn compact_summarizes_on_request_without_sending_the_command() {
         .iter()
         .filter_map(|item| item["text"].as_str())
         .collect();
-    assert!(notices[0].contains("長いツール結果 1 件"), "{notices:?}");
+    assert!(
+        !notices.iter().any(|text| text.contains("長いツール結果")),
+        "{notices:?}"
+    );
     assert!(
         notices
             .iter()
@@ -1190,11 +1200,7 @@ async fn compact_summarizes_on_request_without_sending_the_command() {
     let asked = script.texts(2);
     assert!(asked.last().unwrap().contains("keep the file names"));
     assert!(asked.iter().all(|text| !text.starts_with("/compact")));
-    assert!(
-        asked
-            .iter()
-            .any(|text| text.contains(ad_agent::PRUNE_MARKER))
-    );
+    assert!(asked.iter().any(|text| text.contains("recall action=read")));
 
     script.push(Step::Text(
         "## Primary Request and Intent\n- read the long file",
@@ -1805,5 +1811,42 @@ async fn recall_native_only_finds_snapshots_of_the_same_task() {
             .count(),
         0
     );
+    running.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn recall_shell_has_the_middle_of_a_log_larger_than_the_previous_sandbox_tail() {
+    let folder = Folder::new();
+    let (shell, command) = if cfg!(windows) {
+        (
+            "pwsh",
+            "'a' * 6000; 'lost-before-tail'; 'x' * 90000; exit 1",
+        )
+    } else {
+        (
+            "bash",
+            "printf '%06000d\\nlost-before-tail\\n%090000d\\n' 0 0; exit 1",
+        )
+    };
+    let script = Script::new([
+        Step::Tool(shell, json!({"description":"make log", "command":command})),
+        Step::Tool(
+            "recall",
+            json!({"action":"search", "query":"lost-before-tail"}),
+        ),
+        Step::Text("done"),
+    ]);
+    let (running, mut window) = start(&folder, &script).await;
+    let id = create(&mut window, &workspace(&folder), "workspace-write", "logs").await;
+    let turn = window.turn_ended(&id).await;
+    let preview = script.texts(1).pop().unwrap();
+    assert!(preview.len() < 8000 && !preview.contains("lost-before-tail"));
+    assert!(
+        preview.contains("recall action=read") && preview.contains("exit 1"),
+        "{preview}"
+    );
+    let hits = script.texts(2).pop().unwrap();
+    assert!(hits.contains("lost-before-tail"), "{hits}");
+    assert!(!turn.to_string().contains("archiveText"));
     running.stop().await.unwrap();
 }

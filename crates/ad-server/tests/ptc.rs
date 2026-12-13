@@ -525,7 +525,9 @@ async fn recall_ptc_can_find_a_clipped_cell_after_restart_without_printing_the_f
     let id = thread["id"].as_str().unwrap();
     let turn = window.turn_ended(id).await;
     assert_eq!(turn["status"], "done");
-    assert!(!script.last_result().contains("only-in-the-middle"));
+    let first = script.last_result();
+    assert!(!first.contains("only-in-the-middle"));
+    assert!(first.contains("await recall.read(") && first.len() < 8192);
     assert!(!turn.to_string().contains("archiveText"));
     assert!(
         !script.offered.lock().unwrap()[0]

@@ -280,20 +280,29 @@ async fn run(
     if result.aborted {
         return Err(ABORTED.into());
     }
-    let mut output = ToolOutput::text(render(&result, timeout_ms));
+    let mut output = ToolOutput::text(render(&result, timeout_ms, MAX_OUTPUT_BYTES));
     output.details = Some(json!({
         "cwd": paths::show(&cwd),
         "exitCode": result.exit_code,
         "timedOut": result.timed_out,
         "truncated": result.truncated || result.output.len() > MAX_OUTPUT_BYTES,
     }));
+    // The history hook will consume this before the smaller preview enters the session.
+    // Never label a tail as the original, even when the sandbox itself reached its limit.
+    if !result.truncated
+        && result.output.len() > MAX_OUTPUT_BYTES
+        && result.output.len() <= 1024 * 1024
+    {
+        output.details.as_mut().expect("shell details")["archiveText"] =
+            Value::String(render(&result, timeout_ms, result.output.len()));
+    }
     Ok(output)
 }
 
 /// dsh's rendering: the output, then markers with the exit status last. A
 /// non-zero exit is reported, not an error: the model decides what it means.
-fn render(result: &CommandResult, timeout_ms: u64) -> String {
-    let kept = tail_of(&result.output, MAX_OUTPUT_BYTES);
+fn render(result: &CommandResult, timeout_ms: u64, max: usize) -> String {
+    let kept = tail_of(&result.output, max);
     let mut body = kept.to_string();
     if result.truncated || kept.len() < result.output.len() {
         body.push_str("\n[output truncated; full output: (unavailable)]");

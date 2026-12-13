@@ -305,7 +305,14 @@ async fn grep_caps_the_page_and_then_the_search() {
     let found = ok(&output);
     assert!(found.starts_with("Found 250 of 300 matches\n\nmany.txt\nLine 1: hit\n"));
     assert!(found.ends_with("Line 250: hit\n\n(The complete result could not be saved; narrow pattern, path, or include to see more.)"));
-    assert_eq!(output.details.unwrap()["total"], 300);
+    let details = output.details.unwrap();
+    assert_eq!(details["total"], 300);
+    assert!(
+        details["archiveText"]
+            .as_str()
+            .unwrap()
+            .contains("Line 300: hit")
+    );
 
     for index in 0..8 {
         ws.file(&format!("flood{index}.txt"), "hit\n".repeat(2000));
@@ -319,7 +326,14 @@ async fn grep_caps_the_page_and_then_the_search() {
     );
     assert!(found.contains("Showing 250 retained matches."));
     assert!(found.matches("Line ").count() == 250);
-    assert_eq!(flooded.details.unwrap(), json!({ "partial": true }));
+    let details = flooded.details.unwrap();
+    assert_eq!(details["partial"], true);
+    assert!(
+        details["archiveText"]
+            .as_str()
+            .unwrap()
+            .starts_with("Partial search:")
+    );
 }
 
 #[tokio::test]

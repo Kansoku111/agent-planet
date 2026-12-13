@@ -244,7 +244,7 @@ async fn build(
     let context = ToolContext {
         cwd,
         mode,
-        runner: tasks.sandbox.clone(),
+        runner: History::runner(&tasks.sandbox, hooks.history.as_ref()),
     };
     let options = StreamOptions {
         session_id: Some(session.clone()),

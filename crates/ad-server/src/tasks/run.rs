@@ -603,7 +603,7 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
     let context = ToolContext {
         cwd: workspace,
         mode,
-        runner: tasks.sandbox.clone(),
+        runner: History::runner(&tasks.sandbox, hooks.history.as_ref()),
     };
     let options = StreamOptions {
         session_id: Some(session.clone()),
