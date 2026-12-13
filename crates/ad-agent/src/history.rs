@@ -29,7 +29,9 @@ pub fn sanitize_for_request(messages: &[Message]) -> Vec<Message> {
                 // 対になる呼び出しがない結果は送らない。
                 if let Some(at) = open.iter().position(|(id, _)| *id == result.tool_call_id) {
                     open.remove(at);
-                    out.push(message.clone());
+                    let mut sent = result.clone();
+                    sent.archive = None;
+                    out.push(Message::ToolResult(sent));
                 }
             }
             Message::User(_) => {
@@ -76,6 +78,7 @@ pub fn sanitize_for_request(messages: &[Message]) -> Vec<Message> {
 fn close_open_calls(out: &mut Vec<Message>, open: &mut Vec<(String, String)>) {
     for (id, name) in open.drain(..) {
         out.push(Message::ToolResult(ToolResultMessage {
+            archive: None,
             tool_call_id: id,
             tool_name: name,
             content: vec![ContentBlock::text(MISSING_RESULT_TEXT)],
@@ -268,6 +271,7 @@ mod tests {
 
     fn result(id: &str) -> Message {
         Message::ToolResult(ToolResultMessage {
+            archive: None,
             tool_call_id: id.into(),
             tool_name: "t".into(),
             content: vec![ContentBlock::text("ok")],

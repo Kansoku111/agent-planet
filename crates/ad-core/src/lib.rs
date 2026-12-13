@@ -114,11 +114,23 @@ pub struct AssistantMessage {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct ToolResultMessage {
+    /// Local session metadata, stripped from provider requests. Older histories have no archive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive: Option<ToolArchive>,
     pub tool_call_id: String,
     pub tool_name: String,
     pub content: Vec<ContentBlock>,
     pub is_error: bool,
     pub timestamp: Timestamp,
+}
+
+/// A reference is issued only after the local copy has been committed. The timestamp
+/// invalidates provider usage estimates made before an eviction, including after restart.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct ToolArchive {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evicted_at: Option<Timestamp>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]

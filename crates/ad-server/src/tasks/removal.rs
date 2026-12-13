@@ -58,6 +58,11 @@ impl Tasks {
             }
         };
         let removing = id.clone();
+        // A task may have acquired its session while remove() was waiting for the first turn.
+        let session = self
+            .thread(id)
+            .and_then(|current| current.session_id)
+            .or_else(|| thread.session_id.clone());
         self.change_and_save_index(
             move |index| {
                 let position = index.threads.iter().position(|entry| entry.id == removing);
@@ -75,16 +80,17 @@ impl Tasks {
         .await
         .map_err(|error| error.context("削除を保存できませんでした"))?;
         let (store, dir) = (self.store.clone(), self.paths.attachments.clone());
-        let (id_owned, session) = (id.clone(), thread.session_id.clone());
+        let saved_session = session.clone();
+        let id_owned = id.clone();
         blocking(move || {
             subagents::record::delete(&store, &id_owned)?;
-            store.delete(&id_owned, session.as_deref())?;
+            store.delete(&id_owned, saved_session.as_deref())?;
             attachments::remove(&dir, &files);
             Ok(())
         })
         .await
         .unwrap_or_else(|error| tracing::warn!("cannot delete the task files: {error:#}"));
-        if let Some(session) = &thread.session_id {
+        if let Some(session) = &session {
             self.setup.close_session(session);
         }
         lock(&self.instructions).remove(id);

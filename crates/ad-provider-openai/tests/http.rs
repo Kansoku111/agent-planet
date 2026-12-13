@@ -180,6 +180,7 @@ fn history(first: AssistantMessage) -> Context {
     context
         .messages
         .push(Message::ToolResult(ToolResultMessage {
+            archive: None,
             tool_call_id: "call_1".into(),
             tool_name: "read".into(),
             content: vec![
@@ -367,6 +368,7 @@ async fn unfinished_turns_are_left_out_and_open_calls_get_a_placeholder() {
     };
     let result = |id: &str| {
         Message::ToolResult(ToolResultMessage {
+            archive: None,
             tool_call_id: id.into(),
             tool_name: "read".into(),
             content: vec![],

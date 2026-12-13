@@ -6,6 +6,8 @@
 //! - `sessions/<sessionId>.jsonl`: the messages the model has seen, one per line, so that a
 //!   task continues after a restart. Appended during a run; rewritten after a compaction.
 //!
+//! - `tool-history/<sessionId>/`: private tool snapshots for the owning session only.
+//!
 //! Every whole-file write goes through a temporary file, a flush to disk and a rename.
 
 use std::io::Write as _;
@@ -103,6 +105,10 @@ impl Store {
             .home
             .join("sessions")
             .join(format!("{}.jsonl", safe_name(session)?)))
+    }
+
+    pub(super) fn tool_history_path(&self, session: &str) -> anyhow::Result<PathBuf> {
+        Ok(self.home.join("tool-history").join(safe_name(session)?))
     }
 
     /// A damaged list is set aside (like the old app) so that the app still starts; a list from a
@@ -225,6 +231,7 @@ impl Store {
             self.transcript_path(id),
             self.live_path(id),
             self.session_path(session),
+            self.tool_history_path(session),
         ]
         .into_iter()
         .any(|path| path.map_or(true, |path| std::fs::symlink_metadata(path).is_ok()))
@@ -241,6 +248,7 @@ impl Store {
     }
 
     pub fn delete_session(&self, session: &str) -> anyhow::Result<()> {
+        super::tool_history::delete(&self.tool_history_path(session)?)?;
         remove_if_present(&self.session_path(session)?)
     }
 

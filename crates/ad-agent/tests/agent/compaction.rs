@@ -65,6 +65,7 @@ fn history_with_result(chars: usize) -> Vec<Message> {
             StopReason::ToolUse,
         )),
         Message::ToolResult(ToolResultMessage {
+            archive: None,
             tool_call_id: "r1".into(),
             tool_name: "read".into(),
             content: vec![ContentBlock::text("x".repeat(chars))],

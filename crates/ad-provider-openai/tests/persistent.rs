@@ -67,6 +67,7 @@ fn response(items: &[Value], stream_timing: bool) -> Vec<Value> {
 
 fn tool_result(call_id: &str) -> Message {
     Message::ToolResult(ToolResultMessage {
+        archive: None,
         tool_call_id: call_id.into(),
         tool_name: "read".into(),
         content: vec![ContentBlock::text("contents")],

@@ -1,0 +1,91 @@
+use super::*;
+use serde_json::json;
+use std::path::PathBuf;
+
+struct Folder(PathBuf);
+impl Folder {
+    fn new() -> Self {
+        Self(std::env::temp_dir().join(format!("ad-history-{}", uuid::Uuid::new_v4())))
+    }
+    fn store(&self) -> Store {
+        Store::new(&self.0)
+    }
+    fn history(&self, session: &str) -> History {
+        History {
+            ptc: false,
+            files: Files::new(self.store().tool_history_path(session).unwrap()),
+        }
+    }
+}
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn result(tool: &str, text: impl Into<String>) -> ToolResultMessage {
+    ToolResultMessage {
+        archive: None,
+        tool_call_id: "call_0".into(),
+        tool_name: tool.into(),
+        content: vec![ContentBlock::text(text)],
+        is_error: false,
+        timestamp: 1,
+    }
+}
+
+#[tokio::test]
+async fn durable_before_reference_isolated_by_session_and_removed_with_owner() {
+    let folder = Folder::new();
+    let history = folder.history("one");
+    let mut first = result("bash", "first log");
+    let mut next = result("bash", "second log");
+    history.record(&mut first, &Value::Null, None).await;
+    history.record(&mut next, &Value::Null, None).await;
+    let id = first.archive.unwrap().id;
+    assert_ne!(id, next.archive.unwrap().id);
+    let restored = folder.history("one");
+    assert_eq!(restored.files.load(&id).unwrap().text, "first log");
+    assert!(folder.history("two").files.load(&id).is_err());
+    assert!(restored.files.load("../other").is_err());
+    assert!(folder.store().has_files("thread", "one"));
+    folder.store().delete("thread", Some("one")).unwrap();
+    assert!(!folder.store().has_files("thread", "one"));
+    assert!(restored.markers(vec![id]).await.is_empty());
+}
+
+#[tokio::test]
+async fn no_archive_on_failed_write_known_secrets_or_recall() {
+    let folder = Folder::new();
+    let history = folder.history("one");
+    for (name, text, info) in [
+        (
+            "bash",
+            "Authorization: Bearer test-value".into(),
+            Value::Null,
+        ),
+        (
+            "pwsh",
+            "EXAMPLE_API_KEY = not-a-real-key".into(),
+            Value::Null,
+        ),
+        ("read", "x".repeat(5000), Value::Null),
+        ("recall", "r".repeat(5000), Value::Null),
+        ("js", "x".repeat(5000), json!({"ops":{"recall":1}})),
+        ("js", "x".repeat(5000), json!({"archiveIncomplete":true})),
+        ("bash", "x".repeat(MAX_TEXT + 1), Value::Null),
+    ] {
+        let mut r = result(name, text);
+        history
+            .record(&mut r, &json!({"file_path":".env.local"}), Some(info))
+            .await;
+        assert!(r.archive.is_none(), "{name}");
+    }
+    assert!(!folder.0.exists());
+    std::fs::create_dir_all(&folder.0).unwrap();
+    std::fs::write(folder.0.join("tool-history"), "not a directory").unwrap();
+    let mut r = result("pwsh", "x".repeat(20_000));
+    let expected = r.clone();
+    history.record(&mut r, &Value::Null, None).await;
+    assert_eq!(r, expected);
+}

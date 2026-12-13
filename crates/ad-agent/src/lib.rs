@@ -61,8 +61,8 @@ pub use compaction::{
 pub use events::{Event, RetryReason};
 pub use history::{MISSING_RESULT_TEXT, sanitize_for_request, tool_calls};
 pub use hooks::{
-    ContextPurpose, EndDecision, EndInfo, Hooks, NoHooks, ToolCallInfo, ToolDecision, TurnDecision,
-    TurnInfo,
+    ContextPurpose, EndDecision, EndInfo, Hooks, NoHooks, ToolCallInfo, ToolDecision, ToolHistory,
+    TurnDecision, TurnInfo,
 };
 pub use instructions::{InstructionSettings, ProjectInstructions, touched_file};
 pub use prune::{PRUNE_MARKER, PrunePolicy, PrunedResult};

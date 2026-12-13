@@ -184,6 +184,7 @@ mod tests {
 
     fn tool_result(id: &str, content: Vec<ContentBlock>) -> Message {
         Message::ToolResult(ToolResultMessage {
+            archive: None,
             tool_call_id: id.into(),
             tool_name: "t".into(),
             content,

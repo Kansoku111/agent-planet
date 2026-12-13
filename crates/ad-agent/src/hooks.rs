@@ -80,10 +80,29 @@ pub enum EndDecision {
     Continue(Vec<UserMessage>),
 }
 
+/// モデルの履歴と、タスクごとのツール結果の保存をつなぐ。画面への通知は原文のまま。
+#[async_trait]
+pub trait ToolHistory: Send + Sync {
+    /// 保存に成功したときだけ参照を付ける。保存できなければ結果をそのまま残す。
+    async fn record(
+        &self,
+        result: &mut ToolResultMessage,
+        arguments: &Value,
+        details: Option<Value>,
+    );
+
+    /// 再取得可能なものだけ、ID と本文の代わりに渡す短い案内を返す。
+    async fn markers(&self, ids: Vec<String>) -> std::collections::HashMap<String, String>;
+}
+
 /// `cancel` は利用者の中断。ループ側も中断を待つので、守らないフックでも
 /// 実行は止まる。そのとき未完了の future は破棄される。
 #[async_trait]
 pub trait Hooks: Send + Sync + 'static {
+    fn tool_history(&self) -> Option<&dyn ToolHistory> {
+        None
+    }
+
     /// ツールを実行する前の権限確認。呼び出しの順に 1 件ずつ呼ぶ。
     async fn before_tool_call(
         &self,

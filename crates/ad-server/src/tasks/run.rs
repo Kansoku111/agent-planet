@@ -30,6 +30,7 @@ use super::owner::McpScope;
 use super::speed::{self, Speed, SpeedMeter};
 use super::store::Store;
 use super::subagents::{self, BridgeContext, Lead, Mailbox, Plan, Team, WorkerContext};
+use super::tool_history::History;
 use super::{AgentSlot, LiveTask, Tasks, errors, prompt, ptc};
 use crate::skills;
 
@@ -348,6 +349,9 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
         }),
         false => None,
     };
+    let history_store = basic_tools_on
+        .then(|| History::open(&tasks.store, &session, ptc_turn.is_some()))
+        .flatten();
     let (asks, mut questions) = mpsc::unbounded_channel();
     let mut tools: Vec<Arc<dyn Tool>> = match &ptc_turn {
         Some(turn) => vec![turn.tool(&tasks, &live, &asks)],
@@ -570,6 +574,7 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
         settings.compaction.threshold_cap = Some(cap);
     }
     let hooks = Arc::new(TaskHooks {
+        history: history_store,
         grants,
         asks,
         instructions: instructions.clone(),
@@ -1142,6 +1147,7 @@ fn apply_pruned(saved: &mut [Message], replaced: Vec<PrunedResult>) -> anyhow::R
 }
 
 struct TaskHooks {
+    history: Option<History>,
     grants: Arc<Grants>,
     asks: mpsc::UnboundedSender<Ask>,
     instructions: Option<Arc<Mutex<ProjectInstructions>>>,
@@ -1152,6 +1158,10 @@ struct TaskHooks {
 
 #[async_trait]
 impl Hooks for TaskHooks {
+    fn tool_history(&self) -> Option<&dyn ad_agent::ToolHistory> {
+        self.history.as_ref().map(|history| history as _)
+    }
+
     /// Changes nothing: it shows the goal tools who asked for the coming response.
     async fn transform_context(
         &self,

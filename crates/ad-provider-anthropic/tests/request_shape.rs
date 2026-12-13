@@ -52,6 +52,7 @@ fn call(id: &str) -> ContentBlock {
 
 fn result(id: &str, content: Vec<ContentBlock>, is_error: bool) -> Message {
     Message::ToolResult(ToolResultMessage {
+        archive: None,
         tool_call_id: id.into(),
         tool_name: "read".into(),
         content,

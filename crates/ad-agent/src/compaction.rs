@@ -558,6 +558,7 @@ mod tests {
 
     fn result(id: &str) -> Message {
         Message::ToolResult(ToolResultMessage {
+            archive: None,
             tool_call_id: id.into(),
             tool_name: "t".into(),
             content: vec![ContentBlock::text("r".repeat(400))],

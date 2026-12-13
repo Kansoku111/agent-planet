@@ -25,6 +25,7 @@ use super::{LEAD, Mailbox, Team, text_of, tools};
 use crate::setup::{Price, Selection};
 use crate::skills;
 use crate::tasks::model::{Item, SteerItem, TurnStatus, mode_name, now_ms};
+use crate::tasks::tool_history::History;
 use crate::tasks::transcript::clip;
 use crate::tasks::{approval, errors, prompt, run};
 
@@ -230,6 +231,9 @@ async fn build(
     let personal = run::personal_instructions(tasks.setup.as_ref(), local.as_ref(), true);
     let system = prompt::finish(system, instructions.as_deref(), catalog, personal);
     let hooks = Arc::new(ChildHooks {
+        history: basic_tools_on
+            .then(|| History::open(&tasks.store, &session, false))
+            .flatten(),
         inbox,
         instructions: instructions.clone(),
     });
@@ -671,6 +675,7 @@ fn warn(saved: anyhow::Result<()>) {
 
 /// A child never asks: what its mode does not allow is refused.
 pub(in crate::tasks) struct ChildHooks {
+    history: Option<History>,
     inbox: Arc<Mailbox>,
     instructions: Option<Arc<Mutex<ProjectInstructions>>>,
 }
@@ -679,6 +684,7 @@ impl ChildHooks {
     /// For a child that no agent sends messages to.
     pub(in crate::tasks) fn new(instructions: Option<Arc<Mutex<ProjectInstructions>>>) -> Self {
         ChildHooks {
+            history: None,
             inbox: Arc::default(),
             instructions,
         }
@@ -687,6 +693,10 @@ impl ChildHooks {
 
 #[async_trait]
 impl Hooks for ChildHooks {
+    fn tool_history(&self) -> Option<&dyn ad_agent::ToolHistory> {
+        self.history.as_ref().map(|history| history as _)
+    }
+
     async fn transform_context(
         &self,
         messages: Vec<Message>,

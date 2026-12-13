@@ -27,6 +27,7 @@ pub(crate) mod side_chat;
 mod speed;
 pub mod store;
 pub mod subagents;
+mod tool_history;
 mod transcript;
 
 use std::collections::{HashMap, HashSet};

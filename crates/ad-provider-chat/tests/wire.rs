@@ -461,6 +461,7 @@ fn tool_call(id: &str, arguments: Value) -> ContentBlock {
 
 fn tool_result(id: &str, content: Vec<ContentBlock>) -> Message {
     Message::ToolResult(ToolResultMessage {
+        archive: None,
         tool_call_id: id.into(),
         tool_name: "read".into(),
         content,

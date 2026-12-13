@@ -308,7 +308,7 @@ impl Run {
                     FAILED_CALL_TEXT
                 };
                 let outputs = reject_all(&self.shared, &calls, reason);
-                let results = self.commit_results(&calls, outputs);
+                let results = self.commit_results(&calls, outputs).await;
                 self.end_turn(&reply, &results);
                 let status = if aborted {
                     RunStatus::Aborted
@@ -356,7 +356,7 @@ impl Run {
                 repeated = self.check_repetition(&calls, &mut outputs);
                 outputs
             };
-            let results = self.commit_results(&calls, outputs);
+            let results = self.commit_results(&calls, outputs).await;
             self.end_turn(&reply, &results);
 
             if self.cancel.is_cancelled() {
@@ -502,26 +502,34 @@ impl Run {
         }
     }
 
-    fn commit_results(
+    async fn commit_results(
         &mut self,
         calls: &[Call],
         outputs: Vec<ToolOutput>,
     ) -> Vec<ToolResultMessage> {
-        calls
-            .iter()
-            .zip(outputs)
-            .map(|(call, output)| {
-                let result = ToolResultMessage {
-                    tool_call_id: call.id.clone(),
-                    tool_name: call.name.clone(),
-                    content: output.content,
-                    is_error: output.is_error,
-                    timestamp: now_ms(),
-                };
-                self.commit(Message::ToolResult(result.clone()));
-                result
-            })
-            .collect()
+        // ToolExecutionEnd has already delivered the unabridged result to the UI. Wait for
+        // the local copy here, before a model message (or its on-disk session) can refer to it.
+        let mut results = Vec::with_capacity(outputs.len());
+        for (call, output) in calls.iter().zip(outputs) {
+            let mut result = ToolResultMessage {
+                archive: None,
+                tool_call_id: call.id.clone(),
+                tool_name: call.name.clone(),
+                content: output.content,
+                is_error: output.is_error,
+                timestamp: now_ms(),
+            };
+            if !self.cancel.is_cancelled()
+                && let Some(history) = self.shared.hooks.tool_history()
+            {
+                history
+                    .record(&mut result, &call.arguments, output.details)
+                    .await;
+            }
+            self.commit(Message::ToolResult(result.clone()));
+            results.push(result);
+        }
+        results
     }
 
     fn end_turn(&self, reply: &AssistantMessage, results: &[ToolResultMessage]) {
