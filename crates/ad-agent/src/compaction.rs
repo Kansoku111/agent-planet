@@ -268,6 +268,9 @@ fn timestamp_of(message: &Message) -> Timestamp {
     }
 }
 
+mod breakdown;
+pub use breakdown::{ContextBreakdown, context_breakdown};
+
 // ---------------------------------------------------------------- range and summary
 
 /// 要約する先頭の件数。直近を `retain` トークン以上残し、ツール呼び出しと

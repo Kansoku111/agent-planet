@@ -204,6 +204,7 @@ async fn replace_prefix(
         provider: setup.model.provider.clone(),
         model: setup.model.id.clone(),
     };
+    tracing::debug!(target: "ad_agent::context", ?reason, before = record.tokens_before, after = record.tokens_after, "summary");
     state.emit(Event::Compacted(record.clone()));
     Ok(record)
 }
@@ -661,6 +662,9 @@ impl Run {
                 messages: sanitize_for_request(&messages),
                 tools: current.specs,
             };
+            tracing::debug!(target: "ad_agent::context", estimate = ?crate::context_breakdown(
+                &context.system_prompt, &context.tools, &context.messages
+            ), "model request");
             let mut reply = self
                 .stream(
                     current.provider.as_ref(),

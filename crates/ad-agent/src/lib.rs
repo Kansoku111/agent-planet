@@ -54,8 +54,9 @@ pub use agent::{
 };
 pub use argument_guard::{ARGUMENT_REPEAT_ERROR, ARGUMENT_RUNAWAY_ERROR};
 pub use compaction::{
-    CompactionBudget, CompactionPolicy, CompactionReason, CompactionRecord, SummaryReasoning,
-    context_tokens, estimate_message_tokens, estimate_text_tokens, is_summary_message,
+    CompactionBudget, CompactionPolicy, CompactionReason, CompactionRecord, ContextBreakdown,
+    SummaryReasoning, context_breakdown, context_tokens, estimate_message_tokens,
+    estimate_text_tokens, is_summary_message,
 };
 pub use events::{Event, RetryReason};
 pub use history::{MISSING_RESULT_TEXT, sanitize_for_request, tool_calls};
