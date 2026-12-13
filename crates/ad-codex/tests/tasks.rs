@@ -971,3 +971,76 @@ async fn a_removed_task_takes_its_pictures_along_and_keeps_the_others() {
     assert!(pictures.join(&unused.file).exists());
     assert!(setup.gp.runner.meta(&task).is_none());
 }
+
+fn persistent_model(listed: bool) -> Value {
+    let mut efforts = vec!["low", "medium"];
+    if listed {
+        efforts.push("persistent");
+    }
+    json!([{
+        "id": "gpt-6.3-astra", "model": "gpt-6.3-astra", "displayName": "GPT-6.3 Astra",
+        "description": "", "hidden": false, "isDefault": true, "serviceTiers": [],
+        "supportedReasoningEfforts": efforts
+            .iter()
+            .map(|effort| json!({ "reasoningEffort": effort, "description": "" }))
+            .collect::<Vec<_>>(),
+        "defaultReasoningEffort": "medium",
+    }])
+}
+
+#[tokio::test]
+async fn persistent_is_sent_only_when_the_model_list_offers_it() {
+    let folder = Folder::new();
+    let mut setup = open(&folder);
+    let new = || NewTask {
+        workspace: folder.workspace().to_string_lossy().into_owned(),
+        model: Some("gpt-6.3-astra".into()),
+        effort: Some("persistent".into()),
+        ..NewTask::default()
+    };
+
+    // Not listed (an older Codex, or a model without it): never substituted by another level.
+    folder.control(json!({ "models": persistent_model(false) }));
+    let error = setup.gp.runner.create(new()).await.unwrap_err();
+    assert!(error.to_string().contains("推論レベルに対応していません"));
+    let models = setup.gp.runner.models(false).await.unwrap();
+    assert_eq!(models[0].efforts, ["low", "medium"]);
+
+    // Listed: it can be picked, is the level of the thread and of every turn.
+    folder.control(json!({ "models": persistent_model(true) }));
+    setup.gp.runner.invalidate_models();
+    let models = setup.gp.runner.models(false).await.unwrap();
+    assert_eq!(models[0].efforts, ["low", "medium", "persistent"]);
+    let task = setup.gp.runner.create(new()).await.unwrap();
+    assert_eq!(task["effort"], "persistent");
+    let task = task["id"].as_str().unwrap().to_string();
+    setup.send(&task, "hello").await;
+    assert_eq!(setup.finished(&task).await, "done");
+    let start = folder.sent("thread/start").remove(0);
+    assert_eq!(start["config"]["model_reasoning_effort"], "persistent");
+    assert_eq!(folder.sent("turn/start").remove(0)["effort"], "persistent");
+    assert_conforms(&folder);
+
+    // The list advertised persistent but the thread was actually opened at the default.
+    folder.control(json!({ "models": persistent_model(true), "startEffort": "medium" }));
+    let changed = setup.gp.runner.create(new()).await.unwrap();
+    let error = setup
+        .gp
+        .runner
+        .send(changed["id"].as_str().unwrap(), "hello", Vec::new())
+        .await;
+    assert!(error.unwrap_err().to_string().contains("持続モード"));
+    assert_eq!(folder.sent("turn/start").len(), 1);
+
+    // A model that stops listing it cannot send it again.
+    folder.control(json!({ "models": persistent_model(false) }));
+    setup.gp.runner.invalidate_models();
+    let error = setup.gp.runner.send(&task, "again", Vec::new()).await;
+    assert!(
+        error
+            .unwrap_err()
+            .to_string()
+            .contains("推論レベルに対応していません")
+    );
+    assert_eq!(folder.sent("turn/start").len(), 1);
+}

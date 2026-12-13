@@ -62,6 +62,16 @@
 
 `Usage.input` は、サービスの `input_tokens` からキャッシュの読み出し（`cache_read`）と書き込み（`cache_write`）を引いた値（`ad-core` の定義どおり）。`Usage.output` は推論を含む出力で、`Usage.reasoning` はその内訳。
 
+## 持続モード（Persistent reasoning、API キーの経路だけ）
+
+`ModelRef.reasoning = "persistent"`（`PERSISTENT`）で、`provider: openai` の `gpt-6.3-astra`（`PERSISTENT_MODEL`）だけが対象。[公式ガイド](https://developers.openai.com/api/docs/guides/persistent-reasoning)どおり、`reasoning.experimental.persistent.deadline = "24h"`、hosted の `clock` ツール、`effort` なし、`store: false` と `reasoning.encrypted_content` で送る。要約（`summary`）は `extra.reasoning_summary` を渡したときだけ付ける。
+
+- ChatGPT の経路、または `gpt-6.3-astra` 以外のモデルに指定すると、要求を送らずに `Err` を返す（黙って `low` などに替えない）。
+- 応答の `reasoning_deadline` / `current_time_reminder` / `clock_call` / `clock_call_output` は `provider_state.timing`（`{before, item}` の配列。`before` はその項目の前にある content ブロック数）に元のまま控え、持続モードの要求のときだけ、元の順序で履歴に戻す。通常の要求には送らず、通常の応答の `provider_state` にこのキーは出ない。保存済みの値は、再送の前に項目の型を確かめる。
+- 応答に新しい `reasoning_deadline` がないときは、要求の入力にあった最後のものを `provider_state.carried_deadline` に控える。自動要約でそれを含む応答が履歴から消えたときだけ、残った最初の応答の前に 1 度補う（サービスが期限を新しい 24 時間と読まないため）。
+- `incomplete`（`reasoning_deadline_exceeded`）は `ErrorKind::ReasoningDeadline`（再試行不可、code も同じ）の `Error` で返す。途中までの内容は残るが、`Error` の応答は履歴に送らない。新しいユーザー発言が新しい期限を始める。期限の延長（`configuration_update`）は扱わない。
+- 時計のイベントや SSE の接続維持だけが届く間は、画面に出る応答がなくても推論を待つ。通常タスクではエージェント側の無通信タイマーを併用せず、HTTP 側で 600 秒間通信が途絶えたときに打ち切る。バックグラウンド実行ではないため、アプリの終了後は継続しない。
+
 ## ChatGPT の要求で変えている点（旧版と同じ）
 
 - `User-Agent: Agent-Desk-SIWC/0.1`。`originator`、`chatgpt-account-id`、`OpenAI-Beta` は送らない。

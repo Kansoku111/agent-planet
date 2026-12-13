@@ -2,7 +2,7 @@
 
 ## Codex (OpenAI)
 
-- Source: https://github.com/openai/codex, version 0.169.0 (npm `@openai/codex`)
+- Source: https://github.com/openai/codex, version 0.177.4 (npm `@openai/codex`)
 - License: Apache-2.0
 
 What is included:

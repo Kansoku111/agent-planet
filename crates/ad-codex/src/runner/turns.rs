@@ -242,6 +242,12 @@ impl Runner {
                 params["ephemeral"] = false.into();
                 params["serviceName"] = "agent_desk_tasks".into();
                 let result = self.server.request("thread/start", params).await?;
+                // A catalog refresh can replace an unavailable mode with the model default.
+                if effort.as_deref() == Some("persistent")
+                    && result["reasoningEffort"] != "persistent"
+                {
+                    bail!("Codex が持続モードを適用しなかったため、送信を中止しました。");
+                }
                 // A new conversation reads the MCP servers anyway.
                 reload.pending = false;
                 result

@@ -13,13 +13,21 @@ use ad_core::{
 };
 use serde_json::{Value, json};
 
-use crate::state::{API, ProviderState};
+use crate::state::{API, ProviderState, TimingItem, is_deadline_item, is_timing_item};
 
 /// The namespace ChatGPT requires around local tools.
 pub const TOOL_NAMESPACE: &str = "agent_desk";
 const TOOL_NAMESPACE_DESCRIPTION: &str = "Agent Planet local tools";
 /// The efforts ChatGPT models take, lowest first.
 const CHATGPT_EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+/// `ModelRef.reasoning` value that turns on persistent reasoning (an API-key
+/// beta of one model; see [`PERSISTENT_MODEL`]). It is not an effort level.
+pub const PERSISTENT: &str = "persistent";
+/// The only model persistent reasoning is sent for. The catalog names it too, so
+/// both use this constant.
+pub const PERSISTENT_MODEL: &str = "gpt-6.3-astra";
+/// The only deadline the service accepts.
+const PERSISTENT_DEADLINE: &str = "24h";
 /// The service rejects a smaller `max_output_tokens`.
 const MIN_OUTPUT_TOKENS: u64 = 16;
 const MAX_CACHE_KEY_CHARS: usize = 64;
@@ -76,6 +84,25 @@ pub(crate) fn cache_key(session_id: &str) -> String {
     session_id.chars().take(MAX_CACHE_KEY_CHARS).collect()
 }
 
+/// Whether the request asks for persistent reasoning. That is only valid for
+/// the API-key route and the one model that has it; anything else is refused
+/// rather than sent with a different effort.
+fn is_persistent(route: Route, model: &ModelRef) -> anyhow::Result<bool> {
+    if model.reasoning.as_deref() != Some(PERSISTENT) {
+        return Ok(false);
+    }
+    anyhow::ensure!(
+        route == Route::ApiKey,
+        "この ChatGPT 接続では持続モード（persistent）を使えません。GP で対応モデルを選んでください。"
+    );
+    anyhow::ensure!(
+        model.id == PERSISTENT_MODEL,
+        "{} は持続モード（persistent）に対応していません。対象は {PERSISTENT_MODEL} です。",
+        model.id
+    );
+    Ok(true)
+}
+
 /// The request body. `options.extra` may carry `reasoning_efforts` (the levels
 /// the model supports), `reasoning_summary` and `tool_choice`; other keys are
 /// ignored.
@@ -84,10 +111,13 @@ pub(crate) fn build_body(
     model: &ModelRef,
     context: &Context,
     options: &StreamOptions,
-) -> Value {
+) -> anyhow::Result<Value> {
+    let persistent = is_persistent(route, model)?;
     // Every ChatGPT model reasons. With an API key, no effort means the model
-    // may not reason at all, and would reject the reasoning fields.
+    // may not reason at all, and would reject the reasoning fields. Persistent
+    // reasoning is set up without any effort.
     let effort = match route {
+        _ if persistent => None,
         Route::ChatGpt => Some(chatgpt_effort(
             model.reasoning.as_deref(),
             &string_list(&options.extra["reasoning_efforts"]),
@@ -97,7 +127,7 @@ pub(crate) fn build_body(
             .as_deref()
             .map(|e| if e == "off" { "none" } else { e }.to_owned()),
     };
-    let instruction_role = if effort.is_some() {
+    let instruction_role = if effort.is_some() || persistent {
         "developer"
     } else {
         "system"
@@ -107,7 +137,7 @@ pub(crate) fn build_body(
     if !context.system_prompt.is_empty() {
         input.push(json!({ "role": instruction_role, "content": context.system_prompt }));
     }
-    push_messages(&mut input, model, &context.messages);
+    push_messages(&mut input, model, &context.messages, persistent);
 
     let mut body = json!({
         "model": model.id,
@@ -118,13 +148,32 @@ pub(crate) fn build_body(
     if let Some(session) = options.session_id.as_deref().filter(|s| !s.is_empty()) {
         body["prompt_cache_key"] = json!(cache_key(session));
     }
-    if !context.tools.is_empty() {
-        body["tools"] = tools(route, &context.tools);
+    let mut tool_list = tools(route, &context.tools);
+    // The hosted clock is how the model reads the deadline; it needs no result.
+    if persistent {
+        tool_list.push(json!({ "type": "clock" }));
+    }
+    if !tool_list.is_empty() {
+        body["tools"] = Value::Array(tool_list);
     }
     if let Some(choice) = options.extra.get("tool_choice").filter(|v| !v.is_null()) {
         body["tool_choice"] = choice.clone();
     }
-    if let Some(effort) = effort {
+    if persistent {
+        let mut reasoning =
+            json!({ "experimental": { "persistent": { "deadline": PERSISTENT_DEADLINE } } });
+        // The guide does not mention summaries, so one is only asked for when
+        // the caller does.
+        if let Some(summary) = options.extra["reasoning_summary"]
+            .as_str()
+            .filter(|s| *s != "none")
+        {
+            reasoning["summary"] = json!(summary);
+        }
+        body["reasoning"] = reasoning;
+        // With `store: false` this is the only way reasoning can be sent back.
+        body["include"] = json!(["reasoning.encrypted_content"]);
+    } else if let Some(effort) = effort {
         let mut reasoning = json!({ "effort": effort });
         if effort != "none" {
             let requested = options.extra["reasoning_summary"].as_str();
@@ -148,10 +197,13 @@ pub(crate) fn build_body(
             body["temperature"] = json!(temperature);
         }
     }
-    body
+    Ok(body)
 }
 
-fn tools(route: Route, specs: &[ToolSpec]) -> Value {
+fn tools(route: Route, specs: &[ToolSpec]) -> Vec<Value> {
+    if specs.is_empty() {
+        return Vec::new();
+    }
     let functions: Vec<Value> = specs
         .iter()
         .map(|tool| {
@@ -167,13 +219,13 @@ fn tools(route: Route, specs: &[ToolSpec]) -> Value {
         })
         .collect();
     match route {
-        Route::ApiKey => Value::Array(functions),
-        Route::ChatGpt => json!([{
+        Route::ApiKey => functions,
+        Route::ChatGpt => vec![json!({
             "type": "namespace",
             "name": TOOL_NAMESPACE,
             "description": TOOL_NAMESPACE_DESCRIPTION,
             "tools": functions,
-        }]),
+        })],
     }
 }
 
@@ -284,9 +336,10 @@ impl OpenCalls {
     }
 }
 
-fn push_messages(input: &mut Vec<Value>, model: &ModelRef, messages: &[Message]) {
+fn push_messages(input: &mut Vec<Value>, model: &ModelRef, messages: &[Message], persistent: bool) {
     let mut open = OpenCalls::default();
     let mut known_calls = HashSet::new();
+    let mut needs_deadline = persistent;
     for (index, message) in messages.iter().enumerate() {
         match message {
             Message::User(user) => {
@@ -306,7 +359,18 @@ fn push_messages(input: &mut Vec<Value>, model: &ModelRef, messages: &[Message])
                 ) {
                     continue;
                 }
-                for call_id in push_assistant(input, model, assistant, index) {
+                let own = own_state(model, assistant);
+                // Compaction may have removed the response that set the deadline. Restore
+                // it once before the first retained response, not once per tool call.
+                if needs_deadline && let Some(state) = &own {
+                    if state.timing.iter().any(|t| is_deadline_item(&t.item)) {
+                        needs_deadline = false;
+                    } else if let Some(item) = &state.carried_deadline {
+                        input.push(item.clone());
+                        needs_deadline = false;
+                    }
+                }
+                for call_id in push_assistant(input, model, assistant, index, persistent, own) {
                     known_calls.insert(call_id.clone());
                     open.0.push(call_id);
                 }
@@ -330,6 +394,33 @@ fn push_messages(input: &mut Vec<Value>, model: &ModelRef, messages: &[Message])
     open.close(input);
 }
 
+/// What a message's provider state says, when it is this route's and this
+/// model's own: item ids and encrypted reasoning only mean something to them.
+fn own_state(model: &ModelRef, message: &AssistantMessage) -> Option<ProviderState> {
+    let same_model = message.provider == model.provider && message.model == model.id;
+    let mut state = message
+        .provider_state
+        .as_ref()
+        .filter(|_| same_model)
+        .and_then(ProviderState::read)
+        .filter(|state| state.api == API)?;
+    // The state is saved data that is sent to the service as it is, so only
+    // the item types this provider writes may come out of it.
+    state.timing.retain(|t| is_timing_item(&t.item));
+    state.carried_deadline = state.carried_deadline.filter(is_deadline_item);
+    Some(state)
+}
+
+/// The last `reasoning_deadline` item of a request's input.
+pub(crate) fn last_deadline(input: &Value) -> Option<Value> {
+    input
+        .as_array()?
+        .iter()
+        .rev()
+        .find(|item| is_deadline_item(item))
+        .cloned()
+}
+
 /// A stored reasoning item that can be sent back without the service having
 /// stored it.
 fn replayable_reasoning(signature: &str) -> Option<Value> {
@@ -347,25 +438,34 @@ fn push_assistant(
     model: &ModelRef,
     message: &AssistantMessage,
     index: usize,
+    persistent: bool,
+    own: Option<ProviderState>,
 ) -> Vec<String> {
     // Item ids and encrypted reasoning only mean something to the route and
     // model that produced them.
     let same_model = message.provider == model.provider && message.model == model.id;
-    let own = message
-        .provider_state
-        .as_ref()
-        .filter(|_| same_model)
-        .and_then(ProviderState::read)
-        .filter(|state| state.api == API);
     // The service pairs a call's item id with the reasoning item before it, so
     // when a reasoning item cannot be sent the call ids go without item ids.
     let lost_reasoning = message.content.iter().any(|block| {
         matches!(block, ContentBlock::Thinking { signature, .. }
             if signature.as_deref().and_then(replayable_reasoning).is_none())
     });
+    // Timing items only go back while persistent reasoning is on: without the
+    // clock tool and the setting, the service has no place for them.
+    let mut timing: &[TimingItem] = match &own {
+        Some(state) if persistent => &state.timing,
+        _ => &[],
+    };
     let mut calls = Vec::new();
     let mut text_number = 0;
-    for block in &message.content {
+    for (position, block) in message.content.iter().enumerate() {
+        // Each item goes back right before the block it preceded.
+        while let Some((first, rest)) = timing.split_first()
+            && first.before <= position
+        {
+            input.push(first.item.clone());
+            timing = rest;
+        }
         match block {
             ContentBlock::Thinking { text, signature } => {
                 if same_model {
@@ -428,6 +528,7 @@ fn push_assistant(
             ContentBlock::Image { .. } => {}
         }
     }
+    input.extend(timing.iter().map(|t| t.item.clone()));
     calls
 }
 

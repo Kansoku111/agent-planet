@@ -6,9 +6,12 @@ use std::collections::{BTreeMap, HashMap};
 use ad_core::{AssistantMessage, ContentBlock, ModelRef, StopReason, StreamEvent, Usage};
 use serde_json::{Value, json};
 
-use crate::error::{ErrorKind, ProviderError};
+use crate::error::{DEADLINE_EXCEEDED, ErrorKind, ProviderError};
 use crate::request::Route;
-use crate::state::{API, ProviderState, TextMeta, ToolCallMeta};
+use crate::state::{
+    API, ProviderState, TextMeta, TimingItem, ToolCallMeta, is_deadline_item, is_timing_item,
+    timing_from_output,
+};
 
 /// An output item that is still being received.
 enum Slot {
@@ -44,6 +47,9 @@ pub(crate) struct Processor {
     /// Text block index to its item metadata.
     texts: BTreeMap<usize, TextMeta>,
     tool_calls: BTreeMap<String, ToolCallMeta>,
+    timing: Vec<TimingItem>,
+    /// The last deadline the request already carried.
+    prior_deadline: Option<Value>,
     usage: Usage,
     response_id: Option<String>,
     transport: Option<&'static str>,
@@ -113,11 +119,18 @@ impl Processor {
             reasoning: HashMap::new(),
             texts: BTreeMap::new(),
             tool_calls: BTreeMap::new(),
+            timing: Vec::new(),
+            prior_deadline: None,
             usage: Usage::default(),
             response_id: None,
             transport: None,
             stop: None,
         }
+    }
+
+    pub fn with_prior_deadline(mut self, deadline: Option<Value>) -> Self {
+        self.prior_deadline = deadline;
+        self
     }
 
     pub fn set_transport(&mut self, transport: &'static str) {
@@ -352,6 +365,18 @@ impl Processor {
         item: &Value,
         out: &mut Vec<StreamEvent>,
     ) -> Result<(), ProviderError> {
+        if is_timing_item(item) {
+            let known = item["id"]
+                .as_str()
+                .is_some_and(|id| self.timing.iter().any(|t| t.item["id"] == id));
+            if !known {
+                self.timing.push(TimingItem {
+                    before: self.content.len(),
+                    item: item.clone(),
+                });
+            }
+            return Ok(());
+        }
         if !self.slots.contains_key(&output_index) {
             let mut opened = item.clone();
             // The arguments are delivered below, as one final delta.
@@ -452,6 +477,12 @@ impl Processor {
             self.response_id = Some(id.to_owned());
         }
         self.read_usage(&response["usage"]);
+        // The final output lists every item in order, so it settles where the
+        // timing items belong, also when the stream did not carry them.
+        let timing = timing_from_output(&response["output"]);
+        if !timing.is_empty() {
+            self.timing = timing;
+        }
         // Some backends put the encrypted reasoning only in the final output.
         for item in response["output"].as_array().into_iter().flatten() {
             let (Some(id), Some(encrypted)) =
@@ -474,6 +505,9 @@ impl Processor {
             }
         }
         let reason = response["incomplete_details"]["reason"].as_str();
+        if reason == Some(DEADLINE_EXCEEDED) {
+            return Err(ProviderError::deadline_exceeded());
+        }
         let incomplete = kind == "response.incomplete" || response["status"] == "incomplete";
         let failed = matches!(response["status"].as_str(), Some("failed" | "cancelled"));
         if self.route == Route::ChatGpt && (incomplete || failed) {
@@ -548,6 +582,12 @@ impl Processor {
             transport: self.transport.map(str::to_owned),
             texts: self.texts.values().cloned().collect(),
             tool_calls: self.tool_calls.clone(),
+            timing: self.timing.clone(),
+            // "If there is no new item, the previous deadline still applies."
+            carried_deadline: self
+                .prior_deadline
+                .clone()
+                .filter(|_| !self.timing.iter().any(|t| is_deadline_item(&t.item))),
         }
     }
 

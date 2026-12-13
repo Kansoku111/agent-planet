@@ -1,5 +1,5 @@
 // Reasoning levels of a fixed model choice (TM, presets, subagent routes). Undefined capabilities are unknown, [] means no selectable level.
-const ORDER = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
+const ORDER = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'persistent']
 export const CLAUDE_WORKFLOW_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']
 export function workflowLevels(catalog, model) {
   // An Antigravity model's ID carries its level.

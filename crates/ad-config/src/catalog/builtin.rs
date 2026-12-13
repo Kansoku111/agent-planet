@@ -124,6 +124,10 @@ pub(crate) fn low_to_max_efforts(model: &Definition) -> Vec<String> {
 /// itself when offered; otherwise the deepest lighter level, else the lightest
 /// heavier one. `None`: the model has no such choice.
 pub fn nearest_effort(wanted: &str, offered: &[String]) -> Option<String> {
+    // Persistent is opt-in, never the next level above a fixed effort.
+    if wanted == ad_provider_openai::PERSISTENT && offered.iter().any(|level| level == wanted) {
+        return Some(wanted.to_owned());
+    }
     let rank = |level: &str| EFFORT_ORDER.iter().position(|known| *known == level);
     let mut known: Vec<(usize, &String)> =
         offered.iter().filter_map(|l| Some((rank(l)?, l))).collect();

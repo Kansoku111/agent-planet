@@ -148,7 +148,7 @@ const scripts = {
     })
     const trusted = await ask('mcpServer/elicitation/request', elicitation('agent_desk'))
     const other = await ask('mcpServer/elicitation/request', elicitation('someone-else'))
-    const unknown = await ask('currentTime/read', { threadId: turn.threadId })
+    const unknown = await ask('attestation/generate', {})
     say(turn, `tools: ${JSON.stringify([trusted.result ?? trusted.error, other.result ?? other.error, unknown.result ?? unknown.error])}`)
     finish(turn)
   },
@@ -259,7 +259,7 @@ const handlers = {
   'thread/start': (params) => {
     const id = `thread-${process.pid}-${++threadCount}`
     threads.set(id, { params, responses: 0 })
-    const effort = params.config?.model_reasoning_effort ?? 'medium'
+    const effort = control().startEffort ?? params.config?.model_reasoning_effort ?? 'medium'
     loaded.set(id, effort)
     return { thread: { id }, reasoningEffort: effort }
   },

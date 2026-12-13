@@ -11,7 +11,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use ad_core::{ModelRef, Usage};
 use ad_provider_chat::local::normalize_base_url;
-use ad_provider_openai::{CodexModel, CodexProvider};
+use ad_provider_openai::{CodexModel, CodexProvider, PERSISTENT, PERSISTENT_MODEL};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -488,7 +488,14 @@ fn bundled(provider: &'static str) -> Vec<ModelInfo> {
             max_context_window: model.context_window,
             max_output: model.max_tokens,
             supports_images: model.images,
-            reasoning_efforts: builtin::low_to_max_efforts(model),
+            reasoning_efforts: {
+                let mut levels = builtin::low_to_max_efforts(model);
+                // A Responses API mode, not a wire effort or a capability of every Astra route.
+                if provider == "openai" && model.id == PERSISTENT_MODEL {
+                    levels.push(PERSISTENT.into());
+                }
+                levels
+            },
             pricing: per_token(&model.cost),
             listed: match provider {
                 "openai" => builtin::is_current_gpt(&model.id),

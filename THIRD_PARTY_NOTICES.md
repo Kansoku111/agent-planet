@@ -18,7 +18,7 @@ The overall design (a write-restricted token plus capability SIDs granted on
 the writable folders) is that of Codex's unelevated Windows sandbox.
 
 `crates/ad-codex/schema/` holds the JSON Schemas of the app-server protocol of
-Codex 0.169.0, written unchanged by the bundled executable
+Codex 0.177.4, written unchanged by the bundled executable
 (`codex app-server generate-json-schema --experimental`); only tests read them.
 
 Upstream `NOTICE` (the part about the Ratatui library applies to Codex's
@@ -306,7 +306,7 @@ These are not linked into Agent Planet; it installs them through npm and runs th
 |---|---|---|
 | `chrome-devtools-mcp` 1.10.1 | Apache-2.0 | Browser tool |
 | `agent-desktop` 1.0.2 | Apache-2.0 | UI element tools of the desktop server |
-| `@openai/codex` 0.169.0 | Apache-2.0 | GP tasks and image generation |
+| `@openai/codex` 0.177.4 | Apache-2.0 | GP tasks and image generation |
 
 ## MIT License
 

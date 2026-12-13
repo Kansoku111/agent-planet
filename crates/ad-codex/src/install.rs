@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, bail};
 
 /// The version in package.json. The protocol types this crate builds on (schema/) come from it.
-pub const CODEX_VERSION: &str = "0.169.0";
+pub const CODEX_VERSION: &str = "0.177.4";
 
 /// A program to start as the app-server.
 #[derive(Clone, Debug, PartialEq)]

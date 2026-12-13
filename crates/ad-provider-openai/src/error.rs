@@ -18,6 +18,10 @@ pub const USAGE_LIMIT_CODE: &str = "subscription_sharing_usage_limit_exceeded";
 /// Shown instead of the service's text, which does not say which limit was hit.
 pub const USAGE_LIMIT_MESSAGE: &str = "ChatGPT またはこのアプリの利用上限に達しました。 [ChatGPT Settings → Usage](https://chatgpt.com/settings/usage)";
 
+/// The `incomplete_details.reason` (and error code) of a persistent-reasoning
+/// response that ran out of time.
+pub const DEADLINE_EXCEEDED: &str = "reasoning_deadline_exceeded";
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorKind {
@@ -29,6 +33,10 @@ pub enum ErrorKind {
     /// Missing, expired or rejected credentials. The user has to act.
     Auth,
     InvalidRequest,
+    /// Persistent reasoning reached its 24-hour deadline before the model
+    /// finished. Sending the same request again does not help; a new user
+    /// message starts a new window.
+    ReasoningDeadline,
     Server,
     Timeout,
     Transport,
@@ -72,6 +80,20 @@ impl ProviderError {
             status: None,
             code: None,
             message: message.into(),
+            retry_after: None,
+        }
+    }
+
+    /// The response ended with `reasoning_deadline_exceeded`. The wording
+    /// avoids what the agent loop reads as a transient failure.
+    pub(crate) fn deadline_exceeded() -> Self {
+        ProviderError {
+            kind: ErrorKind::ReasoningDeadline,
+            status: None,
+            code: Some(DEADLINE_EXCEEDED.to_owned()),
+            message: format!(
+                "{DEADLINE_EXCEEDED}: the persistent reasoning deadline passed before the model finished. A new message starts a new deadline."
+            ),
             retry_after: None,
         }
     }
@@ -323,6 +345,9 @@ static TRANSPORT: LazyLock<Regex> = LazyLock::new(|| {
 /// Classifies from the error text alone, for a message that was saved without
 /// its [`ErrorInfo`].
 pub fn classify_text(message: &str) -> ErrorKind {
+    if message.contains(DEADLINE_EXCEEDED) {
+        return ErrorKind::ReasoningDeadline;
+    }
     if message.contains("subscription_sharing_usage_") {
         return ErrorKind::Quota;
     }

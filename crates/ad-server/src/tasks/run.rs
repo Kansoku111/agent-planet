@@ -242,10 +242,17 @@ pub(super) fn with_ptc_instructions(system: String, local: Option<&LocalLlmSetti
     }
 }
 
-/// How the agents of ordinary tasks run, whichever of them calls `provider`.
-pub(super) fn agent_settings(provider: &str, local: Option<&LocalLlmSettings>) -> AgentSettings {
+/// How the agents of ordinary tasks run for the chosen model.
+pub(super) fn agent_settings(model: &ModelRef, local: Option<&LocalLlmSettings>) -> AgentSettings {
     let mut settings = AgentSettings::default();
-    if provider == CHATGPT {
+    if model.provider == ad_provider_openai::API_KEY_PROVIDER_ID
+        && model.reasoning.as_deref() == Some(ad_provider_openai::PERSISTENT)
+    {
+        // SSE keep-alives and hosted clock events aren't visible to the agent. Only the
+        // provider can distinguish long reasoning from an idle connection (600 s).
+        settings.stream_idle_timeout = None;
+    }
+    if model.provider == CHATGPT {
         // The old app's retries for ChatGPT (ad-provider-openai/README.md).
         settings.retry = RetryPolicy {
             max_retries: 8,
@@ -558,7 +565,7 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
         );
     }
 
-    let mut settings = agent_settings(&selection.model.provider, local.as_ref());
+    let mut settings = agent_settings(&selection.model, local.as_ref());
     if let Some(cap) = policy.as_ref().and_then(|policy| policy.compaction_cap) {
         settings.compaction.threshold_cap = Some(cap);
     }
@@ -1278,6 +1285,24 @@ impl LiveTask {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_persistent_reasoning_relies_on_the_transport_idle_timer() {
+        let mut model = ModelRef {
+            provider: "openai".into(),
+            id: "gpt-6.3-astra".into(),
+            reasoning: Some("persistent".into()),
+            context_window: 1_050_000,
+            max_output: 128_000,
+            supports_images: true,
+        };
+        assert_eq!(agent_settings(&model, None).stream_idle_timeout, None);
+        model.reasoning = Some("max".into());
+        assert_eq!(
+            agent_settings(&model, None).stream_idle_timeout,
+            AgentSettings::default().stream_idle_timeout
+        );
+    }
 
     #[test]
     fn ptc_instructions_follow_the_ptc_prompt_only_when_set() {

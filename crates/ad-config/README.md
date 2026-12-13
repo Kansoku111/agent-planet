@@ -55,6 +55,7 @@ let provider = factory.build(&model, &settings.get())?; // 1 回の作業中は�
 | `local-llm` | 設定に保存した一覧 | 接続先がある |
 
 - ChatGPT の `max_output` は 32768 です。
+- GPT-6.3 Astra の「持続」（`persistent`）は、通常タスクでは OpenAI API キー経由だけで選べます。固定の推論レベルの代わりに [Persistent reasoning](https://developers.openai.com/api/docs/guides/persistent-reasoning) を使います。GP は Codex がアカウントに提示した選択肢に従います。
 - `contextLimits` は ChatGPT と Claude に適用します。小さくした場合は `max_output` も合わせて下げます。
 - 料金は `ModelInfo::cost_usd` で計算します。サブスクの経路では API 換算の参考値です（`billing()` で区別します）。DeepSeek は時間帯で単価が変わり、時刻が不明なら高い方を使います。
 - GPT-6.3 Astra と GPT-6.2 Astra・Sol は、OpenAI API の従量課金概算と、ChatGPT・GP・Command Code の API 換算で同じ公式単価を使います。新しい回答に適用し、保存済みの換算額は再計算しません。

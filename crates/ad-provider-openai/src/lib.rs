@@ -26,7 +26,7 @@ pub use provider::{
     API_KEY_PROVIDER_ID, CHATGPT_PROVIDER_ID, CodexProvider, OpenAiProvider, RetryPolicy,
     TRANSPORT_ENV, Transport,
 };
-pub use request::TOOL_NAMESPACE;
+pub use request::{PERSISTENT, PERSISTENT_MODEL, TOOL_NAMESPACE};
 pub use transport::{IDLE_TIMEOUT, SocketTimings};
 pub use url_policy::OFFICIAL_RESOURCE;
 pub use web_search::{

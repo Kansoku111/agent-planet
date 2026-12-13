@@ -16,7 +16,7 @@ use tokio::sync::mpsc;
 use crate::auth::{ApiKeySource, ChatGptAuth};
 use crate::error::{ErrorKind, ProviderError};
 use crate::events::{Flow, Processor, label};
-use crate::request::{Route, build_body, cache_key};
+use crate::request::{PERSISTENT, Route, build_body, cache_key, last_deadline};
 use crate::transport::{
     Events, IDLE_TIMEOUT, Opened, SocketPool, SocketRequest, SocketTimings, post,
 };
@@ -103,6 +103,8 @@ struct Core {
 struct Prepared {
     body: Value,
     session: Option<String>,
+    /// The last `reasoning_deadline` item of the input (persistent reasoning).
+    deadline: Option<Value>,
 }
 
 impl Core {
@@ -248,8 +250,14 @@ impl Core {
             model.id,
             model.provider
         );
+        let body = build_body(self.route(), model, context, options)?;
         let prepared = Prepared {
-            body: build_body(self.route(), model, context, options),
+            deadline: if model.reasoning.as_deref() == Some(PERSISTENT) {
+                last_deadline(&body["input"])
+            } else {
+                None
+            },
+            body,
             session: options.session_id.clone().filter(|s| !s.is_empty()),
         };
         let (sender, receiver) = mpsc::unbounded_channel();
@@ -337,7 +345,8 @@ async fn run(
     let mut retries = 0;
     let aborted = || ProviderError::new(ErrorKind::Aborted, "Request was aborted");
     loop {
-        let mut processor = Processor::new(core.route(), &model);
+        let mut processor =
+            Processor::new(core.route(), &model).with_prior_deadline(request.deadline.clone());
         let finished = tokio::select! {
             biased;
             _ = cancel.cancelled() => None,
@@ -530,6 +539,7 @@ impl CodexProvider {
             .open(&Prepared {
                 body,
                 session: None,
+                deadline: None,
             })
             .await
     }

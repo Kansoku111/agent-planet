@@ -207,6 +207,33 @@ fn a_chosen_context_size_and_effort_shape_the_model_ref() {
 }
 
 #[test]
+fn persistent_is_opt_in_for_the_astra_63_responses_route() {
+    let home = tempfile::tempdir().unwrap();
+    let settings = Settings::default();
+    let snapshot = Catalog::new(home.path()).snapshot(&settings, &accounts(&[ApiKeyKind::OpenAi]));
+    let astra = snapshot.find("openai", "gpt-6.3-astra").unwrap();
+    let catalog = snapshot.to_json();
+    assert_eq!(
+        catalog["effortsByModel"][astra.value()]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()["value"],
+        "persistent"
+    );
+    for level in ["medium", "max", "persistent"] {
+        let selected = astra.model_ref(Some(level), &settings);
+        assert_eq!(selected.reasoning.as_deref(), Some(level));
+    }
+    for model in &snapshot.models {
+        if model.value() != astra.value() {
+            let selected = model.model_ref(Some("persistent"), &settings);
+            assert_ne!(selected.reasoning.as_deref(), Some("persistent"));
+        }
+    }
+}
+
+#[test]
 fn published_gpt_rates_apply_on_each_official_route() {
     let home = tempfile::tempdir().unwrap();
     let ids = ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.3-astra", "gpt-new"];

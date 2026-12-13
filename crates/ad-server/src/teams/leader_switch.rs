@@ -33,7 +33,16 @@ const STOP_LIMIT: Duration = Duration::from_secs(5);
 const BUDGET: usize = 24_000;
 
 /// Reasoning levels from the lowest (web/shared/workflow-effort.js).
-const ORDER: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+const ORDER: [&str; 8] = [
+    "off",
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+    "persistent",
+];
 
 /// A chosen level stays as it is; without one, medium or the nearest level the model has.
 pub(crate) fn workflow_effort(wanted: &str, levels: Option<&[String]>) -> String {
@@ -566,7 +575,7 @@ mod tests {
         assert_eq!(workflow_effort("", Some(&[])), "");
         assert_eq!(workflow_effort("", Some(&levels(&["low", "high"]))), "low");
         assert_eq!(
-            workflow_effort("", Some(&levels(&["xhigh", "high"]))),
+            workflow_effort("", Some(&levels(&["xhigh", "high", "persistent"]))),
             "high"
         );
     }

@@ -112,11 +112,13 @@ Agent Planet 自前のタスク（Native／PTC）では、組み込みブラウ�
 
 GP・CL・チームの子は外部のエージェントなので、Agent Desk のツールは**新版でも MCP（stdio か HTTP）として出す必要がある**。Rust にまとめる場合も、サーバーの実行ファイルのサブコマンドか HTTP の MCP が要る。
 
+GPT-6.3 Astra の「持続」は、通常タスクでは OpenAI API キー（従量課金）で選べる。固定の `reasoning.effort` は送らず、[持続推論](https://developers.openai.com/api/docs/guides/persistent-reasoning)の期限 `24h` と `clock` を指定し、ツールの結果を返すときも期限と時計の項目を履歴に残す。ChatGPT サブスクで使う場合は GP のモデル一覧に `persistent` があるときだけ表示し、期限の管理は Codex に任せる。通常タスクの ChatGPT 直結から GP や従量課金へは自動で切り替えない。
+
 ### 2.5 ほかの実行方式
 
 | 機能 | 内容 | 旧版（行） | 画面 | 外部 | 規模 |
 |---|---|---|---|---|---|
-| GP（Codex タスク）（約 1,500） | Codex app-server の会話・承認・質問・steer・`$skill`。別モデルへの付け替え通知が来たら停止。サンドボックスと承認方針は権限から決める | `codex-runner.js`、`codex-app-server.js`、`codex-work-server.js`、`codex-events.js`、`codex-models.js`、`codex-usage.js`、`rpc-handlers-codex.js` | `CodexView`、`CodexModelPicker`、`CodexPermissionPicker`、`CodexQuestionCard`、プロジェクト行の「GP」 | `@openai/codex` 0.169.0（同梱の実行ファイル） | L |
+| GP（Codex タスク）（約 1,500） | Codex app-server の会話・承認・質問・steer・`$skill`。別モデルへの付け替え通知が来たら停止。サンドボックスと承認方針は権限から決める | `codex-runner.js`、`codex-app-server.js`、`codex-work-server.js`、`codex-events.js`、`codex-models.js`、`codex-usage.js`、`rpc-handlers-codex.js` | `CodexView`、`CodexModelPicker`、`CodexPermissionPicker`、`CodexQuestionCard`、プロジェクト行の「GP」 | `@openai/codex` 0.177.4（同梱の実行ファイル） | L |
 | CL（Claude Code の端末）（約 2,300） | 利用者の `claude` を PTY で動かす。端末表示とチャット表示、hook で状態（実行中・承認待ち・裏の作業）、質問フォーム、承認画面の読み取り、再開、モデル切り替え | `terminals.js`(1268)、`terminal-helpers.js`、`claude-transcript.js`、`conversation-watch.js`、`claude-hook.js`、`claude-question-hook.js`、`claude-code-mode.js` | `TerminalView`、`TerminalChat`、`TerminalPickers` | Claude Code CLI、`node-pty`、`@xterm/headless`・`addon-serialize`・`addon-unicode11` | XL（端末の再現と画面の解析） |
 | 画面なしの Claude（約 800） | `claude -p` の stream-json、steer、背景コマンドの待ち（2 時間まで。Monitor だけなら 5 分。返答済みで待つ間は「裏で作業中」と示し、止めても・アプリを終えても返答は届く）、認証方式の確認と課金の同意 | `claude-runner.js`(661)、`claude-auth.js`、`claude-worker-args.js` | `ClaudeAuthConsent`、`AgentView` | Claude Code CLI | M |
 

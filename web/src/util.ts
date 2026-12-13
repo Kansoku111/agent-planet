@@ -100,6 +100,7 @@ const EFFORT_LABELS: Record<string, string> = {
   high: '高',
   xhigh: '最高',
   max: '最大',
+  persistent: '持続',
 }
 
 export function effortLabel(value: string, fallback?: string) {
@@ -108,15 +109,15 @@ export function effortLabel(value: string, fallback?: string) {
 
 /** Reasoning levels from lightest to deepest (Rpi names). */
 const EFFORT_ORDER = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
-/** The levels the picker offers, as Codex does: low up to max. */
-const PICKABLE_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']
+/** Persistent is an explicit mode, not a substitute for any fixed level. */
+const PICKABLE_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max', 'persistent']
 const DEFAULT_EFFORT = 'medium'
 
 /** The model's levels the picker shows, lightest first. */
 export function pickableEfforts<T extends { value: string }>(efforts: T[]): T[] {
   return efforts
     .filter((effort) => PICKABLE_EFFORTS.includes(effort.value))
-    .sort((a, b) => EFFORT_ORDER.indexOf(a.value) - EFFORT_ORDER.indexOf(b.value))
+    .sort((a, b) => PICKABLE_EFFORTS.indexOf(a.value) - PICKABLE_EFFORTS.indexOf(b.value))
 }
 
 /**
@@ -124,6 +125,8 @@ export function pickableEfforts<T extends { value: string }>(efforts: T[]): T[] 
  * itself, else the deepest offered below it, else the lightest above it.
  */
 export function nearestEffort(wanted: string, offered: string[]): string {
+  if (wanted === 'persistent' && offered.includes(wanted)) return wanted
+  offered = offered.filter((level) => level !== 'persistent')
   if (!offered.length) return wanted
   const target = EFFORT_ORDER.includes(wanted) ? wanted : DEFAULT_EFFORT
   if (offered.includes(target)) return target

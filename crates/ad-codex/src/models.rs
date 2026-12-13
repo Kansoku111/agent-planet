@@ -6,8 +6,19 @@ use sha2::{Digest, Sha256};
 
 use crate::server::AppServer;
 
-/// The reasoning levels the UI knows.
-pub const EFFORTS: [&str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+/// The reasoning levels the UI knows. A level is offered only when the model list returns it
+/// for that model: `persistent` (persistent mode, Codex 0.177) reaches the UI that way and no
+/// other, and an older Codex that never lists it never shows it.
+pub const EFFORTS: [&str; 8] = [
+    "none",
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+    "persistent",
+];
 /// The faster, costlier service tier. GP no longer offers it; see the runner.
 pub const FAST_TIER: &str = "priority";
 
@@ -134,5 +145,20 @@ mod tests {
         );
         assert!(parse(&json!({ "id": "h", "hidden": true })).is_none());
         assert!(parse(&json!({})).is_none());
+    }
+
+    #[test]
+    fn persistent_is_offered_only_to_the_model_that_lists_it() {
+        let efforts = |levels: &[&str]| {
+            let levels: Vec<Value> = levels
+                .iter()
+                .map(|level| json!({ "reasoningEffort": level }))
+                .collect();
+            parse(&json!({ "id": "m", "supportedReasoningEfforts": levels }))
+                .unwrap()
+                .efforts
+        };
+        assert_eq!(efforts(&["low", "persistent"]), ["low", "persistent"]);
+        assert_eq!(efforts(&["low", "high"]), ["low", "high"]);
     }
 }

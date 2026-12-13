@@ -243,7 +243,7 @@ async fn build(
         temperature: local.as_ref().and_then(|local| local.temperature),
         ..StreamOptions::default()
     };
-    let settings = run::agent_settings(&selection.model.provider, local.as_ref());
+    let settings = run::agent_settings(&selection.model, local.as_ref());
     let agent = Agent::builder(selection.provider, selection.model.clone(), context)
         .system_prompt(system)
         .tools(tool_list)
