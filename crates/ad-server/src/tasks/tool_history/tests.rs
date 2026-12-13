@@ -13,6 +13,7 @@ impl Folder {
     fn history(&self, session: &str) -> History {
         History {
             ptc: false,
+            preview_chars: ad_agent::PrunePolicy::default().threshold_chars,
             files: Files::new(self.store().tool_history_path(session).unwrap()),
         }
     }
@@ -185,4 +186,43 @@ async fn previews_only_replace_stored_text_and_keep_diagnostics_and_instructions
     }
     assert_eq!(r.content[1], rules);
     assert_eq!(h.files.load(id).unwrap().text, full);
+}
+
+#[tokio::test]
+async fn small_window_preview_and_short_nonzero_exits() {
+    let folder = Folder::new();
+    let mut h = folder.history("task");
+    h.preview_chars = 2048;
+    let mut log = result("bash", "a".repeat(3500));
+    h.record(&mut log, &Value::Null, None).await;
+    assert!(
+        matches!(&log.content[0],ContentBlock::Text {text} if text.contains("archived:") && text.len()<2048)
+    );
+    let mut failed = result("bash", "b".repeat(1400));
+    h.record(&mut failed, &Value::Null, Some(json!({"exitCode": 1})))
+        .await;
+    let ids = vec![failed.archive.unwrap().id, log.archive.unwrap().id];
+    let markers = h.markers(ids.clone()).await;
+    assert!(!markers.contains_key(&ids[0]));
+    assert!(markers.contains_key(&ids[1]));
+}
+
+#[tokio::test]
+async fn a_full_archive_preserves_both_existing_references_and_future_output() {
+    let folder = Folder::new();
+    let h = folder.history("one");
+    let mut first = result("bash", "kept");
+    h.record(&mut first, &Value::Null, None).await;
+    let id = first.archive.unwrap().id;
+    let dir = folder.store().tool_history_path("one").unwrap();
+    std::fs::File::create(dir.join("other"))
+        .unwrap()
+        .set_len(64 * 1024 * 1024)
+        .unwrap();
+    let h = folder.history("one");
+    let mut log = result("bash", "x".repeat(12000));
+    let before = log.clone();
+    h.record(&mut log, &Value::Null, None).await;
+    assert_eq!(log, before);
+    assert_eq!(h.files.load(&id).unwrap().text, "kept");
 }

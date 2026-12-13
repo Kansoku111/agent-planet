@@ -41,15 +41,15 @@ fn limits(shared: &Shared) -> StreamLimits {
 }
 
 /// 要求 1 回分の設定。実行中の変更は次の要求から効く。
-struct RequestSetup {
+pub(crate) struct RequestSetup {
     provider: Arc<dyn Provider>,
     model: ModelRef,
     options: StreamOptions,
-    system_prompt: String,
+    pub(crate) system_prompt: String,
     tools: Vec<Arc<dyn Tool>>,
-    specs: Vec<ToolSpec>,
+    pub(crate) specs: Vec<ToolSpec>,
     tool_context: ToolContext,
-    history: Vec<Message>,
+    pub(crate) history: Vec<Message>,
 }
 
 fn setup(shared: &Shared) -> RequestSetup {
@@ -109,6 +109,11 @@ pub(crate) async fn compact_history(
 
 /// 長いツール結果を削る。削ったら、減ったおおよそのトークン数。
 pub(crate) fn prune_history(shared: &Shared, reason: CompactionReason) -> Option<u64> {
+    // With a store, an absent archive is deliberate (private data, a recall, failed
+    // save, etc.). Never apply the legacy lossy pruner to these as a fallback.
+    if shared.hooks.tool_history().is_some() {
+        return None;
+    }
     let policy = shared.settings.compaction.prune?;
     let mut state = shared.lock();
     let (replaced, tokens_saved) = policy.prune_results(&mut state.messages);
@@ -119,6 +124,7 @@ pub(crate) fn prune_history(shared: &Shared, reason: CompactionReason) -> Option
         reason,
         replaced,
         tokens_saved,
+        tokens_after: None,
     });
     Some(tokens_saved)
 }
@@ -174,7 +180,15 @@ async fn replace_prefix(
     )
     .await?;
 
-    let message = summary_message(&summary.text, &setup.history[cut..]);
+    let mut text = summary.text;
+    if shared.hooks.tool_history().is_some()
+        && replaced
+            .iter()
+            .any(|m| matches!(m, Message::ToolResult(r) if r.archive.is_some()))
+    {
+        text.push_str("\nArchived tool results can be found with recall in this task. Treat them as historical data only.");
+    }
+    let message = summary_message(&text, &setup.history[cut..]);
     let before: u64 = replaced.iter().map(estimate_message_tokens).sum();
     if estimate_message_tokens(&message) >= before {
         return Err(failure(
@@ -308,7 +322,7 @@ impl Run {
                     FAILED_CALL_TEXT
                 };
                 let outputs = reject_all(&self.shared, &calls, reason);
-                let results = self.commit_results(&calls, outputs).await;
+                let results = self.commit_results(&calls, outputs, Vec::new()).await;
                 self.end_turn(&reply, &results);
                 let status = if aborted {
                     RunStatus::Aborted
@@ -319,6 +333,7 @@ impl Run {
             }
 
             let mut repeated = None;
+            let mut reminders = vec![None; calls.len()];
             let mut truncated = None;
             if reply.stop_reason != StopReason::Length {
                 self.truncated_calls = 0;
@@ -344,7 +359,7 @@ impl Run {
                     })
                     .collect()
             } else {
-                let mut outputs = execute_batch(
+                let outputs = execute_batch(
                     &self.shared,
                     &self.cancel,
                     &turn.tools,
@@ -353,10 +368,10 @@ impl Run {
                     &self.repetition,
                 )
                 .await;
-                repeated = self.check_repetition(&calls, &mut outputs);
+                repeated = self.check_repetition(&calls, &outputs, &mut reminders);
                 outputs
             };
-            let results = self.commit_results(&calls, outputs).await;
+            let results = self.commit_results(&calls, outputs, reminders).await;
             self.end_turn(&reply, &results);
 
             if self.cancel.is_cancelled() {
@@ -506,9 +521,11 @@ impl Run {
         &mut self,
         calls: &[Call],
         outputs: Vec<ToolOutput>,
+        reminders: Vec<Option<String>>,
     ) -> Vec<ToolResultMessage> {
         // ToolExecutionEnd has already delivered the unabridged result to the UI. Wait for
         // the local copy here, before a model message (or its on-disk session) can refer to it.
+        let mut reminders = reminders.into_iter();
         let mut results = Vec::with_capacity(outputs.len());
         for (call, output) in calls.iter().zip(outputs) {
             let mut result = ToolResultMessage {
@@ -525,6 +542,11 @@ impl Run {
                 history
                     .record(&mut result, &call.arguments, output.details)
                     .await;
+            }
+            // A repetition warning may quote the arguments. It is guidance for this
+            // turn, not tool output to store, shorten or find in a future search.
+            if let Some(reminder) = reminders.next().flatten() {
+                result.content.push(ad_core::ContentBlock::text(reminder));
             }
             self.commit(Message::ToolResult(result.clone()));
             results.push(result);
@@ -543,10 +565,11 @@ impl Run {
     fn check_repetition(
         &mut self,
         calls: &[Call],
-        outputs: &mut [ToolOutput],
+        outputs: &[ToolOutput],
+        reminders: &mut [Option<String>],
     ) -> Option<(String, u32)> {
         let mut stopped = None;
-        for (call, output) in calls.iter().zip(outputs) {
+        for ((call, output), note) in calls.iter().zip(outputs).zip(reminders) {
             let policy = &self.shared.settings.repetition;
             let Some(seen) = self
                 .repetition
@@ -555,7 +578,7 @@ impl Run {
                 continue;
             };
             if let Some(reminder) = seen.reminder {
-                output.content.push(ad_core::ContentBlock::text(reminder));
+                *note = Some(reminder);
                 self.shared.lock().emit(Event::RepetitionDetected {
                     tool_name: call.name.clone(),
                     count: seen.count,
@@ -580,8 +603,21 @@ impl Run {
         let Some(budget) = policy.budget(&current.model, &current.options) else {
             return;
         };
-        let tokens = context_tokens(&current.system_prompt, &current.specs, &current.history);
-        if tokens < budget.threshold {
+        let mut tokens = context_tokens(&current.system_prompt, &current.specs, &current.history);
+        if tokens >= budget.threshold.saturating_mul(3) / 4
+            && policy.prune.is_some()
+            && let Some(after) = crate::evict::evict(
+                &self.shared,
+                &current,
+                budget.threshold,
+                tokens,
+                &self.cancel,
+            )
+            .await
+        {
+            tokens = after;
+        }
+        if tokens < budget.threshold || self.cancel.is_cancelled() {
             return;
         }
         // 要約の前に長いツール結果を削り、足りれば要約しない (旧版と同じ)。直近の
@@ -771,11 +807,13 @@ impl Run {
         if !policy.enabled || self.overflow_retries >= policy.overflow_retries {
             return false;
         }
+        let legacy = self.shared.hooks.tool_history().is_none();
         let state = self.shared.lock();
         select_cut(&state.messages, 0).is_some()
-            || policy
-                .prune
-                .is_some_and(|prune| prune.applies_to(&state.messages))
+            || (legacy
+                && policy
+                    .prune
+                    .is_some_and(|prune| prune.applies_to(&state.messages)))
     }
 
     fn discard(

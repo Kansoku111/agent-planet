@@ -359,8 +359,8 @@ impl Agent {
         Ok(self.spawn(Vec::new(), cancel))
     }
 
-    /// しきい値に関係なく、直近を残して今すぐ要約する。先に長いツール結果を削る
-    /// ([`Event::ToolResultsPruned`])。要約できる部分がなければ `Ok(None)`。
+    /// しきい値に関係なく、直近を残して今すぐ要約する。退避機能を使わないときは
+    /// 先に長いツール結果を削る。要約できる部分がなければ `Ok(None)`。
     pub async fn compact(
         &self,
         instructions: Option<String>,

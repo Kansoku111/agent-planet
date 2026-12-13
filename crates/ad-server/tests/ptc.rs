@@ -547,3 +547,29 @@ async fn recall_ptc_can_find_a_clipped_cell_after_restart_without_printing_the_f
     assert_eq!(script.last_result(), "only-in-the-middle");
     running.stop().await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn recall_ptc_retrieves_a_failed_shell_log_outside_the_old_tail() {
+    let folder = Folder::new();
+    let script = Script::new();
+    let (running, mut window) = start(&folder, &script).await;
+    if !usable(&window) {
+        running.stop().await.unwrap();
+        return;
+    }
+    let cmd = if cfg!(windows) {
+        "'a' * 6000; 'before-tail'; 'x' * 90000; exit 7"
+    } else {
+        "printf '%06000d\\nbefore-tail\\n%090000d\\n' 0 0; exit 7"
+    };
+    script.push([
+        Step::Js(json!({"code":"await sh(data.cmd)", "data":{"cmd":cmd}})),
+        Step::Js(json!({"code":"const failures = await recall.errors(); const log = await recall.read(failures.match(/id=(\\w+)/)[1]); [failures.includes('exit=7'), log.includes('before-tail')].join(',')"})),
+        Step::Text("ok"),
+    ]);
+    let thread = create(&mut window, &workspace(&folder), "workspace-write", "logs").await;
+    let turn = window.turn_ended(thread["id"].as_str().unwrap()).await;
+    assert_eq!(turn["status"], "done");
+    assert_eq!(script.last_result(), "true,true");
+    running.stop().await.unwrap();
+}

@@ -49,7 +49,8 @@ pub struct CompactionPolicy {
     /// 文脈超過のエラーのあと、要約して送り直す回数。
     pub overflow_retries: u32,
     pub summary_reasoning: SummaryReasoning,
-    /// 要約の前に長いツール結果を削る。`None` は削らない。
+    /// 要約より先に古いツール結果をまとめて退避する。保存先がない場合は
+    /// 従来どおり長いテキストを省略する。`None` はどちらも行わない。
     pub prune: Option<PrunePolicy>,
 }
 
@@ -234,13 +235,16 @@ fn estimate_envelope(system_prompt: &str, tools: &[ToolSpec]) -> u64 {
 ///
 /// `Usage.input` はキャッシュ分を含まないものとして合計する (pi と同じ)。
 pub fn context_tokens(system_prompt: &str, tools: &[ToolSpec], messages: &[Message]) -> u64 {
-    // 要約より前に作られた応答の使用量は、置き換える前の大きさなので使えない。
-    // 保存した履歴から再開しても分かるように、時刻で判断する。
-    let summarized_at = messages
+    // 要約・退避より前の応答の使用量は置き換える前の大きさなので使えない。
+    // 課金用の使用量を変えず、保存した履歴から再開しても分かるように時刻で判断する。
+    let rewritten_at = messages
         .iter()
-        .rev()
-        .find(|m| is_summary_message(m))
-        .map(timestamp_of);
+        .filter_map(|m| match m {
+            Message::ToolResult(result) => result.archive.as_ref()?.evicted_at,
+            _ if is_summary_message(m) => Some(timestamp_of(m)),
+            _ => None,
+        })
+        .max();
     for (index, message) in messages.iter().enumerate().rev() {
         let Message::Assistant(reply) = message else {
             continue;
@@ -252,7 +256,7 @@ pub fn context_tokens(system_prompt: &str, tools: &[ToolSpec], messages: &[Messa
         if used == 0 || matches!(reply.stop_reason, StopReason::Aborted | StopReason::Error) {
             continue;
         }
-        if summarized_at.is_some_and(|at| reply.timestamp <= at) {
+        if rewritten_at.is_some_and(|at| reply.timestamp <= at) {
             break;
         }
         return used + estimate_all(&messages[index + 1..]);
@@ -301,6 +305,19 @@ pub(crate) fn select_cut(messages: &[Message], retain: u64) -> Option<usize> {
     if cut == 1 && is_summary_message(&messages[0]) {
         // 要約だけを要約し直しても縮まない。
         cut = (2..length).find(|&c| valid(c))?;
+    }
+    // A steer can follow a parallel batch before the model has seen any of it. Don't
+    // treat the steer as evidence that the immediately preceding results are expendable.
+    let observed = crate::evict::observed_end(messages);
+    if cut > observed
+        && messages[observed..cut]
+            .iter()
+            .any(|m| matches!(m, Message::ToolResult(_)))
+    {
+        cut = observed;
+        if cut == 0 || (cut == 1 && is_summary_message(&messages[0])) {
+            return None;
+        }
     }
     Some(cut)
 }

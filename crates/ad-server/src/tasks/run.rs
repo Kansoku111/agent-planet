@@ -349,8 +349,16 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
         }),
         false => None,
     };
+    let mut settings = agent_settings(&selection.model, local.as_ref());
     let history_store = basic_tools_on
-        .then(|| History::open(&tasks.store, &session, ptc_turn.is_some()))
+        .then(|| {
+            History::open(
+                &tasks.store,
+                &session,
+                ptc_turn.is_some(),
+                settings.compaction.prune,
+            )
+        })
         .flatten();
     let (asks, mut questions) = mpsc::unbounded_channel();
     let mut tools: Vec<Arc<dyn Tool>> = match &ptc_turn {
@@ -575,7 +583,6 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
         );
     }
 
-    let mut settings = agent_settings(&selection.model, local.as_ref());
     if let Some(cap) = policy.as_ref().and_then(|policy| policy.compaction_cap) {
         settings.compaction.threshold_cap = Some(cap);
     }
@@ -898,7 +905,19 @@ impl Turnkeeper {
                 reason,
                 replaced,
                 tokens_saved,
+                tokens_after,
             } => {
+                if let Some(used) = tokens_after {
+                    self.live.lock().recorder.context = Some(super::model::ContextUsage {
+                        used,
+                        size: self.model.context_window,
+                    })
+                    .filter(|c| c.size > 0);
+                    self.show_context();
+                } else {
+                    // Only the legacy pruner could also have shortened appended instructions.
+                    self.forget_instructions();
+                }
                 // Before a summary this goes on silently, as in the old app; on `/compact`
                 // the user asked, and hears of it.
                 if reason == CompactionReason::Manual {
@@ -910,7 +929,6 @@ impl Turnkeeper {
                         ),
                     );
                 }
-                self.forget_instructions();
                 let (store, id) = (self.tasks.store.clone(), self.session.id.clone());
                 let result = save_pruned(store, id, replaced).await;
                 self.check_saved(result);
@@ -1141,6 +1159,8 @@ fn apply_pruned(saved: &mut [Message], replaced: Vec<PrunedResult>) -> anyhow::R
         let matches = match (saved.get(index), &message) {
             (Some(Message::ToolResult(old)), Message::ToolResult(new)) => {
                 old.tool_call_id == new.tool_call_id
+                    && old.timestamp == new.timestamp
+                    && old.archive.as_ref().map(|a| &a.id) == new.archive.as_ref().map(|a| &a.id)
             }
             _ => false,
         };

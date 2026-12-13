@@ -23,13 +23,15 @@ pub enum Event {
     },
     /// 履歴の先頭を要約に置き換えた。
     Compacted(CompactionRecord),
-    /// 要約の前に、長いツール結果の中ほどを省いた。保存側は `replaced` の各位置の
-    /// メッセージを置き換える。
+    /// 古いツール結果を退避した、または従来どおり長い結果の中ほどを省いた。
+    /// 保存側は `replaced` の各位置のメッセージを置き換える。
     ToolResultsPruned {
         reason: CompactionReason,
         replaced: Vec<PrunedResult>,
         /// 減ったおおよそのトークン数。
         tokens_saved: u64,
+        /// 一括退避の後は直近の使用量が古くなるため、更新した見積もりを渡す。
+        tokens_after: Option<u64>,
     },
     CompactionFailed {
         reason: CompactionReason,

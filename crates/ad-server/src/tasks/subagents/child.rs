@@ -194,8 +194,9 @@ async fn build(
     } else {
         Vec::new()
     };
+    let settings = run::agent_settings(&selection.model, local.as_ref());
     let history_store = basic_tools_on
-        .then(|| History::open(&tasks.store, &session, false))
+        .then(|| History::open(&tasks.store, &session, false, settings.compaction.prune))
         .flatten();
     if let Some(history) = &history_store {
         tool_list.push(Arc::new(history.clone()));
@@ -251,7 +252,6 @@ async fn build(
         temperature: local.as_ref().and_then(|local| local.temperature),
         ..StreamOptions::default()
     };
-    let settings = run::agent_settings(&selection.model, local.as_ref());
     let agent = Agent::builder(selection.provider, selection.model.clone(), context)
         .system_prompt(system)
         .tools(tool_list)
@@ -515,8 +515,14 @@ impl Pump {
                 let (store, id) = (self.team.tasks.store.clone(), self.session.clone());
                 warn(run::save_compacted(store, id, record.replaced, record.summary).await);
             }
-            Event::ToolResultsPruned { replaced, .. } => {
-                self.forget_instructions();
+            Event::ToolResultsPruned {
+                replaced,
+                tokens_after,
+                ..
+            } => {
+                if tokens_after.is_none() {
+                    self.forget_instructions();
+                }
                 let (store, id) = (self.team.tasks.store.clone(), self.session.clone());
                 warn(run::save_pruned(store, id, replaced).await);
             }

@@ -686,3 +686,282 @@ async fn a_checkpoint_cut_twice_is_kept_as_far_as_it_goes() {
     assert!(checkpoint.contains("keep going"), "{checkpoint}");
     assert!(checkpoint.contains("cut off here"), "{checkpoint}");
 }
+
+struct Archive;
+#[async_trait]
+impl ad_agent::ToolHistory for Archive {
+    async fn record(
+        &self,
+        _: &mut ToolResultMessage,
+        _: &serde_json::Value,
+        _: Option<serde_json::Value>,
+    ) {
+    }
+    async fn markers(&self, ids: Vec<String>) -> std::collections::HashMap<String, String> {
+        ids.into_iter()
+            .filter(|id| id != "missing")
+            .map(|id| (id.clone(), format!("[recall {id}]")))
+            .collect()
+    }
+}
+impl Hooks for Archive {
+    fn tool_history(&self) -> Option<&dyn ad_agent::ToolHistory> {
+        Some(self)
+    }
+}
+
+/// Reused tool call IDs, a mix of images and text, a short error and a missing file.
+fn archived_history() -> Vec<Message> {
+    let mut history = vec![Message::User(user_message("keep this instruction"))];
+    for i in 0..13 {
+        let mut batch = history_with_result(3000);
+        let Message::ToolResult(result) = &mut batch[2] else {
+            unreachable!()
+        };
+        result.archive = Some(ad_core::ToolArchive {
+            id: if i == 0 {
+                "missing".into()
+            } else {
+                format!("r{i}")
+            },
+            evicted_at: None,
+        });
+        if [1, 5, 6].contains(&i) {
+            result.content = vec![ContentBlock::Image {
+                media_type: "image/png".into(),
+                data: "AA==".into(),
+            }];
+        }
+        if i == 1 {
+            result.content.push(ContentBlock::text(
+                "<system-reminder>project rules</system-reminder>",
+            ));
+        }
+        result.is_error = i == 2;
+        history.extend(batch.drain(1..3));
+    }
+    let mut last = reply(vec![ContentBlock::text("seen")], StopReason::Stop);
+    last.usage.input = 13_000;
+    history.push(Message::Assistant(last));
+    history
+}
+
+#[tokio::test(start_paused = true)]
+async fn old_results_are_evicted_once_before_summary_and_usage_survives_restart() {
+    // 75% of the 16k threshold is 12k. Old usage (13k) starts the batch, not a summary.
+    let history = archived_history();
+    let provider = FakeProvider::new([text("ok"), text("more")]);
+    let agent = builder(&provider)
+        .hooks(Arc::new(Archive))
+        .settings(small_settings())
+        .messages(history.clone())
+        .build();
+    agent.set_model(
+        provider.clone(),
+        ModelRef {
+            context_window: 20_000,
+            max_output: 100,
+            supports_images: true,
+            ..model()
+        },
+    );
+    let mut events = agent.subscribe();
+    assert_eq!(
+        agent
+            .prompt(user_message("next"))
+            .unwrap()
+            .wait()
+            .await
+            .status,
+        RunStatus::Completed
+    );
+    let events = drain(&mut events);
+    let first = agent.messages();
+    assert_eq!(replay(history.clone(), &events), first);
+    let batches = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::ToolResultsPruned { tokens_after, .. } => *tokens_after,
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(batches.len(), 1);
+    let rolled = &first[..history.len() + 1];
+    let reloaded: Vec<Message> =
+        serde_json::from_slice(&serde_json::to_vec(rolled).unwrap()).unwrap();
+    assert_eq!(
+        ad_agent::context_tokens("system prompt", &[], &reloaded),
+        batches[0]
+    );
+    assert!(batches[0] < 10_000, "{batches:?}");
+    assert_eq!(first[0], history[0]);
+    for i in 0..13 {
+        let index = 2 + 2 * i;
+        assert_eq!(first[index - 1], history[index - 1], "call {i}");
+        let Message::ToolResult(result) = &first[index] else {
+            unreachable!()
+        };
+        if [0, 2, 5, 6, 11, 12].contains(&i) {
+            assert_eq!(first[index], history[index], "protected {i}");
+        }
+        if i == 1 {
+            assert!(result.archive.as_ref().unwrap().evicted_at.is_some());
+            assert_eq!(result.content[0], ContentBlock::text("[recall r1]"));
+            assert_eq!(
+                result.content[1],
+                ContentBlock::text("<system-reminder>project rules</system-reminder>")
+            );
+        }
+    }
+    let request = &provider.requests()[0];
+    assert_eq!(request.context.messages.len(), rolled.len());
+    assert!(
+        request
+            .context
+            .messages
+            .iter()
+            .all(|m| !matches!(m,Message::ToolResult(r) if r.archive.is_some()))
+    );
+    let mut events = agent.subscribe();
+    agent.prompt(user_message("go")).unwrap().wait().await;
+    assert_eq!(provider.requests().len(), 2);
+    assert!(
+        !drain(&mut events)
+            .iter()
+            .any(|e| matches!(e, Event::ToolResultsPruned { .. }))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn pending_parallel_results_survive_a_steer_and_pressure() {
+    let mut history = history_with_result(12_000);
+    history.pop();
+    // An old enough prefix to summarize; the batch before a steer has not reached the model yet.
+    history[0] = Message::User(user_message("x".repeat(3000)));
+    let Message::Assistant(call) = &mut history[1] else {
+        unreachable!()
+    };
+    for i in 0..6 {
+        call.content.push(ContentBlock::ToolCall {
+            id: format!("extra{i}"),
+            name: "t".into(),
+            arguments: json!({}),
+        });
+    }
+    for i in 0..6 {
+        let Message::ToolResult(mut result) = history[2].clone() else {
+            unreachable!()
+        };
+        result.tool_call_id = format!("extra{i}");
+        result.archive = Some(ad_core::ToolArchive {
+            id: format!("fresh{i}"),
+            evicted_at: None,
+        });
+        history.push(Message::ToolResult(result));
+    }
+    let provider = FakeProvider::new([text(SUMMARY), text("ok")]);
+    let agent = builder(&provider)
+        .hooks(Arc::new(Archive))
+        .settings(small_settings())
+        .messages(history)
+        .build();
+    agent.set_model(provider.clone(), small_model());
+    agent
+        .prompt(user_message("steer".repeat(300)))
+        .unwrap()
+        .wait()
+        .await;
+    let requests = provider.requests();
+    assert!(is_summary_request(&requests[0]));
+    assert!(
+        !requests[0]
+            .context
+            .messages
+            .iter()
+            .any(|m| matches!(m, Message::ToolResult(_)))
+    );
+    let lengths = requests
+        .last()
+        .unwrap()
+        .context
+        .messages
+        .iter()
+        .filter_map(|m| match m {
+            Message::ToolResult(r) => match &r.content[0] {
+                ContentBlock::Text { text } => Some(text.len()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(lengths, vec![12_000; 7]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unarchived_log_goes_to_the_fallback_summary_without_lossy_pruning() {
+    let provider = FakeProvider::new([text(SUMMARY), text("ok")]);
+    let mut config = small_settings();
+    config.compaction.retain_tokens = Some(1);
+    let agent = builder(&provider)
+        .hooks(Arc::new(Archive))
+        .settings(config)
+        .messages(history_with_result(12_000))
+        .build();
+    agent.set_model(provider.clone(), small_model());
+    assert_eq!(
+        agent
+            .prompt(user_message("next"))
+            .unwrap()
+            .wait()
+            .await
+            .status,
+        RunStatus::Completed
+    );
+    let requests = provider.requests();
+    assert_eq!(requests.len(), 2);
+    assert!(is_summary_request(&requests[0]));
+    assert!(!has_marker(&requests[0]));
+    assert!(requests[0].context.messages.iter().any(|message| {
+        matches!(message, Message::ToolResult(r) if r.content == [ContentBlock::text("x".repeat(12_000))])
+    }));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_recoverable_batch_instead_of_an_automatic_summary() {
+    let mut history = archived_history();
+    let Message::Assistant(last) = history.last_mut().unwrap() else {
+        unreachable!()
+    };
+    last.usage.input = 17_000;
+    let mut config = small_settings();
+    config.compaction.retain_tokens = Some(1);
+    let model = ModelRef {
+        context_window: 20_000,
+        max_output: 100,
+        supports_images: true,
+        ..model()
+    };
+    for enabled in [false, true] {
+        let provider = if enabled {
+            FakeProvider::new([text("ok")])
+        } else {
+            FakeProvider::new([text(SUMMARY), text("ok")])
+        };
+        let mut b = builder(&provider)
+            .messages(history.clone())
+            .settings(config.clone());
+        if enabled {
+            b = b.hooks(Arc::new(Archive));
+        }
+        let agent = b.build();
+        agent.set_model(provider.clone(), model.clone());
+        let outcome = agent.prompt(user_message("continue")).unwrap().wait().await;
+        assert_eq!(outcome.status, RunStatus::Completed);
+        let requests = provider.requests();
+        assert_eq!(
+            requests.iter().filter(|r| is_summary_request(r)).count(),
+            usize::from(!enabled)
+        );
+        assert_eq!(requests.len(), if enabled { 1 } else { 2 });
+    }
+}

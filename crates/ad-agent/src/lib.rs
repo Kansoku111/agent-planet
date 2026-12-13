@@ -30,13 +30,15 @@
 //! で集め、[`ProjectInstructions::system_prompt`] の結果を [`Agent`] に渡す。
 //! 深いフォルダの指示は、`after_tool_call` で [`touched_file`] が返すパスを
 //! [`ProjectInstructions::additions_for`] に渡し、結果の末尾に足す。
-//! [`Event::Compacted`] と [`Event::ToolResultsPruned`] を受けたら
-//! [`ProjectInstructions::forget_additions`] を呼ぶ。
+//! [`Event::Compacted`] と、従来の省略（[`Event::ToolResultsPruned`] で
+//! `tokens_after` が `None`）では [`ProjectInstructions::forget_additions`] を呼ぶ。
+//! [`ToolHistory`] を使う一括退避は、追加の指示自体を残す。
 
 mod agent;
 mod argument_guard;
 mod compaction;
 mod events;
+mod evict;
 mod history;
 mod hooks;
 mod instructions;

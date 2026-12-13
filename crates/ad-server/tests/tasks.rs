@@ -1850,3 +1850,97 @@ async fn recall_shell_has_the_middle_of_a_log_larger_than_the_previous_sandbox_t
     assert!(!turn.to_string().contains("archiveText"));
     running.stop().await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn batch_evict_results_and_recall_after_restart_keeps_the_transcript() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let mut steps = Vec::new();
+    for i in 0..16 {
+        let name = format!("file{i}.txt");
+        std::fs::write(
+            work.join(&name),
+            format!(
+                "retained-{i}\n{}",
+                format!("{}\n", "x".repeat(1750)).repeat(4)
+            ),
+        )
+        .unwrap();
+        steps.push(Step::Tool("read", json!({"file_path":name})));
+    }
+    steps.push(Step::Text("logged"));
+    let script = Script::new(steps);
+    let (running, mut window) = start(&folder, &script).await;
+    let thread = create(&mut window, &work, "workspace-write", "inspect").await;
+    let original = window.turn_ended(&thread).await;
+    assert_eq!(original["status"], "done");
+    assert_eq!(tool_items(&original).len(), 16);
+    running.stop().await.unwrap();
+    // Simulate the provider reporting context pressure for that request, including cache reads.
+    let file = std::fs::read_dir(folder.paths().home.join("sessions"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let mut saved: Vec<Message> = std::fs::read_to_string(&file)
+        .unwrap()
+        .lines()
+        .map(|s| serde_json::from_str(s).unwrap())
+        .collect();
+    let Message::Assistant(last) = saved.last_mut().unwrap() else {
+        panic!()
+    };
+    last.usage.cache_read = 28_000;
+    let before = ad_agent::context_breakdown("", &[], &saved);
+    let mut lines = Vec::new();
+    for message in &saved {
+        serde_json::to_writer(&mut lines, message).unwrap();
+        lines.push(b'\n');
+    }
+    std::fs::write(&file, lines).unwrap();
+    let Message::ToolResult(oldest) = &saved[2] else {
+        panic!()
+    };
+    let first = &oldest.archive.as_ref().unwrap().id;
+    std::fs::write(work.join("file0.txt"), "changed").unwrap();
+    let script = Script::new([
+        Step::Tool(
+            "recall",
+            json!({"action":"read", "id":first,"from":4,"count":1}),
+        ),
+        Step::Text("ok"),
+    ]);
+    let (running, mut window) = start(&folder, &script).await;
+    window
+        .ok(
+            "thread.send",
+            json!({"threadId":thread,"messageId":new_id(),"text":"retrieve", "images":[]}),
+        )
+        .await;
+    window.turn_ended(&thread).await;
+    assert_eq!(script.requests(), 2, "no summary request");
+    let first_request = script.seen.lock().unwrap()[0].clone();
+    let after = ad_agent::context_breakdown("", &[], &first_request);
+    eprintln!(
+        "estimated tool result tokens before/after: {} / {}",
+        before.tool_results, after.tool_results
+    );
+    assert!(after.tool_results < before.tool_results * 3 / 4);
+    assert!(script.texts(0)[2].contains(first));
+    assert!(script.texts(0)[32].contains("retained-15"));
+    assert!(script.texts(1).last().unwrap().contains("retained-0"));
+    running.stop().await.unwrap();
+    let rewritten = std::fs::read_to_string(&file).unwrap();
+    assert!(rewritten.contains("evicted_at"));
+    let transcript = folder
+        .paths()
+        .home
+        .join("threads")
+        .join(format!("{thread}.json"));
+    assert!(
+        std::fs::read_to_string(transcript)
+            .unwrap()
+            .contains("retained-0")
+    );
+}

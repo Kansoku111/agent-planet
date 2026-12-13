@@ -99,10 +99,15 @@ impl PrunePolicy {
     pub(crate) fn prune_results(&self, messages: &mut [Message]) -> (Vec<PrunedResult>, u64) {
         let mut replaced = Vec::new();
         let mut saved = 0;
-        for (index, message) in messages.iter_mut().enumerate() {
+        let end = crate::evict::observed_end(messages);
+        for (index, message) in messages[..end].iter_mut().enumerate() {
             let Message::ToolResult(result) = message else {
                 continue;
             };
+            // Never cut away a recovery marker, or bypass the batch's recency protection.
+            if result.archive.is_some() {
+                continue;
+            }
             let Some(content) = self.prune(&result.content) else {
                 continue;
             };
@@ -120,8 +125,8 @@ impl PrunePolicy {
     }
 
     pub(crate) fn applies_to(&self, messages: &[Message]) -> bool {
-        messages.iter().any(|message| {
-            matches!(message, Message::ToolResult(result) if self.prune(&result.content).is_some())
+        messages[..crate::evict::observed_end(messages)].iter().any(|message| {
+            matches!(message, Message::ToolResult(result) if result.archive.is_none() && self.prune(&result.content).is_some())
         })
     }
 }

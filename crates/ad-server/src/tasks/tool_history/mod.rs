@@ -25,6 +25,7 @@ const MAX_IMAGES: usize = 5 * 1024 * 1024;
 pub(super) struct History {
     files: Files,
     ptc: bool,
+    preview_chars: usize,
 }
 
 impl History {
@@ -39,7 +40,12 @@ impl History {
         }
     }
 
-    pub fn open(store: &Store, session: &str, ptc: bool) -> Option<Self> {
+    pub fn open(
+        store: &Store,
+        session: &str,
+        ptc: bool,
+        policy: Option<ad_agent::PrunePolicy>,
+    ) -> Option<Self> {
         // Internal switch for comparing the same tasks with the previous behaviour.
         if std::env::var_os("AGENT_PLANET_TOOL_HISTORY").is_some_and(|s| s == "0") {
             return None;
@@ -47,6 +53,7 @@ impl History {
         Some(Self {
             files: Files::new(store.tool_history_path(session).ok()?),
             ptc,
+            preview_chars: policy.map_or(usize::MAX, |p| p.threshold_chars),
         })
     }
 }
@@ -175,11 +182,11 @@ impl Entry {
                     }
                     let original = full.take();
                     let part = original.as_deref().unwrap_or(part);
-                    if text.len().saturating_add(part.len()) > MAX_TEXT {
-                        return None;
-                    }
                     if !text.is_empty() {
                         text.push('\n');
+                    }
+                    if text.len().saturating_add(part.len()) > MAX_TEXT {
+                        return None;
                     }
                     text.push_str(part);
                 }
@@ -195,15 +202,20 @@ impl Entry {
         }
         // A JS cell itself succeeds when sh reports a nonzero exit. If the command text
         // was returned, surface the shell's terminal marker in recall.errors() too.
+        let mut shell_failed = false;
         if tool == "js" && details["ops"]["sh"].as_u64().unwrap_or(0) > 0 {
-            exit = text
-                .lines()
-                .next_back()
-                .and_then(|line| line.strip_prefix("[exit "))
+            let last = text.lines().next_back().unwrap_or_default();
+            shell_failed =
+                matches!(last, "[aborted]" | "[killed]") || last.starts_with("[timed out after ");
+            exit = last
+                .strip_prefix("[exit ")
                 .and_then(|n| n.strip_suffix(']'))
                 .and_then(|n| n.parse().ok());
         }
-        let failed = result.is_error || exit.is_some_and(|n| n != 0) || details["timedOut"] == true;
+        let failed = result.is_error
+            || shell_failed
+            || exit.is_some_and(|n| n != 0)
+            || details["timedOut"] == true;
         if images.is_empty()
             && (text.is_empty()
                 || (!failed
@@ -227,14 +239,19 @@ impl Entry {
 
     /// This is the model's first view of an oversized result. Keep both ends, a few
     /// diagnostics from the omitted part and an exact way back, not an LLM summary.
-    fn preview(&self, marker: &str, restored: bool) -> Option<String> {
+    fn preview(&self, marker: &str, restored: bool, limit: usize) -> Option<String> {
         let count = self.text.chars().count();
-        if count <= 8192 {
+        if count <= limit {
             // A grep with many tiny hits may have fit after all, despite the row cap.
             return restored.then(|| format!("{}\n{marker}", self.text));
         }
-        let start = self.text.char_indices().nth(4096)?.0;
-        let end = self.text.char_indices().rev().nth(2047)?.0;
+        let start = self.text.char_indices().nth(limit / 2)?.0;
+        let end = self
+            .text
+            .char_indices()
+            .rev()
+            .nth((limit / 4).saturating_sub(1))?
+            .0;
         let mut excerpt = self.text[..start].to_string();
         excerpt.push_str(&format!(
             "\n[... middle shortened; {count} characters total ...]\n"
@@ -261,7 +278,7 @@ impl Entry {
         excerpt.push_str(&self.text[end..]);
         excerpt.push('\n');
         excerpt.push_str(marker);
-        Some(excerpt)
+        (restored || excerpt.chars().count() < count).then_some(excerpt)
     }
 
     fn marker(&self, id: &str, ptc: bool) -> String {
@@ -306,9 +323,10 @@ impl ToolHistory for History {
         };
         let files = self.files.clone();
         let ptc = self.ptc;
+        let limit = self.preview_chars;
         let Ok((id, preview)) = blocking(move || {
             let id = files.save(&entry)?;
-            let preview = entry.preview(&entry.marker(&id, ptc), restored);
+            let preview = entry.preview(&entry.marker(&id, ptc), restored, limit);
             Ok((id, preview))
         })
         .await
@@ -346,7 +364,13 @@ impl ToolHistory for History {
                 .into_iter()
                 .filter_map(|id| {
                     // Check for a lost or unreadable file *before* discarding the in-context copy.
-                    let marker = files.load(&id).ok()?.marker(&id, ptc);
+                    let entry = files.load(&id).ok()?;
+                    // Non-zero shell exits can be failures without setting is_error.
+                    if entry.failed && entry.images.is_empty() && entry.text.chars().count() <= 2048
+                    {
+                        return None;
+                    }
+                    let marker = entry.marker(&id, ptc);
                     Some((id, marker))
                 })
                 .collect())
