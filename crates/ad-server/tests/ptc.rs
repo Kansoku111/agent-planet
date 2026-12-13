@@ -527,7 +527,14 @@ async fn recall_ptc_can_find_a_clipped_cell_after_restart_without_printing_the_f
     assert_eq!(turn["status"], "done");
     let first = script.last_result();
     assert!(!first.contains("only-in-the-middle"));
-    assert!(first.contains("await recall.read(") && first.len() < 8192);
+    let description = script.tool_texts.lock().unwrap()[0].clone();
+    assert!(description.contains("over 8192 Unicode characters"));
+    assert!(description.contains("first 4096 and last 2048"));
+    assert!(description.contains("Only for unarchived output"));
+    assert!(first.contains("output lines 1-3") && first.len() < 8192);
+    assert!(first.contains("await recall.read('") && first.contains("', 1, 3, 4096)"));
+    let (_, suggestion) = first.split_once("archived: ").unwrap();
+    let recovery = suggestion.strip_suffix(']').unwrap();
     assert!(!turn.to_string().contains("archiveText"));
     assert!(
         !script.offered.lock().unwrap()[0]
@@ -539,7 +546,10 @@ async fn recall_ptc_can_find_a_clipped_cell_after_restart_without_printing_the_f
     let script = Script::new();
     let (running, mut window) = start(&folder, &script).await;
     script.push([
-        Step::Js(json!({"code":"const found = await recall.search('only-in-the-middle'); const saved = await recall.read(found.match(/id=(\\w+)/)[1]); saved.split('\\n')[1]"})),
+        Step::Js(json!({"code":format!(
+            "const found = await recall.search('only-in-the-middle'); const saved = {recovery}; \
+             found.includes('id=') && saved.startsWith('a'.repeat(40000 - 4096) + '\\n') && saved.split('\\n')[1]"
+        )})),
         Step::Text("ok"),
     ]);
     send(&mut window, id, "recall").await;

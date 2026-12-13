@@ -158,6 +158,70 @@ async fn bounded_lookup_across_a_restart_and_planes() {
     assert_ne!(all.content[0], r.content[0], "only the model saw a preview");
 }
 
+#[test]
+fn preview_hint_follows_the_active_policy() {
+    let folder = Folder::new();
+    let mut h = folder.history("limits");
+    h.preview_chars = 2048;
+    let hint = h.preview_hint().unwrap();
+    assert!(hint.contains("over 2048 Unicode characters"));
+    assert!(hint.contains("first 1024 and last 512"));
+    h.preview_chars = usize::MAX;
+    assert!(h.preview_hint().is_none());
+}
+
+#[tokio::test]
+async fn preview_points_to_the_gap_in_archived_output_not_source_lines() {
+    let folder = Folder::new();
+    let h = folder.history("native");
+    let prefix = format!("{}\r\n🌏あ", "頭".repeat(4092));
+    let gap = format!("続き\r\n{}\n", "中".repeat(2200));
+    let mut r = result("read", format!("{prefix}{gap}{}", "尾".repeat(2048)));
+    h.record(&mut r, &json!({"file_path":"a.rs", "offset":81}), None)
+        .await;
+    let id = &r.archive.as_ref().unwrap().id;
+    let ContentBlock::Text { text } = &r.content[0] else {
+        panic!()
+    };
+    assert!(text.contains("omitted chars 4097-6301 of 8349; output lines 2-3"));
+    assert!(text.contains(&format!(
+        "recall action=read id={id} from=2 count=2 offset=2"
+    )));
+    let page = h
+        .recall(json!({"action":"read","id":id,"from":2,"count":2,"offset":2}))
+        .await
+        .unwrap();
+    assert_eq!(text_of(&page), gap);
+    let marker = h.markers(vec![id.clone()]).await.remove(id).unwrap();
+    assert!(marker.contains(&format!("recall action=read id={id}")));
+    assert!(
+        !marker.contains("offset="),
+        "eviction must still point to the whole result"
+    );
+}
+
+#[tokio::test]
+async fn preview_handles_one_long_line_and_a_gap_at_line_start() {
+    let folder = Folder::new();
+    let mut h = folder.history("ptc");
+    h.ptc = true;
+    for (head, line, offset) in [("🌏".repeat(4096), 1, 4096), ("値\n".repeat(2048), 2049, 0)] {
+        let mut r = result("js", format!("{head}needle{}", "x".repeat(5000)));
+        h.record(&mut r, &json!({}), None).await;
+        let id = &r.archive.as_ref().unwrap().id;
+        let ContentBlock::Text { text } = &r.content[0] else {
+            panic!()
+        };
+        assert!(text.contains(&format!("output lines {line}-{line}")));
+        assert!(text.contains(&format!("await recall.read('{id}', {line}, 1, {offset})")));
+        let page = h
+            .recall(json!({"action":"read","id":id,"from":line,"count":1,"offset":offset}))
+            .await
+            .unwrap();
+        assert!(text_of(&page).starts_with("needle"));
+    }
+}
+
 #[tokio::test]
 async fn previews_only_replace_stored_text_and_keep_diagnostics_and_instructions() {
     let folder = Folder::new();

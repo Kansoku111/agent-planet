@@ -28,7 +28,24 @@ pub(super) struct History {
     preview_chars: usize,
 }
 
+// The preview and the limit advertised to the model must follow the same policy, including
+// the smaller local-LLM setting. The legacy prune policy uses a different tail length.
+fn preview_sizes(limit: usize) -> (usize, usize) {
+    (limit / 2, limit / 4)
+}
+
 impl History {
+    pub(super) fn preview_hint(&self) -> Option<String> {
+        let limit = self.preview_chars;
+        if limit == usize::MAX {
+            return None;
+        }
+        let (head, tail) = preview_sizes(limit);
+        Some(format!(
+            "Archived output over {limit} Unicode characters shows the first {head} and last {tail}, plus up to 3 diagnostics. Print selectively."
+        ))
+    }
+
     pub fn runner(
         sandbox: &Arc<ad_sandbox::SandboxRunner>,
         history: Option<&Self>,
@@ -123,6 +140,24 @@ fn private_path(path: &str) -> bool {
             name.as_str(),
             ".npmrc" | ".netrc" | "credentials" | "credentials.json" | "auth.json"
         )
+}
+
+/// Coordinates in the archived output, not the source file: one JS cell can print several
+/// files, line numbers, or transformed text. These mirror recall.read's split_inclusive('\n').
+struct Gap {
+    from: usize,
+    lines: usize,
+    offset: usize,
+}
+
+impl Gap {
+    fn new(head: &str, omitted: &str) -> Self {
+        Self {
+            from: head.matches('\n').count() + 1,
+            lines: omitted.split_inclusive('\n').count(),
+            offset: head.rsplit('\n').next().unwrap_or_default().chars().count(),
+        }
+    }
 }
 
 impl Entry {
@@ -239,22 +274,28 @@ impl Entry {
 
     /// This is the model's first view of an oversized result. Keep both ends, a few
     /// diagnostics from the omitted part and an exact way back, not an LLM summary.
-    fn preview(&self, marker: &str, restored: bool, limit: usize) -> Option<String> {
+    fn preview(&self, id: &str, ptc: bool, restored: bool, limit: usize) -> Option<String> {
         let count = self.text.chars().count();
         if count <= limit {
             // A grep with many tiny hits may have fit after all, despite the row cap.
-            return restored.then(|| format!("{}\n{marker}", self.text));
+            return restored.then(|| format!("{}\n{}", self.text, self.marker(id, ptc, None)));
         }
-        let start = self.text.char_indices().nth(limit / 2)?.0;
+        let (head, tail) = preview_sizes(limit);
+        let start = self.text.char_indices().nth(head)?.0;
         let end = self
             .text
             .char_indices()
             .rev()
-            .nth((limit / 4).saturating_sub(1))?
+            .nth(tail.saturating_sub(1))?
             .0;
+        let gap = Gap::new(&self.text[..start], &self.text[start..end]);
         let mut excerpt = self.text[..start].to_string();
         excerpt.push_str(&format!(
-            "\n[... middle shortened; {count} characters total ...]\n"
+            "\n[... omitted chars {}-{} of {count}; output lines {}-{} ...]\n",
+            head + 1,
+            count - tail,
+            gap.from,
+            gap.from + gap.lines - 1
         ));
         if self.failed || matches!(self.tool.as_str(), "pwsh" | "bash" | "js") {
             for line in self.text[start..end]
@@ -277,11 +318,11 @@ impl Entry {
         }
         excerpt.push_str(&self.text[end..]);
         excerpt.push('\n');
-        excerpt.push_str(marker);
+        excerpt.push_str(&self.marker(id, ptc, Some(gap)));
         (restored || excerpt.chars().count() < count).then_some(excerpt)
     }
 
-    fn marker(&self, id: &str, ptc: bool) -> String {
+    fn marker(&self, id: &str, ptc: bool, gap: Option<Gap>) -> String {
         let status = match self.exit {
             Some(code) => format!("exit {code}"),
             None if self.failed => "failed".into(),
@@ -291,17 +332,25 @@ impl Entry {
         if let Some(source) = &self.source {
             hints.push(format!("snapshot {source}; read again for current content"));
         }
-        for action in [
-            (!self.text.is_empty()).then_some("read"),
-            (!self.images.is_empty()).then_some("image"),
-        ]
-        .into_iter()
-        .flatten()
-        {
+        if !self.text.is_empty() {
+            hints.push(match (ptc, gap) {
+                (true, Some(g)) => format!(
+                    "await recall.read('{id}', {}, {}, {})",
+                    g.from, g.lines, g.offset
+                ),
+                (false, Some(g)) => format!(
+                    "recall action=read id={id} from={} count={} offset={}",
+                    g.from, g.lines, g.offset
+                ),
+                (true, None) => format!("await recall.read('{id}')"),
+                (false, None) => format!("recall action=read id={id}"),
+            });
+        }
+        if !self.images.is_empty() {
             hints.push(if ptc {
-                format!("await recall.{action}('{id}')")
+                format!("await recall.image('{id}')")
             } else {
-                format!("recall action={action} id={id}")
+                format!("recall action=image id={id}")
             });
         }
         format!("[{} {status}; archived: {}]", self.tool, hints.join("; "))
@@ -326,7 +375,7 @@ impl ToolHistory for History {
         let limit = self.preview_chars;
         let Ok((id, preview)) = blocking(move || {
             let id = files.save(&entry)?;
-            let preview = entry.preview(&entry.marker(&id, ptc), restored, limit);
+            let preview = entry.preview(&id, ptc, restored, limit);
             Ok((id, preview))
         })
         .await
@@ -370,7 +419,7 @@ impl ToolHistory for History {
                     {
                         return None;
                     }
-                    let marker = entry.marker(&id, ptc);
+                    let marker = entry.marker(&id, ptc, None);
                     Some((id, marker))
                 })
                 .collect())
