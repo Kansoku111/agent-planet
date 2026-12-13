@@ -14,8 +14,10 @@ const engine = spawn(process.execPath, [path.join(import.meta.dirname, 'worker.m
 const lines = readline.createInterface({ input: engine.stdout })
 const waiting = []
 const shellCalls = []
+const recallCalls = []
 const stray = []
 let replyTo = (call) => ({ callId: call.callId, output: 'ran: ' + call.command })
+let recallReplyTo = (call) => ({ callId: call.callId, ok: true, output: 'recalled ' + call.action })
 lines.on('line', (line) => {
   // Each protocol line starts with a newline of its own, so that text a cell wrote to fd 1 directly
   // stays on a line apart, which the host shows as such.
@@ -23,11 +25,13 @@ lines.on('line', (line) => {
   let message
   try { message = JSON.parse(line) } catch { stray.push(line); return }
   if (message.call === 'sh') { shellCalls.push(message); engine.stdin.write(JSON.stringify(replyTo(message)) + '\n'); return }
+  if (message.call === 'recall') { recallCalls.push(message); engine.stdin.write(JSON.stringify(recallReplyTo(message)) + '\n'); return }
   waiting.shift()(message)
 })
 const next = () => new Promise((resolve) => waiting.push(resolve))
 let id = 0
 const run = async (code, data) => { const reply = next(); engine.stdin.write(JSON.stringify({ id: ++id, code, data }) + '\n'); return reply }
+const runRecall = async (code, data) => { const reply = next(); engine.stdin.write(JSON.stringify({ id: ++id, code, data, recall: true }) + '\n'); return reply }
 const ready = next()
 // The engine's working directory cannot be removed on Windows until it has exited.
 test.after(async () => { const exited = new Promise((r) => engine.once('exit', r)); engine.stdin.end(); await exited; fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 }) })
@@ -389,4 +393,72 @@ test('a mostly \\n file keeps \\n through write and edit, and a binary write is 
   const bin = await run("fs.writeFileSync('img.png', Buffer.from([137, 80, 0, 1])); 'ok'")
   assert.equal(bin.output, 'ok')
   assert.equal(bin.changes, undefined)
+})
+
+test('without recall: true a cell has no recall and the reply carries no unclipped copy', async () => {
+  const reply = await run("typeof recall + ' ' + typeof globalThis.recall")
+  assert.equal(reply.output, 'undefined undefined')
+  assert.equal(reply.fullOutput, undefined)
+  assert.equal(reply.fullOutputIncomplete, undefined)
+  await run("const recall = 'mine'")
+  assert.equal((await run('recall')).output, 'mine')
+  assert.equal((await run("delete globalThis.recall; 1")).output, '1')
+})
+test('recall asks the host with its arguments, resolves to its text, and counts in ops', async () => {
+  recallCalls.length = 0
+  const reply = await runRecall("const a = await recall.search('foo', 2); const b = await recall.search(); const c = await recall.errors(); const d = await recall.read('abc', 3, 5, 1); const e = await recall.read('abc'); const f = await recall.image('abc'); const g = await recall.image('abc', 2); [typeof a, a, b, c, d, e, f, g].join('|')")
+  assert.equal(reply.ok, true)
+  assert.equal(reply.output, 'string|recalled search|recalled search|recalled errors|recalled read|recalled read|recalled image|recalled image')
+  assert.deepEqual(recallCalls.map(({ call, callId, ...args }) => args), [
+    { action: 'search', query: 'foo', offset: 2 },
+    { action: 'search', query: '', offset: 0 },
+    { action: 'errors', offset: 0 },
+    { action: 'read', id: 'abc', from: 3, count: 5, offset: 1 },
+    { action: 'read', id: 'abc', from: 1, offset: 0 },
+    { action: 'image', id: 'abc', index: 1 },
+    { action: 'image', id: 'abc', index: 2 },
+  ])
+  assert.equal(reply.ops.recall, 7)
+  // Not clipped, so the text is whole and nothing more is sent.
+  assert.equal(reply.fullOutput, undefined)
+  assert.equal(reply.fullOutputIncomplete, undefined)
+})
+test('a text of the host is an ordinary string, and a failure rejects with its reason', async () => {
+  recallReplyTo = (call) => call.action === 'errors' ? { callId: call.callId, ok: false, output: 'no such result' } : { callId: call.callId, ok: true, output: 'line1\nline2' }
+  const reply = await runRecall("const t = await recall.read('x'); let m; try { await recall.errors() } catch (e) { m = e.message }; [t.split('\\n').length, m].join('|')")
+  assert.equal(reply.output, '2|no such result')
+  recallReplyTo = (call) => ({ callId: call.callId, ok: true, output: 'recalled ' + call.action })
+})
+test('recall arguments are checked before the host is asked, and the attempt still counts', async () => {
+  recallCalls.length = 0
+  const reply = await runRecall("const out = []; for (const f of [() => recall.read(5), () => recall.read('a', 0), () => recall.read('a', 1, 0), () => recall.search(7), () => recall.errors(-1), () => recall.image('a', 1.5), () => recall.read()]) { try { await f(); out.push('ok') } catch (e) { out.push(e.name) } } out.join()")
+  assert.equal(reply.output, 'TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError')
+  assert.equal(recallCalls.length, 0)
+  assert.equal(reply.ops.recall, 7)
+})
+test('recall is refused in a call without recall: true, even though the name stays', async () => {
+  const reply = await run("let m; try { await recall.search('x') } catch (e) { m = e.message }; m")
+  assert.equal(reply.output, 'recall is not available in this call')
+  assert.equal(reply.ops.recall, 1)
+})
+test('a clipped output comes whole beside the clipped one, up to a megabyte, and a short one is not sent twice', async () => {
+  const big = await runRecall("console.log('x'.repeat(40000)); 'tail'")
+  assert.match(big.output, /characters cut/)
+  assert.equal(big.fullOutput, 'x'.repeat(40000) + '\ntail')
+  assert.equal(big.fullOutputIncomplete, undefined)
+  // 400,000 characters of 3 bytes each are over the limit in bytes, not in characters.
+  const wide = await runRecall("'あ'.repeat(400000)")
+  assert.equal(wide.fullOutput, undefined)
+  assert.equal(wide.fullOutputIncomplete, true)
+  assert.match(wide.output, /characters cut/)
+  const huge = await runRecall("'y'.repeat(2000000)")
+  assert.equal(huge.fullOutputIncomplete, true)
+  assert.equal(huge.fullOutput, undefined)
+  const thrown = await runRecall("console.log('w'.repeat(35000)); throw new Error('boom')")
+  assert.equal(thrown.ok, false)
+  assert.match(thrown.fullOutput, /^w+\nError: boom/)
+  // Short: whole already.
+  const short = await runRecall("'ok'")
+  assert.equal(short.fullOutput, undefined)
+  assert.equal(short.fullOutputIncomplete, undefined)
 })

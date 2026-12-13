@@ -499,3 +499,49 @@ async fn stopping_and_restarting_tell_the_model_its_names_are_gone() {
     assert!(!script.last_user().contains("REPL"));
     running.stop().await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn recall_ptc_can_find_a_clipped_cell_after_restart_without_printing_the_full_output() {
+    let folder = Folder::new();
+    let script = Script::new();
+    let (running, mut window) = start(&folder, &script).await;
+    if !usable(&window) {
+        running.stop().await.unwrap();
+        return;
+    }
+    script.push([
+        Step::Js(
+            json!({"code":"'a'.repeat(40000) + '\\nonly-in-the-middle\\n' + 'z'.repeat(40000)"}),
+        ),
+        Step::Text("ok"),
+    ]);
+    let thread = create(
+        &mut window,
+        &workspace(&folder),
+        "workspace-write",
+        "collect",
+    )
+    .await;
+    let id = thread["id"].as_str().unwrap();
+    let turn = window.turn_ended(id).await;
+    assert_eq!(turn["status"], "done");
+    assert!(!script.last_result().contains("only-in-the-middle"));
+    assert!(!turn.to_string().contains("archiveText"));
+    assert!(
+        !script.offered.lock().unwrap()[0]
+            .iter()
+            .any(|name| name == "recall")
+    );
+    running.stop().await.unwrap();
+
+    let script = Script::new();
+    let (running, mut window) = start(&folder, &script).await;
+    script.push([
+        Step::Js(json!({"code":"const found = await recall.search('only-in-the-middle'); const saved = await recall.read(found.match(/id=(\\w+)/)[1]); saved.split('\\n')[1]"})),
+        Step::Text("ok"),
+    ]);
+    send(&mut window, id, "recall").await;
+    window.turn_ended(id).await;
+    assert_eq!(script.last_result(), "only-in-the-middle");
+    running.stop().await.unwrap();
+}

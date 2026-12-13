@@ -49,7 +49,7 @@ const shellReplies = new Map()
 // user, who must approve it (the escalation arguments of Agent Planet's shell tool). The host checks them.
 const hostSh = (command, { timeout = 300, cwd, sandbox_permissions, justification } = {}) => new Promise((resolve) => {
   const callId = ++shellCalls
-  shellReplies.set(callId, resolve)
+  shellReplies.set(callId, (reply) => resolve(String(reply.output)))
   const escalation = {
     ...(sandbox_permissions !== undefined ? { sandbox_permissions } : {}),
     ...(justification !== undefined ? { justification } : {}),
@@ -195,6 +195,34 @@ const cellFs = {
 const nodeRequire = createRequire(path.join(process.cwd(), 'repl.js'))
 const cellRequire = Object.assign((id) => id === 'fs' || id === 'node:fs' ? cellFs : id === 'fs/promises' || id === 'node:fs/promises' ? cellFsp : nodeRequire(id), { resolve: nodeRequire.resolve, cache: nodeRequire.cache, main: nodeRequire.main })
 
+// recall: the host's store of earlier tool results (PROTOCOL.md). Offered only to a cell the host marked
+// with recall: true, so that a host without a store keeps every name free, and each function asks the
+// host, which answers with text or with a failure (the promise rejects). An image is never sent here:
+// the host adds it to the cell's result itself, and recall.image resolves to a line saying so.
+let recallOn = false
+const recallInt = (name, value, min) => {
+  if (!Number.isInteger(value) || value < min) throw new TypeError('recall: ' + name + ' must be an integer of ' + min + ' or more, got ' + show(value))
+  return value
+}
+const recallText = (name, value) => {
+  if (typeof value !== 'string') throw new TypeError('recall: ' + name + ' must be a string, got ' + show(value))
+  return value
+}
+const askRecall = (action, fields) => new Promise((resolve, reject) => {
+  if (!recallOn) return reject(new Error('recall is not available in this call'))
+  const callId = ++shellCalls
+  shellReplies.set(callId, (reply) => reply.ok === false ? reject(new Error(String(reply.output))) : resolve(String(reply.output ?? '')))
+  send({ call: 'recall', callId, action, ...fields })
+})
+const recallApi = {
+  search: counted('recall', async (query = '', offset = 0) => askRecall('search', { query: recallText('query', query), offset: recallInt('offset', offset, 0) })),
+  errors: counted('recall', async (offset = 0) => askRecall('errors', { offset: recallInt('offset', offset, 0) })),
+  read: counted('recall', async (id, from = 1, count, offset = 0) => askRecall('read', {
+    id: recallText('id', id), from: recallInt('from', from, 1), ...(count !== undefined ? { count: recallInt('count', count, 1) } : {}), offset: recallInt('offset', offset, 0),
+  })),
+  image: counted('recall', async (id, index = 1) => askRecall('image', { id: recallText('id', id), index: recallInt('index', index, 1) })),
+}
+
 const helpers = {
   sh: counted('sh', sh), read: counted('read', trackedRead), write: counted('write', trackedWrite), edit: counted('edit', trackedEdit),
   find: counted('find', find), grep: counted('grep', grep), view: counted('view', trackedView), editLines: counted('editLines', trackedEditLines),
@@ -224,10 +252,17 @@ function restoreHelpers(notes) {
 }
 
 let cell = 0
-async function run({ id, code, data }) {
+// The most of a cell's unclipped output that is sent beside the clipped one (UTF-8 bytes).
+const FULL_OUTPUT_LIMIT = 1024 * 1024
+async function run({ id, code, data, recall }) {
   // Printed between calls (a timer, a rejection noticed after the call returned): shown with this one.
   const late = logs
   logs = late.length ? ['[printed after the previous call returned:]', ...late, '[this call:]'] : []
+  // recall: true is the host saying it keeps earlier results: recall is a helper from this call on, and
+  // a clipped output also goes back whole. Without it nothing is added or defined.
+  const wantsFull = recall === true
+  recallOn = wantsFull
+  if (wantsFull && !helpers.recall) { helpers.recall = recallApi; globalThis.recall = recallApi }
   // Text passed beside the code reaches the cell without any JavaScript quoting.
   globalThis.data = data
   const written = new Set()
@@ -261,6 +296,7 @@ async function run({ id, code, data }) {
     changes = null
     cellNotes = null
     cellOps = null
+    recallOn = false
   }
   const parts = [...logs]
   if (value !== undefined) parts.push(show(value))
@@ -277,8 +313,16 @@ async function run({ id, code, data }) {
   // Only for the UI (the host does not give it to the model); a host that does not know the field
   // ignores it. A failure here must not cost the reply.
   const files = await changed.collect().catch(() => [])
+  const full = parts.join('\n') || '(no output)'
+  // Only for a clipped output, to the host that asked (recall: true); an output that was not clipped is
+  // already whole. Never an unbounded line: past the limit the host is told the text is incomplete
+  // instead (a string over the limit in characters is over it in bytes).
+  let archive = {}
+  if (wantsFull && full.length > OUTPUT_LIMIT) {
+    archive = full.length <= FULL_OUTPUT_LIMIT && Buffer.byteLength(full, 'utf8') <= FULL_OUTPUT_LIMIT ? { fullOutput: full } : { fullOutputIncomplete: true }
+  }
   // ops is always there, {} for a cell that called nothing: a reply without it is one the host could not count.
-  send({ id, ok: !error, output: clip(parts.join('\n') || '(no output)'), ...(files.length ? { changes: files } : {}), ops })
+  send({ id, ok: !error, output: clip(full), ...archive, ...(files.length ? { changes: files } : {}), ops })
 }
 
 process.on('unhandledRejection', (e) => { logs.push('[unhandled rejection] ' + (e?.stack ?? e)) })
@@ -291,7 +335,7 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
   let message
   try { message = JSON.parse(line) } catch { return send({ error: 'not JSON' }) }
   // A shell reply arrives while its cell is still running, so it must not wait in the cell queue.
-  if (message.callId !== undefined) { shellReplies.get(message.callId)?.(String(message.output)); shellReplies.delete(message.callId); return }
+  if (message.callId !== undefined) { shellReplies.get(message.callId)?.(message); shellReplies.delete(message.callId); return }
   // A cell whose run fails past its own catch still gets a reply, and the cells after it still run.
   queue = queue.then(() => run(message)).catch((e) => send({ id: message.id, ok: false, output: 'engine error: ' + (e?.stack ?? e) }))
 }).on('close', () => process.exit(0))

@@ -1764,3 +1764,46 @@ async fn a_task_shows_the_reasoning_level_that_is_really_used() {
     assert_eq!(settings["defaultEffort"], "xhigh");
     running.stop().await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn recall_native_only_finds_snapshots_of_the_same_task() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    std::fs::write(
+        work.join("before.txt"),
+        format!("{}\noriginal-value", "a".repeat(1200)),
+    )
+    .unwrap();
+    let search = || {
+        Step::Tool(
+            "recall",
+            json!({"action":"search", "query":"original-value"}),
+        )
+    };
+    let script = Script::new([
+        Step::Tool("read", json!({"file_path":"before.txt"})),
+        search(),
+        Step::Text("done"),
+        search(),
+        Step::Text("done"),
+    ]);
+    let (running, mut window) = start(&folder, &script).await;
+    let id = create(&mut window, &work, "workspace-write", "first").await;
+    window.turn_ended(&id).await;
+    let hits = script.texts(2).pop().unwrap();
+    assert!(hits.contains("snapshot=before.txt:1"), "{hits}");
+    let other = create(&mut window, &work, "workspace-write", "second").await;
+    window.turn_ended(&other).await;
+    assert_eq!(
+        script.texts(4).last().unwrap(),
+        "No matching archived results."
+    );
+    window.ok("thread.remove", json!({"threadId":id})).await;
+    assert_eq!(
+        std::fs::read_dir(folder.paths().home.join("tool-history"))
+            .unwrap()
+            .count(),
+        0
+    );
+    running.stop().await.unwrap();
+}

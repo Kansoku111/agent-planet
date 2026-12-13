@@ -1,6 +1,7 @@
 //! Rpi's result archive. Only an agent in the same session can ask this instance for a record.
 //! Nothing here is included in the cross-conversation history search.
 
+mod recall;
 mod storage;
 #[cfg(test)]
 mod tests;

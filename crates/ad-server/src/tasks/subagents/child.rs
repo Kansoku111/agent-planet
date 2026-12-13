@@ -194,6 +194,12 @@ async fn build(
     } else {
         Vec::new()
     };
+    let history_store = basic_tools_on
+        .then(|| History::open(&tasks.store, &session, false))
+        .flatten();
+    if let Some(history) = &history_store {
+        tool_list.push(Arc::new(history.clone()));
+    }
     if skill_catalog_on {
         tool_list.push(Arc::new(tasks.skill_tool()));
     }
@@ -231,9 +237,7 @@ async fn build(
     let personal = run::personal_instructions(tasks.setup.as_ref(), local.as_ref(), true);
     let system = prompt::finish(system, instructions.as_deref(), catalog, personal);
     let hooks = Arc::new(ChildHooks {
-        history: basic_tools_on
-            .then(|| History::open(&tasks.store, &session, false))
-            .flatten(),
+        history: history_store,
         inbox,
         instructions: instructions.clone(),
     });

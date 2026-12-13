@@ -141,4 +141,22 @@ impl Files {
         );
         Ok(entry)
     }
+
+    pub fn ids(&self) -> Result<Vec<String>> {
+        let mut ids = Vec::new();
+        if directory(&self.dir)? {
+            for file in fs::read_dir(&self.dir)?.take(MAX_FILES) {
+                if let Some(id) = file?
+                    .file_name()
+                    .to_str()
+                    .and_then(|s| s.strip_suffix(".json"))
+                    && valid_id(id)
+                {
+                    ids.push(id.to_owned());
+                }
+            }
+            ids.sort_unstable_by(|a, b| b.cmp(a));
+        }
+        Ok(ids)
+    }
 }

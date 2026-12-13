@@ -187,8 +187,10 @@ async fn local_llm_settings_trim_context_and_apply_overrides() {
     let shell_tool = if cfg!(windows) { "pwsh" } else { "bash" };
     assert_eq!(
         names,
-        ["read", "write", "edit", "ls", "glob", "grep", shell_tool],
-        "lightweight default sends only the 7 basic coding tools: {names:?}"
+        [
+            "read", "write", "edit", "ls", "glob", "grep", shell_tool, "recall"
+        ],
+        "lightweight default sends only the basic coding tools and task recall: {names:?}"
     );
     let sys = system_text(&first);
     assert!(sys.contains("PROJECT-RULE-MARKER"), "{sys}");

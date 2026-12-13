@@ -510,3 +510,265 @@ async fn odd_output_and_unawaited_commands_do_not_hang_the_call() {
     assert_eq!(text(&huge), "1");
     assert_eq!(text(&run("kept").await), "1");
 }
+
+/// Keeps earlier results: answers `recall`, and records the arguments it was given.
+#[derive(Default)]
+struct Store {
+    seen: Mutex<Vec<Value>>,
+}
+
+#[async_trait]
+impl Host for Store {
+    async fn escalate(&self, _call: &ShCall) -> Result<PermissionMode, String> {
+        Err("no".into())
+    }
+
+    fn recall_enabled(&self) -> bool {
+        true
+    }
+
+    async fn recall(&self, args: Value) -> Result<ToolOutput, String> {
+        self.seen.lock().unwrap().push(args.clone());
+        let id = args["id"]
+            .as_str()
+            .or(args["query"].as_str())
+            .unwrap_or_default();
+        match (args["action"].as_str().unwrap_or_default(), id) {
+            ("read", "boom") => Err("no such result".into()),
+            ("errors", _) => Ok(ToolOutput::error("the store is broken")),
+            (_, "slow") => {
+                tokio::time::sleep(Duration::from_secs(60)).await;
+                Ok(ToolOutput::text("late"))
+            }
+            ("image", "text-only") => Ok(ToolOutput::text("that result has no image")),
+            ("image", _) => Ok(ToolOutput {
+                content: vec![
+                    ad_core::ContentBlock::text("image 1 of 2"),
+                    ad_core::ContentBlock::Image {
+                        media_type: "image/png".into(),
+                        data: "iVBORw0KGgo=".into(),
+                    },
+                    ad_core::ContentBlock::Image {
+                        media_type: "image/png".into(),
+                        data: "second".into(),
+                    },
+                ],
+                is_error: false,
+                details: None,
+            }),
+            (action, _) => Ok(ToolOutput::text(format!("{action} found: {args}"))),
+        }
+    }
+}
+
+fn details(output: &ToolOutput) -> &Value {
+    output.details.as_ref().expect("details")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn recall_gives_text_images_and_the_unclipped_output_to_a_host_that_keeps_results() {
+    let Some(fixture) = Fixture::new(Limits::default()) else {
+        return;
+    };
+    let store = Arc::new(Store::default());
+    let tool = fixture.tool("t1", store.clone());
+    let ctx = fixture.ctx(PermissionMode::WorkspaceWrite);
+
+    // The text is an ordinary string; the arguments arrive as the cell gave them.
+    let first = call(&tool, &ctx, json!({ "code": "const a = await recall.search('q', 2); [typeof a, a.split(' ')[0], (await recall.read('r1', 3, 4, 1)).length > 0].join()" })).await;
+    assert_eq!(text(&first), "string,search,true", "{first:?}");
+    assert_eq!(
+        store.seen.lock().unwrap().clone(),
+        vec![
+            json!({ "action": "search", "query": "q", "offset": 2 }),
+            json!({ "action": "read", "id": "r1", "from": 3, "count": 4, "offset": 1 }),
+        ]
+    );
+    assert_eq!(details(&first)["ops"], json!({ "recall": 2 }));
+    // Nothing was clipped, so the text is whole and there is no second copy of it.
+    assert!(details(&first).get("archiveText").is_none());
+    assert!(details(&first).get("archiveIncomplete").is_none());
+
+    // A failure throws in the cell, for the text of an Err and of an error output alike.
+    let boom = call(&tool, &ctx, json!({ "code": "await recall.read('boom')" })).await;
+    assert!(boom.is_error);
+    assert!(text(&boom).contains("Error: no such result"), "{boom:?}");
+    assert_eq!(details(&boom)["ops"]["recall"], json!(1));
+    let broken = call(
+        &tool,
+        &ctx,
+        json!({ "code": "let m; try { await recall.errors() } catch (e) { m = e.message } m" }),
+    )
+    .await;
+    assert_eq!(text(&broken), "the store is broken", "{broken:?}");
+
+    // An image goes into the result and never into the cell; one per call.
+    let image = call(&tool, &ctx, json!({ "code": "const one = await recall.image('i1'); let two; try { await recall.image('i2') } catch (e) { two = e.message } one + ' / ' + two" })).await;
+    assert!(
+        text(&image).starts_with("image 1 of 2 / a call adds one image at most"),
+        "{image:?}"
+    );
+    assert_eq!(image.content.len(), 2, "{image:?}");
+    assert_eq!(
+        image.content[1],
+        ad_core::ContentBlock::Image {
+            media_type: "image/png".into(),
+            data: "iVBORw0KGgo=".into()
+        }
+    );
+    // The refused one never reached the host.
+    let asked = store.seen.lock().unwrap().clone();
+    assert_eq!(
+        asked
+            .iter()
+            .filter(|args| args["action"] == "image")
+            .count(),
+        1,
+        "{asked:?}"
+    );
+    // A result with no image does not use up the call's one.
+    let none = call(
+        &tool,
+        &ctx,
+        json!({ "code": "await recall.image('text-only'); await recall.image('i3')" }),
+    )
+    .await;
+    assert_eq!(none.content.len(), 2, "{none:?}");
+    // The next call has its own.
+    let again = call(&tool, &ctx, json!({ "code": "await recall.image('i4')" })).await;
+    assert_eq!(again.content.len(), 2, "{again:?}");
+
+    // The unclipped output: the model's text is clipped as before, the archive is whole.
+    let long = call(
+        &tool,
+        &ctx,
+        json!({ "code": "console.log('x'.repeat(40000))" }),
+    )
+    .await;
+    assert!(text(&long).contains("characters cut"), "{long:?}");
+    assert_eq!(
+        details(&long)["archiveText"].as_str().unwrap().len(),
+        40_000
+    );
+    // Past a megabyte there is no archive text, and it says so.
+    let huge = call(&tool, &ctx, json!({ "code": "'y'.repeat(2000000)" })).await;
+    assert!(text(&huge).contains("characters cut"), "{huge:?}");
+    assert_eq!(details(&huge)["archiveIncomplete"], json!(true));
+    assert!(details(&huge).get("archiveText").is_none());
+    // Written straight to stdout belongs to both.
+    let direct = call(
+        &tool,
+        &ctx,
+        json!({ "code": "fs.writeSync(1, 'abc'); 'done'" }),
+    )
+    .await;
+    assert_eq!(text(&direct), "[written straight to stdout:]\nabc\ndone");
+    assert!(details(&direct).get("archiveText").is_none());
+    assert!(details(&direct).get("archiveIncomplete").is_none());
+    // The stdout lines of a cell that wrote a lot are cut too, so its archive is incomplete.
+    // The stdout lines of a cell that wrote a lot are cut too, so its archive is incomplete.
+    let flood = call(&tool, &ctx, json!({ "code": "for (let i = 0; i < 400; i++) fs.writeSync(1, 'a'.repeat(99) + '\\n'); 1" })).await;
+    assert!(text(&flood).contains("[... more cut]"), "{flood:?}");
+    assert_eq!(details(&flood)["archiveIncomplete"], json!(true));
+    // The note of a restarted engine belongs to the archive as it does to the text.
+    let other = fixture.ctx(PermissionMode::FullAccess);
+    let restarted = call(
+        &tool,
+        &other,
+        json!({ "code": "console.log('z'.repeat(40000))" }),
+    )
+    .await;
+    assert!(text(&restarted).starts_with("[the JavaScript REPL was restarted"));
+    let archive = details(&restarted)["archiveText"].as_str().unwrap();
+    assert!(
+        archive.starts_with("[the JavaScript REPL was restarted"),
+        "{archive}"
+    );
+    assert_eq!(archive.len(), text(&restarted).find('z').unwrap() + 40_000);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_without_a_store_sees_nothing_of_recall() {
+    let Some(fixture) = Fixture::new(Limits::default()) else {
+        return;
+    };
+    let tool = fixture.tool("t1", Arc::new(NoHost));
+    let ctx = fixture.ctx(PermissionMode::WorkspaceWrite);
+    let output = call(
+        &tool,
+        &ctx,
+        json!({ "code": "const recall = 5; recall + 1" }),
+    )
+    .await;
+    assert_eq!(text(&output), "6");
+    // The name stays the cell's own, and the details are what they were.
+    assert_eq!(
+        text(&call(&tool, &ctx, json!({ "code": "recall" })).await),
+        "5"
+    );
+    assert_eq!(output.details.as_ref().unwrap(), &json!({ "ops": {} }));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recall_in_flight_ends_with_its_cell() {
+    let limits = Limits {
+        cell_timeout: Duration::from_secs(3),
+        ..Limits::default()
+    };
+    let Some(fixture) = Fixture::new(limits) else {
+        return;
+    };
+    let tool = fixture.tool("t1", Arc::new(Store::default()));
+    let ctx = fixture.ctx(PermissionMode::WorkspaceWrite);
+
+    // One that was not awaited is stopped when the cell returns, and rejects when awaited later.
+    let left = call(
+        &tool,
+        &ctx,
+        json!({ "code": "const p = recall.read('slow'); 'started'" }),
+    )
+    .await;
+    assert!(
+        text(&left).starts_with("started\n[1 recall call(s) were still running"),
+        "{left:?}"
+    );
+    assert_eq!(details(&left)["ops"]["recall"], json!(1));
+    let later = call(&tool, &ctx, json!({ "code": "await p" })).await;
+    assert_eq!(text(&later), "[aborted]", "{later:?}");
+
+    // One awaited past the cell's time limit: the usual timeout, and the call still counts.
+    let slow = call(
+        &tool,
+        &ctx,
+        json!({ "code": "await recall.search('slow')" }),
+    )
+    .await;
+    assert!(text(&slow).contains("timed out after 3 s"), "{slow:?}");
+    assert_eq!(details(&slow)["ops"], json!({ "recall": 1 }));
+    assert!(details(&slow).get("archiveText").is_none());
+    // The engine is back for the next cell.
+    assert_eq!(
+        text(&call(&tool, &ctx, json!({ "code": "1 + 1" })).await),
+        "2"
+    );
+
+    // Stopped by the user while the recall runs: the cell, its recall and the engine end.
+    let cancel = CancellationToken::new();
+    let stopper = cancel.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        stopper.cancel();
+    });
+    let stopped = tool
+        .execute(
+            "call-9",
+            json!({ "code": "await recall.search('slow')" }),
+            &ctx,
+            cancel,
+            None,
+        )
+        .await;
+    assert!(stopped.is_error);
+    assert!(text(&stopped).starts_with("[aborted"), "{stopped:?}");
+    assert_eq!(details(&stopped)["ops"], json!({ "recall": 1 }));
+}

@@ -89,3 +89,69 @@ async fn no_archive_on_failed_write_known_secrets_or_recall() {
     history.record(&mut r, &Value::Null, None).await;
     assert_eq!(r, expected);
 }
+
+fn text_of(output: &ad_core::ToolOutput) -> &str {
+    match &output.content[0] {
+        ContentBlock::Text { text } => text,
+        _ => panic!("not text"),
+    }
+}
+
+#[tokio::test]
+async fn bounded_lookup_across_a_restart_and_planes() {
+    let folder = Folder::new();
+    let h = folder.history("task");
+    let line = "😀".repeat(9000);
+    let mut r = result("pwsh", format!("header\n{line}Needle\n日本語\n"));
+    r.content.push(ContentBlock::Image {
+        media_type: "image/png".into(),
+        data: "AA==".into(),
+    });
+    h.record(&mut r, &Value::Null, Some(json!({"exitCode":2})))
+        .await;
+    let id = r.archive.unwrap().id;
+    let h = folder.history("task");
+    for query in [
+        json!({"action":"search","query":"needle"}),
+        json!({"action":"errors"}),
+    ] {
+        let out = h.recall(query).await.unwrap();
+        assert!(text_of(&out).contains(&id));
+        assert!(text_of(&out).contains("exit=2"));
+    }
+    let read = json!({"action":"read", "id": id});
+    assert!(text_of(&h.recall(read.clone()).await.unwrap()).contains("offset=6000"));
+    let hit = h
+        .recall(json!({"action":"read", "id":id, "from":2, "count":1, "offset":9000}))
+        .await
+        .unwrap();
+    assert_eq!(text_of(&hit), "Needle\n");
+    let image = h.recall(json!({"action":"image", "id": id})).await.unwrap();
+    assert_eq!(image.content[1], r.content[1]);
+    assert!(
+        h.recall(json!({"action":"image","id":id,"index":2}))
+            .await
+            .is_err()
+    );
+    assert!(
+        h.recall(json!({"action":"read","id":id,"from":0}))
+            .await
+            .is_err()
+    );
+    assert!(
+        h.recall(json!({"action":"read","id":id,"session":"other"}))
+            .await
+            .is_err()
+    );
+    assert!(
+        folder
+            .history("foreign")
+            .recall(read.clone())
+            .await
+            .is_err()
+    );
+    let mut js = folder.history("task");
+    js.ptc = true;
+    let all = js.recall(read).await.unwrap();
+    assert_eq!(all.content[0], r.content[0]);
+}

@@ -3,12 +3,13 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use ad_core::{
-    CancellationToken, CommandRequest, CommandResult, PermissionMode, ProcessControl, ToolContext,
-    ToolOutput,
+    CancellationToken, CommandRequest, CommandResult, ContentBlock, PermissionMode, ProcessControl,
+    ToolContext, ToolOutput,
 };
 use futures::FutureExt;
 use futures::future::BoxFuture;
@@ -17,7 +18,7 @@ use serde_json::{Value, json};
 
 use crate::engine::{Engine, STRAY, exit_text};
 use crate::locate::{EngineSetup, Locator};
-use crate::tool::{Host, ShCall};
+use crate::tool::{ARCHIVE_LIMIT, Host, ShCall};
 
 /// Put before the first request of a turn whose engine was lost since the model's last
 /// `js` call (the server restarted, the turn was stopped, the permission mode changed).
@@ -348,12 +349,25 @@ impl Session {
         }
         drop(flags);
         let mut output = output;
-        if note && let Some(ad_core::ContentBlock::Text { text }) = output.content.first_mut() {
+        if note && let Some(ContentBlock::Text { text }) = output.content.first_mut() {
             *text = format!("{CELL_NOTE}\n{text}");
+            // The archive reads as the text does, without the clip only.
+            if let Some(Value::Object(details)) = output.details.as_mut()
+                && let Some(Value::String(archive)) = details.get_mut("archiveText")
+            {
+                *archive = format!("{CELL_NOTE}\n{archive}");
+                if archive.len() > ARCHIVE_LIMIT {
+                    details.remove("archiveText");
+                    details.insert("archiveIncomplete".into(), Value::Bool(true));
+                }
+            }
         }
         output
     }
 
+    /// [`Session::cell_inner`], and `ops.recall` of the output when the cell called `recall`,
+    /// however it ended (a timeout and a stop too): whoever keeps the results of tool calls must
+    /// not keep this one's twice.
     #[allow(clippy::too_many_arguments)]
     async fn cell(
         &self,
@@ -366,6 +380,54 @@ impl Session {
         ctx: &ToolContext,
         host: Arc<dyn Host>,
         cancel: &CancellationToken,
+    ) -> ToolOutput {
+        let recalls = AtomicU64::new(0);
+        let mut output = self
+            .cell_inner(
+                slot,
+                limits,
+                code,
+                data,
+                timeout_secs,
+                call_id,
+                ctx,
+                host,
+                cancel,
+                &recalls,
+            )
+            .await;
+        let recalls = recalls.load(Ordering::Relaxed);
+        if recalls > 0 {
+            let mut details = match output.details.take() {
+                Some(Value::Object(details)) => details,
+                _ => serde_json::Map::new(),
+            };
+            let mut ops = match details.remove("ops") {
+                Some(Value::Object(ops)) => ops,
+                _ => serde_json::Map::new(),
+            };
+            // The engine counts a call that failed its own checks too, so it may be higher.
+            let counted = ops.get("recall").and_then(Value::as_u64).unwrap_or(0);
+            ops.insert("recall".into(), json!(counted.max(recalls)));
+            details.insert("ops".into(), Value::Object(ops));
+            output.details = Some(Value::Object(details));
+        }
+        output
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn cell_inner(
+        &self,
+        slot: &mut Option<Engine>,
+        limits: &Limits,
+        code: &str,
+        data: Option<Value>,
+        timeout_secs: Option<f64>,
+        call_id: &str,
+        ctx: &ToolContext,
+        host: Arc<dyn Host>,
+        cancel: &CancellationToken,
+        recalls: &AtomicU64,
     ) -> ToolOutput {
         let Some(engine) = slot.as_mut() else {
             return ToolOutput::error("Error: the JavaScript engine is not running");
@@ -383,6 +445,12 @@ impl Session {
         if let Some(data) = data {
             message["data"] = data;
         }
+        // Asked once per cell: a host that keeps results offers `recall` and wants the unclipped
+        // output; for any other the message is what it always was.
+        let recall_on = host.recall_enabled();
+        if recall_on {
+            message["recall"] = json!(true);
+        }
         if let Err(error) = engine.send(&message) {
             lock(&self.flags).stop(false);
             *slot = None;
@@ -391,10 +459,10 @@ impl Session {
             ));
         }
         let pauses = Arc::new(Mutex::new(Pauses::default()));
-        let mut shells: FuturesUnordered<BoxFuture<'static, (Value, String)>> =
-            FuturesUnordered::new();
-        // The engine's numbers of the commands still running.
-        let mut pending: Vec<Value> = Vec::new();
+        let images = Arc::new(Mutex::new(ImageSlot::default()));
+        let mut relays: FuturesUnordered<Relay> = FuturesUnordered::new();
+        // The engine's numbers of the commands and recalls still running.
+        let mut pending: Vec<Pending> = Vec::new();
         // What reached the engine's stdout past its capture while the cell ran.
         let mut stray = String::new();
         let commands = cancel.child_token();
@@ -429,11 +497,11 @@ impl Session {
                         timeout.as_secs()
                     ));
                 }
-                Some((call, output)) = shells.next(), if !shells.is_empty() => {
-                    pending.retain(|number| *number != call);
+                Some((call, reply)) = relays.next(), if !relays.is_empty() => {
+                    pending.retain(|open| open.call != call);
                     let Some(engine) = slot.as_ref() else { break };
                     // A closed input shows up as the engine's end below.
-                    let _ = engine.send(&json!({ "callId": call, "output": output }));
+                    let _ = engine.send(&reply);
                 }
                 message = engine_recv(slot) => match message {
                     None => {
@@ -453,8 +521,13 @@ impl Session {
                         ));
                     }
                     Some(message) if message["call"] == "sh" => {
-                        pending.push(message["callId"].clone());
-                        shells.push(shell(message, call_id, ctx, host.clone(), pauses.clone(), commands.clone()));
+                        pending.push(Pending::new(&message["callId"], false));
+                        relays.push(shell(message, call_id, ctx, host.clone(), pauses.clone(), commands.clone()));
+                    }
+                    Some(message) if message["call"] == "recall" => {
+                        recalls.fetch_add(1, Ordering::Relaxed);
+                        pending.push(Pending::new(&message["callId"], true));
+                        relays.push(recall(message, host.clone(), images.clone(), commands.clone()));
                     }
                     Some(message) if message.get(STRAY).is_some() => {
                         if stray.len() < STRAY_LIMIT {
@@ -463,25 +536,43 @@ impl Session {
                         }
                     }
                     Some(message) if message["id"] == id => {
-                        let mut text = message["output"].as_str().unwrap_or_default().to_string();
+                        // What the model sees is head + the engine's (clipped) output + tail; the
+                        // archive is the same around the unclipped output.
+                        let mut head = String::new();
+                        let mut cut = false;
                         if !stray.is_empty() {
                             if stray.len() >= STRAY_LIMIT {
                                 stray.push_str("[... more cut]\n");
+                                cut = true;
                             }
-                            text = format!("[written straight to stdout:]\n{stray}{text}");
+                            head = format!("[written straight to stdout:]\n{stray}");
                         }
-                        if !shells.is_empty() {
-                            let stopped = shells.len();
+                        let mut tail = String::new();
+                        if !relays.is_empty() {
+                            let running = |recalls: bool| pending.iter().filter(|open| open.recall == recalls).count();
+                            let (stopped, stopped_recalls) = (running(false), running(true));
                             commands.cancel();
                             if let Some(engine) = slot.as_ref() {
-                                settle(engine, &mut shells, &mut pending).await;
+                                settle(engine, &mut relays, &mut pending).await;
                             }
-                            text.push_str(&format!(
-                                "\n[{stopped} sh command(s) were still running when this call returned, and were stopped; await every sh in the call that starts it]"
-                            ));
+                            if stopped > 0 {
+                                tail.push_str(&format!(
+                                    "\n[{stopped} sh command(s) were still running when this call returned, and were stopped; await every sh in the call that starts it]"
+                                ));
+                            }
+                            if stopped_recalls > 0 {
+                                tail.push_str(&format!(
+                                    "\n[{stopped_recalls} recall call(s) were still running when this call returned, and were stopped; await every recall in the call that starts it]"
+                                ));
+                            }
                         }
+                        let text = format!("{head}{}{tail}", message["output"].as_str().unwrap_or_default());
                         let mut output = ToolOutput::text(text);
                         output.is_error = message["ok"] != true;
+                        // The image a recall.image of the cell fetched, after the text.
+                        if let Some(block) = lock(&images).block.take() {
+                            output.content.push(block);
+                        }
                         // For the UI, never shown to the model (PROTOCOL.md): the files the cell
                         // changed through write/edit/editLines, for the edit marks, and how often it
                         // called each helper.
@@ -491,6 +582,24 @@ impl Session {
                         }
                         if let Some(ops) = message.get("ops").filter(|ops| ops.is_object()) {
                             details.insert("ops".into(), ops.clone());
+                        }
+                        if recall_on {
+                            // Only where the text was clipped (the engine sends its unclipped
+                            // output only then; the text itself is whole otherwise, so neither
+                            // key is set). Whole, or not at all: a bounded copy that stops short
+                            // would be taken for the result.
+                            let full = message["fullOutput"].as_str();
+                            let incomplete = message["fullOutputIncomplete"] == true;
+                            if full.is_some() || incomplete || cut {
+                                match full.filter(|_| !cut).map(|full| format!("{head}{full}{tail}")) {
+                                    Some(archive) if archive.len() <= ARCHIVE_LIMIT => {
+                                        details.insert("archiveText".into(), Value::String(archive));
+                                    }
+                                    _ => {
+                                        details.insert("archiveIncomplete".into(), Value::Bool(true));
+                                    }
+                                }
+                            }
                         }
                         if !details.is_empty() {
                             output.details = Some(Value::Object(details));
@@ -505,23 +614,43 @@ impl Session {
     }
 }
 
+/// What a cell's command or recall is waiting for: the reply to send for it, and the message
+/// to send if it is stopped. The future resolves to the engine's `callId` and the reply.
+type Relay = BoxFuture<'static, (Value, Value)>;
+
+/// A command or recall of the cell that has not been answered yet.
+struct Pending {
+    call: Value,
+    recall: bool,
+}
+
+impl Pending {
+    fn new(call: &Value, recall: bool) -> Self {
+        Self {
+            call: call.clone(),
+            recall,
+        }
+    }
+
+    /// The reply of one stopped before it ended: the text `[aborted]`, for a recall too.
+    fn aborted(&self) -> Value {
+        json!({ "callId": self.call, "ok": true, "output": "[aborted]" })
+    }
+}
+
 /// The commands of a cell that returned without awaiting them: they were cancelled, so each
 /// finishes as aborted (its item closes too), and the engine hears so, or its promise would
-/// never settle and a later `await` on it would hang the call to its time limit.
-async fn settle(
-    engine: &Engine,
-    shells: &mut FuturesUnordered<BoxFuture<'static, (Value, String)>>,
-    pending: &mut Vec<Value>,
-) {
+/// never settle and a later `await` on it would hang the call to its time limit. Recalls too.
+async fn settle(engine: &Engine, relays: &mut FuturesUnordered<Relay>, pending: &mut Vec<Pending>) {
     let _ = tokio::time::timeout(SETTLE_WITHIN, async {
-        while let Some((call, output)) = shells.next().await {
-            pending.retain(|number| *number != call);
-            let _ = engine.send(&json!({ "callId": call, "output": output }));
+        while let Some((call, reply)) = relays.next().await {
+            pending.retain(|open| open.call != call);
+            let _ = engine.send(&reply);
         }
     })
     .await;
-    for call in pending.drain(..) {
-        let _ = engine.send(&json!({ "callId": call, "output": "[aborted]" }));
+    for open in pending.drain(..) {
+        let _ = engine.send(&open.aborted());
     }
 }
 
@@ -545,7 +674,7 @@ impl Engines {
     }
 }
 
-/// Relays one `sh` request of a cell; resolves to the engine's `callId` and the reply text.
+/// Relays one `sh` request of a cell; resolves to the engine's `callId` and the reply.
 fn shell(
     message: Value,
     parent: &str,
@@ -553,7 +682,7 @@ fn shell(
     host: Arc<dyn Host>,
     pauses: Arc<Mutex<Pauses>>,
     cancel: CancellationToken,
-) -> BoxFuture<'static, (Value, String)> {
+) -> Relay {
     let number = message["callId"].clone();
     let present = |name: &str| message.get(name).filter(|value| !value.is_null()).cloned();
     let call = ShCall {
@@ -580,9 +709,153 @@ fn shell(
             Err(reason) => format!("[not run: {reason}]"),
         };
         let text = host.finished(&call, result.as_ref().ok(), text);
-        (number, text)
+        let reply = json!({ "callId": number, "output": text });
+        (number, reply)
     }
     .boxed()
+}
+
+/// The image a cell's `recall.image` fetched: kept here and added to the cell's result, so its
+/// data never passes through JavaScript. One per cell; `reserved` also covers a fetch in flight.
+#[derive(Default)]
+struct ImageSlot {
+    reserved: bool,
+    block: Option<ContentBlock>,
+}
+
+/// The longest image (base64 characters) added to a result, a little over what providers take.
+const IMAGE_LIMIT: usize = 16 * 1024 * 1024;
+
+/// Relays one `recall` request of a cell; resolves to the engine's `callId` and the reply:
+/// `ok: false` and the reason where the cell's call has to throw.
+fn recall(
+    message: Value,
+    host: Arc<dyn Host>,
+    images: Arc<Mutex<ImageSlot>>,
+    cancel: CancellationToken,
+) -> Relay {
+    let number = message["callId"].clone();
+    async move {
+        let reply = match recall_call(&message, host.as_ref(), &images, cancel).await {
+            Ok(text) => json!({ "callId": number, "ok": true, "output": text }),
+            Err(reason) => json!({ "callId": number, "ok": false, "output": reason }),
+        };
+        (number, reply)
+    }
+    .boxed()
+}
+
+/// The host's arguments for a recall, from what the engine sent: only the known fields, each
+/// checked again here (the engine checks them for the cell's sake; this is the host's guard).
+fn recall_args(message: &Value) -> Result<Value, String> {
+    let action = message["action"]
+        .as_str()
+        .filter(|action| ["search", "errors", "read", "image"].contains(action))
+        .ok_or("recall: unknown action")?;
+    let mut args = json!({ "action": action });
+    for key in ["query", "id"] {
+        match &message[key] {
+            Value::Null => {}
+            Value::String(text) => args[key] = json!(text),
+            _ => return Err(format!("recall: {key} must be a string")),
+        }
+    }
+    for (key, min) in [("from", 1), ("count", 1), ("index", 1), ("offset", 0)] {
+        match &message[key] {
+            Value::Null => {}
+            value => match value.as_u64().filter(|number| *number >= min) {
+                Some(number) => args[key] = json!(number),
+                None => return Err(format!("recall: {key} must be an integer of {min} or more")),
+            },
+        }
+    }
+    if matches!(action, "read" | "image") && args["id"].as_str().is_none_or(str::is_empty) {
+        return Err(format!("recall: {action} needs the id of a result"));
+    }
+    Ok(args)
+}
+
+fn recall_text(output: &ToolOutput) -> String {
+    output
+        .content
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::Text { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+async fn recall_call(
+    message: &Value,
+    host: &dyn Host,
+    images: &Mutex<ImageSlot>,
+    cancel: CancellationToken,
+) -> Result<String, String> {
+    let args = recall_args(message)?;
+    if !host.recall_enabled() {
+        return Err("recall is not available in this task".into());
+    }
+    let wants_image = args["action"] == "image";
+    if wants_image {
+        let mut slot = lock(images);
+        if slot.reserved {
+            return Err("a call adds one image at most, and this one has it; ask for the next image in another js call".into());
+        }
+        slot.reserved = true;
+    }
+    let release = || {
+        if wants_image {
+            lock(images).reserved = false;
+        }
+    };
+    let result = tokio::select! {
+        result = host.recall(args) => result,
+        // As a command stopped with its cell: a text, so that a recall nobody awaits does not
+        // surface as an unhandled rejection in the next call.
+        () = cancel.cancelled() => {
+            release();
+            return Ok("[aborted]".into());
+        }
+    };
+    let failed = |reason: String| -> Result<String, String> {
+        release();
+        Err(if reason.trim().is_empty() {
+            "recall failed".to_string()
+        } else {
+            reason
+        })
+    };
+    let output = match result {
+        Ok(output) if output.is_error => return failed(recall_text(&output)),
+        Ok(output) => output,
+        Err(reason) => return failed(reason),
+    };
+    let mut text = recall_text(&output);
+    if wants_image {
+        let image = output.content.iter().find_map(|block| match block {
+            ContentBlock::Image { data, .. } => (data.len() <= IMAGE_LIMIT).then(|| block.clone()),
+            _ => None,
+        });
+        match image {
+            Some(block) => {
+                lock(images).block = Some(block);
+                if text.trim().is_empty() {
+                    text = "[the image is added to this call's result]".into();
+                }
+            }
+            None if output
+                .content
+                .iter()
+                .any(|block| matches!(block, ContentBlock::Image { .. })) =>
+            {
+                return failed("the image is too large to add".into());
+            }
+            None => release(),
+        }
+    }
+    Ok(text)
 }
 
 async fn run_command(

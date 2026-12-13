@@ -354,7 +354,7 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
         .flatten();
     let (asks, mut questions) = mpsc::unbounded_channel();
     let mut tools: Vec<Arc<dyn Tool>> = match &ptc_turn {
-        Some(turn) => vec![turn.tool(&tasks, &live, &asks)],
+        Some(turn) => vec![turn.tool(&tasks, &live, &asks, history_store.clone())],
         None if basic_tools_on => builtin_tools(&shell)
             .into_iter()
             .map(|tool| match escalation {
@@ -364,6 +364,12 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
             .collect(),
         None => Vec::new(),
     };
+
+    if ptc_turn.is_none()
+        && let Some(history) = &history_store
+    {
+        tools.push(Arc::new(history.clone()));
+    }
 
     // The MCP tool list is taken anew every turn.
     let configured = match side || mcp_scope != McpScope::All || !external_mcp_on {

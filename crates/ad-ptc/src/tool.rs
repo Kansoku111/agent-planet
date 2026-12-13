@@ -14,6 +14,9 @@ use crate::session::Engines;
 
 pub const TOOL_NAME: &str = "js";
 
+/// The most of a cell's unclipped output (UTF-8 bytes) handed back as `archiveText`.
+pub const ARCHIVE_LIMIT: usize = 1024 * 1024;
+
 /// One `sh` of a running cell.
 #[derive(Clone, Debug)]
 pub struct ShCall {
@@ -66,6 +69,26 @@ pub trait Host: Send + Sync {
     /// What the cell gets back for a command; `result` is none when it did not run.
     fn finished(&self, _call: &ShCall, _result: Option<&CommandResult>, text: String) -> String {
         text
+    }
+
+    /// Whether the app keeps the results of earlier tool calls for the cells to ask for. If so,
+    /// a cell has `recall` (ptc/engine/PROTOCOL.md), a cell whose output was clipped has the
+    /// whole text in the output's `details["archiveText"]` (up to [`ARCHIVE_LIMIT`] bytes; past
+    /// it, or where it is not known, `details["archiveIncomplete"]` is true instead; neither key
+    /// for an output that was not clipped: its text is whole), and the cell's
+    /// `details["ops"]["recall"]` counts its recall calls.
+    fn recall_enabled(&self) -> bool {
+        false
+    }
+
+    /// One `recall` call of a cell: `{action: "search" | "errors" | "read" | "image", query?,
+    /// id?, from?, count?, index?, offset?}` (`id` a string, `from` and `index` counted from 1,
+    /// `offset` from 0; checked before the call). The text goes to the cell as a plain string.
+    /// An `image` action's first image block is added to the cell's result and never reaches the
+    /// cell; other actions' images are dropped. An `Err`, or an output with `is_error`, is the
+    /// failure the cell's call throws.
+    async fn recall(&self, _args: Value) -> Result<ToolOutput, String> {
+        Err("recall is not available".into())
     }
 }
 
