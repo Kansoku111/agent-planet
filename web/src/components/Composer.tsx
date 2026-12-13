@@ -1,4 +1,4 @@
-import { memo, useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react'
+import { memo, useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type RefObject } from 'react'
 import { ArrowUp, Clock3, CornerDownRight, Loader2, Paperclip, Square, X } from 'lucide-react'
 import { act, isTouch, removeQueued, retryQueued, sendMessage, setState, startCustomTask, startThread, steerQueued, uploadAttachment, useStore } from '../store'
 import type { Attachment, PermissionMode, ThreadSummary } from '../types'
@@ -9,9 +9,14 @@ import { PtcToggle } from './PtcToggle'
 import { AttachmentStrip } from './AttachmentStrip'
 import { ChatGptLimitChip } from './ChatGptUsage'
 import { insertSkill, SkillPicker } from './SkillPicker'
+import { PromptPresets } from './PromptPresets'
 import { composerDraftKey, getDraft, holdNewComposer, imeComposing, useDraft } from '../drafts'
 
-export const Composer = memo(function Composer({ thread, autoFocus }: { thread?: ThreadSummary; autoFocus?: boolean }) {
+export const Composer = memo(function Composer({ thread, autoFocus, inputRef }: {
+  thread?: ThreadSummary
+  autoFocus?: boolean
+  inputRef?: RefObject<HTMLTextAreaElement | null>
+}) {
   const key = composerDraftKey(thread?.id)
   const draft = useStore((state) => state.draft)
   const queued = useStore((state) => (thread ? state.queued[thread.id] : undefined)) ?? []
@@ -21,7 +26,8 @@ export const Composer = memo(function Composer({ thread, autoFocus }: { thread?:
   const [uploading, setUploading] = useState(0)
   const [sending, setSending] = useState(false)
   const [dragging, setDragging] = useState(false)
-  const input = useRef<HTMLTextAreaElement>(null)
+  const ownInput = useRef<HTMLTextAreaElement>(null)
+  const input = inputRef ?? ownInput
   const fileInput = useRef<HTMLInputElement>(null)
 
   // Keep the field reserved across the render that replaces an upload with its file.
@@ -201,6 +207,7 @@ export const Composer = memo(function Composer({ thread, autoFocus }: { thread?:
               event.target.value = ''
             }}
           />
+          {thread && <PromptPresets workspace={thread.workspace} draftKey={key} input={input} />}
           {(thread?.workspace ?? draft.workspace) && !thread?.ab && (
             <SkillPicker source={{ kind: 'rpi', workspace: (thread?.workspace ?? draft.workspace)!, threadId: thread?.id }} onSelect={(name) => {
               const element = input.current

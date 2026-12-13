@@ -5,7 +5,7 @@
 // that the other does not follow fails one of them. Requests not listed are still unchecked.
 import type { UsageDisplay } from '../shared/usage-score.js'
 import type {
-  CustomInstructionItem, CustomModel, LocalLlmThinking, PermissionMode, RouteParent, Settings, SideChatKind, SubagentRoute, TeamPreset, TeamSettings, TeamTag, Theme, ToolMode,
+  CustomInstructionItem, CustomModel, LocalLlmThinking, PermissionMode, PromptPreset, RouteParent, Settings, SideChatKind, SubagentRoute, TeamPreset, TeamSettings, TeamTag, Theme, ToolMode,
 } from './types'
 
 type Choice = { model?: string | null; effort?: string | null }
@@ -79,6 +79,7 @@ export type SettingsPatch = {
     temperature?: number | null
   }
   agentTeams?: TeamSettingsPatch
+  promptPresets?: Record<string, Partial<Omit<PromptPreset, 'id'>> | null>
   /** Merged by name; null removes one. */
   teamPresets?: Record<string, Omit<TeamPreset, 'name'> | null>
   /** Merged by tag without case; null removes one. */

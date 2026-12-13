@@ -121,6 +121,7 @@ export type TeamLeaderProvider = Exclude<TeamProvider, 'custom'>
 export type TeamPersonalizeMode = 'off' | 'leader' | 'all'
 /** `tag` names a role the leader spawns by; `harness` is what that role's children are told. */
 export type TeamModelChoice = { provider: TeamProvider; model: string; effort: string | null; tag?: string | null; harness?: string | null }
+export type PromptPreset = { id: string; name: string; text: string; workspace: string | null; favorite: boolean }
 /** A saved set of child models and how many children may be open, to load into a team's settings. */
 export type TeamPreset = { name: string; maxChildren: number; models: TeamModelChoice[] }
 /** A starred role, to give a child model in any later team. */
@@ -504,6 +505,7 @@ export interface Settings extends UsageDisplay {
   agentTeams: TeamSettings
   /** In the order they were first saved. */
   teamPresets?: TeamPreset[]
+  promptPresets?: PromptPreset[]
   /** Starred roles, in the order they were first saved. */
   teamTags?: TeamTag[]
   /** Read only by the parent or only by the child agents of TM (server/team-harness.js). */

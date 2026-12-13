@@ -138,6 +138,9 @@ pub(super) fn apply(settings: &mut Settings, patch: &Value) -> Result<()> {
     if let Some(value) = patch.get("teamPresets") {
         team_presets(next, record(value, "teamPresets")?)?;
     }
+    if let Some(value) = patch.get("promptPresets") {
+        super::prompt::merge(&mut next.prompt_presets, record(value, "promptPresets")?)?;
+    }
     if let Some(value) = patch.get("teamTags") {
         team_tags(next, record(value, "teamTags")?)?;
     }

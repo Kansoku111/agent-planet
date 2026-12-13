@@ -1,12 +1,15 @@
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 import { KeyRound, PanelLeftOpen, Sparkles } from 'lucide-react'
 import { setState, useStore } from '../store'
 import { Composer } from './Composer'
+import { composerDraftKey } from '../drafts'
+import { PromptPresets } from './PromptPresets'
 import { pickDefaultModel, WorkspacePicker } from './Pickers'
 
 export function Home() {
   const server = useStore((state) => state.server)
   const draft = useStore((state) => state.draft)
+  const input = useRef<HTMLTextAreaElement>(null)
   const sidebarOpen = useStore((state) => state.sidebarOpen)
 
   // Choose a usable model once accounts and the catalog are known.
@@ -38,6 +41,7 @@ export function Home() {
             value={draft.workspace}
             onChange={(workspace) => setState((state) => ({ draft: { ...state.draft, workspace } }))}
           />
+          <PromptPresets home workspace={draft.workspace} draftKey={composerDraftKey()} input={input} />
         </div>
 
         {noAccount && (
@@ -56,7 +60,7 @@ export function Home() {
         )}
 
         <div className="home-composer">
-          <Composer autoFocus />
+          <Composer autoFocus inputRef={input} />
         </div>
       </div>
     </div>

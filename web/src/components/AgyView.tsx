@@ -15,6 +15,7 @@ import { useConversationScroll } from './useConversationScroll'
 import { UsageRing } from './UsageRing'
 import { SessionDataPanel } from './SessionDataPanel'
 import { insertSkill, SkillPicker } from './SkillPicker'
+import { PromptPresets } from './PromptPresets'
 import { SubagentToggle } from './ThreadView'
 import { SubagentPanel } from './SubagentPanel'
 
@@ -120,6 +121,7 @@ export function AgyView({ taskId }: { taskId: string }) {
       <textarea {...ime.fieldProps} rows={1} value={text} aria-label="Antigravity に送るメッセージ" placeholder={working ? '作業が終わってから送信できます' : 'Antigravity に送るメッセージ'} onChange={(event) => setText(event.target.value)} onPaste={(event) => { if (event.clipboardData.files.length) { event.preventDefault(); void addFiles([...event.clipboardData.files]) } }} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey && !imeComposing(event) && !isTouch()) { event.preventDefault(); void send() } }} />
       <div className="composer-bar"><div className="composer-left">
         <button type="button" className="icon-button" aria-label="画像を添付" onClick={() => input.current?.click()}><Paperclip size={16} /></button><input ref={input} type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden onChange={(event) => { void addFiles([...event.target.files ?? []]); event.target.value = '' }} />
+        <PromptPresets workspace={task.workspace} draftKey={draftKey} input={ime.fieldProps.ref} />
         <SkillPicker source={{ kind: 'agy', taskId }} onSelect={(name, known) => {
           const element = ime.fieldProps.ref.current
           const next = insertSkill('agy', getDraft(draftKey), 0, 0, name, known)

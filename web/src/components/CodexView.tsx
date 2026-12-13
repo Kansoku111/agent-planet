@@ -18,6 +18,7 @@ import { UsageRing } from './UsageRing'
 import { SessionDataPanel } from './SessionDataPanel'
 import { AgentTaskHeader, StopButton } from './AgentTaskHeader'
 import { insertSkill, SkillPicker } from './SkillPicker'
+import { PromptPresets } from './PromptPresets'
 import { UNUSABLE_CUSTOM_NAME, customModelOf, harnessCustoms } from '../model-selection'
 
 export function CodexView({ taskId }: { taskId: string }) {
@@ -122,6 +123,7 @@ export function CodexView({ taskId }: { taskId: string }) {
       <textarea {...ime.fieldProps} rows={2} value={text} aria-label="メッセージ" placeholder={working ? '追加指示を入力…' : 'Codex に送るメッセージ'} onChange={(event) => setText(event.target.value)} onPaste={(event) => { if (event.clipboardData.files.length) { event.preventDefault(); void addFiles([...event.clipboardData.files]) } }} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey && !imeComposing(event) && !isTouch()) { event.preventDefault(); void send() } }} />
       <div className="composer-bar"><div className="composer-left">
         <button type="button" className="icon-button" aria-label="画像を添付" disabled={Boolean(teamChild)} onClick={() => input.current?.click()}><Paperclip size={16} /></button><input ref={input} type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden onChange={(event) => { void addFiles([...event.target.files ?? []]); event.target.value = '' }} />
+        <PromptPresets workspace={task.workspace} draftKey={draftKey} input={ime.fieldProps.ref} />
         {!task.ab && !teamChild && <SkillPicker source={{ kind: 'codex', taskId }} onSelect={(name) => {
           const element = ime.fieldProps.ref.current, current = getDraft(draftKey)
           const start = element?.selectionStart ?? current.length

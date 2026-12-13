@@ -786,6 +786,130 @@ fn team_presets_are_saved_by_name() {
 }
 
 #[test]
+fn prompt_presets_start_with_defaults_and_stay_as_saved() {
+    let home = tempfile::tempdir().unwrap();
+    let (store, _) = open(home.path());
+    let defaults = store.get().prompt_presets.clone();
+    assert_eq!(defaults.len(), 6);
+    let value = serde_json::to_value(&*store.get()).unwrap();
+    assert_eq!(value["promptPresets"][0]["workspace"], Value::Null);
+    assert_eq!(value["promptPresets"][0]["favorite"], false);
+    for preset in &defaults {
+        // The built-in file follows the rules a saved preset is held to.
+        let patch = json!({"promptPresets": {preset.id.clone(): {
+            "name": preset.name, "text": preset.text,
+            "workspace": preset.workspace, "favorite": preset.favorite}}});
+        store.update(&patch).unwrap();
+        assert_eq!(store.get().prompt_presets, defaults);
+    }
+    // A saved settings file without the key still gets them.
+    std::fs::write(home.path().join(SETTINGS_FILE), r#"{"theme":"light"}"#).unwrap();
+    let (old, _) = open(home.path());
+    assert_eq!(old.get().prompt_presets, defaults);
+    // Deleting all of them is kept after a restart.
+    let ids: serde_json::Map<String, Value> = defaults
+        .iter()
+        .map(|preset| (preset.id.clone(), Value::Null))
+        .collect();
+    old.update(&json!({"promptPresets": ids})).unwrap();
+    assert!(old.get().prompt_presets.is_empty());
+    assert_eq!(saved(home.path())["promptPresets"], json!([]));
+    let (reopened, recovery) = open(home.path());
+    assert_eq!(recovery, None);
+    assert!(reopened.get().prompt_presets.is_empty());
+}
+
+#[test]
+fn prompt_presets_are_merged_by_id() {
+    let home = tempfile::tempdir().unwrap();
+    let (store, _) = open(home.path());
+    let save = |patch: Value| store.update(&json!({"promptPresets": patch}));
+    let text = "一行目\n\n  字下げ\n";
+    save(json!({"mine_1": {"name": " 自分用 ", "text": text,
+        "workspace": "C:/work/a", "favorite": true}}))
+    .unwrap();
+    let kept = store.get().prompt_presets.clone();
+    let mine = kept.iter().find(|p| p.id == "mine_1").unwrap();
+    assert_eq!(kept.len(), 7);
+    assert_eq!(
+        (
+            &*mine.name,
+            &*mine.text,
+            mine.workspace.as_deref(),
+            mine.favorite
+        ),
+        ("自分用", text, Some("C:/work/a"), true)
+    );
+    // Other presets are left alone; a saved id keeps its place; null makes it shared.
+    save(json!({"mine_1": {"name": "改名", "text": "x", "workspace": null, "favorite": false}}))
+        .unwrap();
+    let now = store.get().prompt_presets.clone();
+    assert_eq!(now.len(), 7);
+    assert_eq!(now[..6], kept[..6]);
+    assert_eq!(
+        (
+            &*now[6].name,
+            &*now[6].text,
+            &now[6].workspace,
+            now[6].favorite
+        ),
+        ("改名", "x", &None, false)
+    );
+    // A field left out keeps its saved value.
+    save(json!({"mine_1": {"favorite": true}})).unwrap();
+    assert_eq!(store.get().prompt_presets[6].text, "x");
+    assert!(store.get().prompt_presets[6].favorite);
+    let (reopened, _) = open(home.path());
+    assert_eq!(reopened.get().prompt_presets, store.get().prompt_presets);
+
+    let before = store.get().prompt_presets.clone();
+    let entry = |name: &str, text: &str| json!({"name": name, "text": text});
+    for wrong in [
+        json!({"": entry("a", "b")}),
+        json!({"a b": entry("a", "b")}),
+        json!({"あ": entry("a", "b")}),
+        json!({"a".repeat(65): entry("a", "b")}),
+        json!({"x": entry("", "b")}),
+        json!({"x": entry("  ", "b")}),
+        json!({"x": entry("a\nb", "b")}),
+        json!({"x": entry(&"あ".repeat(61), "b")}),
+        json!({"x": entry("a", "")}),
+        json!({"x": entry("a", " \n ")}),
+        json!({"x": entry("a", &"あ".repeat(20_001))}),
+        json!({"x": {"name": "a"}}),
+        json!({"x": {"text": "b"}}),
+        json!({"x": {"name": "a", "text": "b", "workspace": ""}}),
+        json!({"x": {"name": "a", "text": "b", "workspace": 3}}),
+        json!({"x": {"name": "a", "text": "b", "favorite": "yes"}}),
+        json!({"x": {"name": 1, "text": "b"}}),
+        json!({"x": "text"}),
+        json!({"ok": entry("a", "b"), "bad id": entry("a", "b")}),
+        json!({"ok": entry("a", "b"), "x": entry("", "b")}),
+    ] {
+        assert!(save(wrong.clone()).is_err(), "{wrong}");
+        assert_eq!(store.get().prompt_presets, before, "{wrong}");
+    }
+    assert!(store.update(&json!({"promptPresets": [1]})).is_err());
+    // The limit: 100 in all, and a patch that removes as it adds stays inside it.
+    let many: serde_json::Map<String, Value> = (0..93)
+        .map(|n| (format!("p{n}"), entry("n", "t")))
+        .collect();
+    save(Value::Object(many)).unwrap();
+    assert_eq!(store.get().prompt_presets.len(), 100);
+    assert!(save(json!({"over": entry("n", "t")})).is_err());
+    save(json!({"over": entry("n", "t"), "p0": null})).unwrap();
+    assert_eq!(store.get().prompt_presets.len(), 100);
+    assert!(save(json!({"over": entry("m", "u")})).is_ok());
+    save(json!({"nothing": null})).unwrap();
+    let saved = store.get();
+    let over = saved
+        .prompt_presets
+        .iter()
+        .find(|p| p.id == "over")
+        .unwrap();
+    assert_eq!(over.text, "u");
+}
+#[test]
 fn starred_team_tags_are_saved_by_tag() {
     let home = tempfile::tempdir().unwrap();
     let (store, _) = open(home.path());

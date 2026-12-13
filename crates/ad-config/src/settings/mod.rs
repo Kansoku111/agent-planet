@@ -6,6 +6,7 @@
 //! where it belongs now. Other unknown keys are kept and written back.
 
 mod load;
+mod prompt;
 mod team;
 mod update;
 
@@ -24,6 +25,10 @@ use crate::fsio::{self, Access};
 /// The project colors the UI offers (web/src/projectColors.ts), numbered from 0.
 pub const PROJECT_COLOR_COUNT: i64 = 24;
 
+pub use prompt::{
+    MAX_PROMPT_PRESETS, PROMPT_PRESET_ID_MAX, PROMPT_PRESET_NAME_MAX, PROMPT_PRESET_TEXT_MAX,
+    PromptPreset,
+};
 pub use team::{
     CUSTOM_PROVIDER, MAX_CHILDREN_LIMIT, MAX_TEAM_MODELS, MAX_TEAM_PRESETS, MAX_TEAM_TAGS,
     RETIRED_PROVIDERS, TEAM_PRESET_NAME_MAX, TEAM_PROVIDERS, TEAM_ROLE_HARNESS_MAX, TEAM_TAG_MAX,
@@ -367,6 +372,9 @@ pub struct Settings {
     pub team_presets: Vec<TeamPreset>,
     /// Starred roles, in the order they were first saved.
     pub team_tags: Vec<TeamTag>,
+    /// Instruction texts shared by every screen. A settings file without the key starts with
+    /// the built-in ones; a saved list, even an empty one, is kept as it is.
+    pub prompt_presets: Vec<PromptPreset>,
     pub tm_parent_harness: String,
     pub tm_child_harness: String,
     pub tm_parent_harness_enabled: bool,
@@ -420,6 +428,7 @@ impl Default for Settings {
             agent_teams: TeamSettings::default(),
             team_presets: Vec::new(),
             team_tags: Vec::new(),
+            prompt_presets: prompt::default_presets(),
             tm_parent_harness: String::new(),
             tm_child_harness: String::new(),
             tm_parent_harness_enabled: true,

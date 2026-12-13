@@ -26,6 +26,7 @@ import { TerminalChat, useConversation } from './TerminalChat'
 import { SessionDataPanel } from './SessionDataPanel'
 import { TerminalModelPicker } from './TerminalPickers'
 import { insertSkill, SkillPicker } from './SkillPicker'
+import { PromptPresets } from './PromptPresets'
 import { RenameInput } from './RenameInput'
 import { WorkChip } from './WorkChip'
 
@@ -210,8 +211,9 @@ function wheel(term: Terminal, terminalId: string, up: boolean) {
  * Claude Code while it works and the field is empty. The keys a phone's keyboard
  * does not have (`showKeys`) are for what the chat cannot answer.
  */
-function TouchKeys({ terminalId, term, working, showKeys, showComposer, tools, extra, onSent }: {
+function TouchKeys({ terminalId, workspace, term, working, showKeys, showComposer, tools, extra, onSent }: {
   terminalId: string
+  workspace: string
   term: Terminal | null
   working: boolean
   showKeys: boolean
@@ -358,6 +360,7 @@ function TouchKeys({ terminalId, term, working, showKeys, showComposer, tools, e
                 void attach(event.target.files)
                 event.target.value = ''
               }} />
+              <PromptPresets workspace={workspace} draftKey={`terminal:${terminalId}`} input={ime.fieldProps.ref} />
               <SkillPicker source={{ kind: 'claude', terminalId }} onSelect={(name, known) => {
                 const element = ime.fieldProps.ref.current
                 const next = insertSkill('claude', getDraft(`terminal:${terminalId}`), 0, 0, name, known)
@@ -752,6 +755,7 @@ export function TerminalView({ terminalId }: { terminalId: string }) {
           {touchShown && (
             <TouchKeys
               terminalId={terminalId}
+              workspace={terminal.workspace}
               term={screen ? term : null}
               working={terminal.activity === 'running'}
               // The screen has no other way to be answered on a phone; the chat answers with buttons.
