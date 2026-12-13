@@ -340,6 +340,12 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
     setImmediate(() => turn?.onInterrupt?.())
     return
   }
+  if (method === 'account/rateLimits/read' && control().limitsError) return fail(id, control().limitsError)
+  if (method === 'account/read' && params.refreshToken) {
+    const { refreshError, afterRefresh } = control()
+    if (refreshError) return fail(id, refreshError)
+    if (afterRefresh) change(afterRefresh)
+  }
   const handler = handlers[method]
   if (!handler) return fail(id, `unknown method ${method}`)
   respond(id, handler(params))

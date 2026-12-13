@@ -132,7 +132,10 @@ impl Tracker {
             Err(error) => {
                 tracing::warn!("cannot read the Codex usage limits: {error}");
                 self.snapshot = None;
-                json!({ "status": "error", "message": FAILED })
+                let message = error
+                    .downcast_ref::<crate::install::VersionMismatch>()
+                    .map_or_else(|| FAILED.to_owned(), ToString::to_string);
+                json!({ "status": "error", "message": message })
             }
         }
     }

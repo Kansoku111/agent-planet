@@ -9,6 +9,20 @@ use anyhow::{Context as _, bail};
 /// The version in package.json. The protocol types this crate builds on (schema/) come from it.
 pub const CODEX_VERSION: &str = "0.177.4";
 
+#[derive(Debug)]
+pub(crate) struct VersionMismatch;
+
+impl std::fmt::Display for VersionMismatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "同梱の Codex の版が一致しません（{CODEX_VERSION} が必要）。Agent Planet を再起動してください。ソース版は「ビルドして再起動」を選んでください。"
+        )
+    }
+}
+
+impl std::error::Error for VersionMismatch {}
+
 /// A program to start as the app-server.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Program {
@@ -70,7 +84,7 @@ pub fn bundled_codex(roots: &[PathBuf]) -> anyhow::Result<PathBuf> {
         .and_then(|manifest| manifest["version"].as_str().map(str::to_string))
         .with_context(|| format!("cannot read {}", manifest.display()))?;
     if version != CODEX_VERSION {
-        bail!("Agent Planet requires bundled Codex {CODEX_VERSION}");
+        bail!(VersionMismatch);
     }
     let executable = if cfg!(windows) { "codex.exe" } else { "codex" };
     // npm puts the platform package beside the launcher, or inside it.
@@ -165,6 +179,12 @@ mod tests {
         install(&root, "0.1.0");
         let other = bundled_codex(std::slice::from_ref(&root)).unwrap_err();
         assert!(other.to_string().contains(CODEX_VERSION), "{other}");
+        let usage = crate::limits::Tracker::default().read(Err(other), 0);
+        assert_eq!(usage["status"], "error");
+        assert!(
+            usage["message"].as_str().unwrap().contains("再起動"),
+            "{usage}"
+        );
 
         let mine = root.join("my-codex.exe");
         std::fs::write(&mine, "").unwrap();

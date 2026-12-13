@@ -100,6 +100,72 @@ async fn sign_in_models_usage_and_sign_out() {
     assert!(runtime.is_empty(), "{runtime:?}");
 }
 
+const EXPIRED: &str = "failed to fetch codex rate limits: GET /wham/usage failed: 401 Unauthorized; body={\"error\":{\"code\":\"token_expired\"}}";
+
+#[tokio::test]
+async fn usage_recovers_an_expired_token_even_with_two_readers() {
+    let folder = Folder::new();
+    folder.control(json!({ "limitsError": EXPIRED, "afterRefresh": { "limitsError": null } }));
+    let setup = open(&folder);
+    let (first, second) = tokio::join!(
+        setup.gp.refresh_usage(),
+        setup.gp.usage_within(Duration::ZERO)
+    );
+    for usage in [first, second, setup.gp.usage()] {
+        assert_eq!(usage["status"], "ok", "{usage}");
+        assert_eq!(usage["windows"][0]["usedPercent"], 25.0);
+    }
+    let reads = folder.sent("account/read");
+    assert_eq!(
+        reads.iter().filter(|p| p["refreshToken"] == true).count(),
+        1
+    );
+    assert_eq!(folder.sent("account/rateLimits/read").len(), 3);
+    setup.gp.shutdown().await;
+    assert_conforms(&folder);
+}
+
+#[tokio::test]
+async fn usage_retries_only_auth_failures_and_only_once_while_signed_in() {
+    for (error, mut control, status, reads, refreshes) in [
+        (EXPIRED, json!({}), "error", 2, 1),
+        (
+            EXPIRED,
+            json!({ "refreshError": "refresh rejected" }),
+            "error",
+            1,
+            1,
+        ),
+        (
+            EXPIRED,
+            json!({ "afterRefresh": { "signedIn": false } }),
+            "signed-out",
+            1,
+            1,
+        ),
+        ("503 Service Unavailable", json!({}), "error", 1, 0),
+    ] {
+        let folder = Folder::new();
+        control["limitsError"] = json!(error);
+        folder.control(control);
+        let setup = open(&folder);
+        let usage = setup.gp.refresh_usage().await;
+        assert_eq!(usage["status"], status);
+        assert!(!usage.to_string().contains(error));
+        assert_eq!(folder.sent("account/rateLimits/read").len(), reads);
+        let accounts = folder.sent("account/read");
+        assert_eq!(
+            accounts
+                .iter()
+                .filter(|p| p["refreshToken"] == true)
+                .count(),
+            refreshes
+        );
+        setup.gp.shutdown().await;
+        assert_conforms(&folder);
+    }
+}
+
 #[tokio::test]
 async fn a_device_code_sign_in_can_be_cancelled_and_keeps_the_server_up() {
     let folder = Folder::new();

@@ -207,9 +207,13 @@ impl AccountService {
     /// Reads the account from Codex.
     pub async fn read(&self) -> anyhow::Result<Account> {
         let _lease = self.server.lease().await?;
+        self.read_account(false).await
+    }
+
+    async fn read_account(&self, refresh_token: bool) -> anyhow::Result<Account> {
         let reply = self
             .server
-            .request("account/read", json!({ "refreshToken": false }))
+            .request("account/read", json!({ "refreshToken": refresh_token }))
             .await?;
         let account = &reply["account"];
         let chatgpt = account["type"] == "chatgpt";
@@ -331,13 +335,29 @@ impl AccountService {
     /// The raw usage limits; `None` when not signed in.
     pub async fn rate_limits(&self) -> anyhow::Result<Option<Value>> {
         let _lease = self.server.lease().await?;
-        if !self.read().await?.signed_in {
+        // account/read can still report a signed-in account when the usage endpoint
+        // rejects its access token. Only Codex owns the refresh token.
+        let result = match self.read_limits(false).await {
+            Err(error) if unauthorized(&error) => self.read_limits(true).await,
+            result => result,
+        };
+        // The RPC error may contain the entire HTTP body. Keep it out of the log.
+        result.context("Codex usage request failed")
+    }
+
+    async fn read_limits(&self, refresh_token: bool) -> anyhow::Result<Option<Value>> {
+        if !self.read_account(refresh_token).await?.signed_in {
             return Ok(None);
         }
-        Ok(Some(
-            self.server
-                .request("account/rateLimits/read", Value::Null)
-                .await?,
-        ))
+        self.server
+            .request("account/rateLimits/read", Value::Null)
+            .await
+            .map(Some)
     }
+}
+
+// Codex includes the HTTP status in the RPC message, not the JSON-RPC error code.
+fn unauthorized(error: &anyhow::Error) -> bool {
+    let message = error.to_string();
+    message.contains("401 Unauthorized") || message.contains("\"token_expired\"")
 }

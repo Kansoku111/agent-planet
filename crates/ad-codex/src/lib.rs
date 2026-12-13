@@ -108,6 +108,8 @@ pub struct Gp {
     pub images: Images,
     codex_home: PathBuf,
     shared: Mutex<Shared>,
+    /// Startup, manual and post-turn reads must not rotate the same token concurrently.
+    usage_read: tokio::sync::Mutex<()>,
     /// One account change is handled at a time.
     account_change: tokio::sync::Mutex<()>,
     sink: Sink,
@@ -195,6 +197,7 @@ impl Gp {
                 account,
                 codex_home,
                 shared: Mutex::default(),
+                usage_read: tokio::sync::Mutex::new(()),
                 account_change: tokio::sync::Mutex::new(()),
                 sink: options.sink.clone(),
                 this: this.clone(),
@@ -288,6 +291,7 @@ impl Gp {
     }
 
     pub async fn refresh_usage(&self) -> Value {
+        let _one = self.usage_read.lock().await;
         let reply = self.account.rate_limits().await;
         let usage = {
             let mut shared = self.shared();
