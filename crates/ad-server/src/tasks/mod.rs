@@ -1010,12 +1010,23 @@ fn attachment_files(transcript: &Transcript) -> Vec<String> {
                 Item::Steer(steer) => {
                     files.extend(steer.images.iter().map(|entry| entry.file.clone()));
                 }
-                Item::Tool(tool) if tool.name == crate::gp::IMAGE_TOOL => {
-                    let output = tool.output.as_deref().unwrap_or("");
-                    files.extend(output.lines().filter_map(|line| {
-                        line.strip_prefix("[agent-desk-preview] ")
-                            .map(str::to_string)
-                    }));
+                Item::Tool(tool) => {
+                    if tool.name == crate::gp::IMAGE_TOOL {
+                        let output = tool.output.as_deref().unwrap_or("");
+                        files.extend(output.lines().filter_map(|line| {
+                            line.strip_prefix("[agent-desk-preview] ")
+                                .map(str::to_string)
+                        }));
+                    }
+                    // The pictures the tool returned (transcript.rs), whatever its name.
+                    if let Some(Value::Array(pictures)) = tool.extra.get("images") {
+                        files.extend(
+                            pictures
+                                .iter()
+                                .filter_map(|file| file.as_str())
+                                .map(str::to_string),
+                        );
+                    }
                 }
                 _ => {}
             }
@@ -1112,7 +1123,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_image_tool_names_attachments() {
+    fn only_the_image_tool_and_kept_pictures_name_attachments() {
         let tool = |name: &str, preview: &str| {
             json!({
                 "type": "tool",
@@ -1133,13 +1144,17 @@ mod tests {
                     tool(crate::gp::IMAGE_TOOL, "drawn"),
                     tool("read", "someone-elses"),
                     tool("shell", "another"),
+                    {
+                        "type": "tool", "id": "shot", "name": "mcp__chrome__take_screenshot",
+                        "status": "completed", "output": "（画像）", "images": ["shot.png"],
+                    },
                 ],
             }],
         }))
         .unwrap();
         let mut files = attachment_files(&transcript);
         files.sort();
-        assert_eq!(files, ["drawn.png", "sent.png"]);
+        assert_eq!(files, ["drawn.png", "sent.png", "shot.png"]);
     }
 
     #[test]

@@ -126,6 +126,29 @@ pub fn add(dir: &Path, upload: Upload) -> anyhow::Result<Value> {
     Ok(json!({ "file": file, "mimeType": upload.mime_type, "name": name }))
 }
 
+/// Saves a picture a tool returned, for the task view to show; its name, or None for a type an
+/// attachment cannot have (the model still got it). The data is base64 as `ContentBlock::Image`.
+pub fn save_tool_picture(
+    dir: &Path,
+    media_type: &str,
+    data: &str,
+) -> anyhow::Result<Option<String>> {
+    let Some((_, extension)) = IMAGE_TYPES.iter().find(|(mime, _)| *mime == media_type) else {
+        return Ok(None);
+    };
+    if data.len() > MAX_BYTES / 3 * 4 + 8 {
+        return Ok(None);
+    }
+    let bytes = STANDARD.decode(data.as_bytes())?;
+    if bytes.is_empty() {
+        return Ok(None);
+    }
+    let file = format!("{}.{extension}", uuid::Uuid::new_v4());
+    std::fs::create_dir_all(dir)?;
+    std::fs::write(dir.join(&file), bytes)?;
+    Ok(Some(file))
+}
+
 /// An attached picture, still to be loaded.
 pub struct Picture {
     pub path: PathBuf,

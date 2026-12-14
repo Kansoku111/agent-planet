@@ -266,6 +266,8 @@ export interface ToolItem {
   changes?: unknown
   /** How often a PTC `js` cell called each helper (ptc/engine/PROTOCOL.md): `{view: 5, sh: 1}`. */
   ops?: unknown
+  /** Attachment files of the pictures the tool returned (an Rpi task's screenshots). */
+  images?: string[]
 }
 
 export interface TextItem {

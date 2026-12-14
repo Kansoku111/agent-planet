@@ -2,6 +2,7 @@
 //! with ACP updates (server/transcript.js).
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use ad_core::{AssistantMessage, ContentBlock, ModelRef, StopReason, ToolOutput, Usage};
@@ -40,6 +41,24 @@ pub fn output_text(output: &ToolOutput) -> String {
         .collect::<Vec<_>>()
         .join("\n");
     shorten(text)
+}
+
+/// The pictures of a tool result as attachment files, in their order.
+fn save_pictures(dir: &std::path::Path, output: &ToolOutput) -> Vec<String> {
+    output
+        .content
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::Image { media_type, data } => crate::attachments::save_tool_picture(
+                dir, media_type, data,
+            )
+            .unwrap_or_else(|error| {
+                tracing::warn!("cannot keep a tool's picture: {error:#}");
+                None
+            }),
+            _ => None,
+        })
+        .collect()
 }
 
 fn shorten(text: String) -> String {
@@ -94,6 +113,10 @@ pub struct Recorder {
     pub context: Option<ContextUsage>,
     /// Where every response is added to the app's totals (設定 → 使用量).
     sums: Option<Arc<UsageSums>>,
+    /// The attachments, where the pictures tools return are kept for the task view. Only a
+    /// task's own turns have it: deleting the task deletes them with its transcript, while a
+    /// subagent's items live in a record of their own and are trimmed.
+    pictures: Option<PathBuf>,
 }
 
 fn item_by_id<'a>(turn: &'a mut Turn, id: &str) -> Option<&'a mut Item> {
@@ -120,9 +143,10 @@ fn text_item(id: String, text: String, thought: bool) -> Item {
 }
 
 impl Recorder {
-    pub fn counting(sums: Option<Arc<UsageSums>>) -> Recorder {
+    pub fn counting(sums: Option<Arc<UsageSums>>, pictures: Option<PathBuf>) -> Recorder {
         Recorder {
             sums,
+            pictures,
             ..Recorder::default()
         }
     }
@@ -392,6 +416,14 @@ impl Recorder {
                     }
                 }
             }
+            // Written under the turn's lock: a screenshot is a few hundred KB, and the item must
+            // name its files in the same change that ends it.
+            if let Some(dir) = &self.pictures {
+                let files = save_pictures(dir, result);
+                if !files.is_empty() {
+                    tool.extra.insert("images".into(), json!(files));
+                }
+            }
         }
         self.open.remove(call_id);
     }
@@ -476,6 +508,31 @@ mod tests {
         let items = serde_json::to_value(&turn.items).unwrap();
         assert_eq!(items[0]["changes"], changes);
         assert!(items[1].get("changes").is_none(), "{items}");
+    }
+
+    #[test]
+    fn pictures_of_a_result_are_kept_for_the_view() {
+        let dir = std::env::temp_dir().join(format!("ad-tool-pictures-{}", uuid::Uuid::new_v4()));
+        let mut turn = turn();
+        let mut recorder = Recorder::counting(None, Some(dir.clone()));
+        let png = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, b"png");
+        let mut output = ToolOutput::text("Took a screenshot.");
+        for media_type in ["image/png", "image/tiff"] {
+            output.content.push(ContentBlock::Image {
+                media_type: media_type.into(),
+                data: png.clone(),
+            });
+        }
+        recorder.tool_start(&mut turn, "c1", "mcp__chrome__take_screenshot", &json!({}));
+        recorder.tool_end(&mut turn, "c1", &output);
+        let items = serde_json::to_value(&turn.items).unwrap();
+        let files = items[0]["images"].as_array().unwrap();
+        assert_eq!(files.len(), 1, "{items}");
+        let file = files[0].as_str().unwrap();
+        assert!(crate::attachments::is_image_file(file) && file.ends_with(".png"));
+        assert_eq!(std::fs::read(dir.join(file)).unwrap(), b"png");
+        assert_eq!(items[0]["output"], "Took a screenshot.\n（画像）\n（画像）");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

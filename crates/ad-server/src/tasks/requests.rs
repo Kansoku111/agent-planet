@@ -244,7 +244,10 @@ impl Tasks {
             cancel: CancellationToken::new(),
             state: Mutex::new(LiveState {
                 transcript,
-                recorder: Recorder::counting(self.usage.get().cloned()),
+                recorder: Recorder::counting(
+                    self.usage.get().cloned(),
+                    Some(self.paths.attachments.clone()),
+                ),
                 approvals: HashMap::new(),
                 // A command runs no conversation that a steer could join.
                 agent: match command {

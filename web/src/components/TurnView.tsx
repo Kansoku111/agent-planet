@@ -124,7 +124,8 @@ const ToolRow = memo(function ToolRow({ item, workspace }: { item: ToolItem; wor
   const Icon = ICONS[summary.icon]
   const running = item.status === 'in_progress' || item.status === 'pending'
   const failed = item.status === 'failed'
-  const expandable = Boolean(summary.detail || summary.files?.length)
+  const pictures = (item.images ?? []).filter((file) => typeof file === 'string')
+  const expandable = Boolean(summary.detail || summary.files?.length || pictures.length)
   return (
     <div className={`tool-row ${item.parentCallId ? 'ptc-child' : ''} ${failed ? 'failed' : ''}`} data-parent-call-id={item.parentCallId}>
       <div className="tool-head">
@@ -175,6 +176,15 @@ const ToolRow = memo(function ToolRow({ item, workspace }: { item: ToolItem; wor
                 <pre>{summary.detail.text}</pre>
               </div>
             )}
+        </div>
+      )}
+      {open && pictures.length > 0 && (
+        <div className="tool-images">
+          {pictures.map((file) => (
+            <a key={file} href={attachmentUrl(file)} target="_blank" rel="noreferrer">
+              <img src={attachmentUrl(file)} alt="ツールの画像" loading="lazy" />
+            </a>
+          ))}
         </div>
       )}
     </div>
