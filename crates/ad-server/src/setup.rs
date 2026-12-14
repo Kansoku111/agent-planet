@@ -41,9 +41,10 @@ pub trait Setup: Send + Sync + 'static {
         Ok(Vec::new())
     }
 
-    /// The standing instructions of 設定 → パーソナライズ for this app's own agent; empty when
-    /// there are none. Read every turn.
-    fn custom_instructions(&self) -> String {
+    /// The standing instructions of 設定 → パーソナライズ for this app's own agent on the model
+    /// `_model` (its id); empty when there are none. Read every turn, so a change of model
+    /// changes the ones kept to some models.
+    fn custom_instructions(&self, _model: &str) -> String {
         String::new()
     }
 

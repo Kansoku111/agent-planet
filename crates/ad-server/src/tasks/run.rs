@@ -217,6 +217,7 @@ pub(super) fn instruction_budget(local: Option<&LocalLlmSettings>) -> usize {
 /// local-only instructions can be supplied independently.
 pub(super) fn personal_instructions(
     setup: &dyn crate::setup::Setup,
+    model: &str,
     local: Option<&LocalLlmSettings>,
     allowed: bool,
 ) -> Option<String> {
@@ -225,10 +226,12 @@ pub(super) fn personal_instructions(
     }
     match local {
         Some(local) => {
-            let global = local.apply_personalize.then(|| setup.custom_instructions());
+            let global = local
+                .apply_personalize
+                .then(|| setup.custom_instructions(model));
             prompt::combine_instructions(global.as_deref(), Some(&local.custom_instructions))
         }
-        None => prompt::user_instructions(&setup.custom_instructions()),
+        None => prompt::user_instructions(&setup.custom_instructions(model)),
     }
 }
 
@@ -572,6 +575,7 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
     });
     let personal = personal_instructions(
         tasks.setup.as_ref(),
+        &selection.model.id,
         local.as_ref(),
         policy.as_ref().is_none_or(|policy| policy.personalize),
     );

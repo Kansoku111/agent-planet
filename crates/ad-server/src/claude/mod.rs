@@ -176,8 +176,8 @@ impl Host for ServerHost {
         self.hook_url.clone()
     }
 
-    fn settings(&self) -> TaskSettings {
-        settings::for_tasks(&self.backend.settings.get())
+    fn settings(&self, model: Option<&str>) -> TaskSettings {
+        settings::for_tasks(&self.backend.settings.get(), model)
     }
 
     /// The desktop tool, image generation and the tool that runs subagents of another kind,
@@ -231,13 +231,14 @@ impl Host for ServerHost {
         task: &str,
         team: &Value,
         workspace: &Path,
+        model: Option<&str>,
     ) -> anyhow::Result<TeamLaunch> {
         let app = self
             .app
             .get()
             .and_then(Weak::upgrade)
             .context("アプリを終了しています")?;
-        app.teams.leader_launch(task, team, workspace)
+        app.teams.leader_launch(task, team, workspace, model)
     }
 
     /// A leader starts only when how its Claude Code is paid is what the user agreed to,

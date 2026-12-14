@@ -91,7 +91,12 @@ impl Tasks {
         if searching {
             system = format!("{system}\n\n{}", crate::web_search::GUIDANCE);
         }
-        let personal = run::personal_instructions(self.setup.as_ref(), local.as_ref(), true);
+        let personal = run::personal_instructions(
+            self.setup.as_ref(),
+            &selection.model.id,
+            local.as_ref(),
+            true,
+        );
         let system = prompt::finish(system, instructions.as_deref(), catalog, personal);
         // Names the model's session, which is closed after the run.
         let session = uuid::Uuid::new_v4().to_string();

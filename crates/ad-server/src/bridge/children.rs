@@ -112,7 +112,7 @@ impl Bridge {
                 return Err(why);
             }
         }
-        let custom = self.backend.settings.get().agy_instructions();
+        let custom = self.backend.settings.get().agy_instructions(Some(model));
         let parts = [agy::HEADLESS_NOTE, note, custom.as_str()];
         let instructions: Vec<&str> = parts.into_iter().filter(|part| !part.is_empty()).collect();
         let session = self.claude.create(NewSession {
@@ -189,7 +189,11 @@ impl Bridge {
         if parent.mode == PermissionMode::WorkspaceWrite {
             return Err(NOT_UNSANDBOXED.into());
         }
-        let instructions = self.backend.settings.get().custom_instructions(true);
+        let instructions = self
+            .backend
+            .settings
+            .get()
+            .custom_instructions(true, Some(model));
         let session = self.claude.create(NewSession {
             workspace: parent.workspace.to_string_lossy().into_owned(),
             model: Some(model.to_string()),

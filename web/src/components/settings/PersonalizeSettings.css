@@ -74,6 +74,21 @@
   white-space: nowrap;
 }
 
+/* 絞り込んだモデル。長くても題名を押し出さないよう省略する。 */
+.instruction-models {
+  flex: 0 1 auto;
+  max-width: 40%;
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.instruction-models::before {
+  content: "· ";
+}
+
 .instruction-chip {
   flex: none;
   padding: 1px 8px;
@@ -121,6 +136,12 @@
   align-self: start;
   line-height: 32px;
   font-size: 12px;
+}
+
+.instruction-models-input {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
 }
 
 .instruction-targets {

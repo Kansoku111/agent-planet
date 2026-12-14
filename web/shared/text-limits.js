@@ -4,6 +4,9 @@
 /** 設定 → パーソナライズ: combined length of the item bodies, including disabled items. */
 export const INSTRUCTIONS_MAX = 10_000
 export const INSTRUCTION_TITLE_MAX = 100
+/** The model names one item may be kept to, and the length of each. */
+export const INSTRUCTION_MODELS_MAX = 10
+export const INSTRUCTION_MODEL_MAX = 64
 
 /**
  * 設定 → エージェントチーム (server/team-harness.js). Every turn of every

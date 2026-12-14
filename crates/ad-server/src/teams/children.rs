@@ -422,7 +422,12 @@ impl Teams {
             text = format!("{text}\n\n{told}");
         }
         if self.personalizes(team, false) {
-            let own = self.app()?.backend.settings.get().custom_instructions(true);
+            let own = self
+                .app()?
+                .backend
+                .settings
+                .get()
+                .custom_instructions(true, Some(&child.model));
             let section = ad_claude::launch::instructions_section(&own);
             if !section.is_empty() {
                 text = format!("{text}\n\n{section}");
@@ -477,7 +482,12 @@ impl Teams {
             role.as_role(),
         );
         if self.personalizes(team, false) {
-            let own = self.app()?.backend.settings.get().agy_instructions();
+            let own = self
+                .app()?
+                .backend
+                .settings
+                .get()
+                .agy_instructions(Some(&child.model));
             if !own.is_empty() {
                 text = format!("{text}\n\n{own}");
             }

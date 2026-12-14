@@ -84,7 +84,10 @@ pub fn open(
             {
                 String::new()
             } else {
-                instructions.settings.get().custom_instructions(false)
+                instructions
+                    .settings
+                    .get()
+                    .custom_instructions(false, task.model.as_deref())
             };
             // A custom model's orchestrator is also told how to work with its worker, a team's
             // child too.

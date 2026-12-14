@@ -47,7 +47,7 @@ impl Host for TestHost {
     fn hook_url(&self) -> String {
         self.url.clone()
     }
-    fn settings(&self) -> TaskSettings {
+    fn settings(&self, _model: Option<&str>) -> TaskSettings {
         TaskSettings::default()
     }
     fn event(&self, event: Event) {

@@ -48,7 +48,10 @@ pub fn open(
             {
                 return String::new();
             }
-            let own = settings.settings.get().agy_instructions();
+            let own = settings
+                .settings
+                .get()
+                .agy_instructions(task.model.as_deref());
             // A custom model's orchestrator is also told how to work with its worker.
             let told = app.map(|app| app.bridge.agy_guidance(task));
             [own, told.unwrap_or_default()]

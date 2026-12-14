@@ -174,6 +174,36 @@ pub struct CustomInstructionItem {
     pub body: String,
     pub enabled: bool,
     pub targets: InstructionTargets,
+    /// Parts of model names (`deepseek`, `gpt-5`, `opus`) the item is kept to; empty for every
+    /// model. A part matches anywhere in the name, case aside, so a new version or a vendor's
+    /// prefix (`anthropic/claude-…`) still matches, and Claude Code's aliases (`opus`) as well as
+    /// its full names. Left out when empty, as saves and windows from before it have it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<String>,
+}
+
+/// How many model names one instruction may name, and how long each may be.
+pub const INSTRUCTION_MODELS_MAX: usize = 10;
+pub const INSTRUCTION_MODEL_MAX: usize = 64;
+
+/// Whether an instruction kept to `patterns` applies to `model`. A model the app does not know
+/// (Claude Code's own default) gets only the instructions kept to no model.
+pub fn instruction_fits_model(patterns: &[String], model: Option<&str>) -> bool {
+    if patterns.is_empty() {
+        return true;
+    }
+    let Some(model) = model.map(str::trim).filter(|model| !model.is_empty()) else {
+        return false;
+    };
+    // The harness prefixes of the app's model values are not part of the name.
+    let model = ["claude:", "codex:", "agy:"]
+        .iter()
+        .find_map(|prefix| model.strip_prefix(prefix))
+        .unwrap_or(model)
+        .to_lowercase();
+    patterns
+        .iter()
+        .any(|pattern| model.contains(&pattern.to_lowercase()))
 }
 
 /// Custom models a user keeps, the longest name, and the hand-offs one request may make.
@@ -471,10 +501,15 @@ impl Settings {
             .count()
     }
 
-    /// The enabled instructions for one kind of agent, joined (`rpi` covers
+    /// The enabled instructions for one kind of agent on `model`, joined (`rpi` covers
     /// this app's own agent and Codex; `claude` Claude Code).
-    pub fn custom_instructions(&self, claude: bool) -> String {
-        self.instructions_for(|targets| if claude { targets.claude } else { targets.rpi })
+    pub fn custom_instructions(&self, claude: bool, model: Option<&str>) -> String {
+        self.instructions_for(
+            model,
+            |targets| {
+                if claude { targets.claude } else { targets.rpi }
+            },
+        )
     }
 
     /// The custom model a value `custom:<id>` names.
@@ -483,15 +518,21 @@ impl Settings {
         self.custom_models.iter().find(|model| model.id == id)
     }
 
-    /// The enabled instructions for Antigravity.
-    pub fn agy_instructions(&self) -> String {
-        self.instructions_for(|targets| targets.agy)
+    /// The enabled instructions for Antigravity on `model`.
+    pub fn agy_instructions(&self, model: Option<&str>) -> String {
+        self.instructions_for(model, |targets| targets.agy)
     }
 
-    fn instructions_for(&self, chosen: impl Fn(&InstructionTargets) -> bool) -> String {
+    fn instructions_for(
+        &self,
+        model: Option<&str>,
+        chosen: impl Fn(&InstructionTargets) -> bool,
+    ) -> String {
         self.custom_instruction_items
             .iter()
-            .filter(|item| item.enabled && chosen(&item.targets))
+            .filter(|item| {
+                item.enabled && chosen(&item.targets) && instruction_fits_model(&item.models, model)
+            })
             .map(|item| item.body.as_str())
             .filter(|body| !body.trim().is_empty())
             .collect::<Vec<_>>()

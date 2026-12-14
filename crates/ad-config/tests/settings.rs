@@ -160,10 +160,12 @@ fn updates_are_saved_and_read_back() {
     assert_eq!(settings.default_permission_mode, PermissionMode::FullAccess);
     assert_eq!(settings.context_limits.anthropic, Some(200_000));
     assert_eq!(settings.custom_instruction_items[0].title, "題");
-    assert_eq!(settings.custom_instructions(false), "本文");
-    assert_eq!(settings.custom_instructions(true), "");
+    assert_eq!(settings.custom_instructions(false, None), "本文");
+    assert_eq!(settings.custom_instructions(true, None), "");
     // An instruction without the target (older windows) is not Antigravity's.
-    assert_eq!(settings.agy_instructions(), "AGY だけ");
+    assert_eq!(settings.agy_instructions(None), "AGY だけ");
+    // Nor kept to any model.
+    assert!(settings.custom_instruction_items[0].models.is_empty());
     assert_eq!(
         settings.local_llm.base_url.as_deref(),
         Some("http://127.0.0.1:11434/v1")
@@ -524,7 +526,7 @@ fn keys_that_named_the_agent_dsh_are_read_as_rpi() {
     assert_eq!(settings.subagent_routes.rpi.target, "cl");
     assert_eq!(settings.subagent_routes.cl.target, "rpi");
     assert_eq!(settings.subagent_routes.cl.effort.as_deref(), Some("low"));
-    assert_eq!(settings.custom_instructions(false), "本文");
+    assert_eq!(settings.custom_instructions(false, None), "本文");
     assert!(settings.task_presets.contains_key("reviewRpi"));
     assert!(!settings.task_presets.contains_key("reviewDsh"));
     let leader = settings.agent_teams.rpi_leader.as_ref().unwrap();
@@ -541,6 +543,7 @@ fn keys_that_named_the_agent_dsh_are_read_as_rpi() {
         file["customInstructionItems"][0]["targets"],
         json!({"rpi": true, "claude": false, "agy": false})
     );
+    assert!(file["customInstructionItems"][0].get("models").is_none());
     assert!(file["taskPresets"].get("reviewDsh").is_none());
     assert!(file["agentTeams"].get("dshLeader").is_none());
     assert_eq!(file["agentTeams"]["rpiLeader"]["model"], "qwen3:8b");
@@ -1034,4 +1037,77 @@ fn team_roles_are_checked_and_kept_in_settings_and_presets() {
             "{wrong}"
         );
     }
+}
+
+#[test]
+fn instructions_kept_to_models_reach_only_those_models() {
+    let home = tempfile::tempdir().unwrap();
+    let (store, _) = open(home.path());
+    let base = serde_json::to_value(&store.get().custom_instruction_items).unwrap();
+    store
+        .update(&json!({
+            "customInstructionItemsBase": base,
+            "customInstructionItems": [
+                {"id": "all", "title": "全部", "body": "共通", "enabled": true,
+                    "targets": {"rpi": true, "claude": true, "agy": true}},
+                {"id": "ds", "title": "DS", "body": "DeepSeek 向け", "enabled": true,
+                    "targets": {"rpi": true, "claude": false}, "models": [" DeepSeek ", "deepseek", ""]},
+                {"id": "opus", "title": "Opus", "body": "Opus 向け", "enabled": true,
+                    "targets": {"rpi": false, "claude": true}, "models": ["opus"]},
+                {"id": "off", "title": "オフ", "body": "使わない", "enabled": false,
+                    "targets": {"rpi": true, "claude": true}, "models": ["deepseek"]}],
+        }))
+        .unwrap();
+    let settings = store.get();
+    assert_eq!(settings.custom_instruction_items[1].models, ["DeepSeek"]);
+    assert_eq!(
+        settings.custom_instructions(false, Some("deepseek-v4-pro")),
+        "共通\n\nDeepSeek 向け"
+    );
+    assert_eq!(
+        settings.custom_instructions(false, Some("gpt-6-luna")),
+        "共通"
+    );
+    // Claude Code's alias and its full name, with the app's prefix or without.
+    assert_eq!(
+        settings.custom_instructions(true, Some("opus")),
+        "共通\n\nOpus 向け"
+    );
+    assert_eq!(
+        settings.custom_instructions(true, Some("claude:claude-opus-5-5")),
+        "共通\n\nOpus 向け"
+    );
+    // The prefix is not part of the name.
+    assert!(!ad_config::settings::instruction_fits_model(
+        &["claude".into()],
+        Some("claude:opus")
+    ));
+    // Claude Code's own default is a model the app does not know.
+    assert_eq!(settings.custom_instructions(true, None), "共通");
+    assert_eq!(settings.agy_instructions(Some("gemini-4-neon")), "共通");
+}
+
+#[test]
+fn instruction_models_are_checked() {
+    let home = tempfile::tempdir().unwrap();
+    let (store, _) = open(home.path());
+    let base = serde_json::to_value(&store.get().custom_instruction_items).unwrap();
+    let with = |models: serde_json::Value| {
+        json!({
+            "customInstructionItemsBase": base,
+            "customInstructionItems": [{"id": "a", "title": "題", "body": "本文", "enabled": true,
+                "targets": {"rpi": true, "claude": true}, "models": models}],
+        })
+    };
+    let many: Vec<String> = (0..11).map(|n| format!("model-{n}")).collect();
+    for (models, error) in [
+        (json!(many), "10個まで"),
+        (json!(["x".repeat(65)]), "64文字まで"),
+        (json!(["deepseek, gpt-5"]), "カンマ"),
+        (json!("deepseek"), "文字列の配列"),
+    ] {
+        let message = store.update(&with(models)).unwrap_err().to_string();
+        assert!(message.contains(error), "{message}");
+    }
+    assert!(store.get().custom_instruction_items.is_empty());
 }

@@ -49,7 +49,11 @@ impl Presets {
     /// The flags of every turn of a Claude Code worker.
     fn claude_args(&self, run: &Run) -> anyhow::Result<Vec<String>> {
         let app = self.app()?;
-        let custom = app.backend.settings.get().custom_instructions(true);
+        let custom = app
+            .backend
+            .settings
+            .get()
+            .custom_instructions(true, Some(&run.model));
         let instructions = format!("{}\n\n{custom}", protocol::worker_instructions(run));
         let mut args = worker_args(!run.reads_only(), &instructions);
         if run.browser {
@@ -64,7 +68,12 @@ impl Presets {
 
     /// What an Antigravity worker reads before the brief: AGY has no system prompt of the app's.
     fn agy_instructions(&self, run: &Run) -> anyhow::Result<String> {
-        let custom = self.app()?.backend.settings.get().agy_instructions();
+        let custom = self
+            .app()?
+            .backend
+            .settings
+            .get()
+            .agy_instructions(Some(&run.model));
         let parts = [
             agy::HEADLESS_NOTE.to_string(),
             protocol::worker_instructions(run),

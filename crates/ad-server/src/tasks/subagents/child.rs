@@ -235,7 +235,12 @@ async fn build(
     if searching {
         system = format!("{system}\n\n{}", crate::web_search::GUIDANCE);
     }
-    let personal = run::personal_instructions(tasks.setup.as_ref(), local.as_ref(), true);
+    let personal = run::personal_instructions(
+        tasks.setup.as_ref(),
+        &selection.model.id,
+        local.as_ref(),
+        true,
+    );
     let system = prompt::finish(system, instructions.as_deref(), catalog, personal);
     let hooks = Arc::new(ChildHooks {
         history: history_store,

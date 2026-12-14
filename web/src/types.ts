@@ -455,6 +455,8 @@ export type CustomInstructionItem = {
   enabled: boolean
   /** `agy`: Antigravity (older saves lack it: off). */
   targets: { rpi: boolean; claude: boolean; agy?: boolean }
+  /** Parts of model names the item is kept to, matched anywhere in the name; empty for every model. */
+  models?: string[]
 }
 
 export interface Settings extends UsageDisplay {

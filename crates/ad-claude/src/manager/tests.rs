@@ -148,7 +148,7 @@ impl Host for TestHost {
     fn hook_url(&self) -> String {
         "http://127.0.0.1:47130/api/terminal-hook".into()
     }
-    fn settings(&self) -> TaskSettings {
+    fn settings(&self, _model: Option<&str>) -> TaskSettings {
         self.settings.lock().unwrap().clone()
     }
     fn task_mcp(&self, _task: &str, _workspace: &Path) -> TaskMcp {
@@ -167,6 +167,7 @@ impl Host for TestHost {
         task: &str,
         team: &Value,
         _workspace: &Path,
+        _model: Option<&str>,
     ) -> anyhow::Result<TeamLaunch> {
         if team["id"] == "gone" {
             anyhow::bail!("このリーダーは切り替え済みです");

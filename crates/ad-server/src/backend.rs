@@ -406,8 +406,8 @@ impl Setup for Backend {
         Ok(ad_mcp::parse_mcp_servers(&value)?)
     }
 
-    fn custom_instructions(&self) -> String {
-        self.settings.get().custom_instructions(false)
+    fn custom_instructions(&self, model: &str) -> String {
+        self.settings.get().custom_instructions(false, Some(model))
     }
 
     fn custom_model(&self, value: &str) -> Option<CustomModel> {

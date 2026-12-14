@@ -58,6 +58,7 @@ impl Teams {
         task: &str,
         mark: &Value,
         workspace: &Path,
+        model: Option<&str>,
     ) -> anyhow::Result<TeamLaunch> {
         let team_id = mark["id"].as_str().unwrap_or_default();
         let team = {
@@ -87,7 +88,7 @@ impl Teams {
         let app = self.app()?;
         let mut instructions = self.leader_prompt(&team, false);
         if self.personalizes(&team, true) {
-            let custom = app.backend.settings.get().custom_instructions(true);
+            let custom = app.backend.settings.get().custom_instructions(true, model);
             let section = ad_claude::launch::instructions_section(&custom);
             if !section.is_empty() {
                 instructions = format!("{instructions}\n\n{section}");

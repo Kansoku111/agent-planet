@@ -106,7 +106,7 @@ impl Manager {
         if state.closing {
             bail!("アプリを終了しています");
         }
-        let code_mode = self.options().host.settings().code_mode && self.code_mode_consented();
+        let code_mode = self.options().host.settings(None).code_mode && self.code_mode_consented();
         let (team, cleared) = task.team.unzip();
         let host = &self.options().host;
         let chosen = task.custom.is_some();
@@ -260,17 +260,17 @@ impl Manager {
             bail!("作業フォルダが見つかりません: {}", record.workspace);
         }
         let leader = match team {
-            Some(team) => Some(
-                options
-                    .host
-                    .team_launch(id, team, Path::new(&record.workspace))?,
-            ),
+            Some(team) => Some(options.host.team_launch(
+                id,
+                team,
+                Path::new(&record.workspace),
+                record.model.as_deref(),
+            )?),
             None => None,
         };
         let resume = self
             .transcript_file(record.transcript_path.as_deref(), &record.session_id)
             .is_some();
-        let settings = options.host.settings();
         // A custom model's orchestrator, read from the settings at each start.
         let custom = match (&record.custom, &leader) {
             (Some(custom), None) => Some(options.host.custom_launch(
@@ -280,6 +280,13 @@ impl Manager {
             )?),
             _ => None,
         };
+        // The user's instructions kept to some models follow the model this start runs on.
+        let settings = options.host.settings(
+            custom
+                .as_ref()
+                .map(|custom| custom.model.as_str())
+                .or(record.model.as_deref()),
+        );
         // Written at each start, so a resume takes what the settings say now. A team's
         // leader has its own instructions, which carry the user's where the team says so.
         let (standing, instructions_file) = match &leader {

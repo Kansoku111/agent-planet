@@ -119,7 +119,7 @@ pub struct Subagents {
 /// What the settings say about tasks, read at each start.
 #[derive(Debug, Clone, Default)]
 pub struct TaskSettings {
-    /// The user's custom instructions.
+    /// The user's custom instructions for the model the task starts on.
     pub instructions: String,
     /// Whether new tasks start in Code Mode (the user also has to have
     /// accepted it in Claude Code).
@@ -173,7 +173,8 @@ pub type Refusal = Pin<Box<dyn Future<Output = Option<String>> + Send>>;
 pub trait Host: Send + Sync {
     /// Where the hooks report: `http://127.0.0.1:<port>/api/terminal-hook`.
     fn hook_url(&self) -> String;
-    fn settings(&self) -> TaskSettings;
+    /// What the settings say for a start on `model` (`None`: Claude Code's default).
+    fn settings(&self, model: Option<&str>) -> TaskSettings;
     /// The MCP servers the task `_task` in `workspace` gets at this start, such as
     /// image generation and desktop control.
     fn task_mcp(&self, _task: &str, _workspace: &Path) -> TaskMcp {
@@ -194,13 +195,14 @@ pub trait Host: Send + Sync {
     ) -> anyhow::Result<CustomLaunch> {
         anyhow::bail!("カスタムモデルを利用できません")
     }
-    /// What the leader of a team (the task's `team` mark) starts with. An error refuses
-    /// the start, as when the team is gone or moved on to another leader.
+    /// What the leader of a team (the task's `team` mark) starts with on `_model`. An error
+    /// refuses the start, as when the team is gone or moved on to another leader.
     fn team_launch(
         &self,
         _task: &str,
         _team: &Value,
         _workspace: &Path,
+        _model: Option<&str>,
     ) -> anyhow::Result<TeamLaunch> {
         anyhow::bail!("チームを利用できません")
     }

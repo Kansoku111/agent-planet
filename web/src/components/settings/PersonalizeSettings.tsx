@@ -2,7 +2,7 @@ import { Fragment, useId, useState } from 'react'
 import { ChevronDown, ChevronRight, Loader2, Plus, Trash2 } from 'lucide-react'
 import { getState, request, toast, useStore } from '../../store'
 import { messageId } from '../../outbox'
-import { INSTRUCTIONS_MAX, INSTRUCTION_TITLE_MAX } from '../../../shared/text-limits.js'
+import { INSTRUCTIONS_MAX, INSTRUCTION_MODEL_MAX, INSTRUCTION_MODELS_MAX, INSTRUCTION_TITLE_MAX } from '../../../shared/text-limits.js'
 import type { CustomInstructionItem } from '../../types'
 import './PersonalizeSettings.css'
 
@@ -13,13 +13,31 @@ const TARGETS = [
   { key: 'agy', label: 'Antigravity', short: 'AG' },
 ] as const
 
-/** What the editor changes. `enabled` is not part of it: the switch saves at once. */
-type Draft = Pick<CustomInstructionItem, 'title' | 'body' | 'targets'>
+/** What the editor changes. `enabled` is not part of it: the switch saves at once. `models` is the field's text. */
+type Draft = Pick<CustomInstructionItem, 'title' | 'body' | 'targets'> & { models: string }
 type Undo = { item: CustomInstructionItem; index: number }
 
-const draftOf = (item: CustomInstructionItem): Draft => ({ title: item.title, body: item.body, targets: { agy: false, ...item.targets } })
+/** The model names typed in the field: split at commas or new lines, without blanks or repeats (case aside), as the server keeps them. */
+function modelsOf(text: string) {
+  const names: string[] = []
+  for (const part of text.split(/[,、\n]/)) {
+    const name = part.trim()
+    if (name && !names.some((seen) => seen.toLowerCase() === name.toLowerCase())) names.push(name)
+  }
+  return names
+}
+
+/** The server leaves `models` out when empty; so does this, so a saved list compares equal to what was sent. */
+function withModels(item: CustomInstructionItem, models: string[]): CustomInstructionItem {
+  const { models: _old, ...rest } = item
+  return models.length ? { ...rest, models } : rest
+}
+
+const draftOf = (item: CustomInstructionItem): Draft =>
+  ({ title: item.title, body: item.body, targets: { agy: false, ...item.targets }, models: (item.models ?? []).join(', ') })
 const sameDraft = (a: Draft, b: Draft) => a.title === b.title && a.body === b.body
   && a.targets.rpi === b.targets.rpi && a.targets.claude === b.targets.claude && !!a.targets.agy === !!b.targets.agy
+  && modelsOf(a.models).join('\n') === modelsOf(b.models).join('\n')
 const messageOf = (cause: unknown) => cause instanceof Error ? cause.message : String(cause)
 const sameItems = (a: CustomInstructionItem[], b: CustomInstructionItem[]) => a === b || JSON.stringify(a) === JSON.stringify(b)
 
@@ -29,6 +47,9 @@ function problemOf(draft: Draft, bodyTotal: number): string | null {
   if (!title) return '題名を入力してください'
   if (title.length > INSTRUCTION_TITLE_MAX) return `題名は${INSTRUCTION_TITLE_MAX}文字までです`
   if (!draft.targets.rpi && !draft.targets.claude && !draft.targets.agy) return '適用先を1つ以上選んでください'
+  const models = modelsOf(draft.models)
+  if (models.length > INSTRUCTION_MODELS_MAX) return `モデルは${INSTRUCTION_MODELS_MAX}個までです`
+  if (models.some((name) => name.length > INSTRUCTION_MODEL_MAX)) return `モデル名は1つ${INSTRUCTION_MODEL_MAX}文字までです`
   if (bodyTotal > INSTRUCTIONS_MAX) return `本文は合計${INSTRUCTIONS_MAX.toLocaleString()}文字までです`
   return null
 }
@@ -95,7 +116,7 @@ function InstructionList({ saved }: { saved: CustomInstructionItem[] }) {
 
   const saveEdit = async (id: string, draft: Draft) => {
     const error = await save(saved.map((item) => item.id === id
-      ? { ...item, title: draft.title.trim(), body: draft.body, targets: { ...draft.targets } }
+      ? withModels({ ...item, title: draft.title.trim(), body: draft.body, targets: { ...draft.targets } }, modelsOf(draft.models))
       : item))
     // Keep the draft if it was edited while the save was in flight.
     if (!error) setDrafts((current) => current[id] === draft ? withoutKey(current, id) : current)
@@ -103,9 +124,9 @@ function InstructionList({ saved }: { saved: CustomInstructionItem[] }) {
   }
 
   const addNew = async (draft: Draft) => {
-    const error = await save([...saved, {
+    const error = await save([...saved, withModels({
       id: messageId(), title: draft.title.trim(), body: draft.body, enabled: true, targets: { ...draft.targets },
-    }])
+    }, modelsOf(draft.models))])
     if (!error) setNewDraft((current) => current === draft ? null : current)
     return error
   }
@@ -141,7 +162,7 @@ function InstructionList({ saved }: { saved: CustomInstructionItem[] }) {
             </>
           )}
           <button type="button" className="button" disabled={newDraft !== null}
-            onClick={() => setNewDraft({ title: '', body: '', targets: { rpi: true, claude: true, agy: false } })}>
+            onClick={() => setNewDraft({ title: '', body: '', targets: { rpi: true, claude: true, agy: false }, models: '' })}>
             <Plus size={14} />追加
           </button>
         </div>
@@ -200,6 +221,7 @@ function InstructionRow({ item, draft, bodyElsewhere, locked, onDraft, onSave, o
   const dirty = draft !== undefined && !sameDraft(draft, saved)
   const title = item.title || '無題'
   const tags = TARGETS.filter((target) => item.targets[target.key]).map((target) => target.short).join(' ')
+  const models = (item.models ?? []).join(', ')
 
   return (
     <li className={'instruction-item' + (item.enabled ? '' : ' off')}>
@@ -210,6 +232,7 @@ function InstructionRow({ item, draft, bodyElsewhere, locked, onDraft, onSave, o
           <span className="instruction-title">{title}</span>
           {dirty && <span className="instruction-chip">未保存</span>}
           {tags && <span className="instruction-tags">{tags}</span>}
+          {models && <span className="instruction-models" title={models}>{models}</span>}
         </button>
         <label className="switch">
           <input type="checkbox" role="switch" aria-label={`${title}を有効にする`} checked={item.enabled} disabled={locked}
@@ -285,6 +308,11 @@ function InstructionEditor({ draft, dirty, bodyElsewhere, locked, autoFocus = fa
           ))}
         </div>
       </div>
+      <label className="instruction-target-group">
+        <span className="muted">モデル</span>
+        <input type="text" className="instruction-models-input" value={draft.models} placeholder="すべて（例: deepseek, opus）" spellCheck={false}
+          onChange={(event) => change({ ...draft, models: event.target.value })} />
+      </label>
       {message && <p className="form-error">{message}</p>}
       <div className="instruction-foot">
         {onDelete && (

@@ -296,7 +296,7 @@ impl Setup for ScriptSetup {
             .unwrap_or_default())
     }
 
-    fn custom_instructions(&self) -> String {
+    fn custom_instructions(&self, _model: &str) -> String {
         self.0.custom.lock().unwrap().clone()
     }
 

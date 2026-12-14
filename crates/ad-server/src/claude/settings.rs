@@ -5,9 +5,9 @@ use ad_config::Settings;
 
 use crate::bridge::route::{self, Kind, Plan};
 
-pub fn for_tasks(settings: &Settings) -> TaskSettings {
+pub fn for_tasks(settings: &Settings, model: Option<&str>) -> TaskSettings {
     TaskSettings {
-        instructions: settings.custom_instructions(true),
+        instructions: settings.custom_instructions(true, model),
         code_mode: settings.claude_code_mode,
         subagents: subagents(settings),
     }
@@ -76,7 +76,34 @@ mod tests {
             claude_code_mode: true,
             ..Settings::default()
         };
-        let tasks = for_tasks(&settings);
+        let tasks = for_tasks(&settings, None);
         assert!(tasks.code_mode && tasks.instructions.is_empty());
+    }
+
+    #[test]
+    fn instructions_kept_to_a_model_follow_the_one_the_task_starts_on() {
+        let item = |id: &str, models: &[&str]| ad_config::settings::CustomInstructionItem {
+            id: id.into(),
+            title: id.into(),
+            body: id.into(),
+            enabled: true,
+            targets: ad_config::settings::InstructionTargets {
+                rpi: false,
+                claude: true,
+                agy: false,
+            },
+            models: models.iter().map(|name| name.to_string()).collect(),
+        };
+        let settings = Settings {
+            custom_instruction_items: vec![item("all", &[]), item("opus", &["opus"])],
+            ..Settings::default()
+        };
+        assert!(
+            for_tasks(&settings, Some("claude-opus-5-5"))
+                .instructions
+                .contains("opus")
+        );
+        assert_eq!(for_tasks(&settings, Some("sonnet")).instructions, "all");
+        assert_eq!(for_tasks(&settings, None).instructions, "all");
     }
 }

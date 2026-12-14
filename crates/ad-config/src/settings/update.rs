@@ -10,11 +10,11 @@ use serde_json::{Map, Value};
 use super::team::is_claude_model;
 use super::{
     CUSTOM_MODEL_CALLS_MAX, CUSTOM_MODEL_CHECK_MAX, CUSTOM_MODEL_NAME_MAX, CUSTOM_MODELS_MAX,
-    CustomInstructionItem, CustomModel, InstructionTargets, LOCAL_LLM_MAX_CONTEXT_WINDOW,
-    LOCAL_LLM_MAX_INSTRUCTION_BYTES, LOCAL_LLM_MAX_MAX_OUTPUT, LOCAL_LLM_MIN_CONTEXT_WINDOW,
-    LOCAL_LLM_MIN_MAX_OUTPUT, LocalLlmSettings, LocalLlmThinking, MAX_TEAM_PRESETS, MAX_TEAM_TAGS,
-    Settings, SideChatChoice, SubagentRoute, SubagentRoutes, TeamPreset, TeamTag, Theme, ToolMode,
-    UsageCurrency, same_tag,
+    CustomInstructionItem, CustomModel, INSTRUCTION_MODEL_MAX, INSTRUCTION_MODELS_MAX,
+    InstructionTargets, LOCAL_LLM_MAX_CONTEXT_WINDOW, LOCAL_LLM_MAX_INSTRUCTION_BYTES,
+    LOCAL_LLM_MAX_MAX_OUTPUT, LOCAL_LLM_MIN_CONTEXT_WINDOW, LOCAL_LLM_MIN_MAX_OUTPUT,
+    LocalLlmSettings, LocalLlmThinking, MAX_TEAM_PRESETS, MAX_TEAM_TAGS, Settings, SideChatChoice,
+    SubagentRoute, SubagentRoutes, TeamPreset, TeamTag, Theme, ToolMode, UsageCurrency, same_tag,
 };
 use crate::model_value::{current_model_value, harness_of, parse_model_value};
 
@@ -502,9 +502,43 @@ fn instructions(value: &Value) -> Result<Vec<CustomInstructionItem>> {
                 body: body.to_owned(),
                 enabled,
                 targets,
+                models: instruction_models(item.get("models"))?,
             })
         })
         .collect()
+}
+
+/// The model names an instruction is kept to: trimmed, without blanks or repeats (case aside).
+/// Windows from before them send none.
+fn instruction_models(value: Option<&Value>) -> Result<Vec<String>> {
+    let Some(value) = value.filter(|value| !value.is_null()) else {
+        return Ok(Vec::new());
+    };
+    let list = value
+        .as_array()
+        .ok_or("モデルは文字列の配列で指定してください")?;
+    let mut models: Vec<String> = Vec::new();
+    for entry in list {
+        let name = entry
+            .as_str()
+            .ok_or("モデルは文字列の配列で指定してください")?
+            .trim();
+        if name.is_empty() {
+            continue;
+        }
+        if length(name) > INSTRUCTION_MODEL_MAX || name.contains(['\r', '\n', ',']) {
+            return Err(format!(
+                "モデル名は1つ{INSTRUCTION_MODEL_MAX}文字までで、改行やカンマを含められません"
+            ));
+        }
+        if !models.iter().any(|seen| seen.eq_ignore_ascii_case(name)) {
+            models.push(name.to_owned());
+        }
+    }
+    if models.len() > INSTRUCTION_MODELS_MAX {
+        return Err(format!("モデルは{INSTRUCTION_MODELS_MAX}個までです"));
+    }
+    Ok(models)
 }
 
 /// The whole list. A role is a model of any harness, never a custom model: one inside another
