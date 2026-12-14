@@ -70,7 +70,7 @@ pub fn tool_description(info: &PromptInfo) -> String {
     let mut text = format!(
         "Run JavaScript in a persistent Node.js REPL. Its working directory is the task folder: give paths relative to it ('src/app.ts'), as find and grep return them.\n\
          Top-level await works. Names you declare (const, let, function, class) stay defined for later calls, so keep file contents and results in variables instead of reading them again.\n\
-         You get back what console.log printed, then the value of the last expression (strings raw, other values through util.inspect). Only for unarchived output, the worker cuts out the middle above 30000 UTF-16 units.\n\
+         You get back what console.log printed, then the value of the last expression (strings raw, other values through util.inspect). Above 30000 UTF-16 units the middle is omitted (first 18000 and last 12000 kept). Print selectively.\n\
          Globals, in TypeScript. They return plain values, so one call can pass a result on to the next helper:\n\
          type Match = {{ file: string; line: number; text: string; before?: string[]; after?: string[] }} // before and after with context\n\
          /** Files matching glob, sorted; node_modules, .git, dist, build, target and similar folders are skipped unless all. At most max; .total counts all. */\n\

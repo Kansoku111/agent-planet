@@ -144,13 +144,11 @@ async fn replace_prefix(
         usage,
     };
     let replaced = &setup.history[..cut];
-    let prefix = match transformed(
-        shared,
-        replaced.to_vec(),
-        ContextPurpose::Compaction,
-        cancel,
-    )
-    .await
+    let mut summary_input = replaced.to_vec();
+    if shared.settings.compaction.prune.is_some() {
+        crate::evict::shorten_summary(shared, &mut summary_input, cancel).await;
+    }
+    let prefix = match transformed(shared, summary_input, ContextPurpose::Compaction, cancel).await
     {
         None => {
             return Err(failure(
@@ -604,10 +602,12 @@ impl Run {
         let Some(budget) = policy.budget(&current.model, &current.options) else {
             return;
         };
-        let mut tokens = context_tokens(&current.system_prompt, &current.specs, &current.history);
-        if tokens >= budget.threshold.saturating_mul(3) / 4
-            && policy.prune.is_some()
-            && let Some(after) = crate::evict::evict(
+        let tokens = context_tokens(&current.system_prompt, &current.specs, &current.history);
+        if tokens < budget.threshold || self.cancel.is_cancelled() {
+            return;
+        }
+        if policy.prune.is_some()
+            && crate::evict::evict(
                 &self.shared,
                 &current,
                 budget.threshold,
@@ -615,10 +615,8 @@ impl Run {
                 &self.cancel,
             )
             .await
+            .is_some()
         {
-            tokens = after;
-        }
-        if tokens < budget.threshold || self.cancel.is_cancelled() {
             return;
         }
         // 要約の前に長いツール結果を削り、足りれば要約しない (旧版と同じ)。直近の

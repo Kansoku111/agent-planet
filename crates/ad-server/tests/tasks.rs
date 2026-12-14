@@ -1165,13 +1165,12 @@ async fn compact_summarizes_on_request_without_sending_the_command() {
     let thread = create(&mut window, &work, "read-only", "長いファイルを読んで").await;
     window.turn_ended(&thread).await;
 
-    // The very first request already had a recoverable preview, so manual compaction
-    // doesn't need to cut it a second time, even if the summary fails.
+    // The initial view is unchanged. Only the summary request may use a marker.
     assert!(
         script
             .texts(1)
             .iter()
-            .any(|text| text.contains("recall action=read"))
+            .any(|text| text.contains("row ") && text.len() > 20_000)
     );
     script.push(Step::Fail("401 unauthorized"));
     let send = |text: &str| json!({ "threadId": thread, "messageId": new_id(), "text": text, "images": [] });
@@ -1840,7 +1839,7 @@ async fn recall_shell_has_the_middle_of_a_log_larger_than_the_previous_sandbox_t
     let id = create(&mut window, &workspace(&folder), "workspace-write", "logs").await;
     let turn = window.turn_ended(&id).await;
     let preview = script.texts(1).pop().unwrap();
-    assert!(preview.len() < 8000 && !preview.contains("lost-before-tail"));
+    assert!((64_000..65_000).contains(&preview.len()) && !preview.contains("lost-before-tail"));
     assert!(
         preview.contains("recall action=read") && preview.contains("exit 1"),
         "{preview}"
@@ -1891,7 +1890,7 @@ async fn batch_evict_results_and_recall_after_restart_keeps_the_transcript() {
     let Message::Assistant(last) = saved.last_mut().unwrap() else {
         panic!()
     };
-    last.usage.cache_read = 28_000;
+    last.usage.cache_read = 35_000;
     let before = ad_agent::context_breakdown("", &[], &saved);
     let mut lines = Vec::new();
     for message in &saved {

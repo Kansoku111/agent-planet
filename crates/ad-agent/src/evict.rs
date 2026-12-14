@@ -4,7 +4,7 @@
 use ad_core::{CancellationToken, ContentBlock, Message, ToolResultMessage, now_ms};
 
 use crate::agent::Shared;
-use crate::compaction::{CompactionReason, context_tokens, estimate_message_tokens};
+use crate::compaction::{CompactionReason, estimate_message_tokens};
 use crate::events::Event;
 use crate::prune::PrunedResult;
 
@@ -21,11 +21,19 @@ pub(crate) fn observed_end(messages: &[Message]) -> usize {
         .unwrap_or(0)
 }
 
-fn candidates(messages: &[Message], threshold: u64) -> Vec<(usize, String, u64)> {
-    let end = observed_end(messages);
+const RECENT: usize = 10;
+
+// A summary already has a protected tail outside the prefix being summarized.
+// Only replace substantial results there: a tiny edit can invalidate the entire cache.
+fn candidates(messages: &[Message], summary: bool) -> Vec<(usize, String, u64)> {
+    let end = if summary {
+        messages.len()
+    } else {
+        observed_end(messages)
+    };
+    let min_size = if summary { 1024 } else { 128 };
     let mut recent = 0;
     let mut images = 0;
-    let mut kept = 0;
     let mut candidates = Vec::new();
     for (index, message) in messages.iter().enumerate().rev() {
         let Message::ToolResult(result) = message else {
@@ -34,27 +42,21 @@ fn candidates(messages: &[Message], threshold: u64) -> Vec<(usize, String, u64)>
         let count = result
             .content
             .iter()
-            .filter(|block| matches!(block, ContentBlock::Image { .. }))
+            .filter(|b| matches!(b, ContentBlock::Image { .. }))
             .count();
-        let size = estimate_message_tokens(message);
-        // Normally keep the last five results. On small windows two very large results
-        // can already use the budget. Count images independently of intervening text.
-        let protected =
-            (count > 0 && images < 2) || recent < 2 || (recent < 5 && kept < threshold / 5);
+        let protected = index >= end || recent < RECENT || (count > 0 && images < 2);
         recent += 1;
         images += count;
-        kept += size;
-        if index >= end
-            || protected
-            || size < 128
-            || (result.is_error && (recent <= 5 || size <= 1024))
-        {
+        if (!summary && protected) || result.is_error {
             continue;
         }
         if let Some(archive) = &result.archive
             && archive.evicted_at.is_none()
         {
-            candidates.push((index, archive.id.clone(), size));
+            let size = estimate_message_tokens(message);
+            if size >= min_size {
+                candidates.push((index, archive.id.clone(), size));
+            }
         }
     }
     candidates.reverse();
@@ -86,19 +88,18 @@ fn replacement(result: &ToolResultMessage, marker: String, at: i64) -> Message {
     })
 }
 
-pub(crate) async fn evict(
+/// Prepare on copies only. Missing files, longer markers, or cancellation must not
+/// leave a half-rewritten prefix before a fallback summary.
+async fn plan(
     shared: &Shared,
-    setup: &crate::run::RequestSetup,
-    threshold: u64,
-    tokens: u64,
+    messages: &[Message],
+    target: Option<u64>,
+    minimum: u64,
     cancel: &CancellationToken,
-) -> Option<u64> {
+) -> Option<(Vec<PrunedResult>, u64)> {
     let history = shared.hooks.tool_history()?;
-    let minimum = (threshold / 10).clamp(256, 16_384);
-    let mut batch = candidates(&setup.history, threshold);
-    let target = tokens.saturating_sub(threshold / 2).max(minimum);
-    // Avoid touching the archive at all if the batch would be too small. Allow for
-    // the marker when deciding how many records to verify on disk.
+    let mut batch = candidates(messages, target.is_none());
+    let target = target.unwrap_or(u64::MAX);
     let mut potential = 0;
     let count = batch
         .iter()
@@ -120,8 +121,7 @@ pub(crate) async fn evict(
         markers = history.markers(ids) => markers,
     };
     let mut replaced = Vec::new();
-    let at = setup
-        .history
+    let at = messages
         .iter()
         .filter_map(|m| match m {
             Message::Assistant(reply) => Some(reply.timestamp),
@@ -135,13 +135,18 @@ pub(crate) async fn evict(
         let Some(marker) = markers.remove(&id) else {
             continue;
         };
-        let Message::ToolResult(result) = &setup.history[index] else {
+        let Message::ToolResult(result) = &messages[index] else {
             continue;
         };
-        let message = replacement(result, marker, at);
+        let mut message = replacement(result, marker, at);
         let reduced = size.saturating_sub(estimate_message_tokens(&message));
         if reduced == 0 {
             continue;
+        }
+        if let Message::ToolResult(result) = &mut message
+            && let Some(archive) = &mut result.archive
+        {
+            archive.evicted_tokens = Some(reduced);
         }
         saved += reduced;
         replaced.push(PrunedResult { index, message });
@@ -149,20 +154,42 @@ pub(crate) async fn evict(
             break;
         }
     }
-    if saved < minimum || cancel.is_cancelled() {
-        return None;
+    (saved >= minimum && !cancel.is_cancelled()).then_some((replaced, saved))
+}
+
+pub(crate) async fn shorten_summary(
+    shared: &Shared,
+    prefix: &mut [Message],
+    cancel: &CancellationToken,
+) {
+    if let Some((changes, _)) = plan(shared, prefix, None, 1024, cancel).await {
+        for change in changes {
+            prefix[change.index] = change.message;
+        }
     }
+}
+
+pub(crate) async fn evict(
+    shared: &Shared,
+    setup: &crate::run::RequestSetup,
+    threshold: u64,
+    tokens: u64,
+    cancel: &CancellationToken,
+) -> Option<()> {
+    // Even after an oversized last result, leave enough space not to rewrite again
+    // on the next request. Aim to pay the cache miss only once per half window.
+    let reserve = (threshold / 10).clamp(256, 16_384);
+    let minimum = tokens.saturating_sub(threshold).saturating_add(reserve);
+    let target = tokens.saturating_sub(threshold / 2).max(minimum);
+    let (replaced, saved) = plan(shared, &setup.history, Some(target), minimum, cancel).await?;
+    let after = tokens.checked_sub(saved)?;
     let mut state = shared.lock();
-    if replaced
-        .iter()
-        .any(|r| state.messages.get(r.index) != setup.history.get(r.index))
-    {
+    if cancel.is_cancelled() || state.messages != setup.history {
         return None;
     }
     for change in &replaced {
         state.messages[change.index] = change.message.clone();
     }
-    let after = context_tokens(&setup.system_prompt, &setup.specs, &state.messages);
     tracing::debug!(target: "ad_agent::context", count = replaced.len(), saved, after, "evicted tool results");
     state.emit(Event::ToolResultsPruned {
         reason: CompactionReason::Threshold,
@@ -170,5 +197,5 @@ pub(crate) async fn evict(
         tokens_saved: saved,
         tokens_after: Some(after),
     });
-    Some(after)
+    Some(())
 }

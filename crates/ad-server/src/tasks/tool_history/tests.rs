@@ -13,7 +13,7 @@ impl Folder {
     fn history(&self, session: &str) -> History {
         History {
             ptc: false,
-            preview_chars: ad_agent::PrunePolicy::default().threshold_chars,
+            aggressive: false,
             files: Files::new(self.store().tool_history_path(session).unwrap()),
         }
     }
@@ -155,35 +155,36 @@ async fn bounded_lookup_across_a_restart_and_planes() {
     js.ptc = true;
     let all = js.recall(read).await.unwrap();
     assert_eq!(text_of(&all), format!("header\n{line}Needle\n日本語\n"));
-    assert_ne!(all.content[0], r.content[0], "only the model saw a preview");
+    assert_eq!(all.content[0], r.content[0]);
 }
 
 #[test]
 fn preview_hint_follows_the_active_policy() {
     let folder = Folder::new();
     let mut h = folder.history("limits");
-    h.preview_chars = 2048;
+    h.aggressive = true;
     let hint = h.preview_hint().unwrap();
     assert!(hint.contains("over 2048 Unicode characters"));
     assert!(hint.contains("first 1024 and last 512"));
-    h.preview_chars = usize::MAX;
+    h.aggressive = false;
     assert!(h.preview_hint().is_none());
 }
 
 #[tokio::test]
 async fn preview_points_to_the_gap_in_archived_output_not_source_lines() {
     let folder = Folder::new();
-    let h = folder.history("native");
-    let prefix = format!("{}\r\n🌏あ", "頭".repeat(4092));
+    let mut h = folder.history("native");
+    h.aggressive = true;
+    let prefix = format!("{}\r\n🌏あ", "頭".repeat(1020));
     let gap = format!("続き\r\n{}\n", "中".repeat(2200));
-    let mut r = result("read", format!("{prefix}{gap}{}", "尾".repeat(2048)));
+    let mut r = result("read", format!("{prefix}{gap}{}", "尾".repeat(512)));
     h.record(&mut r, &json!({"file_path":"a.rs", "offset":81}), None)
         .await;
     let id = &r.archive.as_ref().unwrap().id;
     let ContentBlock::Text { text } = &r.content[0] else {
         panic!()
     };
-    assert!(text.contains("omitted chars 4097-6301 of 8349; output lines 2-3"));
+    assert!(text.contains("omitted chars 1025-3229 of 3741; output lines 2-3"));
     assert!(text.contains(&format!(
         "recall action=read id={id} from=2 count=2 offset=2"
     )));
@@ -205,9 +206,11 @@ async fn preview_handles_one_long_line_and_a_gap_at_line_start() {
     let folder = Folder::new();
     let mut h = folder.history("ptc");
     h.ptc = true;
-    for (head, line, offset) in [("🌏".repeat(4096), 1, 4096), ("値\n".repeat(2048), 2049, 0)] {
-        let mut r = result("js", format!("{head}needle{}", "x".repeat(5000)));
-        h.record(&mut r, &json!({}), None).await;
+    for (head, line, offset) in [("🌏".repeat(9000), 1, 9000), ("値\n".repeat(9000), 9001, 0)] {
+        let mut r = result("js", "worker clip");
+        let full = format!("{head}needle{}", "x".repeat(12000));
+        h.record(&mut r, &json!({}), Some(json!({"archiveText":full})))
+            .await;
         let id = &r.archive.as_ref().unwrap().id;
         let ContentBlock::Text { text } = &r.content[0] else {
             panic!()
@@ -225,7 +228,8 @@ async fn preview_handles_one_long_line_and_a_gap_at_line_start() {
 #[tokio::test]
 async fn previews_only_replace_stored_text_and_keep_diagnostics_and_instructions() {
     let folder = Folder::new();
-    let h = folder.history("task");
+    let mut h = folder.history("task");
+    h.aggressive = true;
     let full = format!(
         "header {}\nerror: useful\n{} footer",
         "字".repeat(5000),
@@ -253,16 +257,16 @@ async fn previews_only_replace_stored_text_and_keep_diagnostics_and_instructions
 }
 
 #[tokio::test]
-async fn small_window_preview_and_short_nonzero_exits() {
+async fn small_window_preview_and_failed_commands_are_not_evicted() {
     let folder = Folder::new();
     let mut h = folder.history("task");
-    h.preview_chars = 2048;
+    h.aggressive = true;
     let mut log = result("bash", "a".repeat(3500));
     h.record(&mut log, &Value::Null, None).await;
     assert!(
         matches!(&log.content[0],ContentBlock::Text {text} if text.contains("archived:") && text.len()<2048)
     );
-    let mut failed = result("bash", "b".repeat(1400));
+    let mut failed = result("bash", "b".repeat(6500));
     h.record(&mut failed, &Value::Null, Some(json!({"exitCode": 1})))
         .await;
     let ids = vec![failed.archive.unwrap().id, log.archive.unwrap().id];
@@ -312,7 +316,10 @@ async fn ptc_sources_are_ordered_across_restarts_and_only_label_evicted_results(
         let ContentBlock::Text { text: preview } = &r.content[0] else {
             panic!()
         };
-        assert!(preview.contains("await recall.read("));
+        assert_eq!(
+            preview, &text,
+            "ordinary results keep their full first view"
+        );
         assert!(!preview.contains("settings.rs"));
         let read = h.recall(json!({"action":"read","id":id})).await.unwrap();
         assert_eq!(text_of(&read), text);

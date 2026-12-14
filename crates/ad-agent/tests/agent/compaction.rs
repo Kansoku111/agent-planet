@@ -713,7 +713,7 @@ impl Hooks for Archive {
 /// Reused tool call IDs, a mix of images and text, a short error and a missing file.
 fn archived_history() -> Vec<Message> {
     let mut history = vec![Message::User(user_message("keep this instruction"))];
-    for i in 0..13 {
+    for i in 0..22 {
         let mut batch = history_with_result(3000);
         let Message::ToolResult(result) = &mut batch[2] else {
             unreachable!()
@@ -725,6 +725,7 @@ fn archived_history() -> Vec<Message> {
                 format!("r{i}")
             },
             evicted_at: None,
+            evicted_tokens: None,
         });
         if [1, 5, 6].contains(&i) {
             result.content = vec![ContentBlock::Image {
@@ -741,14 +742,93 @@ fn archived_history() -> Vec<Message> {
         history.extend(batch.drain(1..3));
     }
     let mut last = reply(vec![ContentBlock::text("seen")], StopReason::Stop);
-    last.usage.input = 13_000;
+    last.usage.input = 17_000;
     history.push(Message::Assistant(last));
     history
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_cacheable_prefix_stays_intact_until_the_summary_threshold() {
+    let mut history = archived_history();
+    let Message::Assistant(last) = history.last_mut().unwrap() else {
+        unreachable!()
+    };
+    last.usage.input = 13_000; // Above the former 75% trigger but below 16k.
+    let provider = FakeProvider::new([text("ok")]);
+    let agent = builder(&provider)
+        .hooks(Arc::new(Archive))
+        .settings(small_settings())
+        .messages(history.clone())
+        .build();
+    agent.set_model(
+        provider.clone(),
+        ModelRef {
+            context_window: 20_000,
+            max_output: 100,
+            ..model()
+        },
+    );
+    let mut events = agent.subscribe();
+    agent.prompt(user_message("next")).unwrap().wait().await;
+    assert_eq!(provider.requests().len(), 1);
+    assert_eq!(agent.messages()[..history.len()], history);
+    assert!(
+        !drain(&mut events)
+            .iter()
+            .any(|e| matches!(e, Event::ToolResultsPruned { .. } | Event::Compacted(_)))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn insufficient_headroom_goes_straight_to_a_smaller_summary_request() {
+    let mut history = archived_history();
+    // One available result saves over 10% of the threshold but cannot cover both
+    // the overshoot and the safety margin. Missing and failed results must survive.
+    for i in 0..22 {
+        let Message::ToolResult(tool) = &mut history[2 + 2 * i] else {
+            unreachable!()
+        };
+        tool.content = vec![ContentBlock::text(format!("body{i}:{}", "x".repeat(8_000)))];
+        if i >= 3 {
+            tool.archive = None;
+        }
+    }
+    let provider = FakeProvider::new([text(SUMMARY), text("ok")]);
+    let agent = builder(&provider)
+        .hooks(Arc::new(Archive))
+        .settings(small_settings())
+        .messages(history.clone())
+        .build();
+    agent.set_model(
+        provider.clone(),
+        ModelRef {
+            context_window: 20_000,
+            max_output: 100,
+            ..model()
+        },
+    );
+    let mut events = agent.subscribe();
+    let outcome = agent.prompt(user_message("next")).unwrap().wait().await;
+    assert_eq!(outcome.status, RunStatus::Completed);
+    let requests = provider.requests();
+    assert_eq!(requests.len(), 2);
+    assert!(is_summary_request(&requests[0]));
+    let body = format!("{:?}", requests[0].context.messages);
+    assert!(body.contains("[recall r1]") && !body.contains("body1:"));
+    assert!(body.contains("body0:") && body.contains("body2:") && body.contains("body3:"));
+    let events = drain(&mut events);
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, Event::ToolResultsPruned { .. }))
+    );
+    assert_eq!(record(&events).reason, CompactionReason::Threshold);
+    assert_eq!(replay(history, &events), agent.messages());
+}
+
+#[tokio::test(start_paused = true)]
 async fn old_results_are_evicted_once_before_summary_and_usage_survives_restart() {
-    // 75% of the 16k threshold is 12k. Old usage (13k) starts the batch, not a summary.
+    // The provider reports 17k against a 16k threshold.
     let history = archived_history();
     let provider = FakeProvider::new([text("ok"), text("more")]);
     let agent = builder(&provider)
@@ -793,15 +873,44 @@ async fn old_results_are_evicted_once_before_summary_and_usage_survives_restart(
         ad_agent::context_tokens("system prompt", &[], &reloaded),
         batches[0]
     );
-    assert!(batches[0] < 10_000, "{batches:?}");
+    let before = ad_agent::context_tokens("system prompt", &[], &history);
+    let saved: u64 = rolled
+        .iter()
+        .filter_map(|m| match m {
+            Message::ToolResult(result) => result.archive.as_ref()?.evicted_tokens,
+            _ => None,
+        })
+        .sum();
+    assert!(saved >= 2_600);
+    assert_eq!(
+        batches[0] + saved,
+        before + ad_agent::estimate_message_tokens(&rolled[history.len()])
+    );
+    // A later provider sample supersedes the saved delta; don't subtract twice.
+    let mut later = reply(vec![ContentBlock::text("new")], StopReason::Stop);
+    later.timestamp = i64::MAX;
+    later.usage = Usage {
+        cache_read: 12_000,
+        output: 20,
+        ..Default::default()
+    };
+    let mut updated = reloaded.clone();
+    updated.push(Message::Assistant(later));
+    assert_eq!(
+        ad_agent::context_tokens("system prompt", &[], &updated),
+        12_020
+    );
+    let legacy =
+        serde_json::from_str::<ad_core::ToolArchive>(r#"{"id":"x","evicted_at":1}"#).unwrap();
+    assert_eq!(legacy.evicted_tokens, None);
     assert_eq!(first[0], history[0]);
-    for i in 0..13 {
+    for i in 0..22 {
         let index = 2 + 2 * i;
         assert_eq!(first[index - 1], history[index - 1], "call {i}");
         let Message::ToolResult(result) = &first[index] else {
             unreachable!()
         };
-        if [0, 2, 5, 6, 11, 12].contains(&i) {
+        if [0, 2, 5, 6].contains(&i) || i >= 12 {
             assert_eq!(first[index], history[index], "protected {i}");
         }
         if i == 1 {
@@ -856,6 +965,7 @@ async fn pending_parallel_results_survive_a_steer_and_pressure() {
         result.archive = Some(ad_core::ToolArchive {
             id: format!("fresh{i}"),
             evicted_at: None,
+            evicted_tokens: None,
         });
         history.push(Message::ToolResult(result));
     }

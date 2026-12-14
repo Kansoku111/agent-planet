@@ -124,13 +124,15 @@ pub struct ToolResultMessage {
     pub timestamp: Timestamp,
 }
 
-/// A reference is issued only after the local copy has been committed. The timestamp
-/// invalidates provider usage estimates made before an eviction, including after restart.
+/// Local only. The timestamp and estimated reduction let a restarted agent adjust
+/// pre-eviction context usage without changing the provider's billing record.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct ToolArchive {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub evicted_at: Option<Timestamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evicted_tokens: Option<u64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]

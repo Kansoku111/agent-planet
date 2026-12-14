@@ -44,7 +44,7 @@ pub(super) const LOCAL_LLM: &str = "local-llm";
 /// A ChatGPT failure asking to wait longer than this is not retried (ad-provider-openai).
 const LONGEST_RETRY_WAIT_MS: u64 = 60_000;
 /// Tighter tool-result pruning for small local LLM context windows.
-const LOCAL_AGGRESSIVE_PRUNE: PrunePolicy = PrunePolicy {
+pub(super) const LOCAL_AGGRESSIVE_PRUNE: PrunePolicy = PrunePolicy {
     threshold_chars: 2_048,
     head_chars: 1_024,
     tail_chars: 512,

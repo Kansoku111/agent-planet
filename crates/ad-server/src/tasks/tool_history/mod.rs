@@ -26,25 +26,12 @@ const MAX_IMAGES: usize = 5 * 1024 * 1024;
 pub(super) struct History {
     files: Files,
     ptc: bool,
-    preview_chars: usize,
-}
-
-// The preview and the limit advertised to the model must follow the same policy, including
-// the smaller local-LLM setting. The legacy prune policy uses a different tail length.
-fn preview_sizes(limit: usize) -> (usize, usize) {
-    (limit / 2, limit / 4)
+    aggressive: bool,
 }
 
 impl History {
-    pub(super) fn preview_hint(&self) -> Option<String> {
-        let limit = self.preview_chars;
-        if limit == usize::MAX {
-            return None;
-        }
-        let (head, tail) = preview_sizes(limit);
-        Some(format!(
-            "Archived output over {limit} Unicode characters shows the first {head} and last {tail}, plus up to 3 diagnostics. Print selectively."
-        ))
+    pub(super) fn preview_hint(&self) -> Option<&'static str> {
+        self.aggressive.then_some("Archived output over 2048 Unicode characters shows the first 1024 and last 512, plus up to 3 diagnostics. Print selectively.")
     }
 
     pub fn runner(
@@ -64,14 +51,10 @@ impl History {
         ptc: bool,
         policy: Option<ad_agent::PrunePolicy>,
     ) -> Option<Self> {
-        // Internal switch for comparing the same tasks with the previous behaviour.
-        if std::env::var_os("AGENT_PLANET_TOOL_HISTORY").is_some_and(|s| s == "0") {
-            return None;
-        }
         Some(Self {
             files: Files::new(store.tool_history_path(session).ok()?),
             ptc,
-            preview_chars: policy.map_or(usize::MAX, |p| p.threshold_chars),
+            aggressive: policy == Some(super::run::LOCAL_AGGRESSIVE_PRUNE),
         })
     }
 }
@@ -283,12 +266,41 @@ impl Entry {
         })
     }
 
-    /// This is the model's first view of an oversized result. Keep both ends, a few
-    /// diagnostics from the omitted part and an exact way back, not an LLM summary.
-    fn preview(&self, id: &str, ptc: bool, restored: bool, limit: usize) -> Option<String> {
+    // Keep the tool's first view unless it already clipped the original or the user
+    // explicitly selected the smaller local-model limit.
+    fn preview(&self, id: &str, ptc: bool, restored: bool, aggressive: bool) -> Option<String> {
+        if !aggressive && !restored {
+            return None;
+        }
+        if !aggressive && self.tool != "js" {
+            return Some(self.marker(id, ptc, Marker::Preview(None)));
+        }
         let count = self.text.chars().count();
-        if count <= limit {
-            // A grep with many tiny hits may have fit after all, despite the row cap.
+        let (head, tail) = if aggressive {
+            let policy = super::run::LOCAL_AGGRESSIVE_PRUNE;
+            (policy.head_chars, policy.tail_chars)
+        } else {
+            // worker.mjs clips at 30,000 UTF-16 units (60:40). recall offsets are
+            // Unicode scalars, and a boundary must not bisect a surrogate pair.
+            let fit = |mut units: usize, reverse: bool| {
+                let fits = |c: &char| {
+                    if c.len_utf16() > units {
+                        return false;
+                    }
+                    units -= c.len_utf16();
+                    true
+                };
+                if reverse {
+                    self.text.chars().rev().take_while(fits).count()
+                } else {
+                    self.text.chars().take_while(fits).count()
+                }
+            };
+            (fit(18_000, false), fit(12_000, true))
+        };
+        if (aggressive && count <= super::run::LOCAL_AGGRESSIVE_PRUNE.threshold_chars)
+            || head + tail >= count
+        {
             return restored.then(|| {
                 format!(
                     "{}\n{}",
@@ -297,7 +309,6 @@ impl Entry {
                 )
             });
         }
-        let (head, tail) = preview_sizes(limit);
         let start = self.text.char_indices().nth(head)?.0;
         let end = self
             .text
@@ -397,10 +408,10 @@ impl ToolHistory for History {
         };
         let files = self.files.clone();
         let ptc = self.ptc;
-        let limit = self.preview_chars;
+        let aggressive = self.aggressive;
         let Ok((id, preview)) = blocking(move || {
             let id = files.save(&mut entry)?;
-            let preview = entry.preview(&id, ptc, restored, limit);
+            let preview = entry.preview(&id, ptc, restored, aggressive);
             Ok((id, preview))
         })
         .await
@@ -419,7 +430,13 @@ impl ToolHistory for History {
                     let Some(short) = preview.take() else {
                         return false;
                     };
-                    *text = short;
+                    if restored && !aggressive && result.tool_name != "js" {
+                        // Native grep and shell already have a bounded presentation.
+                        text.push('\n');
+                        text.push_str(&short);
+                    } else {
+                        *text = short;
+                    }
                 }
                 true
             });
@@ -427,6 +444,7 @@ impl ToolHistory for History {
         result.archive = Some(ToolArchive {
             id,
             evicted_at: None,
+            evicted_tokens: None,
         });
     }
 
@@ -440,8 +458,7 @@ impl ToolHistory for History {
                     // Check for a lost or unreadable file *before* discarding the in-context copy.
                     let entry = files.load(&id).ok()?;
                     // Non-zero shell exits can be failures without setting is_error.
-                    if entry.failed && entry.images.is_empty() && entry.text.chars().count() <= 2048
-                    {
+                    if entry.failed {
                         return None;
                     }
                     let marker = entry.marker(&id, ptc, Marker::Evicted);

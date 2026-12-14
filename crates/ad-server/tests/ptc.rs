@@ -528,11 +528,9 @@ async fn recall_ptc_can_find_a_clipped_cell_after_restart_without_printing_the_f
     let first = script.last_result();
     assert!(!first.contains("only-in-the-middle"));
     let description = script.tool_texts.lock().unwrap()[0].clone();
-    assert!(description.contains("over 8192 Unicode characters"));
-    assert!(description.contains("first 4096 and last 2048"));
-    assert!(description.contains("Only for unarchived output"));
-    assert!(first.contains("output lines 1-3") && first.len() < 8192);
-    assert!(first.contains("await recall.read('") && first.contains("', 1, 3, 4096)"));
+    assert!(description.contains("first 18000 and last 12000"));
+    assert!(first.contains("output lines 1-3") && (30_000..31_000).contains(&first.len()));
+    assert!(first.contains("await recall.read('") && first.contains("', 1, 3, 18000)"));
     let (_, suggestion) = first.split_once("archived: ").unwrap();
     let recovery = suggestion.strip_suffix(']').unwrap();
     assert!(!turn.to_string().contains("archiveText"));
@@ -548,7 +546,7 @@ async fn recall_ptc_can_find_a_clipped_cell_after_restart_without_printing_the_f
     script.push([
         Step::Js(json!({"code":format!(
             "const found = await recall.search('only-in-the-middle'); const saved = {recovery}; \
-             found.includes('id=') && saved.startsWith('a'.repeat(40000 - 4096) + '\\n') && saved.split('\\n')[1]"
+             found.includes('id=') && saved.startsWith('a'.repeat(40000 - 18000) + '\\n') && saved.split('\\n')[1]"
         )})),
         Step::Text("ok"),
     ]);

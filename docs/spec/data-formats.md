@@ -50,7 +50,7 @@
 | `task-presets/` | 委託・レビュー | `task-presets.js`、`checkpoints.js`、`execution.js` | 任意 |
 | `usage-history.json` | ローカル使用量の日別集計 | `usage-history.js` | 任意（4.3） |
 | `skill-translations.json` | スキル説明の日本語訳（**課金して作ったもの**） | `skill-translate.js` | 任意 |
-| `sessions/<sessionId>.jsonl`、`tool-history/<sessionId>/<id>.json`（新版のみ） | Rpi のモデル用履歴と、同じセッションだけで参照するツール結果。結果を保存できたときだけ `tool_result` に `archive`（`id`、退避後は `evicted_at`）を付ける。セッション削除時に一緒に消す。既存の会話履歴検索には含めない | `ad-server/src/tasks/{store,tool_history}` | 対象外 |
+| `sessions/<sessionId>.jsonl`、`tool-history/<sessionId>/<id>.json`（新版のみ） | Rpi のモデル用履歴と、同じセッションだけで参照するツール結果。結果を保存できたときだけ `tool_result` に `archive`（`id`、退避後は `evicted_at` と削減見積もり `evicted_tokens`。旧記録では後者なし）を付ける。セッション削除時に一緒に消す。既存の会話履歴検索には含めない | `ad-server/src/tasks/{store,tool_history}` | 対象外 |
 | `improve/`（新版のみ） | スキルと AGENTS.md の改善の材料（`skill-<名前>.md`、`agents-<ハッシュ>.md`。**過去の会話の利用者の発言と最終応答を含む**）と、改善の前に写した対象（`snapshots/<ハッシュ>/manifest.json` と `files/`。元に戻したときに上書き・削除したファイルは同じ場所の `replaced/`）。features.md 2.4 | `crates/ad-server/src/skills/improve/` | 対象外 |
 | `dsh-home/.credentials.yaml` | API キー、ChatGPT（SIWC）の認可 | `credentials.js` | 確認（4.2） |
 | `remote.json` | スマホ接続の token | `remote.js` | 不要（接続し直し） |
