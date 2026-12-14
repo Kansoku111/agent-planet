@@ -90,10 +90,7 @@ impl Files {
         Ok(used)
     }
 
-    pub fn save(&self, entry: &Entry) -> Result<String> {
-        let bytes = serde_json::to_vec(entry)?;
-        let size = bytes.len() as u64;
-        ensure!(size <= MAX_ENTRY, "result too large");
+    pub fn save(&self, entry: &mut Entry) -> Result<String> {
         let mut usage = lock(&self.usage);
         let (count, used) = match *usage {
             Some(used) => {
@@ -102,6 +99,16 @@ impl Files {
             }
             None => self.occupied()?,
         };
+        // Archive order, not a file revision or a worker-local cell number (the REPL can
+        // restart). Reuse the quota count under the same lock, with no second index.
+        if entry.tool == "js"
+            && let Some(source) = &mut entry.source
+        {
+            *source = format!("#{} inputs: {source}", count + 1);
+        }
+        let bytes = serde_json::to_vec(entry)?;
+        let size = bytes.len() as u64;
+        ensure!(size <= MAX_ENTRY, "result too large");
         // Don't expire a file out from underneath an existing reference. Above the quota,
         // keep the next result in context and let normal compaction handle it.
         ensure!(

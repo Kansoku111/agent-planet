@@ -2,6 +2,7 @@
 //! Nothing here is included in the cross-conversation history search.
 
 mod recall;
+mod sources;
 mod storage;
 #[cfg(test)]
 mod tests;
@@ -76,7 +77,7 @@ impl History {
 }
 
 /// Skip the whole snapshot rather than advertise a redacted log as complete. Never archive
-/// command arguments, arbitrary structured tool metadata or environment dumps as metadata.
+/// raw commands, arbitrary structured tool metadata or environment dumps as metadata.
 fn sensitive(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     [
@@ -158,6 +159,11 @@ impl Gap {
             offset: head.rsplit('\n').next().unwrap_or_default().chars().count(),
         }
     }
+}
+
+enum Marker {
+    Preview(Option<Gap>),
+    Evicted,
 }
 
 impl Entry {
@@ -262,6 +268,11 @@ impl Entry {
         if sensitive(&text) {
             return None;
         }
+        let source = if tool == "js" {
+            sources::label(&details["archiveSources"], &text)
+        } else {
+            source
+        };
         Some(Entry {
             tool: tool.into(),
             failed,
@@ -278,7 +289,13 @@ impl Entry {
         let count = self.text.chars().count();
         if count <= limit {
             // A grep with many tiny hits may have fit after all, despite the row cap.
-            return restored.then(|| format!("{}\n{}", self.text, self.marker(id, ptc, None)));
+            return restored.then(|| {
+                format!(
+                    "{}\n{}",
+                    self.text,
+                    self.marker(id, ptc, Marker::Preview(None))
+                )
+            });
         }
         let (head, tail) = preview_sizes(limit);
         let start = self.text.char_indices().nth(head)?.0;
@@ -318,11 +335,11 @@ impl Entry {
         }
         excerpt.push_str(&self.text[end..]);
         excerpt.push('\n');
-        excerpt.push_str(&self.marker(id, ptc, Some(gap)));
+        excerpt.push_str(&self.marker(id, ptc, Marker::Preview(Some(gap))));
         (restored || excerpt.chars().count() < count).then_some(excerpt)
     }
 
-    fn marker(&self, id: &str, ptc: bool, gap: Option<Gap>) -> String {
+    fn marker(&self, id: &str, ptc: bool, stage: Marker) -> String {
         let status = match self.exit {
             Some(code) => format!("exit {code}"),
             None if self.failed => "failed".into(),
@@ -330,8 +347,16 @@ impl Entry {
         };
         let mut hints = Vec::new();
         if let Some(source) = &self.source {
-            hints.push(format!("snapshot {source}; read again for current content"));
+            if self.tool != "js" {
+                hints.push(format!("snapshot {source}; read again for current content"));
+            } else if matches!(stage, Marker::Evicted) {
+                hints.push(format!("snapshot {source}"));
+            }
         }
+        let gap = match stage {
+            Marker::Preview(gap) => gap,
+            Marker::Evicted => None,
+        };
         if !self.text.is_empty() {
             hints.push(match (ptc, gap) {
                 (true, Some(g)) => format!(
@@ -367,14 +392,14 @@ impl ToolHistory for History {
     ) {
         let details = details.unwrap_or_default();
         let restored = details["archiveText"].is_string();
-        let Some(entry) = Entry::capture(result, arguments, details) else {
+        let Some(mut entry) = Entry::capture(result, arguments, details) else {
             return;
         };
         let files = self.files.clone();
         let ptc = self.ptc;
         let limit = self.preview_chars;
         let Ok((id, preview)) = blocking(move || {
-            let id = files.save(&entry)?;
+            let id = files.save(&mut entry)?;
             let preview = entry.preview(&id, ptc, restored, limit);
             Ok((id, preview))
         })
@@ -419,7 +444,7 @@ impl ToolHistory for History {
                     {
                         return None;
                     }
-                    let marker = entry.marker(&id, ptc, None);
+                    let marker = entry.marker(&id, ptc, Marker::Evicted);
                     Some((id, marker))
                 })
                 .collect())

@@ -462,3 +462,39 @@ test('a clipped output comes whole beside the clipped one, up to a megabyte, and
   assert.equal(short.fullOutput, undefined)
   assert.equal(short.fullOutputIncomplete, undefined)
 })
+
+test('only recall cells trace indirect read/view inputs and their actual source lines', async () => {
+  fs.writeFileSync(path.join(dir, 'resolved.txt'), 'one\r\ntwo\nthree\n')
+  await run("const inputsForTrace = ['resolved.txt']")
+  const code = 'await read(inputsForTrace[0], 2, 20)'
+  assert.equal((await run(code)).sources, undefined)
+  assert.equal((await runRecall("await read('resolved.txt', 2, 20)")).sources, undefined)
+  const read = await runRecall(code)
+  assert.deepEqual(read.sources, [{ op: 'read', path: 'resolved.txt', from: 2, to: 3 }])
+  assert.equal(read.output, 'two\nthree\n')
+  assert.deepEqual(read.ops, { read: 1 })
+  fs.writeFileSync(path.join(dir, 'other.txt'), 'another file')
+  const mixed = await runRecall("await view(inputsForTrace[0], 2, 1); await read('other.txt'); await read(inputsForTrace[0], 3)")
+  assert.deepEqual(mixed.sources, [
+    { op: 'view', path: 'resolved.txt', from: 2, to: 2 },
+    { op: 'read', path: 'resolved.txt', from: 3, to: 3 },
+  ])
+  const many = await runRecall('await Promise.all(Array(12).fill(inputsForTrace[0]).map(read))')
+  assert.equal(many.sources.length, 4)
+  assert.ok(many.sources.every(s => s.from === 1 && s.to === 3))
+  assert.equal((await runRecall('42')).sources, undefined)
+})
+
+test('an indirect script can identify its printed target but never forwards a command line', async () => {
+  const previous = replyTo
+  replyTo = call => ({ callId: call.callId, exitCode: 2, output: 'pipeline oak\n[exit 2]' })
+  try {
+    await run("const scriptTrace = ['node check.mjs oak', 'node check.mjs hidden', 'node check.mjs --key hidden', 'node ../outside.js', 'node check.mjs; echo hidden']")
+    const checked = await runRecall('await sh(scriptTrace[0])')
+    assert.equal(checked.output, 'pipeline oak\n[exit 2]')
+    assert.deepEqual(checked.sources, [{ op: 'node', path: 'check.mjs', exit: 2, target: 'oak' }])
+    assert.deepEqual((await runRecall('await sh(scriptTrace[1])')).sources, [{ op: 'node', path: 'check.mjs', exit: 2 }])
+    for (const i of [2, 3, 4]) assert.equal((await runRecall(`await sh(scriptTrace[${i}])`)).sources, undefined)
+    assert.equal((await runRecall("await sh('node check.mjs oak')")).sources, undefined)
+  } finally { replyTo = previous }
+})

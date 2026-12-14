@@ -49,12 +49,21 @@ const shellReplies = new Map()
 // user, who must approve it (the escalation arguments of Agent Planet's shell tool). The host checks them.
 const hostSh = (command, { timeout = 300, cwd, sandbox_permissions, justification } = {}) => new Promise((resolve) => {
   const callId = ++shellCalls
-  shellReplies.set(callId, (reply) => resolve(String(reply.output)))
+  const dir = path.resolve(cwd ?? process.cwd())
+  const trace = traceShell(command, dir)
+  shellReplies.set(callId, (reply) => {
+    const out = String(reply.output)
+    if (trace && Number.isInteger(reply.exitCode)) {
+      trace.item.exit = reply.exitCode
+      if (trace.target && out.includes(trace.target)) trace.item.target = trace.target
+    }
+    resolve(out)
+  })
   const escalation = {
     ...(sandbox_permissions !== undefined ? { sandbox_permissions } : {}),
     ...(justification !== undefined ? { justification } : {}),
   }
-  send({ call: 'sh', callId, command: String(command), timeout, cwd: path.resolve(cwd ?? process.cwd()), ...escalation })
+  send({ call: 'sh', callId, command: String(command), timeout, cwd: dir, ...escalation })
 })
 const rawSh = process.env.PTC_ENGINE_SHELL_HOST === '1' ? hostSh : localSh
 // A local 35B model given find/grep/view in the description still searched and read through
@@ -98,6 +107,42 @@ let cellWrites = null
 let cellOps = null
 const countOp = (name) => { if (cellOps) cellOps[name] = (cellOps[name] ?? 0) + 1 }
 const counted = (name, fn) => (...args) => { countOp(name); return fn(...args) }
+// Record inputs, not a mapping from the displayed text back to files: a cell may transform or
+// combine them. One extra slot lets the host signal that a list of three is incomplete.
+const workspace = process.cwd()
+let cellTrace = null
+function indirect(value) {
+  return cellTrace && cellTrace.sources.length < 4 && typeof value === 'string' && value.length <= 512 && !cellTrace.code.includes(value)
+}
+// Reserve in call order, before awaiting: Promise.all may finish out of order, or even in
+// another cell. Only completed slots are sent with the reply.
+function traceInput(op, file, dir) {
+  const absolute = dir ? path.resolve(dir, file) : path.resolve(file)
+  const name = path.relative(workspace, absolute).split(path.sep).join('/')
+  if (!name || name.length > 120 || path.isAbsolute(name) || name.startsWith('../') || name === '..') return
+  if (!dir && cellTrace.code.includes(name)) return
+  const item = { op, path: name }
+  cellTrace.sources.push(item)
+  return item
+}
+function traceLines(item, from, count, text) {
+  if (!item || !text) return
+  const start = Number.isSafeInteger(from) && from > 0 && !(item.op === 'read' && Array.isArray(count)) ? from : 1
+  // view has a header; read may have a final newline. Don't split a large string into lines.
+  let lines = item.op === 'view' || text.endsWith('\n') ? 0 : 1
+  for (let i = text.indexOf('\n'); i !== -1; i = text.indexOf('\n', i + 1)) lines++
+  if (lines) { item.from = start; item.to = start + lines - 1 }
+}
+function traceShell(command, dir) {
+  if (!indirect(command)) return
+  // No shell parsing, options, environment values or arbitrary command lines. An optional
+  // target must be a short identifier already in the output, not a new command argument.
+  const match = /^(node|bun|python3?) +((?!-)[\w./\\-]+\.(?:[cm]?js|ts|py))(?: +([a-zA-Z][\w-]{0,39}))?$/.exec(command)
+  if (!match) return
+  const [, op, script, target] = match
+  const item = traceInput(op, script, dir)
+  if (item) return { item, target }
+}
 // The text each file had before the cell's first write to it, for the changes in the reply.
 let changes = null
 const noteWrite = (file) => { if (cellWrites && typeof file === 'string') cellWrites.add(file) }
@@ -120,12 +165,16 @@ function noteReread(file, text) {
 // A read from line 1 with no count is the whole file too; Array.map passes (file, index, array).
 const wholeRead = (from, count) => Array.isArray(count) || (count === undefined && !(Number.isInteger(from) && from > 1))
 const trackedRead = async (file, from, count) => {
+  const trace = indirect(file) && traceInput('read', file)
   const text = await read(file, from, count)
+  traceLines(trace, from, count, text)
   if (wholeRead(from, count)) noteReread(file, text)
   return text
 }
 const trackedView = async (file, from, count) => {
+  const trace = indirect(file) && traceInput('view', file)
   const shown = await view(file, from, count)
+  traceLines(trace, from, count, shown)
   if (wholeRead(from, count)) noteReread(file, await read(file))
   return shown
 }
@@ -273,6 +322,8 @@ async function run({ id, code, data, recall }) {
   cellNotes = notes
   const ops = {}
   cellOps = ops
+  const inputs = []
+  if (wantsFull) cellTrace = { code, sources: inputs }
   let value, error
   try {
     const wrapped = transform(code)
@@ -296,8 +347,10 @@ async function run({ id, code, data, recall }) {
     changes = null
     cellNotes = null
     cellOps = null
+    cellTrace = null
     recallOn = false
   }
+  const sources = inputs.filter(s => s.to !== undefined || s.exit !== undefined)
   const parts = [...logs]
   if (value !== undefined) parts.push(show(value))
   if (error) {
@@ -322,7 +375,7 @@ async function run({ id, code, data, recall }) {
     archive = full.length <= FULL_OUTPUT_LIMIT && Buffer.byteLength(full, 'utf8') <= FULL_OUTPUT_LIMIT ? { fullOutput: full } : { fullOutputIncomplete: true }
   }
   // ops is always there, {} for a cell that called nothing: a reply without it is one the host could not count.
-  send({ id, ok: !error, output: clip(full), ...archive, ...(files.length ? { changes: files } : {}), ops })
+  send({ id, ok: !error, output: clip(full), ...archive, ...(sources.length ? { sources } : {}), ...(files.length ? { changes: files } : {}), ops })
 }
 
 process.on('unhandledRejection', (e) => { logs.push('[unhandled rejection] ' + (e?.stack ?? e)) })

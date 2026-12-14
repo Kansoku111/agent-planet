@@ -290,3 +290,76 @@ async fn a_full_archive_preserves_both_existing_references_and_future_output() {
     assert_eq!(log, before);
     assert_eq!(h.files.load(&id).unwrap().text, "kept");
 }
+
+#[tokio::test]
+async fn ptc_sources_are_ordered_across_restarts_and_only_label_evicted_results() {
+    let folder = Folder::new();
+    let mut ids = Vec::new();
+    for i in 1..=2 {
+        let mut h = folder.history("task");
+        h.ptc = true;
+        let text = format!("edition {i}\n{}", "x".repeat(9000));
+        let mut r = result("js", &text);
+        let details =
+            json!({"archiveSources":[{"op":"read","path":"src/settings.rs","from":8,"to":9}]});
+        h.record(
+            &mut r,
+            &json!({"code":"await read(paths[1],8,2)"}),
+            Some(details),
+        )
+        .await;
+        let id = r.archive.unwrap().id;
+        let ContentBlock::Text { text: preview } = &r.content[0] else {
+            panic!()
+        };
+        assert!(preview.contains("await recall.read("));
+        assert!(!preview.contains("settings.rs"));
+        let read = h.recall(json!({"action":"read","id":id})).await.unwrap();
+        assert_eq!(text_of(&read), text);
+        ids.push(id);
+    }
+    let mut h = folder.history("task");
+    h.ptc = true;
+    let markers = h.markers(ids.clone()).await;
+    for (i, id) in ids.iter().enumerate() {
+        assert!(markers[id].contains(&format!(
+            "snapshot #{} inputs: read src/settings.rs:8-9",
+            i + 1
+        )));
+        assert!(markers[id].contains(&format!("await recall.read('{id}')")));
+    }
+    let found = h
+        .recall(json!({"action":"search", "query":"src/settings.rs"}))
+        .await
+        .unwrap();
+    assert!(text_of(&found).contains("snapshot=#2 inputs: read src/settings.rs:8-9"));
+}
+
+#[test]
+fn ptc_labels_are_bounded_and_do_not_introduce_secrets_or_unprinted_arguments() {
+    let inputs = json!([
+        {"op":"node","path":"check.mjs","exit":1,"target":"oak","command":"do not copy"},
+        {"op":"python","path":"ci/run.py","exit":0,"target":"hidden"},
+        {"op":"view","path":"src/日本語.rs","from":5,"to":7},
+        {"op":"read","path":"fourth","from":1,"to":2}
+    ]);
+    assert_eq!(
+        sources::label(&inputs, "pipeline oak\nnot_hidden").unwrap(),
+        "node check.mjs oak exit=1, python ci/run.py exit=0, view src/日本語.rs:5-7, …"
+    );
+    for path in [
+        ".env.local",
+        "cfg/auth.json",
+        "../x",
+        "/abs",
+        "C:/Users/x",
+        "src\nx",
+        "x]",
+        "ghp_example",
+        "x.key",
+    ] {
+        let src = json!([{"op":"read","path":path,"from":1,"to":5}]);
+        assert_eq!(sources::label(&src, ""), None, "{path}");
+    }
+    assert_eq!(sources::label(&Value::Null, ""), None);
+}

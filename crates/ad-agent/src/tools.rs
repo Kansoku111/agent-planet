@@ -44,15 +44,14 @@ pub(crate) fn emit_end(shared: &Shared, call_id: &str, output: &ToolOutput) {
     if let Some(at) = state.pending_tool_calls.iter().position(|id| id == call_id) {
         state.pending_tool_calls.remove(at);
     }
-    // The bounded spill copy is solely for the history hook, not the transcript or
-    // event subscribers. Avoid cloning a second large string for each subscriber.
+    // The spill copy and source hints are solely for the history hook, not the transcript
+    // or event subscribers. Don't clone a second large string for each subscriber.
+    const PRIVATE: [&str; 3] = ["archiveText", "archiveIncomplete", "archiveSources"];
     let details = output.details.as_ref().map(|value| match value {
-        serde_json::Value::Object(map)
-            if map.contains_key("archiveText") || map.contains_key("archiveIncomplete") =>
-        {
+        serde_json::Value::Object(map) if PRIVATE.iter().any(|key| map.contains_key(*key)) => {
             serde_json::Value::Object(
                 map.iter()
-                    .filter(|(key, _)| !matches!(key.as_str(), "archiveText" | "archiveIncomplete"))
+                    .filter(|(key, _)| !PRIVATE.contains(&key.as_str()))
                     .map(|(key, value)| (key.clone(), value.clone()))
                     .collect(),
             )

@@ -584,6 +584,9 @@ impl Session {
                             details.insert("ops".into(), ops.clone());
                         }
                         if recall_on {
+                            if let Some(inputs) = message["sources"].as_array().filter(|v| v.len() <= 4) {
+                                details.insert("archiveSources".into(), Value::Array(inputs.clone()));
+                            }
                             // Only where the text was clipped (the engine sends its unclipped
                             // output only then; the text itself is whole otherwise, so neither
                             // key is set). Whole, or not at all: a bounded copy that stops short
@@ -709,7 +712,12 @@ fn shell(
             Err(reason) => format!("[not run: {reason}]"),
         };
         let text = host.finished(&call, result.as_ref().ok(), text);
-        let reply = json!({ "callId": number, "output": text });
+        let exit = result
+            .as_ref()
+            .ok()
+            .filter(|r| !r.aborted && !r.timed_out)
+            .and_then(|r| r.exit_code);
+        let reply = json!({ "callId": number, "output": text, "exitCode": exit });
         (number, reply)
     }
     .boxed()

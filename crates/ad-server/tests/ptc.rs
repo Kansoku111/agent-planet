@@ -583,3 +583,32 @@ async fn recall_ptc_retrieves_a_failed_shell_log_outside_the_old_tail() {
     assert_eq!(script.last_result(), "true,true");
     running.stop().await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn recall_ptc_indexes_the_resolved_file_but_not_the_literal_call() {
+    let folder = Folder::new();
+    let script = Script::new();
+    let (running, mut window) = start(&folder, &script).await;
+    if !usable(&window) {
+        running.stop().await.unwrap();
+        return;
+    }
+    let work = workspace(&folder);
+    std::fs::write(
+        work.join("chosen.txt"),
+        format!("skip\n{}\nend", "a".repeat(1500)),
+    )
+    .unwrap();
+    script.push([
+        Step::Js(json!({"code":"const choices = ['chosen.txt']; await read('chosen.txt', 2)"})),
+        Step::Js(json!({"code":"await read(choices[0], 2, 2)"})),
+        Step::Js(json!({"code":r#"const hits = await recall.search('chosen.txt'); const raw = await recall.read(hits.match(/id=(\w+)/)[1]); [hits.split('id=').length - 1, hits.includes('read chosen.txt:2-3'), raw === 'a'.repeat(1500)+'\nend'].join(',')"#})),
+        Step::Text("ok"),
+    ]);
+    let thread = create(&mut window, &work, "workspace-write", "collect").await;
+    let turn = window.turn_ended(thread["id"].as_str().unwrap()).await;
+    assert_eq!(turn["status"], "done");
+    assert!(!turn.to_string().contains("archiveSources"));
+    assert_eq!(script.last_result(), "1,true,true");
+    running.stop().await.unwrap();
+}
