@@ -228,8 +228,11 @@ pub struct CustomModel {
     pub id: String,
     pub name: String,
     pub orchestrator: String,
+    /// Initial level on selection, not a constraint on later changes to the task.
+    #[serde(default)]
+    pub orchestrator_effort: String,
     pub worker: String,
-    /// Empty: the worker's usual level. The orchestrator's is the task's.
+    /// Empty: the worker's usual level.
     #[serde(default)]
     pub worker_effort: String,
     /// Hand-offs one request may make: a weak worker that never succeeds must not spend

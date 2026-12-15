@@ -91,6 +91,7 @@ fn create(ctx: &Ctx, params: &Value) -> Reply {
         workspace: text(params, "workspace").to_string(),
         size: Some(clamp_size(params.get("size"))),
         custom: params["custom"].as_str().map(str::to_string),
+        effort: super::custom_effort(&ctx.app, params["custom"].as_str()).map(Some),
         ..NewTask::default()
     })?;
     let app = &ctx.app;
@@ -255,8 +256,9 @@ pub fn register(router: &mut Router) {
     });
     router.add("terminal.configure", |ctx, params| async move {
         let model = choice(&params, "model", "このモデルは指定できません")?;
-        let effort = choice(&params, "effort", "この推論レベルは指定できません")?;
         let custom = choice(&params, "custom", "このカスタムモデルは指定できません")?;
+        let effort = choice(&params, "effort", "この推論レベルは指定できません")?
+            .or_else(|| super::custom_effort(&ctx.app, custom.as_ref()?.as_deref()).map(Some));
         task(
             claude(&ctx)
                 .configure(id(&params), Some(ctx.client.id), model, effort, custom)

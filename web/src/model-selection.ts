@@ -86,6 +86,7 @@ export function harnessCustoms(server: AppState, harness: Harness) {
     .filter((model) => harnessOf(model.orchestrator) === harness)
     .map((model) => ({
       value: CUSTOM_PREFIX + model.id, name: model.name, ready: customModelReady(server, model),
+      presetEffort: model.orchestratorEffort || undefined,
       orchestrator: harness === 'app' ? model.orchestrator : model.orchestrator.slice(harness.length + 1),
     }))
 }
@@ -96,7 +97,7 @@ export function codexTaskModels(server: AppState, current?: string | null) {
   return [
     ...harnessCustoms(server, 'codex').flatMap((entry) => {
       const lead = models.find((model) => model.id === entry.orchestrator)
-      return (entry.ready || entry.value === current) && lead ? [{ ...lead, id: entry.value, name: entry.name, isDefault: false }] : []
+      return (entry.ready || entry.value === current) && lead ? [{ ...lead, id: entry.value, name: entry.name, presetEffort: entry.presetEffort, isDefault: false }] : []
     }),
     ...models,
   ]

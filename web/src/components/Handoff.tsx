@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import { ArrowUpRight, ChevronRight, Loader2 } from 'lucide-react'
 import { act, navigate, openCreatedTask, toast, useStore, type CreatedTask } from '../store'
 import type { AppState, TaskPresetSource } from '../types'
-import { codexTaskModels, effortModel, harnessCustoms } from '../model-selection'
+import { codexTaskModels, customModelOf, harnessCustoms } from '../model-selection'
 import { effortChoices } from '../util'
 import { Modal } from './Modal'
 import { ModelPicker, EffortPicker } from './Pickers'
@@ -35,8 +35,8 @@ function Picker({ kind, server, choice, change }: { kind: Kind; server: AppState
   switch (kind) {
     case 'thread': return <>
       <ModelPicker custom portal value={model} onChange={(model) => {
-        const key = effortModel(server.settings, model) ?? model
-        change({ model, effort: effortChoices(server.catalog, key, effort ?? '').current })
+        const custom = customModelOf(server.settings, model)
+        change({ model, effort: effortChoices(server.catalog, custom?.orchestrator ?? model, custom?.orchestratorEffort || effort || '').current })
       }} />
       <EffortPicker portal model={model} value={effort ?? ''} onChange={(effort) => change({ model, effort })} />
     </>

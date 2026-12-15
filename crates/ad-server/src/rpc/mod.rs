@@ -71,6 +71,14 @@ impl AfterReply {
     }
 }
 
+/// Only an explicit model selection takes the preset. Restoring the last choice or
+/// continuing a task must keep any level the user chose afterwards.
+fn custom_effort(app: &App, value: Option<&str>) -> Option<String> {
+    let settings = app.backend.settings.get();
+    let level = &settings.custom_model(value?)?.orchestrator_effort;
+    (!level.is_empty()).then(|| level.clone())
+}
+
 /// `Err`'s message is shown to the user.
 pub type Reply = anyhow::Result<Value>;
 

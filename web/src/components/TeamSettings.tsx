@@ -38,11 +38,11 @@ const savedName = (server: AppState, entry: { provider: TeamProvider; model: str
   : entry.provider === 'custom' ? customModelOf(server.settings, modelValue(entry))?.name ?? UNUSABLE_CUSTOM_NAME
   : isRetiredProvider(entry.provider) ? retiredModelName(modelValue(entry))
   : server.catalog.models.find((model) => model.value === modelValue(entry))?.name ?? entry.model
-function pickerChoice(value: string): TeamModelChoice | null {
+function pickerChoice(server: AppState, value: string): TeamModelChoice | null {
   if (value.startsWith('claude:')) return { provider: 'claude', model: value.slice(7), effort: null }
   if (value.startsWith('codex:')) return { provider: 'codex', model: value.slice(6), effort: null }
   if (value.startsWith('agy:')) return { provider: 'agy', model: value.slice(4), effort: null }
-  if (value.startsWith(CUSTOM_PREFIX)) return { provider: 'custom', model: value.slice(CUSTOM_PREFIX.length), effort: null }
+  if (value.startsWith(CUSTOM_PREFIX)) return { provider: 'custom', model: value.slice(CUSTOM_PREFIX.length), effort: customModelOf(server.settings, value)?.orchestratorEffort || null }
   const parsed = parseModel(value)
   const provider = parsed && CATALOG_TO_TEAM[parsed.provider]
   return parsed && provider ? { provider, model: parsed.id, effort: null } : null
@@ -117,7 +117,7 @@ function valueEfforts(server: AppState, value: string): string[] {
   const custom = customModelOf(server.settings, value)
   if (custom) return customModelReady(server, custom) ? valueEfforts(server, custom.orchestrator) : []
   if (value.startsWith('claude:')) return claudeEfforts(server, value.slice(7) || null)
-  const choice = pickerChoice(value)
+  const choice = pickerChoice(server, value)
   return choice && !['claude', 'agy', 'custom'].includes(choice.provider) && !isRetiredProvider(choice.provider)
     ? rpiEfforts(server, choice.model, choice.provider as RpiProvider) : []
 }
@@ -196,7 +196,7 @@ function ChildModels({ server, config, onChange }: { server: AppState; config: C
       onChange({ models: models.filter((entry) => !holds(model, modelValue(entry))) })
       return
     }
-    const chosen = pickerChoice(model.value)
+    const chosen = pickerChoice(server, model.value)
     if (chosen && models.length < MAX_TEAM_MODELS) onChange({ models: [...models, chosen] })
   }
   return <section className="account-card team-models">
@@ -252,7 +252,7 @@ function ChildModels({ server, config, onChange }: { server: AppState; config: C
           efforts={levels} unavailableEfforts={Array.from(otherEfforts, (level) => level ?? '')} allowDefaultEffort
           onChange={(next) => {
             if (next === value) return
-            const chosen = pickerChoice(next)
+            const chosen = pickerChoice(server, next)
             // The role stays with the row when its model changes.
             if (chosen && !used.has(next)) onChange({ models: models.map((model, i) => i === index ? { ...model, ...chosen } : model) })
           }}
@@ -296,7 +296,7 @@ function LeaderSection({ server, config, onChange }: { server: AppState; config:
         <ModelField wheel={false} label="リーダー" value={value} groups={groups} currentName={currentName} disabled={false} effort={effort ?? ''} efforts={levels} allowDefaultEffort allowClearUnavailableEffort
           onChange={(next) => {
             if (next === value) return
-            const chosen = pickerChoice(next)
+            const chosen = pickerChoice(server, next)
             if (!chosen) return
             if (chosen.provider === 'claude') onChange({ leaderProvider: 'claude', leader: { model: chosen.model, effort: null } })
             else if (chosen.provider === 'gpt') onChange({ leaderProvider: 'gpt', gptLeader: { model: chosen.model, effort: null } })

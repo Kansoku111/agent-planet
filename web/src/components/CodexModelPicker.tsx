@@ -45,12 +45,12 @@ export function CodexModelPicker({ task, models, disabled, onChange, currentMode
   }
   const modelWheel = useWheelSelect<HTMLSpanElement>(disabled || draft ? [] : models.map((model) => model.id), task.model,
     (model) => {
-      const choice = codexChoice(latest.current.models, model, desired.current?.effort ?? latest.current.task.effort)
+      const choice = codexChoice(latest.current.models, model, desired.current?.effort ?? latest.current.task.effort, true)
       if (choice) commit(choice)
     })
   const shownModel = modelWheel.pending ? modelWheel.shown : desired.current?.model ?? task.model
   const previewEffort = modelWheel.pending
-    ? codexChoice(models, shownModel, desired.current?.effort ?? task.effort)?.effort ?? null
+    ? codexChoice(models, shownModel, desired.current?.effort ?? task.effort, true)?.effort ?? null
     : desired.current?.effort ?? task.effort
   const efforts = models.find((model) => model.id === shownModel)?.efforts ?? []
   const effortWheel = useWheelSelect<HTMLSpanElement>(disabled || draft ? [] : efforts, previewEffort,
@@ -99,7 +99,7 @@ export function CodexModelPicker({ task, models, disabled, onChange, currentMode
           if (!listed.length) return null
           return <Fragment key={String(custom)}><MenuHeading>{custom ? 'カスタム' : 'モデル'}</MenuHeading>{listed.map((model) => (
             <MenuItem key={model.id} label={model.name} selected={model.id === draft.model} onSelect={() => {
-              const choice = codexChoice(models, model.id, draft.effort)
+              const choice = codexChoice(models, model.id, draft.effort, !draft.picked.effort)
               if (choice) pick(choice, 'model')
             }} />
           ))}</Fragment>

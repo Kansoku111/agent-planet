@@ -202,6 +202,9 @@ async fn create(app: Arc<App>, request: Create) -> Reply {
         request.model.is_some() || request.effort.is_some() || request.custom.is_some();
     let chose_mode = request.permission_mode.is_some();
     let saved = |pick: fn(&CodexDefaults) -> Option<String>| defaults.as_ref().and_then(pick);
+    let effort = request
+        .effort
+        .or_else(|| super::custom_effort(&app, request.custom.as_deref()));
     // The last choice is kept only while that custom model still runs on Codex.
     let custom = request.custom.or_else(|| {
         (request.model.is_none())
@@ -219,7 +222,7 @@ async fn create(app: Arc<App>, request: Create) -> Reply {
         workspace: request.workspace,
         custom,
         model: model.or_else(|| saved(|saved| saved.model.clone())),
-        effort: request.effort.or_else(|| {
+        effort: effort.or_else(|| {
             same_model
                 .then(|| saved(|saved| saved.effort.clone()))
                 .flatten()
@@ -294,6 +297,9 @@ async fn update(app: Arc<App>, request: Update) -> Reply {
     if (meta.is_team() || leads) && (chose_model || chose_mode) {
         bail!("チームの実行設定はチーム設定から変更してください");
     }
+    let effort = request
+        .effort
+        .or_else(|| super::custom_effort(&app, request.custom.as_deref()));
     // A model chosen on its own ends the custom model; a custom model brings its own.
     let (model, custom) = match request.custom {
         Some(custom) => (Some(orchestrator_model(&app, &custom)?), Some(Some(custom))),
@@ -308,7 +314,7 @@ async fn update(app: Arc<App>, request: Update) -> Reply {
         pinned: request.pinned,
         custom,
         model,
-        effort: request.effort,
+        effort,
         permission_mode: request.permission_mode,
         ..Patch::default()
     };

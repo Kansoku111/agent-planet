@@ -94,20 +94,25 @@ export function ClaudeModelPicker({ model, effort, modelInUse = null, effortInUs
   note: string
   portal?: boolean
   /** Custom models Claude Code leads, chosen like a model. */
-  customs?: { value: string; name: string }[]
+  customs?: { value: string; name: string; presetEffort?: string }[]
   onChange: (patch: { model?: string | null; effort?: string | null }) => void
 }) {
   const server = useStore((state) => state.server)
   const [draft, setDraft] = useState<Draft | null>(null)
   const models = claudeModels(server)
   const efforts = claudeEfforts(server, model ?? modelInUse)
+  const preset = (value: string | null) => customs.find((entry) => entry.value === value)?.presetEffort
   // Nothing to step through while Claude Code is working.
   const modelWheel = useWheelSelect<HTMLSpanElement>(busy ? [] : ['', ...customs.map((entry) => entry.value), ...models.map((entry) => entry.id)], model ?? '',
-    (value) => onChange({ model: value || null }))
+    (value) => {
+      const level = preset(value)
+      onChange({ model: value || null, ...(level ? { effort: level } : null) })
+    })
   const effortWheel = useWheelSelect<HTMLSpanElement>(busy ? [] : ['', ...efforts], effort ?? '',
     (value) => onChange({ effort: value || null }))
   const shownModel = modelWheel.pending ? modelWheel.shown : model ?? modelInUse
-  const shownEffort = effortWheel.pending ? effortWheel.shown : effort ?? effortInUse
+  const preview = modelWheel.pending ? preset(shownModel) : undefined
+  const shownEffort = effortWheel.pending ? effortWheel.shown : preview ?? effort ?? effortInUse
 
   const apply = () => {
     if (!draft) return
@@ -115,7 +120,7 @@ export function ClaudeModelPicker({ model, effort, modelInUse = null, effortInUs
     const chosen = { model: draft.model || null, effort: draft.effort || null }
     const patch = {
       ...(chosen.model !== model ? { model: chosen.model } : null),
-      ...(chosen.effort !== effort ? { effort: chosen.effort } : null),
+      ...(chosen.effort !== effort || (chosen.model !== model && preset(chosen.model)) ? { effort: chosen.effort } : null),
     }
     if (Object.keys(patch).length) onChange(patch)
   }
@@ -150,6 +155,7 @@ export function ClaudeModelPicker({ model, effort, modelInUse = null, effortInUs
         const levels = claudeEfforts(server, draft.model || modelInUse)
         const pick = (next: Partial<Pick<Draft, 'model' | 'effort'>>, column: 'model' | 'effort') => {
           const updated = { ...draft, ...next, picked: { ...draft.picked, [column]: true } }
+          if (column === 'model' && !draft.picked.effort) updated.effort = preset(updated.model) ?? updated.effort
           // A level the new model does not have falls back to Claude Code's default.
           if (column === 'model' && updated.effort && !claudeEfforts(server, updated.model || modelInUse).includes(updated.effort)) {
             updated.effort = ''

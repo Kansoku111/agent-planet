@@ -197,7 +197,7 @@ async fn a_custom_model_briefs_its_worker_and_sees_what_changed() {
             "settings.update",
             json!({ "patch": { "customModelsBase": [], "customModels": [{
                 "id": "pair", "name": "Pair",
-                "orchestrator": model_value("local-llm", "orch"),
+                "orchestrator": model_value("local-llm", "orch"), "orchestratorEffort": "high",
                 "worker": model_value("local-llm", "work"),
                 "workerEffort": "", "maxCalls": 2, "checkCommand": "echo CHECK-OK" }] } }),
         )
@@ -208,7 +208,7 @@ async fn a_custom_model_briefs_its_worker_and_sees_what_changed() {
     let created = window
         .ok(
             "thread.create",
-            json!({ "workspace": dir, "model": "custom:pair", "effort": "medium",
+            json!({ "workspace": dir, "model": "custom:pair",
                     "permissionMode": "danger-full-access", "text": "hello.txt を作って",
                     "images": [] }),
         )
@@ -296,6 +296,22 @@ async fn a_custom_model_briefs_its_worker_and_sees_what_changed() {
     assert_eq!(views.len(), 2, "{listed}");
     assert_eq!(views[0]["model"], "work");
     assert_eq!(views[0]["status"], "done");
+
+    assert_eq!(created["thread"]["effort"], "high");
+    let changed = window
+        .ok(
+            "thread.update",
+            json!({ "threadId": thread, "model": "custom:pair", "effort": "low" }),
+        )
+        .await;
+    assert_eq!(changed["thread"]["effort"], "low");
+    let reselected = window
+        .ok(
+            "thread.update",
+            json!({ "threadId": thread, "model": "custom:pair" }),
+        )
+        .await;
+    assert_eq!(reselected["thread"]["effort"], "high");
 
     // A removed custom model stops the turn instead of running some other model.
     window

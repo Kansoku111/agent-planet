@@ -290,6 +290,7 @@ fn pair() -> ad_config::settings::CustomModel {
         id: "pair".into(),
         name: "ペア".into(),
         orchestrator: MODEL.into(),
+        orchestrator_effort: String::new(),
         worker: MODEL.into(),
         worker_effort: String::new(),
         max_calls: 2,

@@ -1,8 +1,9 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Plus, Trash2 } from 'lucide-react'
-import { act, useStore } from '../../store'
+import { act, request, useStore } from '../../store'
 import type { AppState, CustomModel } from '../../types'
-import { AGY_PREFIX } from '../../model-selection'
+import { harnessOf } from '../../model-selection'
+import { pickableEfforts } from '../../util'
 import type { AuthConsentState } from '../../team-auth-consent'
 import { ClaudeAuthConsent } from '../ClaudeAuthConsent'
 import { ModelField, groupsHold, modelGroups } from '../WorkflowModelField'
@@ -20,6 +21,15 @@ const same = (a: CustomModel[], b: CustomModel[]) => JSON.stringify(a) === JSON.
 const newId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
 
 type Groups = ReturnType<typeof modelGroups>
+
+/** Ordinary tasks only expose the levels in the composer's effort picker. */
+function orchestratorLevels({ catalog }: AppState, { orchestrator, orchestratorEffort }: CustomModel) {
+  if (!orchestrator) return []
+  if (harnessOf(orchestrator) === 'app') {
+    return pickableEfforts(catalog.effortsByModel[orchestrator] ?? catalog.fallbackEfforts).map(({ value }) => value)
+  }
+  return workflowOptions(orchestratorEffort, workflowLevels(catalog, orchestrator)) ?? []
+}
 
 /** The first reason the list cannot be saved, or null. */
 function problemOf(models: CustomModel[], groups: Groups): string | null {
@@ -45,6 +55,11 @@ export function CustomModelsSettings() {
 }
 
 function CustomModelList({ server }: { server: AppState }) {
+  // Idle shutdown clears Codex's model and level list.
+  const needsCodex = server.accounts.codex?.signedIn && !server.codexModels.length
+  useEffect(() => {
+    if (needsCodex) void request('codex.models').catch(() => {})
+  }, [needsCodex])
   const saved = server.settings.customModels ?? []
   // The list the edits are made against; another window's save makes it stale, and the server checks it too.
   const [base, setBase] = useState(() => copy(saved))
@@ -63,7 +78,7 @@ function CustomModelList({ server }: { server: AppState }) {
     setModels((previous) => previous.map((model, i) => i === index ? { ...model, ...patch } : model))
   const reload = () => { setBase(copy(saved)); setModels(copy(saved)) }
   const add = () => setModels((previous) => [...previous, {
-    id: newId(), name: '', orchestrator: '', worker: '', workerEffort: '', maxCalls: CALLS_DEFAULT, checkCommand: '',
+    id: newId(), name: '', orchestrator: '', orchestratorEffort: '', worker: '', workerEffort: '', maxCalls: CALLS_DEFAULT, checkCommand: '',
   }])
   const save = async () => {
     if (saving || stale || problem || (usesClaude && !auth.ready)) return
@@ -93,8 +108,10 @@ function CustomModelList({ server }: { server: AppState }) {
           </div>
           <div className="ab-model-grid">
             <ModelField label="指揮役" value={model.orchestrator} groups={groups} disabled={saving} wheel={false}
-              hideEffort={!model.orchestrator.startsWith(AGY_PREFIX)}
-              effort="" efforts={[]} onEffort={() => {}} onChange={(orchestrator) => change(index, { orchestrator })} />
+              effort={model.orchestratorEffort} efforts={orchestratorLevels(server, model)}
+              allowDefaultEffort allowClearUnavailableEffort
+              onEffort={(orchestratorEffort) => change(index, { orchestratorEffort })}
+              onChange={(orchestrator) => change(index, { orchestrator, orchestratorEffort: '' })} />
             <ModelField label="作業役" value={model.worker} groups={groups} disabled={saving} wheel={false}
               effort={model.workerEffort} efforts={workflowOptions(model.workerEffort, workflowLevels(server.catalog, model.worker)) ?? []}
               allowDefaultEffort allowClearUnavailableEffort

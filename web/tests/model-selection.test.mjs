@@ -1,9 +1,25 @@
-// The AGY model helpers of web/src/model-selection.ts (run by Node, which strips the types).
+// Model selection helpers of web/src/model-selection.ts (run by Node, which strips the types).
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { agyFamilies, agyJoin, agyModels, agySplit, agyVisibilityModels, knownAgyModel, visibleAgyFamilies } from '../src/model-selection.ts'
+import { agyFamilies, agyJoin, agyModels, agySplit, agyVisibilityModels, codexTaskModels, harnessCustoms, knownAgyModel, visibleAgyFamilies } from '../src/model-selection.ts'
 
 import { effortChoices } from '../src/util.ts'
+import { codexChoice } from '../src/codex-selection.ts'
+
+test('a custom model presets only the initial orchestrator level, not later task choices', () => {
+  const pair = { id: 'pair', name: 'Pair', orchestrator: 'codex:test', orchestratorEffort: 'high', worker: 'claude:opus', workerEffort: 'low' }
+  const server = {
+    settings: { customModels: [pair, { ...pair, id: 'cl', orchestrator: 'claude:opus' }] },
+    accounts: { codex: { signedIn: true } },
+    codexModels: [{ id: 'test', efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' }],
+  }
+  assert.equal(harnessCustoms(server, 'claude')[0].presetEffort, 'high')
+  const models = codexTaskModels(server)
+  assert.equal(codexChoice(models, 'custom:pair', 'low', true).effort, 'high')
+  assert.equal(codexChoice(models, 'custom:pair', 'low').effort, 'low')
+  pair.orchestratorEffort = ''
+  assert.equal(codexChoice(codexTaskModels(server), 'custom:pair', 'low', true).effort, 'low')
+})
 
 test('a model change and the effort picker agree on fallback levels and Command Code defaults', () => {
   const catalog = { effortsByModel: {}, fallbackEfforts: ['low', 'medium', 'high'].map((value) => ({ value })) }

@@ -127,7 +127,7 @@ fn updates_are_saved_and_read_back() {
             "localLlm": {"baseURL": "http://127.0.0.1:11434/v1/", "models": [{"id": "qwen3:8b", "contextWindow": 8000}]},
             "customModelsBase": [],
             "customModels": [{"id": "opus-local", "name": " 指揮と実装 ",
-                "orchestrator": r#"["deepseek-official","deepseek-v4-pro"]"#,
+                "orchestrator": r#"["deepseek-official","deepseek-v4-pro"]"#, "orchestratorEffort": "high",
                 "worker": r#"["local-llm","qwen3:8b"]"#, "checkCommand": " npm test "},
                 {"id": "cross", "name": "他のハーネス",
                 "orchestrator": "agy:gemini-4-neon-high", "worker": "claude:opus"}],
@@ -172,12 +172,14 @@ fn updates_are_saved_and_read_back() {
     );
     let custom = settings.custom_model("custom:opus-local").unwrap();
     assert_eq!(custom.name, "指揮と実装");
+    assert_eq!(custom.orchestrator_effort, "high");
     assert_eq!(custom.orchestrator, r#"["deepseek","deepseek-v4-pro"]"#);
     assert_eq!(
         (custom.max_calls, custom.check_command.as_str()),
         (6, "npm test")
     );
     let cross = settings.custom_model("custom:cross").unwrap();
+    assert!(cross.orchestrator_effort.is_empty());
     assert_eq!(
         (cross.orchestrator.as_str(), cross.worker.as_str()),
         ("agy:gemini-4-neon-high", "claude:opus")
@@ -250,6 +252,11 @@ fn a_rejected_update_changes_nothing() {
             json!({"customModelsBase": [], "customModels": [{"id": "a", "name": "x",
                 "orchestrator": "custom:b", "worker": r#"["local-llm","w"]"#}]}),
             "指揮役を選んでください",
+        ),
+        (
+            json!({"customModelsBase": [], "customModels": [{"id": "a", "name": "x",
+                "orchestrator": "claude:opus", "orchestratorEffort": "x".repeat(101), "worker": "claude:haiku"}]}),
+            "指揮役の推論レベルが不正です",
         ),
         (
             json!({"customModelsBase": [], "customModels": [{"id": "a", "name": "x",

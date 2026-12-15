@@ -774,7 +774,7 @@ async fn a_codex_task_runs_a_custom_model_as_its_orchestrator() {
     let work = workspace(&folder);
     let (running, mut window) = start_with_codex(&folder).await;
     let patch = json!({ "patch": { "customModelsBase": [], "customModels": [{
-        "id": "pair", "name": "Pair", "orchestrator": "codex:gpt-6-luna",
+        "id": "pair", "name": "Pair", "orchestrator": "codex:gpt-6-luna", "orchestratorEffort": "high",
         "worker": "codex:gpt-6-luna", "workerEffort": "low", "maxCalls": 1 }] } });
     window.ok("settings.update", patch).await;
     let created = window
@@ -785,6 +785,7 @@ async fn a_codex_task_runs_a_custom_model_as_its_orchestrator() {
         )
         .await;
     assert_eq!(created["task"]["custom"], "custom:pair", "{created}");
+    assert_eq!(created["task"]["effort"], "high");
     assert_eq!(created["task"]["model"], "gpt-6-luna");
     let task = created["task"]["id"].as_str().unwrap().to_string();
     codex_send(&mut window, &task, "hello").await;

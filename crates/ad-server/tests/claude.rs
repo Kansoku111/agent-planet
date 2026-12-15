@@ -733,7 +733,7 @@ async fn a_claude_code_task_runs_a_custom_model_as_its_orchestrator() {
     let mut window = Window::open(&running).await;
     running.app.gp.account.read().await.unwrap();
     let patch = json!({ "patch": { "customModelsBase": [], "customModels": [{
-        "id": "pair", "name": "Pair", "orchestrator": "claude:haiku",
+        "id": "pair", "name": "Pair", "orchestrator": "claude:haiku", "orchestratorEffort": "high",
         "worker": "codex:gpt-6-luna", "workerEffort": "low", "maxCalls": 1 }] } });
     window.ok("settings.update", patch).await;
     let created = window
@@ -756,6 +756,7 @@ async fn a_claude_code_task_runs_a_custom_model_as_its_orchestrator() {
         .collect();
     let after = |flag: &str| args[args.iter().position(|arg| *arg == flag).unwrap() + 1];
     assert_eq!(after("--model"), "haiku");
+    assert_eq!(after("--effort"), "high");
     // The worker is its only way to delegate.
     assert_eq!(after("--disallowedTools"), "Agent,Task");
     let told = std::fs::read_to_string(after("--append-system-prompt-file")).unwrap();

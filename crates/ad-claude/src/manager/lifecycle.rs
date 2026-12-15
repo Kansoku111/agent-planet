@@ -150,8 +150,13 @@ impl Manager {
             return Err(error);
         }
         if chosen && let Some(record) = state.record(&id) {
-            let (model, custom) = (record.model.clone(), record.custom.clone());
+            let (model, custom, effort) = (
+                record.model.clone(),
+                record.custom.clone(),
+                record.effort.clone(),
+            );
             state.defaults.model = model;
+            state.defaults.effort = effort;
             state.defaults.custom = custom;
         }
         self.save(&state);

@@ -39,7 +39,7 @@ export interface CodexQuestion {
 }
 export interface CodexPermission { requestId: string; kind: 'command' | 'file' | 'tool' | 'user-input'; title: string; details?: string; questions?: CodexQuestion[] }
 /** `isDefault`: Codex's own default model, which a new GP task starts on. */
-export interface CodexModel { id: string; name: string; efforts: string[]; defaultEffort?: string; fast?: string; isDefault?: boolean }
+export interface CodexModel { id: string; name: string; efforts: string[]; defaultEffort?: string; presetEffort?: string; fast?: string; isDefault?: boolean }
 export type AgyStatus = 'loading' | 'missing' | 'failed' | 'ready'
 /** A model of the user's Antigravity plan (`agy models`); its ID carries the reasoning level. */
 export interface AgyModel { id: string; name: string }
@@ -526,12 +526,14 @@ export interface Settings extends UsageDisplay {
 
 /**
  * 設定 → カスタムモデル. The orchestrator talks with the user and briefs the worker, which does
- * the work; both are this app's own models. The orchestrator's level is the task's.
+ * the work. The orchestrator's harness determines the task kind.
  */
 export interface CustomModel {
   id: string
   name: string
   orchestrator: string
+  /** Initial level on selection; empty keeps the usual task behavior. */
+  orchestratorEffort: string
   worker: string
   /** Empty: the worker's usual level. */
   workerEffort: string

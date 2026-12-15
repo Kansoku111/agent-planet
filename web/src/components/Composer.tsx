@@ -3,7 +3,7 @@ import { ArrowUp, Clock3, CornerDownRight, Loader2, Paperclip, Square, X } from 
 import { act, isTouch, removeQueued, retryQueued, sendMessage, setState, startCustomTask, startThread, steerQueued, uploadAttachment, useStore } from '../store'
 import type { Attachment, PermissionMode, ThreadSummary } from '../types'
 import { UsageRing } from './UsageRing'
-import { effortModel, isRetiredModel } from '../model-selection'
+import { customModelOf, effortModel, isRetiredModel } from '../model-selection'
 import { EffortPicker, ModelPicker, PermissionPicker } from './Pickers'
 import { PtcToggle } from './PtcToggle'
 import { AttachmentStrip } from './AttachmentStrip'
@@ -128,7 +128,7 @@ export const Composer = memo(function Composer({ thread, autoFocus, inputRef }: 
 
   const setModel = (value: string) => thread
     ? void act('thread.update', { threadId: thread.id, model: value })
-    : setState((state) => ({ draft: { ...state.draft, model: value } }))
+    : setState((state) => ({ draft: { ...state.draft, model: value, effort: customModelOf(state.server?.settings, value)?.orchestratorEffort || state.draft.effort } }))
   const setEffort = (value: string) => thread
     ? void act('thread.update', { threadId: thread.id, effort: value })
     : setState((state) => ({ draft: { ...state.draft, effort: value } }))

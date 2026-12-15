@@ -581,10 +581,13 @@ fn custom_models(value: &Value) -> Result<Vec<CustomModel>> {
             };
             let orchestrator = role("orchestrator", "指揮役")?;
             let worker = role("worker", "作業役")?;
-            let worker_effort = text("workerEffort").to_owned();
-            if length(&worker_effort) > 100 {
-                return Err("作業役の推論レベルが不正です".into());
-            }
+            let effort = |key: &str, label: &str| {
+                let level = text(key);
+                if length(level) > 100 {
+                    return Err(format!("{label}の推論レベルが不正です"));
+                }
+                Ok(level.to_owned())
+            };
             let max_calls = match item.get("maxCalls") {
                 None | Some(Value::Null) => super::CUSTOM_MODEL_CALLS_DEFAULT,
                 Some(calls) => calls
@@ -604,8 +607,9 @@ fn custom_models(value: &Value) -> Result<Vec<CustomModel>> {
                 id: id.to_owned(),
                 name: name.to_owned(),
                 orchestrator,
+                orchestrator_effort: effort("orchestratorEffort", "指揮役")?,
                 worker,
-                worker_effort,
+                worker_effort: effort("workerEffort", "作業役")?,
                 max_calls,
                 check_command,
             })

@@ -145,7 +145,10 @@ pub fn register(router: &mut Router) {
         ctx.app.tasks.get(&thread_id).await
     });
     router.add("thread.create", |ctx: Ctx, params| async move {
-        let request: Create = parse(params)?;
+        let mut request: Create = parse(params)?;
+        request.effort = request
+            .effort
+            .or_else(|| super::custom_effort(&ctx.app, request.model.as_deref()));
         let mode = request.permission_mode.as_deref().and_then(parse_mode);
         let tool_mode = request.tool_mode.as_deref().map(saved_tool_mode);
         let new = NewTask {
@@ -200,7 +203,10 @@ pub fn register(router: &mut Router) {
         Ok(Value::Null)
     });
     router.add("thread.update", |ctx: Ctx, params| async move {
-        let request: Update = parse(params)?;
+        let mut request: Update = parse(params)?;
+        request.effort = request
+            .effort
+            .or_else(|| super::custom_effort(&ctx.app, request.model.as_deref()));
         let permission_mode = match request.permission_mode.as_deref() {
             Some(name) => Some(parse_mode(name).context("不明な権限モードです")?),
             None => None,
