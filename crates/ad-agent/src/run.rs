@@ -610,7 +610,7 @@ impl Run {
             && crate::evict::evict(
                 &self.shared,
                 &current,
-                budget.threshold,
+                budget.eviction_basis,
                 tokens,
                 &self.cancel,
             )

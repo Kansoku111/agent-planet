@@ -15,7 +15,7 @@ use crate::support::*;
 
 const SUMMARY: &str = "## Primary Request and Intent\n- keep going";
 
-/// しきい値 1600、直近 200 トークンを残す。
+/// しきい値 1700、直近 200 トークンを残す。
 fn small_model() -> ModelRef {
     ModelRef {
         context_window: 2000,
@@ -714,7 +714,7 @@ impl Hooks for Archive {
 fn archived_history() -> Vec<Message> {
     let mut history = vec![Message::User(user_message("keep this instruction"))];
     for i in 0..22 {
-        let mut batch = history_with_result(3000);
+        let mut batch = history_with_result(5_200);
         let Message::ToolResult(result) = &mut batch[2] else {
             unreachable!()
         };
@@ -753,7 +753,7 @@ async fn a_cacheable_prefix_stays_intact_until_the_summary_threshold() {
     let Message::Assistant(last) = history.last_mut().unwrap() else {
         unreachable!()
     };
-    last.usage.input = 13_000; // Above the former 75% trigger but below 16k.
+    last.usage.input = 16_500; // Above 80%, below the 85% trigger.
     let provider = FakeProvider::new([text("ok")]);
     let agent = builder(&provider)
         .hooks(Arc::new(Archive))
@@ -777,6 +777,57 @@ async fn a_cacheable_prefix_stays_intact_until_the_summary_threshold() {
             .iter()
             .any(|e| matches!(e, Event::ToolResultsPruned { .. } | Event::Compacted(_)))
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn default_272k_trigger_preserves_the_batch_target() {
+    for tokens in [231_199, 231_200] {
+        let mut history = archived_history();
+        // Seven eligible text results of about 22k each. Stopping after six would
+        // satisfy a target of 85% / 2, but not the intended 86,848.
+        for i in [3, 4, 7, 8, 9, 10, 11] {
+            let Message::ToolResult(tool) = &mut history[2 + 2 * i] else {
+                unreachable!()
+            };
+            tool.content = vec![ContentBlock::text("x".repeat(88_000))];
+        }
+        let next = user_message("next");
+        let Message::Assistant(last) = history.last_mut().unwrap() else {
+            unreachable!()
+        };
+        last.usage.input = tokens - ad_agent::estimate_message_tokens(&Message::User(next.clone()));
+        let provider = FakeProvider::new([text("ok")]);
+        let agent = builder(&provider)
+            .hooks(Arc::new(Archive))
+            .messages(history)
+            .build();
+        agent.set_model(
+            provider.clone(),
+            ModelRef {
+                context_window: 272_000,
+                max_output: 32_768,
+                ..model()
+            },
+        );
+        let mut events = agent.subscribe();
+        assert_eq!(
+            agent.prompt(next).unwrap().wait().await.status,
+            RunStatus::Completed
+        );
+        assert_eq!(provider.requests().len(), 1);
+        assert!(!is_summary_request(&provider.requests()[0]));
+        let after = drain(&mut events)
+            .into_iter()
+            .find_map(|event| match event {
+                Event::ToolResultsPruned { tokens_after, .. } => tokens_after,
+                _ => None,
+            });
+        if tokens < 231_200 {
+            assert_eq!(after, None);
+        } else {
+            assert!(after.unwrap() <= 86_848);
+        }
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -828,7 +879,7 @@ async fn insufficient_headroom_goes_straight_to_a_smaller_summary_request() {
 
 #[tokio::test(start_paused = true)]
 async fn old_results_are_evicted_once_before_summary_and_usage_survives_restart() {
-    // The provider reports 17k against a 16k threshold.
+    // The provider reports 17k, right at the 85% trigger.
     let history = archived_history();
     let provider = FakeProvider::new([text("ok"), text("more")]);
     let agent = builder(&provider)
@@ -881,7 +932,9 @@ async fn old_results_are_evicted_once_before_summary_and_usage_survives_restart(
             _ => None,
         })
         .sum();
-    assert!(saved >= 2_600);
+    // With a 10k eviction basis we must get below 9k, not just below 17k.
+    assert!(saved >= 8_000);
+    assert!(batches[0] <= 9_000);
     assert_eq!(
         batches[0] + saved,
         before + ad_agent::estimate_message_tokens(&rolled[history.len()])

@@ -1865,7 +1865,9 @@ async fn batch_evict_results_and_recall_after_restart_keeps_the_transcript() {
             work.join(&name),
             format!(
                 "retained-{i}\n{}",
-                format!("{}\n", "x".repeat(1750)).repeat(4)
+                // Only the first six can be evicted. Together they must free at least
+                // 54k tokens to get from the 85k trigger to the unchanged 31k limit.
+                format!("{}\n", "x".repeat(1750)).repeat(if i < 6 { 23 } else { 4 })
             ),
         )
         .unwrap();
@@ -1894,7 +1896,7 @@ async fn batch_evict_results_and_recall_after_restart_keeps_the_transcript() {
     let Message::Assistant(last) = saved.last_mut().unwrap() else {
         panic!()
     };
-    last.usage.cache_read = 35_000;
+    last.usage.cache_read = 85_000;
     let before = ad_agent::context_breakdown("", &[], &saved);
     let mut lines = Vec::new();
     for message in &saved {

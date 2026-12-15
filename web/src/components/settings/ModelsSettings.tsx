@@ -31,7 +31,7 @@ function ContextSizes({ contextOptions }: { contextOptions: number[] }) {
       <div className="account-head">
         <div>
           <h3>コンテキストサイズ</h3>
-          <p className="muted">8 割に近づくと古いやり取りを要約します。</p>
+          <p className="muted">85%を目安に古いやり取りを整理します。</p>
         </div>
       </div>
       {rows.map(({ provider, label, note, top }) => (

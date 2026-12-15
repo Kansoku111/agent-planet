@@ -1,7 +1,7 @@
 //! 要約 (compaction)。古い部分を 1 つの要約メッセージに置き換える。
 //!
-//! しきい値・残す量・要約の指示文は旧版が使っていた dsh-compaction-basic
-//! (MIT, DeepSeek) に合わせた: `min(W×0.8, W−O−65536)` で要約し、直近の
+//! 自動判定は既定で `min(W×0.85, W−O−8032)`。退避量の基準は変更しない。
+//! 要約の指示文は旧版の dsh-compaction-basic (MIT, DeepSeek) に合わせ、直近の
 //! `(W−O)×16%` はそのまま残す。要約の要求は会話と同じシステムプロンプト・
 //! ツール・先頭のメッセージで始め、指示を最後に足す。直前の要求の前方一致に
 //! なるので、プロンプトキャッシュが効く。
@@ -58,11 +58,12 @@ impl Default for CompactionPolicy {
     fn default() -> Self {
         CompactionPolicy {
             enabled: true,
-            threshold_ratio: 0.8,
-            headroom_tokens: 65_536,
+            threshold_ratio: 0.85,
+            // 272K の 85% を使っても 32,768 の返答枠に加えて残る見積もり誤差の余裕。
+            headroom_tokens: 8_032,
             retain_ratio: 0.16,
             retain_tokens: None,
-            summary_max_tokens: None,
+            summary_max_tokens: Some(65_536),
             threshold_cap: None,
             retries: 1,
             overflow_retries: 1,
@@ -76,6 +77,8 @@ impl Default for CompactionPolicy {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CompactionBudget {
     pub threshold: u64,
+    /// 一括退避の目標と許容残量の基準。判定開始を遅らせても一度に空ける量を減らさない。
+    pub eviction_basis: u64,
     pub retain: u64,
 }
 
@@ -97,25 +100,29 @@ impl CompactionPolicy {
         let messages = window.saturating_sub(output);
         let by_retain_ratio = (messages as f64 * self.retain_ratio) as u64;
         let retain = self.retain_tokens.unwrap_or(by_retain_ratio);
-        let by_ratio = (window as f64 * self.threshold_ratio) as u64;
-        let pressure = messages.saturating_sub(self.headroom_tokens);
-        // 旧版は余白を引くと残らない小さな文脈 (ローカル LLM など) では設定
-        // エラーになり、自動要約が働かなかった。ここでは半分で要約する。
-        let threshold = if pressure > retain {
-            by_ratio.min(pressure)
-        } else {
-            window / 2
+        let limit = |ratio: f64, headroom: u64| {
+            let pressure = messages.saturating_sub(headroom);
+            if pressure > retain {
+                ((window as f64 * ratio) as u64).min(pressure)
+            } else {
+                // 小さな文脈や返答上限が文脈全体のモデルでも従来どおり半分で判定する。
+                window / 2
+            }
         };
-        let threshold = self
-            .threshold_cap
-            .map_or(threshold, |cap| threshold.min(cap))
+        let threshold = limit(self.threshold_ratio, self.headroom_tokens)
+            .min(self.threshold_cap.unwrap_or(u64::MAX))
             .max(1);
+        let eviction_basis = limit(0.8, 65_536).clamp(1, threshold);
         let retain = if retain >= threshold {
             threshold / 2
         } else {
             retain
         };
-        Some(CompactionBudget { threshold, retain })
+        Some(CompactionBudget {
+            threshold,
+            eviction_basis,
+            retain,
+        })
     }
 
     fn summary_options(
@@ -592,7 +599,26 @@ mod tests {
     }
 
     #[test]
-    fn budget_follows_the_previous_formula() {
+    fn trigger_at_85_percent_with_room_for_the_reply() {
+        let policy = CompactionPolicy::default();
+        let model = model(272_000, 32_768);
+        let options = StreamOptions::default();
+        let budget = policy.budget(&model, &options).unwrap();
+        assert_eq!(budget.threshold, 231_200);
+        assert_eq!(budget.eviction_basis, 173_696);
+        assert_eq!(budget.retain, 38_277);
+        assert_eq!(
+            model.context_window - model.max_output - budget.threshold,
+            8_032
+        );
+        assert_eq!(
+            policy.summary_options(&model, &options).1.max_tokens,
+            Some(32_768)
+        );
+    }
+
+    #[test]
+    fn budget_respects_output_limits_small_windows_and_team_caps() {
         let policy = CompactionPolicy::default();
         let large = policy
             .budget(&model(1_000_000, 128_000), &StreamOptions::default())
@@ -600,7 +626,8 @@ mod tests {
         assert_eq!(
             large,
             CompactionBudget {
-                threshold: 800_000,
+                threshold: 850_000,
+                eviction_basis: 800_000,
                 retain: 139_520
             }
         );
@@ -610,19 +637,26 @@ mod tests {
         assert_eq!(
             codex,
             CompactionBudget {
-                threshold: 78_464,
+                threshold: 135_968,
+                eviction_basis: 78_464,
                 retain: 23_040
             }
         );
+        let limited = policy
+            .budget(&model(32_000, 8_000), &StreamOptions::default())
+            .unwrap();
+        assert_eq!(limited.threshold, 15_968);
+        assert_eq!(limited.retain, 3_840);
         // 余白が残らない小さな文脈。
         let small = policy
-            .budget(&model(32_000, 8_000), &StreamOptions::default())
+            .budget(&model(8_192, 2_048), &StreamOptions::default())
             .unwrap();
         assert_eq!(
             small,
             CompactionBudget {
-                threshold: 16_000,
-                retain: 3_840
+                threshold: 4_096,
+                eviction_basis: 4_096,
+                retain: 983
             }
         );
         let capped = CompactionPolicy {
@@ -633,6 +667,7 @@ mod tests {
             .budget(&model(1_000_000, 128_000), &StreamOptions::default())
             .unwrap();
         assert_eq!(child.threshold, 400_000);
+        assert_eq!(child.eviction_basis, 400_000);
         assert!(
             policy
                 .budget(&model(0, 0), &StreamOptions::default())

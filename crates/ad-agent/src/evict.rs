@@ -172,15 +172,16 @@ pub(crate) async fn shorten_summary(
 pub(crate) async fn evict(
     shared: &Shared,
     setup: &crate::run::RequestSetup,
-    threshold: u64,
+    eviction_basis: u64,
     tokens: u64,
     cancel: &CancellationToken,
 ) -> Option<()> {
-    // Even after an oversized last result, leave enough space not to rewrite again
-    // on the next request. Aim to pay the cache miss only once per half window.
-    let reserve = (threshold / 10).clamp(256, 16_384);
-    let minimum = tokens.saturating_sub(threshold).saturating_add(reserve);
-    let target = tokens.saturating_sub(threshold / 2).max(minimum);
+    // A later trigger must not raise the residual limit and cause another cache rewrite.
+    let reserve = (eviction_basis / 10).clamp(256, 16_384);
+    let minimum = tokens
+        .saturating_sub(eviction_basis)
+        .saturating_add(reserve);
+    let target = tokens.saturating_sub(eviction_basis / 2).max(minimum);
     let (replaced, saved) = plan(shared, &setup.history, Some(target), minimum, cancel).await?;
     let after = tokens.checked_sub(saved)?;
     let mut state = shared.lock();
