@@ -156,12 +156,15 @@ export const Composer = memo(function Composer({ thread, autoFocus, inputRef }: 
               {message.plan && <span className="badge">Plan</span>}
               <span className="queued-text">{message.text || `添付 ${message.images.length} 件`}</span>
               <span className="queued-note" title={message.error}>
-                {message.phase === 'sending' ? '受領確認待ち' : message.phase === 'uncertain' ? '送信結果不明・自動再送しません' : message.phase === 'failed' ? '送信を保留中' : thread?.status === 'error' ? '次の送信後に送ります' : '作業が終わったら送信'}
+                {message.phase === 'sending' ? '受領確認待ち' : message.phase === 'uncertain' ? '送信結果不明・自動再送しません' : message.phase === 'failed' ? '送信を保留中' : thread?.status === 'error' ? 'エラーで保留中' : '作業が終わったら送信'}
               </span>
               {message.phase !== 'queued' && (
                 <button type="button" className="steer-button" onClick={() => void retryQueued(thread!.id, index)}>
                   {message.phase === 'failed' ? '再試行' : '受領を確認'}
                 </button>
+              )}
+              {thread?.status === 'error' && index === 0 && message.phase === 'queued' && (
+                <button type="button" className="steer-button" onClick={() => void retryQueued(thread.id, index)}>今すぐ送信</button>
               )}
               {thread?.status === 'running' && message.phase === 'queued' && (
                 <button

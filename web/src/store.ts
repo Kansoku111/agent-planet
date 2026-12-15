@@ -478,6 +478,11 @@ function upsertThread(thread: ThreadSummary) {
   updateServer({ threads })
 }
 
+// A quick first turn can publish its ending before the creation reply reaches us.
+function addCreatedThread(thread: ThreadSummary) {
+  if (!state.server?.threads.some((entry) => entry.id === thread.id)) upsertThread(thread)
+}
+
 function handleFrame(frame: any) {
   switch (frame.event) {
     case 'hello': {
@@ -962,7 +967,7 @@ export function openCreatedTask(result: CreatedTask) {
     upsertCodexTask(result.codex)
     navigate({ view: 'codex', id: result.codex.id })
   } else if (result.thread) {
-    upsertThread(result.thread)
+    addCreatedThread(result.thread)
     navigate({ view: 'thread', id: result.thread.id })
   } else if (result.terminal) {
     upsertTerminal(result.terminal)
@@ -1090,7 +1095,7 @@ export async function startThread(text: string, images: Attachment[]) {
     toast('作成されたタスクはすでに削除されています', 'info')
     return true
   }
-  upsertThread(result.thread)
+  addCreatedThread(result.thread)
   setState((current) => ({ turns: { ...current.turns, [result.thread.id]: current.turns[result.thread.id] ?? [] } }))
   navigate({ view: 'thread', id: result.thread.id })
   return true

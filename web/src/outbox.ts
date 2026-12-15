@@ -86,7 +86,10 @@ export class Outbox {
     // Only the row being sent is guarded; another row can go at once, and a
     // reserved operation for it finds nothing when its turn comes.
     if (!message || message.phase === 'sending') return false
+    const head = this.queues[threadId][0] === message
     this.change(threadId, (queue) => queue.filter((entry) => entry.id !== id))
+    // Removing a blocked head while idle won't cause another thread event.
+    if (head && this.queues[threadId]) void this.flush(threadId)
     return true
   }
 
@@ -142,7 +145,12 @@ export class Outbox {
       if (!thread || (thread.status !== 'idle' && !(allowError && thread.status === 'error')) || message.phase !== 'queued') return
       this.update(threadId, message.id, { phase: 'sending', operation: 'send', error: undefined })
       try {
-        const result = await this.options.request('thread.send', this.params(threadId, message)) as { status?: string; turnId?: string }
+        const result = await this.options.request('thread.send', { ...this.params(threadId, message), deferIfBusy: true }) as { status?: string; turnId?: string }
+        // Another turn started after the idle notification. Wait for its end, not a manual retry.
+        if (result.status === 'busy') {
+          this.update(threadId, message.id, { phase: 'queued', operation: undefined })
+          return
+        }
         if (result.status === 'uncertain') { this.markUncertain(threadId, message.id); return }
         if (!result.turnId) throw new Error('メッセージの受領結果を確認できませんでした')
         this.acknowledge(threadId, message.id)

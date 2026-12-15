@@ -673,6 +673,13 @@ async fn a_running_turn_takes_steers_and_can_be_stopped() {
         .await
         .unwrap_err();
     assert_eq!(busy_send, "このタスクはまだ作業中です");
+    let queued = json!({
+        "threadId": thread, "messageId": new_id(), "text": "もう一度", "deferIfBusy": true,
+    });
+    assert_eq!(
+        window.ok("thread.send", queued.clone()).await,
+        json!({ "status": "busy" })
+    );
     let widen = window
         .request(
             "thread.update",
@@ -750,12 +757,9 @@ async fn a_running_turn_takes_steers_and_can_be_stopped() {
     assert_eq!(idle, json!({ "steered": false }));
 
     script.push(Step::Text("再開しました"));
-    window
-        .ok(
-            "thread.send",
-            json!({ "threadId": thread, "text": "もう一度", "images": [] }),
-        )
-        .await;
+    let accepted = window.ok("thread.send", queued.clone()).await;
+    assert_eq!(accepted["status"], "accepted");
+    assert_eq!(window.ok("thread.send", queued).await, accepted);
     let turn = window.turn_ended(&thread).await;
     assert_eq!(turn["status"], "done", "{turn}");
     let sent = script.texts(2);

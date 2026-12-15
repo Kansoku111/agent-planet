@@ -80,6 +80,8 @@ fn message_id(value: Option<&Value>) -> anyhow::Result<Option<String>> {
 #[serde(rename_all = "camelCase")]
 struct Send {
     thread_id: String,
+    #[serde(default)]
+    defer_if_busy: bool,
     #[serde(flatten)]
     message: Message,
 }
@@ -179,14 +181,25 @@ pub fn register(router: &mut Router) {
         Ok(reply)
     });
     router.add("thread.send", |ctx: Ctx, params| async move {
-        let Send { thread_id, message } = parse(params)?;
+        let Send {
+            thread_id,
+            message,
+            defer_if_busy,
+        } = parse(params)?;
         let payload = message.payload()?;
         let id = message_id(message.message_id.as_ref())?
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-        ctx.app.tasks.send(&thread_id, payload, id).await
+        match ctx.app.tasks.send(&thread_id, payload, id).await {
+            Err(error) if defer_if_busy && error.is::<crate::tasks::Busy>() => {
+                Ok(json!({ "status": "busy" }))
+            }
+            result => result,
+        }
     });
     router.add("thread.steer", |ctx: Ctx, params| async move {
-        let Send { thread_id, message } = parse(params)?;
+        let Send {
+            thread_id, message, ..
+        } = parse(params)?;
         let payload = message.payload()?;
         let id = message_id(message.message_id.as_ref())?
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());

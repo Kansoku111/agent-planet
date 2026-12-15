@@ -89,7 +89,7 @@
 その後の更新の当て方:
 
 - `turn` / `agentTurn` / `codexTurn` / `agyTurn` は、**読み込み済みの一覧がある場合だけ** turn の `id` で upsert する。turn は毎回まるごと届く（`web/src/turn-updates.ts` の `shareTurn` が変わらない項目の参照を保つ）。item の `type`+`id` が安定していること。
-- `thread` 通知が来るたびに、そのタスクの送信待ちを処理する。
+- `thread` 通知が来るたびに、そのタスクの送信待ちを処理する。作成直後に届いた通知は、後から届く作成応答の古い状態で上書きしない。
 - サーバーは中身を読んでから応答を返すので、先に届いた通知のほうが応答より新しいことがある。`thread.get` / `team.childTurns` / `codex.task.get` / `agy.task.get` / `subagents.list` / `sideChat.get`（委託の画面の `preset.get` も）では、取得中に届いた対象の通知を、取得結果の上にもう一度当てる（新版。`loadUnderFrames`）。
 
 ### 2.4 新規タスクの冪等性（`web/src/create-intent.ts` と `thread.create`）
@@ -107,7 +107,8 @@
 
 | 状況 | 画面の動き |
 |---|---|
-| 送る条件 | タスクが `idle`（利用者が再送を選んだ場合は `error` も可）。タスクごとに 1 件ずつ。RPC のタイムアウトは 30 秒。 |
+| 送る条件 | タスクが `idle`（`error` では先頭の「今すぐ送信」や再試行で手動送信できる）。タスクごとに 1 件ずつ。先頭を取り消したときも次の送信を判定する。RPC のタイムアウトは 30 秒。 |
+| `idle` 通知の直後に別の作業が始まった | `thread.send` に `deferIfBusy:true` を付け、未受領の `busy` なら同じ ID で `queued` に戻し、次の `idle` を待つ。 |
 | `sending` / `uncertain` が残っている | `thread.messageStatus` で照合する。`accepted` → 消す、`missing` → `queued` に戻す、それ以外 → `uncertain`。`uncertain` は自動で再送しない。 |
 | 割り込み（steer） | タスクが `running` のときだけ。`{steered:false}` が返れば `queued` に戻す。新版の通常タスクは、再試行の待機中や文脈超過の要約中に受け付けた割り込みも、次のモデルへの再要求に含める。 |
 | `RequestError` | 照合して、残っていれば `failed`。 |
@@ -229,8 +230,8 @@
 | `thread.get` | `{threadId}` | `{thread, turns: Turn[]}` | :42 |
 | `thread.create` | `{workspace, model?, effort?, permissionMode?, toolMode?, text, images, createId?}` | `{thread, removed?}` | :73 |
 | `thread.messageStatus` | `{threadId, messageId}` | `{status:"accepted", turnId, kind}` または `{status:"missing"\|"uncertain"}` | :119 |
-| `thread.send` | `{threadId, text, images, messageId?}` | `{status:"accepted", turnId, kind:"send"}` | :121 |
-| `thread.steer` | 同上 | `{status:"accepted", turnId, kind:"steer", steered:true}` / `{steered:false}` / `{status:"uncertain", steered?}` | :125 |
+| `thread.send` | `{threadId, text, images, messageId?, deferIfBusy?}` | `{status:"accepted", turnId, kind:"send"}`。新版では `deferIfBusy:true` のとき作業中の拒否を `{status:"busy"}` で返す | :121 |
+| `thread.steer` | `{threadId, text, images, messageId?}` | `{status:"accepted", turnId, kind:"steer", steered:true}` / `{steered:false}` / `{status:"uncertain", steered?}` | :125 |
 | `thread.cancel` | `{threadId}` | `null` | :129 |
 | `thread.update` | `{threadId, title?(120 字まで), archived?, pinned?, model?, effort?, permissionMode?, toolMode?}` | `{thread}`。実行中は権限と toolMode を変えられない。プリセットのタスクは制限あり（`threads.js:648-720`） | :131 |
 | `thread.remove` | `{threadId}` | `null`。プロジェクトを設定に保存してから消す（`threads.js:751-831`） | :141 |

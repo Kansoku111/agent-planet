@@ -97,6 +97,27 @@ test('reconnecting hello keeps the active thread visible, prunes others, and sen
   assert.ok(sent.some((frame) => frame.type === 'thread.get' && frame.threadId === 't1'))
 })
 
+test('a late create reply cannot leave the queue waiting for a turn that already ended', async () => {
+  Object.assign(sessionStorage, { setItem() {}, removeItem() {} })
+  window.sessionStorage = sessionStorage
+  store.connect()
+  const socket = sockets.at(-1)
+  store.setState({ connection: 'open', server: { threads: [] }, draft: { workspace: '/pc', model: 'test' } })
+  const creating = store.startThread('first', [])
+  const index = socket.sent.length - 1
+  assert.equal(socket.sent[index].type, 'thread.create')
+  const thread = { id: 'quick', status: 'running', updatedAt: 1 }
+  socket.onmessage({ data: JSON.stringify({ event: 'thread', thread: { ...thread, status: 'idle', updatedAt: 2 } }) })
+  socket.reply(index, { ok: true, result: { thread } })
+  assert.equal(await creating, true)
+  assert.equal(store.getState().server.threads[0].status, 'idle')
+  await store.sendMessage(thread.id, 'next', [])
+  await new Promise(setImmediate)
+  const send = socket.sent.findIndex((frame) => frame.type === 'thread.send' && frame.threadId === thread.id)
+  assert.notEqual(send, -1)
+  socket.reply(send, { ok: true, result: { status: 'accepted', turnId: 'second' } })
+})
+
 test('withSpeed updates running turns but ignores late speed frames for finished turns', async () => {
   const { withSpeed } = await import('../src/turn-updates.ts')
   const speed = { tokensPerSecond: 42, basis: 'estimate', state: 'streaming' }
