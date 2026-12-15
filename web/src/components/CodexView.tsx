@@ -1,3 +1,4 @@
+import { PreviousSession, NextSessions } from './Handoff'
 import { useEffect, useRef, useState } from 'react'
 import { ArrowDown, ArrowUp, Loader2, Paperclip, X } from 'lucide-react'
 import { noteImproveSend } from '../improve'
@@ -19,13 +20,12 @@ import { SessionDataPanel } from './SessionDataPanel'
 import { AgentTaskHeader, StopButton } from './AgentTaskHeader'
 import { insertSkill, SkillPicker } from './SkillPicker'
 import { PromptPresets } from './PromptPresets'
-import { UNUSABLE_CUSTOM_NAME, customModelOf, harnessCustoms } from '../model-selection'
+import { UNUSABLE_CUSTOM_NAME, codexTaskModels, customModelOf } from '../model-selection'
 
 export function CodexView({ taskId }: { taskId: string }) {
   const task = useStore((state) => state.server?.codexTasks?.find((entry) => entry.id === taskId))
   const turns = useStore((state) => state.codexTurns[taskId])
   const permissions = useStore((state) => state.codexPermissions[taskId])
-  const initialModels = useStore((state) => state.server?.codexModels)
   const server = useStore((state) => state.server)
   const team = useStore((state) => state.server?.teams?.find((entry) => entry.leaderId === taskId || entry.children.some((child) => child.kind === 'codex' && child.taskId === taskId)))
   const teamPanel = useStore((state) => state.teamPanel)
@@ -42,22 +42,14 @@ export function CodexView({ taskId }: { taskId: string }) {
   const input = useRef<HTMLInputElement>(null)
   const { scroller, stick, showJump, onScroll } = useConversationScroll(taskId, Boolean(task), turns)
   useEffect(() => { void request('codex.models').catch(() => {}) }, [])
-  const models = initialModels ?? []
-  // Custom models Codex leads are chosen like a model, with their orchestrator's levels.
-  const choices = [
-    ...(server ? harnessCustoms(server, 'codex') : []).flatMap((entry) => {
-      const lead = models.find((model) => model.id === entry.orchestrator)
-      return (entry.ready || entry.value === task?.custom) && lead ? [{ ...lead, id: entry.value, name: entry.name, isDefault: false }] : []
-    }),
-    ...models,
-  ]
+  const choices = server ? codexTaskModels(server, task?.custom) : []
   if (!task) return <div className="main-empty">タスクが見つかりません</div>
   const working = task.status === 'running'
   const teamChild = team?.children.find((entry) => entry.kind === 'codex' && entry.taskId === taskId)
   const owned = Boolean(task.team || team || task.ab)
   const stop = () => void (teamChild ? act('team.stopChild', { teamId: team!.id, childId: teamChild.id }) : act('codex.task.stop', { taskId }))
   // Nothing said yet: the field sits mid-screen, as in a new CL task.
-  const fresh = Boolean(turns) && turns!.length === 0 && !working && !permissions?.length
+  const fresh = !task.handoffFrom && Boolean(turns) && turns!.length === 0 && !working && !permissions?.length
   const update = async (patch: Partial<CodexTaskSummary>) => {
     const result = await act<{ task: CodexTaskSummary }>('codex.task.update', { taskId, ...patch })
     if (result) upsertCodexTask(result.task)
@@ -105,8 +97,10 @@ export function CodexView({ taskId }: { taskId: string }) {
       onRemove={teamChild || task.ab ? undefined : () => void act('codex.task.remove', { taskId })} />
     <div className="thread-body"><div className="thread-main"><div className="terminal-chat">
       <div className="scroller" ref={scroller} onScroll={onScroll}><div className="column">
+        <PreviousSession key={task.id} kind="codex" task={task} />
         {!turns && <div className="loading-turns"><Loader2 size={14} className="spin" /> 読み込み中…</div>}
         {turns?.map((turn) => <TurnView key={turn.id} turn={turn} workspace={task.workspace} />)}
+        <NextSessions kind="codex" task={task} />
         {permissions?.map((permission) => permission.kind === 'user-input'
           ? <CodexQuestionCard key={permission.requestId} taskId={taskId} permission={permission} />
           : <div className="approval-card" key={permission.requestId} role="alertdialog" aria-label="実行の承認">

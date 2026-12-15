@@ -87,6 +87,7 @@ impl Meta {
     /// needs.
     pub fn summary(&self, running: bool, pending_approval: bool) -> Value {
         let mut summary = serde_json::to_value(self).unwrap_or_default();
+        ad_core::handoff::Handoff::summarize(&mut summary);
         if let Some(object) = summary.as_object_mut() {
             for private in ["instructions", "mcpServers"] {
                 object.remove(private);

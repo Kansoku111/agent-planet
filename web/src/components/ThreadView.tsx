@@ -1,3 +1,4 @@
+import { PreviousSession, NextSessions, HandoffDialog } from './Handoff'
 import { memo, useEffect, useState } from 'react'
 import {
   ArrowDown, Bot, ChevronDown, Copy, Database, FolderOpen, GitBranch, MoreHorizontal, PanelLeftOpen, Pencil, RotateCw, SquareTerminal, Trash2,
@@ -36,7 +37,8 @@ function useGit(workspace: string, refreshKey: unknown) {
 export function OpenInMenu({ workspace, task, session }: { workspace: string; task?: TaskPresetSource; session?: boolean }) {
   const remote = useRemote()
   const targets = useStore((state) => state.server?.openTargets)
-  return (
+  const [handoff, setHandoff] = useState<string | null>(null)
+  return <>
     <Dropdown
       placement="bottom"
       align="right"
@@ -71,6 +73,7 @@ export function OpenInMenu({ workspace, task, session }: { workspace: string; ta
           />
           {task && <>
             <MenuDivider />
+            <MenuItem label="新しいセッションに引き継ぐ" onSelect={() => { close(); setHandoff(task.id) }} />
             <MenuItem label="子に委託" onSelect={() => { close(); setState({ presetStart: { source: task, kind: 'delegate' } }) }} />
             <MenuItem label="独立レビュー" onSelect={() => { close(); setState({ presetStart: { source: task, kind: 'review' } }) }} />
           </>}
@@ -86,7 +89,8 @@ export function OpenInMenu({ workspace, task, session }: { workspace: string; ta
         </>
       )}
     </Dropdown>
-  )
+    {task && handoff === task.id && <HandoffDialog source={task} onClose={() => setHandoff(null)} />}
+  </>
 }
 
 /** Side chats are for ordinary tasks only, not a team's or a delegated one. */
@@ -239,6 +243,7 @@ export function ThreadView({ threadId }: { threadId: string }) {
             onScroll={onScroll}
           >
             <div className="column">
+              <PreviousSession key={thread.id} kind="thread" task={thread} />
               {!turns && <div className="loading-turns">読み込み中…</div>}
               {turns?.map((turn, index) => (
                 <TurnView
@@ -249,6 +254,7 @@ export function ThreadView({ threadId }: { threadId: string }) {
                   taskScore={index === turns.length - 1 && team ? team.score : scores[index]}
                 />
               ))}
+              <NextSessions kind="thread" task={thread} />
             </div>
           </div>
           <div className="dock">

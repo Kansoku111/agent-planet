@@ -605,9 +605,14 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
         inbox: live.input.clone(),
         team: team.clone(),
     });
+    let mut content = job.content;
+    if history.is_empty()
+        && let Some(note) = ad_core::handoff::Handoff::load(&thread.extra)
+    {
+        content.insert(0, ContentBlock::text(note.context()));
+    }
     // The engine's variables are gone after a restart of the app, a stopped turn or another
     // mode: the model hears it before it counts on them (docs/ptc.md).
-    let mut content = job.content;
     if ptc_turn.is_some()
         && let Some(note) =
             tasks

@@ -35,7 +35,7 @@ static TEAM_MARK: LazyLock<Regex> = LazyLock::new(|| {
 });
 /// The run IDs heading the prompts that ask a task preset's parent for its brief.
 static PRESET_MARK: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\[Agent Desk: (?:子に委託|独立レビュー) / ([a-f0-9-]{36})\]")
+    Regex::new(r"\[Agent Desk: (?:子に委託|独立レビュー|引き継ぎ) / ([a-f0-9-]{36})\]")
         .expect("a fixed pattern")
 });
 
@@ -142,8 +142,14 @@ fn report_of(mut event: Value) -> Value {
 fn forward(event: Value, env: &dyn Fn(&str) -> Option<String>) -> Option<Value> {
     let target = target(env)?;
     let body = json!({ "id": target.id, "secret": target.secret, "event": report_of(event) });
-    let _ = post(target.port, HOOK_PATH, &body, Some(REPORT_TIMEOUT));
-    None
+    let (status, reply) = post(target.port, HOOK_PATH, &body, Some(REPORT_TIMEOUT)).ok()?;
+    if status != 200 || body["event"]["hook_event_name"] != "UserPromptSubmit" {
+        return None;
+    }
+    let reply: Value = serde_json::from_slice(&reply).ok()?;
+    Some(
+        json!({ "hookSpecificOutput": { "hookEventName": "UserPromptSubmit", "additionalContext": reply["context"].as_str()? } }),
+    )
 }
 
 /// Hands AskUserQuestion's questions to the server and waits until they are

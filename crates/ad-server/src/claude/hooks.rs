@@ -32,6 +32,12 @@ pub async fn handle(site: &Site, request: Request) -> Response {
     let claude = &site.app.claude;
     if !question {
         let accepted = claude.hook(text("id"), text("secret"), &report["event"]);
+        if accepted
+            && report["event"]["hook_event_name"] == "UserPromptSubmit"
+            && let Some(context) = claude.take_handoff_context(text("id"))
+        {
+            return axum::Json(json!({ "context": context })).into_response();
+        }
         let status = if accepted {
             StatusCode::NO_CONTENT
         } else {

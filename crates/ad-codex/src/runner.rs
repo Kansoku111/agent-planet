@@ -85,6 +85,7 @@ pub struct RunnerOptions {
 /// A task to create.
 #[derive(Clone, Debug, Default)]
 pub struct NewTask {
+    pub handoff: Option<ad_core::handoff::Handoff>,
     pub workspace: String,
     pub model: Option<String>,
     pub effort: Option<String>,
@@ -839,7 +840,7 @@ impl Runner {
             subagent: new.subagent,
             side_chat: None,
             ab: None,
-            extra: Map::new(),
+            extra: ad_core::handoff::Handoff::extra(new.handoff),
         };
         self.add_task(meta, false).await
     }

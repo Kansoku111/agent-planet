@@ -428,6 +428,241 @@ async fn parent(window: &mut Window, script: &Script, work: &Path) -> String {
     id
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn handoff_waits_for_the_user_and_only_carries_context_once() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let script = Script::new();
+    let (running, mut window) = start(&folder, &script, &Extras::default()).await;
+    let id = parent(&mut window, &script, &work).await;
+    let source = thread_source(&id);
+    let bad = json!({"source": source, "choice":{"model":"claude:opus"}});
+    assert!(window.request("handoff.create", bad).await.is_err());
+    assert_eq!(script.requests(PARENT).len(), 1);
+    let note = "設計相談。未承認の案：実装を開始する。";
+    script.push(PARENT, [Step::Text(note)]);
+    let result = window
+        .ok(
+            "handoff.create",
+            json!({"source": source,"choice":{"model":REVIEWER,"effort":"high"}}),
+        )
+        .await;
+    let task = &result["thread"];
+    assert_eq!(task["handoffFrom"], id);
+    assert_eq!(task["permissionMode"], "danger-full-access");
+    assert_eq!(task["model"], REVIEWER);
+    assert_eq!(task["effort"], "high");
+    assert!(task["sessionId"].is_null() && task["goal"].is_null() && task.get("handoff").is_none());
+    let next = task["id"].as_str().unwrap();
+    assert_ne!(id, next);
+    assert_eq!(
+        window.ok("thread.get", json!({"threadId":next})).await["turns"],
+        json!([])
+    );
+    let sent = script.requests(PARENT);
+    assert_eq!(sent.len(), 2);
+    assert!(sent[1].last().contains("文章作成のみ"));
+    assert!(script.requests(WORKER).is_empty());
+    running.stop().await.unwrap();
+    let (running, mut window) = start(&folder, &script, &Extras::default()).await;
+    assert_eq!(
+        window
+            .ok("handoff.get", json!({"source":thread_source(next)}))
+            .await["text"],
+        note
+    );
+    for text in ["まだ相談です", "もう少し詳しく"] {
+        window
+            .ok("thread.send", json!({"threadId":next,"text":text}))
+            .await;
+        window.turn_ended(next).await;
+    }
+    let sent = script.requests(PARENT);
+    assert_eq!(sent.len(), 4);
+    assert!(
+        sent[2].last().contains(note) && sent[2].last().contains("新たな作業依頼ではありません")
+    );
+    assert!(sent[2].last().ends_with("まだ相談です"));
+    assert!(!sent[2].has("方針を決めて"));
+    assert_eq!(sent[3].last(), "もう少し詳しく");
+    let got = window.ok("thread.get", json!({"threadId":next})).await;
+    assert_eq!(got["turns"][0]["user"]["text"], "まだ相談です");
+    running.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn handoff_cancel_does_not_create_a_task_or_reuse_an_earlier_reply() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let script = Script::new();
+    let (running, mut window) = start(&folder, &script, &Extras::default()).await;
+    let id = parent(&mut window, &script, &work).await;
+    let mut other = Window::open(&running).await;
+    script.push(PARENT, [Step::Hang, Step::Text("やり直しました")]);
+    let params = json!({"source":thread_source(&id)});
+    let (result, ()) = tokio::join!(window.request("handoff.create", params.clone()), async {
+        eventually("source generating a handoff", || {
+            (script.requests(PARENT).len() == 2).then_some(())
+        })
+        .await;
+        assert!(
+            other
+                .request("handoff.create", params.clone())
+                .await
+                .is_err()
+        );
+        other.ok("thread.cancel", json!({"threadId":id})).await;
+    });
+    assert!(result.is_err());
+    assert_eq!(running.app.tasks.summaries().len(), 1);
+    let next = window.ok("handoff.create", params).await;
+    assert_eq!(next["thread"]["model"], MODEL);
+    assert_eq!(next["thread"]["effort"], "medium");
+    assert_eq!(running.app.tasks.summaries().len(), 2);
+    running.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn handoff_gp_keeps_the_choice_without_starting_a_turn() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let log = folder.0.join("codex.log");
+    let script = Script::new();
+    let extras = Extras {
+        codex: Some(log.clone()),
+        ..Extras::default()
+    };
+    let (running, mut window) = start(&folder, &script, &extras).await;
+    let created = window.ok("codex.task.create",json!({"workspace":work,"model":"gpt-6-luna","effort":"low", "permissionMode":"read-only"})).await;
+    let source = &created["task"]["id"];
+    let got = window
+        .ok(
+            "handoff.create",
+            json!({"source":{"kind":"codex","id":source}}),
+        )
+        .await;
+    let task = &got["codex"];
+    assert_eq!(task["handoffFrom"], *source);
+    assert_eq!(task["permissionMode"], "read-only");
+    assert_eq!(task["effort"], "low");
+    assert_eq!(task["model"], "gpt-6-luna");
+    assert!(task["sessionId"].is_null());
+    let next = &task["id"];
+    let got = window.ok("codex.task.get", json!({"taskId":next})).await;
+    assert_eq!(got["turns"], json!([]));
+    window
+        .ok(
+            "codex.task.send",
+            json!({"taskId":next,"text":"相談を続けたい"}),
+        )
+        .await;
+    let calls = std::fs::read_to_string(log)
+        .unwrap()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|entry| entry["in"]["method"] == "turn/start")
+        .collect::<Vec<_>>();
+    assert_eq!(calls.len(), 2);
+    let input = &calls[1]["in"]["params"]["input"];
+    assert!(
+        input[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Hello from the fake.")
+    );
+    assert_eq!(input[1]["text"], "相談を続けたい");
+    running.stop().await.unwrap();
+}
+
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn handoff_ag_uses_acp_context_only_on_send() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let script = Script::new();
+    let extras = Extras {
+        claude: true,
+        ..Extras::default()
+    };
+    let (running, mut window) = start(&folder, &script, &extras).await;
+    agy_listed(&running).await;
+    let source = agy_parent(&mut window, &work, Some("gemini-test-high"), "相談").await;
+    let result = window
+        .ok("handoff.create", json!({"source":agy_source(&source)}))
+        .await;
+    let task = &result["agy"];
+    assert_eq!(task["handoffFrom"], source);
+    assert_eq!(task["model"], "gemini-test-high");
+    assert!(task["sessionId"].is_null());
+    let next = task["id"].as_str().unwrap();
+    assert!(agy_turns(&mut window, next).await.is_empty());
+    window
+        .ok("agy.task.send", json!({"taskId":next,"text":"質問です"}))
+        .await;
+    eventually("the new AG task's answer", || {
+        (!running.app.agy_tasks.running(next)).then_some(())
+    })
+    .await;
+    let turns = agy_turns(&mut window, next).await;
+    assert_eq!(turns[0]["user"]["text"], "質問です");
+    assert!(turns[0]["items"].to_string().contains("参考情報"));
+    running.stop().await.unwrap();
+}
+
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn handoff_cl_waits_for_the_submit_hook() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let script = Script::new();
+    let extras = Extras {
+        claude: true,
+        ..Extras::default()
+    };
+    let (running, mut window) = start(&folder, &script, &extras).await;
+    let created = window
+        .ok("terminal.create", json!({"workspace":work}))
+        .await;
+    let source = created["terminal"]["id"].as_str().unwrap();
+    let ready = |id: &str| {
+        running.app.claude.summary(id).ok().filter(|task| {
+            task.model_in_use.is_some() && task.activity == ad_claude::hooks::Activity::Idle
+        })
+    };
+    eventually("CL at prompt", || ready(source)).await;
+    let result = window.ok("handoff.create",json!({"source":{"kind":"terminal","id":source},"choice":{"model":"opus","effort":"high"}})).await;
+    let task = &result["terminal"];
+    assert_eq!(task["handoffFrom"], source);
+    assert_eq!(task["model"], "opus");
+    assert_eq!(task["effort"], "high");
+    assert_ne!(task["sessionId"], created["terminal"]["sessionId"]);
+    let next = task["id"].as_str().unwrap();
+    eventually("new CL at prompt", || ready(next)).await;
+    let got = window
+        .ok(
+            "terminal.conversation",
+            json!({"terminalId":next,"since":0}),
+        )
+        .await;
+    assert_eq!(got["turns"], json!([]));
+    window
+        .ok(
+            "terminal.send",
+            json!({"terminalId":next,"text":"相談です"}),
+        )
+        .await;
+    eventually("CL context", || {
+        std::fs::read_to_string(folder.0.join("starts.jsonl"))
+            .ok()
+            .filter(|log| {
+                log.contains("additionalContext") && log.contains("新たな作業依頼ではありません")
+            })
+    })
+    .await;
+    assert!(running.app.claude.take_handoff_context(next).is_none());
+    running.stop().await.unwrap();
+}
+
 async fn choose(window: &mut Window, role: &str, model: &str, effort: &str) {
     let patch = json!({ "taskPresets": { role: { "model": model, "effort": effort } } });
     window

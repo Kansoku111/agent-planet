@@ -308,6 +308,8 @@ pub enum RunState {
 #[serde(rename_all = "camelCase")]
 pub struct Summary {
     pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub handoff_from: Option<String>,
     pub workspace: String,
     pub title: String,
     pub session_id: String,
@@ -630,6 +632,11 @@ impl Manager {
         let background_work = alive.map_or_else(Vec::new, |live| live.background.list(now));
         Summary {
             id: record.id.clone(),
+            handoff_from: record
+                .extra
+                .get("handoff")
+                .and_then(|note| note["from"].as_str())
+                .map(str::to_owned),
             workspace: record.workspace.clone(),
             title: record.title.clone(),
             session_id: record.session_id.clone(),
@@ -665,6 +672,23 @@ impl Manager {
                 .host
                 .event(Event::Terminal(Box::new(summary)));
         }
+    }
+
+    pub fn handoff(&self, id: &str) -> Option<ad_core::handoff::Handoff> {
+        ad_core::handoff::Handoff::load(&self.state().record(id)?.extra)
+    }
+
+    /// Called only for an authenticated UserPromptSubmit, including input in the raw terminal.
+    pub fn take_handoff_context(&self, id: &str) -> Option<String> {
+        let mut state = self.state();
+        let record = state.record_mut(id)?;
+        if record.extra.contains_key("handoffSent") {
+            return None;
+        }
+        let note = ad_core::handoff::Handoff::load(&record.extra)?;
+        record.extra.insert("handoffSent".into(), true.into());
+        self.save(&state);
+        Some(note.context())
     }
 
     pub fn summary(&self, id: &str) -> anyhow::Result<Summary> {

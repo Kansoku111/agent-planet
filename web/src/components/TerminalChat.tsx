@@ -1,3 +1,4 @@
+import { PreviousSession, NextSessions } from './Handoff'
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ArrowDown, Loader2, ShieldQuestion, SquareTerminal } from 'lucide-react'
 import { onHello, onTerminalConversation, request } from '../store'
@@ -408,10 +409,11 @@ export function TerminalChat({ terminal, turns, omitted, loaded, error, settling
         onScroll={onScroll}
       >
         <div className="column">
+          <PreviousSession key={terminal.id} kind="terminal" task={terminal} />
           {!loaded && !error && <div className="loading-turns"><Loader2 size={14} className="spin" /> 読み込み中…</div>}
           {error && !loaded && <div className="loading-turns">{error}</div>}
           {loaded && omitted > 0 && <div className="loading-turns">これより前の {omitted} 件のやり取りは表示していません</div>}
-          {loaded && shown.length === 0 && <div className="loading-turns">
+          {loaded && !terminal.handoffFrom && shown.length === 0 && <div className="loading-turns">
             まだ会話がありません。{terminal.state === 'running' && !terminal.workspaceTrustRequired && '下の欄からメッセージを送ってください。'}
           </div>}
           {shown.map((turn, index) => (
@@ -419,6 +421,7 @@ export function TerminalChat({ terminal, turns, omitted, loaded, error, settling
               onClaudeLogin={index === shown.length - 1 && terminal.state === 'running' ? onShowScreen : undefined}
               taskScore={index === shown.length - 1 ? team?.score ?? terminal.score ?? turn.totalScore : turn.totalScore} />
           ))}
+          <NextSessions kind="terminal" task={terminal} />
         </div>
       </div>
       {showJump && (

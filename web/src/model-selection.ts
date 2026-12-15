@@ -90,6 +90,18 @@ export function harnessCustoms(server: AppState, harness: Harness) {
     }))
 }
 
+/** Custom models Codex leads are chosen with their orchestrator's levels. */
+export function codexTaskModels(server: AppState, current?: string | null) {
+  const models = server.codexModels ?? []
+  return [
+    ...harnessCustoms(server, 'codex').flatMap((entry) => {
+      const lead = models.find((model) => model.id === entry.orchestrator)
+      return (entry.ready || entry.value === current) && lead ? [{ ...lead, id: entry.value, name: entry.name, isDefault: false }] : []
+    }),
+    ...models,
+  ]
+}
+
 /** The model whose reasoning levels a choice takes: a custom model's are its orchestrator's. */
 export function effortModel(settings: Pick<Settings, 'customModels'> | null | undefined, value: string | null) {
   return customModelOf(settings, value)?.orchestrator ?? value

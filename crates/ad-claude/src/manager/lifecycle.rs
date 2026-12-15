@@ -72,6 +72,7 @@ pub fn check_choice(model: Option<&str>, effort: Option<&str>) -> anyhow::Result
 /// `Some(None)` Claude Code's own default.
 #[derive(Debug, Default)]
 pub struct NewTask {
+    pub handoff: Option<ad_core::handoff::Handoff>,
     pub workspace: String,
     pub size: Option<Size>,
     pub model: Option<Option<String>>,
@@ -136,6 +137,7 @@ impl Manager {
             effort: task.effort.unwrap_or_else(|| state.defaults.effort.clone()),
             custom,
             code_mode,
+            extra: ad_core::handoff::Handoff::extra(task.handoff),
             ..Record::default()
         };
         if let Some(team) = team {

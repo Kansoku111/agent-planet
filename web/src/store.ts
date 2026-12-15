@@ -942,9 +942,16 @@ function upsertTeam(team: TeamSummary) {
 
 /** Starts a team in the folder with the choices of the start dialog; its leader (Claude Code or GPT) opens. */
 export async function startTeam(workspace: string, choices: TeamSettings, authConfirmation?: ClaudeAuthConfirmation) {
-  const result = await act<{ team: TeamSummary; terminal?: TerminalSummary; thread?: ThreadSummary; codex?: CodexTaskSummary; agy?: AgyTaskSummary }>('team.create', { workspace, choices, authConfirmation })
+  const result = await act<CreatedTask & { team: TeamSummary }>('team.create', { workspace, choices, authConfirmation })
   if (!result) return false
   upsertTeam(result.team)
+  openCreatedTask(result)
+  return true
+}
+
+export type CreatedTask = { terminal?: TerminalSummary; thread?: ThreadSummary; codex?: CodexTaskSummary; agy?: AgyTaskSummary }
+
+export function openCreatedTask(result: CreatedTask) {
   if (result.agy) {
     upsertAgyTask(result.agy)
     navigate({ view: 'agy', id: result.agy.id })
@@ -958,7 +965,6 @@ export async function startTeam(workspace: string, choices: TeamSettings, authCo
     upsertTerminal(result.terminal)
     navigate({ view: 'terminal', id: result.terminal.id })
   }
-  return true
 }
 
 /** Shows or hides the team panel beside a leader or child, and remembers the choice. */

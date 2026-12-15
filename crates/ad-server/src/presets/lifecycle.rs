@@ -41,7 +41,7 @@ const INSTRUCTION_MAX: usize = 8000;
 const COMMAND_MAX: usize = 4000;
 /// How long the parent's answer is looked for: a conversation file may lag behind its
 /// turn's end.
-const ANSWER_WAITS_MS: [u64; 4] = [0, 100, 400, 1000];
+pub(super) const ANSWER_WAITS_MS: [u64; 4] = [0, 100, 400, 1000];
 /// Without a check, a folder that takes longer than this to read is not recorded.
 const UNCHECKED_SNAPSHOT: Duration = Duration::from_secs(10);
 const CLAUDE_EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];

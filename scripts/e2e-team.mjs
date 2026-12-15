@@ -71,6 +71,7 @@ function plan(messages) {
     const brief = { version: 1, requestId: preset[2], kind, status: 'ready', brief: kind === 'delegate' ? 'e2e-preset.txt を作る' : 'e2e-preset.txt を評価する', questions: '' }
     return { text: `指示をまとめました。\n${block(brief)}` }
   }
+  if (asked.startsWith('[Agent Desk: 引き継ぎ /')) return { text: '設計相談中。実装は未承認です。' }
   if (asked.includes('[Agent Desk: 子に委託の結果')) return { text: '委託の結果を受け取りました。' }
   return { text: 'こんにちは。偽のモデルです。' }
 }
@@ -203,6 +204,27 @@ try {
   await idle()
   await shot('1-task')
 
+  // A handoff creates an idle session. Opening the note must not send it to a model.
+  const before = requests.length
+  await press('.main-header button.button.ghost', '開く')
+  await press('button.menu-item .menu-label', '新しいセッションに引き継ぐ')
+  await until('the current model in the handoff dialog', () => evaluate(`document.querySelector('.handoff-model')?.innerText.includes('${MODEL}')`))
+  await shot('1b-handoff')
+  await press('.modal-actions button.primary', '引き継ぐ')
+  await press('.handoff-note button', '引き継ぎ内容')
+  await see('設計相談中。実装は未承認です。')
+  await shot('1c-handoff-note')
+  check(requests.length === before + 1, 'the new session did not wait for the user')
+  await say('相談を続けて')
+  await see('こんにちは。偽のモデルです。')
+  await idle()
+  const first = requests.at(-1).messages.filter((message) => message.role === 'user').map(textOf)
+  check(first.length === 1 && first[0].includes('実装は未承認です。') && first[0].includes('相談を続けて'), 'missing initial handoff context')
+  await press('.handoff-note button', '前のセッション')
+  await press('.handoff-next button', '引き継ぎ先を開く')
+  await see('相談を続けて')
+  await press('.handoff-note button', '前のセッション')
+
   // 開く → 子に委託, with a check typed in.
   await press('.main-header button.button.ghost', '開く')
   await until('the delegate menu item', () => evaluate(`(() => {
@@ -296,4 +318,4 @@ if (problems.length) {
   console.error(`FAILED (${problems.length})\n- ${problems.join('\n- ')}`)
   process.exit(1)
 }
-console.log('ok: delegate, check, diff, return to the parent, same-model review, team start, spawn and report all worked')
+console.log('ok: handoff, delegate, check, diff, return to the parent, same-model review, team start, spawn and report all worked')

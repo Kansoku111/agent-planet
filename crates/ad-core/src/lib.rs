@@ -17,6 +17,7 @@ pub use tokio_util::sync::CancellationToken;
 
 pub mod attachments;
 pub mod fs;
+pub mod handoff;
 
 /// Milliseconds since the Unix epoch.
 pub type Timestamp = i64;

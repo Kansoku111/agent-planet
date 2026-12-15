@@ -28,6 +28,14 @@ async fn create(ctx: Ctx, params: Value) -> Reply {
 }
 
 pub fn register(router: &mut Router) {
+    router.add("handoff.create", |ctx: Ctx, params| async move {
+        ctx.app.presets.handoff(parse(params)?).await
+    });
+    router.add("handoff.get", |ctx: Ctx, params| async move {
+        ctx.app
+            .presets
+            .handoff_text(parse(params["source"].clone())?)
+    });
     router.add("preset.inspect", |ctx: Ctx, params| async move {
         let request: Params = parse(params)?;
         ctx.app.presets.inspect(&request.source)

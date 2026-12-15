@@ -448,7 +448,9 @@ export const TurnView = memo(function TurnView({ turn, workspace, taskCost = nul
     <section className="turn" data-turn-id={turn.id}>
       {!hideUser && (turn.user.notification
         ? <div className="turn-notification" title={turn.user.text}><Bell size={13} /><span>{turn.user.text.split('\n')[0]}</span></div>
-        : <UserBubble text={turn.user.text} images={turn.user.images} plan={turn.user.plan} />)}
+        : /^\[Agent Desk: 引き継ぎ \/ [a-f0-9-]{36}\]/.test(turn.user.text)
+          ? <div className="turn-notification" title={turn.user.text}>新しいセッションへの引き継ぎ</div>
+          : <UserBubble text={turn.user.text} images={turn.user.images} plan={turn.user.plan} />)}
 
       {notices.map((item) => <Notice key={item.id} item={item as NoticeItem} />)}
       {/* Folded steps still show what the user added during the turn. */}

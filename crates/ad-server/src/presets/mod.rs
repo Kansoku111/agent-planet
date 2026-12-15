@@ -12,6 +12,7 @@ mod delivery;
 mod finish;
 pub mod git;
 mod guard;
+mod handoff;
 mod lifecycle;
 pub mod model;
 pub mod protocol;
@@ -98,6 +99,7 @@ enum Signal {
 #[derive(Default)]
 struct State {
     runs: Vec<Run>,
+    handoffs: HashMap<String, handoff::Waiting>,
     /// Saved runs this version cannot read, kept so that saving loses nothing.
     unread: Vec<Value>,
     /// `kind:id` of the parents whose goal waits for the user: once a run was started from
@@ -301,7 +303,11 @@ impl Presets {
     }
 
     pub fn busy(&self) -> bool {
-        self.claude.busy() || self.lock().runs.iter().any(|run| run.phase.active())
+        if self.claude.busy() {
+            return true;
+        }
+        let state = self.lock();
+        !state.handoffs.is_empty() || state.runs.iter().any(|run| run.phase.active())
     }
 
     /// `taskPresets` of the hello frame.
@@ -440,6 +446,7 @@ impl Presets {
 
     /// A task ended a turn, as a parent (it wrote the brief) or as a worker.
     fn parent_turn_ended(self: &Arc<Self>, kind: SourceKind, task: &str, failed: bool) {
+        self.finish_handoff(kind, task, failed);
         let waiting = self.runs_where(|run| {
             run.phase == Phase::Preparing && run.source.kind == kind && run.source.id == task
         });
@@ -518,6 +525,9 @@ impl Presets {
     }
 
     fn terminal_submitted(&self, task: &str, marks: &[String]) {
+        if let Some(waiting) = self.lock().handoffs.get_mut(&format!("terminal:{task}")) {
+            waiting.submitted = marks.contains(&waiting.id);
+        }
         let carried = self.runs_where(|run| {
             run.phase == Phase::Preparing
                 && run.source.kind == SourceKind::Terminal
@@ -540,6 +550,7 @@ impl Presets {
         if task.state != RunState::Exited {
             return;
         }
+        self.finish_handoff(SourceKind::Terminal, &task.id, true);
         let waiting = self.runs_where(|run| {
             run.phase == Phase::Preparing
                 && run.source.kind == SourceKind::Terminal
@@ -615,6 +626,7 @@ impl Presets {
         let active = {
             let mut state = self.lock();
             state.closing = true;
+            state.handoffs.clear();
             for cancel in state.verifying.values() {
                 cancel.cancel();
             }
@@ -649,7 +661,9 @@ impl owner::Owner for Presets {
     }
 
     fn goal_parked(&self, thread_id: &str) -> bool {
-        self.lock().held.contains(&format!("thread:{thread_id}"))
+        let state = self.lock();
+        let key = format!("thread:{thread_id}");
+        state.held.contains(&key) || state.handoffs.contains_key(&key)
     }
 
     fn heard(&self, heard: Heard) {

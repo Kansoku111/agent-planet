@@ -104,6 +104,7 @@ pub struct Image {
 
 #[derive(Clone, Debug, Default)]
 pub struct NewTask {
+    pub handoff: Option<ad_core::handoff::Handoff>,
     pub workspace: String,
     pub model: Option<String>,
     pub mode: Option<String>,
@@ -543,7 +544,7 @@ impl Runner {
             pinned: false,
             usage: None,
             team: new.team,
-            extra: Default::default(),
+            extra: ad_core::handoff::Handoff::extra(new.handoff),
         };
         self.files.save(&meta, &[])?;
         Ok(self.publish(|state, events| {
@@ -710,6 +711,7 @@ impl Runner {
         if text.trim().is_empty() && images.is_empty() {
             bail!("メッセージが空です");
         }
+        let mut prompt = Vec::new();
         let run = self.publish(|state, events| {
             if state.closing {
                 bail!("アプリを終了しています");
@@ -719,6 +721,11 @@ impl Runner {
             let entry = state.entries.get_mut(id).context(NOT_FOUND)?;
             if entry.run.is_some() {
                 return Err(anyhow::Error::new(Busy));
+            }
+            if let Some(note) =
+                ad_core::handoff::Handoff::first_context(&entry.meta.extra, &entry.turns)
+            {
+                prompt.push(json!({ "type": "text", "text": note }));
             }
             entry.turns.push(new_turn(text, &images));
             entry.last_run = run;
@@ -748,7 +755,6 @@ impl Runner {
             Self::turn_event(entry, events);
             Ok(run)
         })?;
-        let mut prompt = Vec::new();
         if !context.trim().is_empty() {
             prompt.push(json!({ "type": "text", "text": context }));
         }

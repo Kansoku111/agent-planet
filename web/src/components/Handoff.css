@@ -1,0 +1,18 @@
+.handoff-model, .handoff-model > span, .handoff-row, .handoff-next {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.handoff-model { min-height: 36px; }
+.handoff-model .chip { background: var(--bg-subtle); color: var(--text); height: 34px; }
+.handoff-model .chip.terminal-picker, .handoff-model .dropdown { max-width: 100%; }
+.handoff-note {
+  margin: 0 0 16px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+}
+.handoff-row { justify-content: space-between; padding: 6px 14px 6px 6px; }
+.handoff-text { padding: 8px 16px 16px; overflow-wrap: anywhere; }
+.handoff-next { justify-content: flex-end; padding: 8px 0; overflow-wrap: anywhere; }
+.handoff-screen { max-height: 40%; overflow: auto; }

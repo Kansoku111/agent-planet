@@ -1,3 +1,4 @@
+import { PreviousSession, NextSessions } from './Handoff'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   ArrowDown, ArrowLeft, ArrowRight, ArrowUp, CornerDownLeft, FolderOpen, Keyboard, Loader2, MessageSquare, MoreHorizontal, PanelLeftOpen,
@@ -696,13 +697,14 @@ export function TerminalView({ terminalId }: { terminalId: string }) {
   const composerShown = touchShown && !trustRequired
   const modelPicker = <TerminalModelPicker terminal={terminal} />
   // A task with nothing said yet keeps the field mid-screen, as an Rpi task's new-task screen does.
-  const fresh = !screen && composerShown && terminal.activity === 'idle'
+  const fresh = !terminal.handoffFrom && !screen && composerShown && terminal.activity === 'idle'
     && conversation.loaded && conversation.turns.length === 0 && conversation.omitted === 0 && !conversation.settling
   return (
     <div className={`thread-view terminal-view${fresh ? ' fresh' : ''}`}>
       <Header terminal={terminal} mode={mode} onMode={chooseMode} onRestart={() => void restart()} presetOpen={presetOpen} onPresetToggle={() => setPresetOpen((open) => !open)} />
       <div className="thread-body">
         <div className="thread-main">
+          {screen && <div className="handoff-screen"><PreviousSession key={terminal.id} kind="terminal" task={terminal} /><NextSessions kind="terminal" task={terminal} /></div>}
           {screen && mismatch && (
             <div className="terminal-note">
               <span>別の画面のサイズで表示しています</span>

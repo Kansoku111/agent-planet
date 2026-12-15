@@ -126,6 +126,7 @@ impl Thread {
     /// `ThreadSummary` in web/src/types.ts.
     pub fn summary(&self, running: bool, pending_approval: bool) -> Value {
         let mut summary = serde_json::to_value(self).unwrap_or_default();
+        ad_core::handoff::Handoff::summarize(&mut summary);
         let status = if running {
             "running"
         } else if self.failed {

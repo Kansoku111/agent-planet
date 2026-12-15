@@ -20,6 +20,7 @@ export interface TaskPresetRun {
 }
 
 export interface CodexTaskSummary {
+  handoffFrom?: string
   id: string; title: string; workspace: string; model: string | null; effort: string | null
   /** The custom model (`custom:<id>`) it runs as; `model` is its orchestrator. */
   custom?: string | null
@@ -46,6 +47,7 @@ export interface AgyModel { id: string; name: string }
 export type AgyMode = 'default' | 'accept-edits' | 'auto' | 'full-access' | 'plan'
 /** A task on the user's `agy acp` (server agy-tasks/<id>.json). */
 export interface AgyTaskSummary {
+  handoffFrom?: string
   id: string; title: string; workspace: string; model: string | null; mode: AgyMode; sessionId: string | null
   /** The custom model (`custom:<id>`) it runs as; `model` is its orchestrator. */
   custom?: string | null
@@ -55,6 +57,7 @@ export interface AgyTaskSummary {
 }
 
 export interface ThreadSummary {
+  handoffFrom?: string
   preset?: { runId: string; browser?: boolean }
   /** A worker of AB (removed 2026-11-28): kept hidden. */
   ab?: { runId: string; jobId: string }
@@ -80,6 +83,7 @@ export interface ThreadSummary {
 
 /** A Claude Code task ("CL"): the user's own `claude` CLI in a terminal (server/terminals.js). */
 export interface TerminalSummary {
+  handoffFrom?: string
   /** The custom model (`custom:<id>`) it runs as; `model` is its orchestrator. */
   custom?: string | null
   id: string

@@ -110,7 +110,9 @@ pub(super) fn classify(raw: &str) -> Option<Input<'_>> {
         .and_then(|s| s.split_once(" / "))
     {
         match kind {
-            "子に委託の結果" | "独立レビューの結果" => return None,
+            "引き継ぎ" | "子に委託の結果" | "独立レビューの結果" => {
+                return None;
+            }
             "子に委託" | "独立レビュー" => match instruction(text) {
                 Some("なし") => return None,
                 Some(added) => (added, Source::Addition),

@@ -1,3 +1,4 @@
+import { PreviousSession, NextSessions } from './Handoff'
 import { useRef, useState } from 'react'
 import { ArrowDown, ArrowUp, ChevronDown, Loader2, Paperclip, Shield, ShieldAlert, ShieldCheck, ShieldHalf, ShieldQuestion, X } from 'lucide-react'
 import { noteImproveSend } from '../improve'
@@ -97,7 +98,7 @@ export function AgyView({ taskId }: { taskId: string }) {
     }
   }
   // Nothing said yet: the field sits mid-screen, as in a new CL task.
-  const fresh = Boolean(turns) && turns!.length === 0 && !working
+  const fresh = !task.handoffFrom && Boolean(turns) && turns!.length === 0 && !working
   return <div className={`thread-view terminal-view agent-view${fresh ? ' fresh' : ''}`}>
     <AgentTaskHeader mark="AG" markClass="ag-mark" title={task.title} workspace={task.workspace} team={team} leads={task.team?.role === 'leader' || Boolean(team)}
       state={task.pendingApproval ? 'approval' : working ? 'running' : task.status === 'error' ? 'error' : 'idle'}
@@ -112,8 +113,10 @@ export function AgyView({ taskId }: { taskId: string }) {
       onRemove={() => void act('agy.task.remove', { taskId })} />
     <div className="thread-body"><div className="thread-main"><div className="terminal-chat">
       <div className="scroller" ref={scroller} onScroll={onScroll}><div className="column">
+        <PreviousSession key={task.id} kind="agy" task={task} />
         {!turns && <div className="loading-turns"><Loader2 size={14} className="spin" /> 読み込み中…</div>}
         {turns?.map((turn) => <TurnView key={turn.id} turn={turn} workspace={task.workspace} />)}
+        <NextSessions kind="agy" task={task} />
       </div></div>
       {showJump && <button type="button" className="jump terminal-chat-jump" aria-label="最新へ移動" onClick={() => scroller.current?.scrollTo({ top: scroller.current.scrollHeight, behavior: 'smooth' })}><ArrowDown size={15} /></button>}
     </div><div className="dock terminal-dock"><div className="column"><div className="composer">

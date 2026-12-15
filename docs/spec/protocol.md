@@ -407,6 +407,13 @@ AG の場合、親とのやり取りは元の ACP セッションで行う。親
 | `preset.message` | `{runId, text（20000 字まで）}` | `{run}` | :1026 |
 | `preset.deliver`（画面は未使用） | `{runId}` | `{sent:true}` | :1027 |
 
+#### 新しいセッションに引き継ぐ（新版）
+
+「開く」から、待機中の通常タスク（Rpi・CL・GP・AGY）を同じ実行方式の新しいタスクに引き継ぐ。委託とは違い、引き継ぎ先の作業は開始しない。
+
+- `handoff.create {source:{kind,id}, choice?:{model,effort}}`：元と同じモデル・推論レベルが初期値。変更できるのは同じ実行方式の候補のみ（AGY はモデル ID に推論レベルを含む）。元のセッションに相談・承認・未決を区別した引き継ぎ文を作らせ、正常な回答を確認できたときだけ同じ作業フォルダー・権限で新規作成し、`{thread}` / `{terminal}` / `{codex}` / `{agy}` を返す。目標や自動続行は移さない。
+- 一覧には元の ID `handoffFrom` だけを載せ、前後のリンクに使う。`handoff.get {source:{kind,id}}`（引き継ぎ先を指定）で `{from,text}` を取得して展開表示。文面は引き継ぎ先に保存し、最初の送信時に作業依頼ではない参考情報として添える。CL は端末での直接入力も対象にするため `UserPromptSubmit` の `additionalContext` を使う。
+
 ### 5.9 設定・全体（`index.js`）
 
 サイドバーの `history.search`（新版）は `{query, offset?}` を取り、AG タスクを含むローカルの保存済み会話から `{results, next_offset, ...}` を最大 20 件返す。モデル向けの履歴 MCP とは別の経路。

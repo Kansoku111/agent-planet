@@ -76,6 +76,12 @@ impl Runner {
                 let key = Uuid::new_v4().to_string();
                 let baseline_known = turns.is_empty() || !entry.meta.token_total.is_null();
                 let accounting = Accumulator::new(&entry.meta.token_total, baseline_known);
+                let mut context = context.to_string();
+                if let Some(note) =
+                    ad_core::handoff::Handoff::first_context(&entry.meta.extra, turns)
+                {
+                    context.insert_str(0, &note);
+                }
                 turns.push(new_turn(&key, text, &images));
                 entry.meta.updated_at = now();
                 entry.meta.status = "running".into();
@@ -105,7 +111,7 @@ impl Runner {
                         accounting,
                         baseline_known,
                         usage: None,
-                        context: context.to_string(),
+                        context,
                         refusal: None,
                         publish_scheduled: false,
                     },

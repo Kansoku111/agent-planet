@@ -170,7 +170,12 @@ impl Terminal {
                 if let Some(mut input) = child.stdin.take() {
                     let _ = input.write_all(event.as_bytes());
                 }
-                let _ = child.wait_with_output();
+                if let Ok(output) = child.wait_with_output()
+                    && name == "UserPromptSubmit"
+                    && let Ok(reply) = serde_json::from_slice::<Value>(&output.stdout)
+                {
+                    super::log_line(json!({ "submit": reply["hookSpecificOutput"] }));
+                }
             }
         }
     }

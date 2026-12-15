@@ -189,6 +189,7 @@ impl Presets {
 
     /// The parent is gone: its runs stop, and their results stay to be read.
     pub(super) fn source_removed(self: &Arc<Self>, kind: SourceKind, task: &str) {
+        self.finish_handoff(kind, task, true);
         let found = self.runs_where(|run| run.source.kind == kind && run.source.id == task);
         for id in found {
             let active = self.edit(&id, |run| {
