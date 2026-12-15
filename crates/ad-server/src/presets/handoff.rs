@@ -38,6 +38,14 @@ pub(super) struct Waiting {
     done: Option<oneshot::Sender<bool>>,
 }
 
+impl Waiting {
+    pub(super) fn finish(&mut self, failed: bool) {
+        if let Some(done) = self.done.take() {
+            let _ = done.send(!failed && self.submitted);
+        }
+    }
+}
+
 /// Release the source even when preparation fails or the request is dropped.
 struct Reservation<'a> {
     presets: &'a Presets,
@@ -47,19 +55,38 @@ struct Reservation<'a> {
 impl Drop for Reservation<'_> {
     fn drop(&mut self) {
         self.presets.lock().handoffs.remove(&self.key);
+        self.presets.publish_handoffs();
     }
 }
 
 impl Presets {
+    pub(crate) fn handoffs(&self) -> Vec<String> {
+        self.lock().handoffs.keys().cloned().collect()
+    }
+
+    pub(crate) fn handing_off(&self, kind: SourceKind, id: &str) -> bool {
+        let key = source_key(&Source {
+            kind,
+            id: id.to_owned(),
+        });
+        self.lock().handoffs.contains_key(&key)
+    }
+
+    fn publish_handoffs(&self) {
+        if let Ok(app) = self.app() {
+            let _order = super::lock(&self.publishing);
+            app.hub
+                .broadcast("handoffs", json!({"handoffs":self.handoffs()}));
+        }
+    }
+
     pub(super) fn finish_handoff(&self, kind: SourceKind, task: &str, failed: bool) {
         let key = source_key(&Source {
             kind,
             id: task.to_owned(),
         });
-        if let Some(waiting) = self.lock().handoffs.get_mut(&key)
-            && let Some(done) = waiting.done.take()
-        {
-            let _ = done.send(!failed && waiting.submitted);
+        if let Some(waiting) = self.lock().handoffs.get_mut(&key) {
+            waiting.finish(failed);
         }
     }
 
@@ -103,7 +130,8 @@ impl Presets {
             );
         }
         let _reservation = Reservation { presets: self, key };
-        let turn_id = self.ask_parent(&id, &source, &prompt).await?;
+        self.publish_handoffs();
+        let turn_id = self.ask_parent(&id, &source, &prompt, true).await?;
         let ok = tokio::time::timeout(Duration::from_secs(600), receive)
             .await
             .context(NO_ANSWER)?
@@ -195,18 +223,17 @@ impl Target {
             }
             SourceKind::Terminal => {
                 let task = app.claude.summary(id)?;
+                // Preserve the CLI default and aliases. A reported runtime name need
+                // not be a legal --model argument.
                 let Choice { model, effort } = choice.unwrap_or_else(|| Choice {
-                    model: task
-                        .custom
-                        .or(task.model_in_use.clone())
-                        .or(task.model.clone()),
-                    effort: task.effort_in_use.or(task.effort),
+                    model: task.custom.or(task.model.clone()),
+                    effort: task.effort,
                 });
                 let (model, custom) = split(app, Kind::Claude, model)?;
                 ad_claude::manager::check_choice(model.as_deref(), effort.as_deref())?;
                 if let Some(name) = &model {
                     let key = format!("claude:{name}");
-                    if model != task.model && model != task.model_in_use {
+                    if model != task.model {
                         validate_model(app, &key)?;
                     }
                     if let Some(level) = &effort

@@ -4,7 +4,7 @@ import { ArrowUpRight, ChevronRight, Loader2 } from 'lucide-react'
 import { act, navigate, openCreatedTask, toast, useStore, type CreatedTask } from '../store'
 import type { AppState, TaskPresetSource } from '../types'
 import { codexTaskModels, effortModel, harnessCustoms } from '../model-selection'
-import { nearestEffort, pickableEfforts } from '../util'
+import { effortChoices } from '../util'
 import { Modal } from './Modal'
 import { ModelPicker, EffortPicker } from './Pickers'
 import { ClaudeModelPicker } from './TerminalPickers'
@@ -27,7 +27,6 @@ function tasks(server: AppState, kind: Kind) {
 
 function current(server: AppState, source: TaskPresetSource): Choice {
   const task = tasks(server, source.kind).find((t) => t.id === source.id)!
-  if ('modelInUse' in task) return { model: task.custom ?? task.modelInUse ?? task.model, effort: task.effortInUse ?? task.effort }
   return { model: ('custom' in task && task.custom) || task.model, effort: 'effort' in task ? task.effort : null }
 }
 
@@ -37,8 +36,7 @@ function Picker({ kind, server, choice, change }: { kind: Kind; server: AppState
     case 'thread': return <>
       <ModelPicker custom portal value={model} onChange={(model) => {
         const key = effortModel(server.settings, model) ?? model
-        const levels = pickableEfforts(server.catalog.effortsByModel[key] ?? []).map((e) => e.value)
-        change({ model, effort: levels.length ? nearestEffort(effort || 'medium', levels) : '' })
+        change({ model, effort: effortChoices(server.catalog, key, effort ?? '').current })
       }} />
       <EffortPicker portal model={model} value={effort ?? ''} onChange={(effort) => change({ model, effort })} />
     </>
@@ -57,18 +55,19 @@ function Picker({ kind, server, choice, change }: { kind: Kind; server: AppState
 export function HandoffDialog({ source, onClose }: { source: TaskPresetSource; onClose: () => void }) {
   const server = useStore((state) => state.server)!
   const [choice, change] = useState(() => current(server, source))
-  const [busy, setBusy] = useState(false)
+  const [submitting, setSubmitting] = useState(false)
+  const busy = submitting || server.handoffs?.includes(`${source.kind}:${source.id}`)
   const mounted = useRef(true)
   useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
   const start = async () => {
     if (busy) return
-    setBusy(true)
+    setSubmitting(true)
     const result = await act<CreatedTask>('handoff.create', { source, choice })
     if (!mounted.current) {
       if (result) toast('新しいセッションに引き継ぎました', 'success')
       return
     }
-    setBusy(false)
+    setSubmitting(false)
     if (result) { onClose(); openCreatedTask(result) }
   }
   return createPortal(<Modal title="新しいセッションに引き継ぐ" width={420} onClose={onClose}>

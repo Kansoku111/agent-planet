@@ -110,8 +110,10 @@ impl Manager {
             effect.activity = live.activity;
         }
         let turn_event = matches!(event, "UserPromptSubmit" | "Stop" | "StopFailure");
+        let delivered = event == "Stop" && live.handoff_pending;
         if turn_event {
             live.prompt_pending = false;
+            live.handoff_pending = false;
         }
         let reported = effect
             .model
@@ -154,6 +156,9 @@ impl Manager {
         let mut save = false;
         let mut title = String::new();
         if let Some(record) = state.record_mut(id) {
+            if delivered {
+                ad_core::handoff::Handoff::accepted(&mut record.extra);
+            }
             if let Some(session) = effect.session
                 && is_session_id(&session)
                 && session != record.session_id
@@ -289,6 +294,7 @@ impl Manager {
         }
         live.activity = Activity::Idle;
         live.prompt_pending = false;
+        live.handoff_pending = false;
         super::prompts::end(live, None);
         tracing::info!(
             "terminal {id}: its turn ended without a Stop hook; marked idle from {source}"

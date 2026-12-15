@@ -140,6 +140,7 @@
 | `agyTasks` | `AgyTaskSummary[]` | 新版のみ。AG タスク（チームのリーダーは `team:{id, role:"leader"}` 付き） |
 | `teams` | `TeamSummary[]` | |
 | `taskPresets` | `TaskPresetRun[]` | |
+| `handoffs` | `string[]` | 引き継ぎ文を作成中の `kind:id` |
 | `runtime` | `Record<PermissionMode,"stopped"\|"starting"\|"ready"\|"failed">` | dsh プロセスの状態。新版では常に `ready` でよい |
 | `login` | `LoginState` | ChatGPT ログインの進行 |
 | `codexLogin` | `LoginState` | リモートには常に `{phase:"idle"}` |
@@ -177,6 +178,7 @@
 | `agyModels` | `{models: AgyModel[], status, version}` | 新版のみ。起動時と `updates.check` で agy を確かめ終えたとき（`status`・`version` は `agyStatus`・`agyVersion` と同じ） |
 | `agyTask` / `agyTurn` / `agyTaskRemoved` | `{task: AgyTaskSummary}` / `{taskId, turn}` / `{taskId}` | 新版のみ。AG タスク。`agyTurn` は文章の途中経過で 60ms ごとに送る |
 | `taskPreset` | `{run: TaskPresetRun}` | `index.js:607` |
+| `handoffs` | `{handoffs: string[]}` | 作成の開始・終了時に一覧を置き換える |
 | `catalog` | `{catalog: Catalog}` | `index.js:584, 672-676, 889` |
 | `modelUpdate` | `{modelUpdate: ModelUpdate}` | `index.js:463, 675, 791-897` |
 | `runtime` | `{runtime}` | `index.js:677, 795, 819` |
@@ -412,6 +414,9 @@ AG の場合、親とのやり取りは元の ACP セッションで行う。親
 「開く」から、待機中の通常タスク（Rpi・CL・GP・AGY）を同じ実行方式の新しいタスクに引き継ぐ。委託とは違い、引き継ぎ先の作業は開始しない。
 
 - `handoff.create {source:{kind,id}, choice?:{model,effort}}`：元と同じモデル・推論レベルが初期値。変更できるのは同じ実行方式の候補のみ（AGY はモデル ID に推論レベルを含む）。元のセッションに相談・承認・未決を区別した引き継ぎ文を作らせ、正常な回答を確認できたときだけ同じ作業フォルダー・権限で新規作成し、`{thread}` / `{terminal}` / `{codex}` / `{agy}` を返す。目標や自動続行は移さない。
+- 作成中の元タスクは `hello` と `handoffs` 通知の `handoffs`（`kind:id` の配列）に載せる。ダイアログを閉じても作成は続くが、二重起動とビルド再起動後の自動再開はしない。CL は Esc で待機に戻ったときも作成を取り消す。CL のモデルと推論レベルは CLI の実行時の表示名ではなく、元の選択（既定を含む）を継承し、引き継ぎ時の変更は通常の新規タスクの既定値に反映しない。
+- 文章作成時だけ Rpi はツールを渡さず、CL は `PreToolUse` で拒否、GP は読み取り専用・承認なし、AGY はアプリに届く権限要求を拒否する。GP の読み取りや AGY が確認なしで実行できる操作まで禁止するものではない。
+- 初回の引き継ぎ情報は、GP はターン受理、AGY は応答・権限要求などの受理の証拠、CL は正常な `Stop` を確認したら送信済みとする。確認前に失敗した場合は次の送信で再度添える。
 - 一覧には元の ID `handoffFrom` だけを載せ、前後のリンクに使う。`handoff.get {source:{kind,id}}`（引き継ぎ先を指定）で `{from,text}` を取得して展開表示。文面は引き継ぎ先に保存し、最初の送信時に作業依頼ではない参考情報として添える。CL は端末での直接入力も対象にするため `UserPromptSubmit` の `additionalContext` を使う。
 
 ### 5.9 設定・全体（`index.js`）

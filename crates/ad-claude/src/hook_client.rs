@@ -123,6 +123,16 @@ fn report_of(mut event: Value) -> Value {
                     .collect()
             };
             let (team, presets) = (marks(&TEAM_MARK), marks(&PRESET_MARK));
+            // Local commands aren't a first message to the model. Don't exclude
+            // slash skills, which can carry the user's actual request.
+            if matches!(
+                prompt.split_whitespace().next(),
+                None | Some(
+                    "/model" | "/effort" | "/clear" | "/help" | "/status" | "/exit" | "/quit"
+                )
+            ) {
+                fields.insert("local_command".into(), true.into());
+            }
             fields.insert("team_marks".into(), team.into());
             fields.insert("task_preset_marks".into(), presets.into());
         }
@@ -143,13 +153,20 @@ fn forward(event: Value, env: &dyn Fn(&str) -> Option<String>) -> Option<Value> 
     let target = target(env)?;
     let body = json!({ "id": target.id, "secret": target.secret, "event": report_of(event) });
     let (status, reply) = post(target.port, HOOK_PATH, &body, Some(REPORT_TIMEOUT)).ok()?;
-    if status != 200 || body["event"]["hook_event_name"] != "UserPromptSubmit" {
+    if status != 200 {
         return None;
     }
     let reply: Value = serde_json::from_slice(&reply).ok()?;
-    Some(
-        json!({ "hookSpecificOutput": { "hookEventName": "UserPromptSubmit", "additionalContext": reply["context"].as_str()? } }),
-    )
+    let output = match body["event"]["hook_event_name"].as_str()? {
+        "UserPromptSubmit" => {
+            json!({"hookEventName":"UserPromptSubmit", "additionalContext":reply["context"].as_str()?})
+        }
+        "PreToolUse" if reply["deny"] == true => {
+            json!({"hookEventName":"PreToolUse", "permissionDecision":"deny", "permissionDecisionReason":"引き継ぎ文の作成中はツールを使わず、文章だけを返してください。"})
+        }
+        _ => return None,
+    };
+    Some(json!({"hookSpecificOutput":output}))
 }
 
 /// Hands AskUserQuestion's questions to the server and waits until they are
@@ -337,6 +354,12 @@ mod tests {
         let plain = report_of(json!({ "hook_event_name": "UserPromptSubmit", "prompt": "hi" }));
         assert_eq!(plain["team_marks"], json!([]));
         assert_eq!(plain["task_preset_marks"], json!([]));
+        for prompt in [" ", "/model opus", "/help"] {
+            let report =
+                report_of(json!({ "hook_event_name": "UserPromptSubmit", "prompt": prompt }));
+            assert_eq!(report["local_command"], true);
+            assert!(report.get("prompt").is_none());
+        }
     }
 
     #[test]

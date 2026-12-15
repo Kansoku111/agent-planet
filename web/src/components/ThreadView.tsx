@@ -38,6 +38,7 @@ export function OpenInMenu({ workspace, task, session }: { workspace: string; ta
   const remote = useRemote()
   const targets = useStore((state) => state.server?.openTargets)
   const [handoff, setHandoff] = useState<string | null>(null)
+  const preparing = useStore((state) => task && state.server?.handoffs?.includes(`${task.kind}:${task.id}`))
   return <>
     <Dropdown
       placement="bottom"
@@ -73,7 +74,7 @@ export function OpenInMenu({ workspace, task, session }: { workspace: string; ta
           />
           {task && <>
             <MenuDivider />
-            <MenuItem label="新しいセッションに引き継ぐ" onSelect={() => { close(); setHandoff(task.id) }} />
+            <MenuItem disabled={preparing} label={preparing ? '引き継ぎ文を作成中…' : '新しいセッションに引き継ぐ'} onSelect={() => { close(); setHandoff(task.id) }} />
             <MenuItem label="子に委託" onSelect={() => { close(); setState({ presetStart: { source: task, kind: 'delegate' } }) }} />
             <MenuItem label="独立レビュー" onSelect={() => { close(); setState({ presetStart: { source: task, kind: 'review' } }) }} />
           </>}

@@ -151,6 +151,20 @@ impl Host for TestHost {
     fn settings(&self, _model: Option<&str>) -> TaskSettings {
         self.settings.lock().unwrap().clone()
     }
+    fn custom_model(&self, custom: &str) -> Option<String> {
+        (custom == "custom:handoff").then(|| "opus".into())
+    }
+    fn custom_launch(
+        &self,
+        _task: &str,
+        custom: &str,
+        _workspace: &Path,
+    ) -> anyhow::Result<CustomLaunch> {
+        Ok(CustomLaunch {
+            model: self.custom_model(custom).unwrap(),
+            ..Default::default()
+        })
+    }
     fn task_mcp(&self, _task: &str, _workspace: &Path) -> TaskMcp {
         let Some(servers) = self.mcp.lock().unwrap().clone() else {
             return TaskMcp::default();
@@ -768,6 +782,25 @@ async fn background_agents_keep_the_task_busy_and_its_model_fixed() {
     );
     assert_eq!(t.manager.summary(&id).unwrap().background, 0);
     assert!(!t.manager.busy());
+}
+
+#[tokio::test]
+async fn handoff_custom_model_is_only_for_this_session() {
+    let t = setup();
+    let task = t
+        .manager
+        .create(NewTask {
+            custom: Some("custom:handoff".into()),
+            handoff: Some(ad_core::handoff::Handoff {
+                from: "previous".into(),
+                text: "相談".into(),
+            }),
+            ..t.new_task()
+        })
+        .unwrap();
+    assert_eq!(task.model.as_deref(), Some("opus"));
+    let ordinary = t.manager.create(t.new_task()).unwrap();
+    assert!(ordinary.model.is_none() && ordinary.custom.is_none());
 }
 
 #[tokio::test]

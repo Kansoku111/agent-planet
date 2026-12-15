@@ -17,16 +17,7 @@ use crate::instance::{read_json, write_json};
 /// Sent as the next message. Marked as the app's own, like a team's automatic resume.
 pub const TEXT: &str = "[Agent Desk] アプリの再起動で作業が中断されたため、自動で再開しました。中断したところから続けてください。";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum Kind {
-    /// An ordinary task (Rpi).
-    Thread,
-    /// A Claude Code task.
-    Terminal,
-    Codex,
-    Agy,
-}
+pub use crate::presets::model::SourceKind as Kind;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Cut {
@@ -42,8 +33,9 @@ fn file(home: &Path) -> PathBuf {
 /// a subagent are left to what started them.
 pub fn working(app: &App) -> Vec<Cut> {
     let mut cut = Vec::new();
+    // A request for a note is not permission to continue the source task.
     let mut add = |kind, id: String| {
-        if !app.teams.owns_task(&id) {
+        if !app.teams.owns_task(&id) && !app.presets.handing_off(kind, &id) {
             cut.push(Cut { kind, id });
         }
     };

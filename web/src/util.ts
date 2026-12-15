@@ -1,6 +1,6 @@
 // Formatting helpers and the Codex-style one-line summaries of tool calls.
 import { diffLines } from 'diff'
-import type { PermissionMode, ToolItem, Turn } from './types'
+import type { Catalog, PermissionMode, ToolItem, Turn } from './types'
 
 export function basename(target: string | null | undefined) {
   if (!target) return ''
@@ -136,6 +136,17 @@ export function nearestEffort(wanted: string, offered: string[]): string {
   return [...pool].sort((a, b) => below.length
     ? EFFORT_ORDER.indexOf(b) - EFFORT_ORDER.indexOf(a)
     : EFFORT_ORDER.indexOf(a) - EFFORT_ORDER.indexOf(b))[0]
+}
+
+/** Use the same level for the picker and a model switch, including provider defaults. */
+export function effortChoices(catalog: Catalog | undefined, model: string | null, value: string) {
+  const command = ['command-code', 'command-code-claude'].includes(parseModel(model)?.provider ?? '')
+  const available = (model && catalog?.effortsByModel[model]) || (command ? [] : catalog?.fallbackEfforts ?? [])
+  const efforts = pickableEfforts(available)
+  const hasDefault = command && available.some((entry) => entry.value === '')
+  const choices = hasDefault ? [{ value: '', name: '既定' }, ...efforts] : efforts
+  const current = !efforts.length || (hasDefault && !value) ? '' : nearestEffort(value, efforts.map((effort) => effort.value))
+  return { choices, current, hasDefault }
 }
 
 /** How a workspace is named in the UI: My PC, the project's name, or the folder name. */

@@ -86,8 +86,17 @@ pub fn run() -> i32 {
                     })
                     .unwrap_or_default();
                 let text = text.join("\n");
-                let first = text.split_whitespace().next().unwrap_or("");
+                let first = if text.starts_with("[Agent Desk: 引き継ぎ /") {
+                    "ask"
+                } else if text.ends_with("fake-cancel") {
+                    "cancelled"
+                } else if text.ends_with("fake-refuse-prompt") {
+                    "quota"
+                } else {
+                    text.split_whitespace().next().unwrap_or("")
+                };
                 let (answer, reason) = match first {
+                    "cancelled" => (format!("echo: {text}"), "cancelled"),
                     "exit" => return 3,
                     "quota" => {
                         send(

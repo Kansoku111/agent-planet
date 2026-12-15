@@ -545,6 +545,16 @@ impl Presets {
         use ad_claude::hooks::Activity;
         use ad_claude::manager::RunState;
         if task.state == RunState::Running && task.activity == Activity::Idle {
+            // Esc returns to idle without a Stop hook. Ignore idle events from
+            // before this prompt; a successful Stop was already reported first.
+            if let Some(wait) = self
+                .lock()
+                .handoffs
+                .get_mut(&format!("terminal:{}", task.id))
+                && wait.submitted
+            {
+                wait.finish(true);
+            }
             self.retry_delivery(SourceKind::Terminal, &task.id);
         }
         if task.state != RunState::Exited {

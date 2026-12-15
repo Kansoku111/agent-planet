@@ -462,6 +462,8 @@ async fn handoff_waits_for_the_user_and_only_carries_context_once() {
     let sent = script.requests(PARENT);
     assert_eq!(sent.len(), 2);
     assert!(sent[1].last().contains("文章作成のみ"));
+    assert!(!sent[0].tools.is_empty());
+    assert!(sent[1].tools.is_empty(), "{:?}", sent[1].tools);
     assert!(script.requests(WORKER).is_empty());
     running.stop().await.unwrap();
     let (running, mut window) = start(&folder, &script, &Extras::default()).await;
@@ -484,6 +486,7 @@ async fn handoff_waits_for_the_user_and_only_carries_context_once() {
     );
     assert!(sent[2].last().ends_with("まだ相談です"));
     assert!(!sent[2].has("方針を決めて"));
+    assert!(!sent[2].tools.is_empty());
     assert_eq!(sent[3].last(), "もう少し詳しく");
     let got = window.ok("thread.get", json!({"threadId":next})).await;
     assert_eq!(got["turns"][0]["user"]["text"], "まだ相談です");
@@ -511,6 +514,7 @@ async fn handoff_cancel_does_not_create_a_task_or_reuse_an_earlier_reply() {
                 .await
                 .is_err()
         );
+        assert!(ad_server::ops::update::resume::working(&running.app).is_empty());
         other.ok("thread.cancel", json!({"threadId":id})).await;
     });
     assert!(result.is_err());
@@ -533,7 +537,7 @@ async fn handoff_gp_keeps_the_choice_without_starting_a_turn() {
         ..Extras::default()
     };
     let (running, mut window) = start(&folder, &script, &extras).await;
-    let created = window.ok("codex.task.create",json!({"workspace":work,"model":"gpt-6-luna","effort":"low", "permissionMode":"read-only"})).await;
+    let created = window.ok("codex.task.create",json!({"workspace":work,"model":"gpt-6-luna","effort":"low", "permissionMode":"danger-full-access"})).await;
     let source = &created["task"]["id"];
     let got = window
         .ok(
@@ -543,7 +547,7 @@ async fn handoff_gp_keeps_the_choice_without_starting_a_turn() {
         .await;
     let task = &got["codex"];
     assert_eq!(task["handoffFrom"], *source);
-    assert_eq!(task["permissionMode"], "read-only");
+    assert_eq!(task["permissionMode"], "danger-full-access");
     assert_eq!(task["effort"], "low");
     assert_eq!(task["model"], "gpt-6-luna");
     assert!(task["sessionId"].is_null());
@@ -553,8 +557,23 @@ async fn handoff_gp_keeps_the_choice_without_starting_a_turn() {
     window
         .ok(
             "codex.task.send",
-            json!({"taskId":next,"text":"相談を続けたい"}),
+            json!({"taskId":next,"text":"wait 相談を続けたい"}),
         )
+        .await;
+    let next_id = next.as_str().unwrap();
+    eventually("GP received prompt", || {
+        running
+            .app
+            .gp
+            .runner
+            .turns(next_id)
+            .ok()
+            .filter(|turns| turns[0]["items"].to_string().contains("waiting"))
+    })
+    .await;
+    running.app.gp.runner.stop(next_id).await.unwrap();
+    window
+        .ok("codex.task.send", json!({"taskId":next,"text":"もう一度"}))
         .await;
     let calls = std::fs::read_to_string(log)
         .unwrap()
@@ -562,7 +581,11 @@ async fn handoff_gp_keeps_the_choice_without_starting_a_turn() {
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
         .filter(|entry| entry["in"]["method"] == "turn/start")
         .collect::<Vec<_>>();
-    assert_eq!(calls.len(), 2);
+    assert_eq!(calls.len(), 3);
+    assert_eq!(
+        calls[2]["in"]["params"]["input"].as_array().unwrap().len(),
+        1
+    );
     let input = &calls[1]["in"]["params"]["input"];
     assert!(
         input[0]["text"]
@@ -570,7 +593,16 @@ async fn handoff_gp_keeps_the_choice_without_starting_a_turn() {
             .unwrap()
             .contains("Hello from the fake.")
     );
-    assert_eq!(input[1]["text"], "相談を続けたい");
+    assert_eq!(input[1]["text"], "wait 相談を続けたい");
+    assert_eq!(
+        calls[0]["in"]["params"]["sandboxPolicy"]["type"],
+        "readOnly"
+    );
+    assert_eq!(calls[0]["in"]["params"]["approvalPolicy"], "never");
+    assert_eq!(
+        calls[1]["in"]["params"]["sandboxPolicy"]["type"],
+        "dangerFullAccess"
+    );
     running.stop().await.unwrap();
 }
 
@@ -596,6 +628,20 @@ async fn handoff_ag_uses_acp_context_only_on_send() {
     assert!(task["sessionId"].is_null());
     let next = task["id"].as_str().unwrap();
     assert!(agy_turns(&mut window, next).await.is_empty());
+    // The fake asks for a command before writing the note, and reports the decision.
+    let note = window
+        .ok("handoff.get", json!({"source":agy_source(next)}))
+        .await;
+    assert_eq!(note["text"], "cancelled");
+    for text in ["fake-refuse-prompt", "fake-cancel"] {
+        window
+            .ok("agy.task.send", json!({"taskId":next,"text":text}))
+            .await;
+        eventually("AG retry", || {
+            (!running.app.agy_tasks.running(next)).then_some(())
+        })
+        .await;
+    }
     window
         .ok("agy.task.send", json!({"taskId":next,"text":"質問です"}))
         .await;
@@ -604,8 +650,11 @@ async fn handoff_ag_uses_acp_context_only_on_send() {
     })
     .await;
     let turns = agy_turns(&mut window, next).await;
-    assert_eq!(turns[0]["user"]["text"], "質問です");
-    assert!(turns[0]["items"].to_string().contains("参考情報"));
+    assert_eq!(turns[0]["status"], "error");
+    assert_eq!(turns[1]["status"], "cancelled");
+    assert!(turns[1]["items"].to_string().contains("参考情報"));
+    assert_eq!(turns[2]["user"]["text"], "質問です");
+    assert!(!turns[2]["items"].to_string().contains("参考情報"));
     running.stop().await.unwrap();
 }
 
@@ -629,10 +678,50 @@ async fn handoff_cl_waits_for_the_submit_hook() {
             task.model_in_use.is_some() && task.activity == ad_claude::hooks::Activity::Idle
         })
     };
-    eventually("CL at prompt", || ready(source)).await;
-    let result = window.ok("handoff.create",json!({"source":{"kind":"terminal","id":source},"choice":{"model":"opus","effort":"high"}})).await;
+    let parent = eventually("CL at prompt", || ready(source)).await;
+    assert!(parent.model.is_none() && parent.model_in_use.is_some());
+    let gate = work.join("hold-handoff");
+    std::fs::write(&gate, "").unwrap();
+    let mut other = Window::open(&running).await;
+    let source_ref = json!({"kind":"terminal","id":source});
+    let stopped = tokio::time::timeout(Duration::from_secs(12), async {
+        tokio::join!(
+            window.request("handoff.create", json!({"source":source_ref})),
+            async {
+                eventually("CL handoff", || {
+                    running
+                        .app
+                        .claude
+                        .summary(source)
+                        .ok()
+                        .filter(|t| t.activity == ad_claude::hooks::Activity::Running)
+                })
+                .await;
+                other
+                    .ok("terminal.interrupt", json!({"terminalId":source}))
+                    .await;
+            }
+        )
+    })
+    .await
+    .expect("Esc should release the handoff");
+    assert!(stopped.0.is_err());
+    assert!(!running.app.presets.busy());
+    std::fs::remove_file(gate).unwrap();
+    let choice = json!({"model":"opus","effort":"high"});
+    let result = window
+        .ok(
+            "handoff.create",
+            json!({"source":source_ref,"choice":choice}),
+        )
+        .await;
     let task = &result["terminal"];
     assert_eq!(task["handoffFrom"], source);
+    assert!(
+        std::fs::read_to_string(folder.0.join("starts.jsonl"))
+            .unwrap()
+            .contains("\"permissionDecision\":\"deny\"")
+    );
     assert_eq!(task["model"], "opus");
     assert_eq!(task["effort"], "high");
     assert_ne!(task["sessionId"], created["terminal"]["sessionId"]);
@@ -645,6 +734,19 @@ async fn handoff_cl_waits_for_the_submit_hook() {
         )
         .await;
     assert_eq!(got["turns"], json!([]));
+    let prompts = || {
+        std::fs::read_to_string(folder.0.join("starts.jsonl"))
+            .unwrap_or_default()
+            .matches("additionalContext")
+            .count()
+    };
+    window
+        .ok("terminal.send", json!({"terminalId":next,"text":"limit"}))
+        .await;
+    eventually("CL initial failure", || {
+        ready(next).filter(|_| prompts() == 1)
+    })
+    .await;
     window
         .ok(
             "terminal.send",
@@ -659,7 +761,32 @@ async fn handoff_cl_waits_for_the_submit_hook() {
             })
     })
     .await;
-    assert!(running.app.claude.take_handoff_context(next).is_none());
+    eventually("CL retry completed", || {
+        ready(next).filter(|_| prompts() == 2)
+    })
+    .await;
+    let last = ready(next).unwrap().updated_at;
+    window
+        .ok(
+            "terminal.send",
+            json!({"terminalId":next,"text":"続けて相談"}),
+        )
+        .await;
+    eventually("CL follow up", || {
+        running.app.claude.summary(next).ok().filter(|task| {
+            task.activity == ad_claude::hooks::Activity::Idle && task.updated_at > last
+        })
+    })
+    .await;
+    assert_eq!(prompts(), 2);
+    let defaults = window
+        .ok("handoff.create", json!({"source":source_ref}))
+        .await;
+    assert_eq!(defaults["terminal"]["model"], created["terminal"]["model"]);
+    assert_eq!(
+        defaults["terminal"]["effort"],
+        created["terminal"]["effort"]
+    );
     running.stop().await.unwrap();
 }
 

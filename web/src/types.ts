@@ -717,6 +717,7 @@ export interface AppState {
   accounts: Accounts
   catalog: Catalog
   taskPresets?: TaskPresetRun[]
+  handoffs?: string[]
   threads: ThreadSummary[]
   codexTasks: CodexTaskSummary[]
   agyTasks?: AgyTaskSummary[]

@@ -524,7 +524,7 @@ impl Presets {
             bail!(CHANGED_AGY);
         }
         let prompt = run.prepare_prompt.clone().unwrap_or_default();
-        let turn = self.ask_parent(id, &run.source, &prompt).await?;
+        let turn = self.ask_parent(id, &run.source, &prompt, false).await?;
         self.edit(id, |run| run.parent_turn_id = turn);
         self.save(Some(id)).await
     }

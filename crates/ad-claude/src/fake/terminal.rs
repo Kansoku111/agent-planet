@@ -171,7 +171,7 @@ impl Terminal {
                     let _ = input.write_all(event.as_bytes());
                 }
                 if let Ok(output) = child.wait_with_output()
-                    && name == "UserPromptSubmit"
+                    && matches!(name, "UserPromptSubmit" | "PreToolUse")
                     && let Ok(reply) = serde_json::from_slice::<Value>(&output.stdout)
                 {
                     super::log_line(json!({ "submit": reply["hookSpecificOutput"] }));
@@ -251,8 +251,13 @@ impl Terminal {
             "UserPromptSubmit",
             json!({ "prompt": text, "permission_mode": "default" }),
         );
+        let hold =
+            text.starts_with("[Agent Desk: 引き継ぎ /") && Path::new("hold-handoff").exists();
         self.record_user(json!(text));
-        match first.as_str() {
+        if text.starts_with("[Agent Desk: 引き継ぎ /") && !hold {
+            self.run_hooks("PreToolUse", json!({"tool_name":"Read"}));
+        }
+        match if hold { "work" } else { first.as_str() } {
             "limit" => {
                 show("\r\n⎿ You've hit your limit · resets 3pm");
                 self.run_hooks(

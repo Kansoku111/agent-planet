@@ -156,6 +156,7 @@ struct Live {
     codex_turn: Option<String>,
     /// `turn/start` was answered.
     acknowledged: bool,
+    handoff: bool,
     /// A `turn/completed` that arrived before that answer.
     early_completion: Option<Value>,
     ended: bool,
@@ -189,6 +190,15 @@ impl Entry {
     fn changed(&mut self) {
         self.dirty = true;
         self.version += 1;
+    }
+
+    // Either the notification or the response to turn/start can arrive first.
+    fn received_handoff(&mut self) -> bool {
+        let received = ad_core::handoff::Handoff::accepted(&mut self.meta.extra);
+        if received {
+            self.changed();
+        }
+        received
     }
 
     /// The turn that is running (the last one).

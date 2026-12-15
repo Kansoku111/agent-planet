@@ -96,6 +96,8 @@ function answer(response, body) {
 }
 
 /** The worker waits here, so the sidebar can be checked while only the child works. */
+let releaseHandoff
+const handoffGate = new Promise((resolve) => { releaseHandoff = resolve })
 let releaseWorker
 const workerGate = new Promise((resolve) => { releaseWorker = resolve })
 
@@ -116,6 +118,7 @@ const model = http.createServer((request, response) => {
     const body = JSON.parse(raw)
     requests.push(body)
     if (agentOf(body.messages) === 'worker') void workerGate.then(() => answer(response, body))
+    else if (textOf(body.messages.at(-1)).startsWith('[Agent Desk: 引き継ぎ /')) void handoffGate.then(() => answer(response, body))
     else answer(response, body)
   })
 })
@@ -210,7 +213,14 @@ try {
   await press('button.menu-item .menu-label', '新しいセッションに引き継ぐ')
   await until('the current model in the handoff dialog', () => evaluate(`document.querySelector('.handoff-model')?.innerText.includes('${MODEL}')`))
   await shot('1b-handoff')
-  await press('.modal-actions button.primary', '引き継ぐ')
+  // Don't wait for all RPC replies: handoff.create is still in flight.
+  await until('start handoff', () => click('.modal-actions button.primary', '引き継ぐ'))
+  await until('close while writing', () => click('.modal-actions button', '閉じる'))
+  await until('reopen the menu', () => click('.main-header button.button.ghost', '開く'))
+  await until('no duplicate handoff while writing', () => evaluate(`[...document.querySelectorAll('button.menu-item:disabled .menu-label')].some(el => el.innerText.includes('引き継ぎ文を作成中'))`))
+  await browser.press('Escape', 'Escape', 27)
+  releaseHandoff()
+  await press('.handoff-next button', '引き継ぎ先を開く')
   await press('.handoff-note button', '引き継ぎ内容')
   await see('設計相談中。実装は未承認です。')
   await shot('1c-handoff-note')
@@ -306,6 +316,7 @@ try {
     console.error(`screenshot of the failure: ${path.join(out, 'failed.png')}`)
   }
 } finally {
+  releaseHandoff()
   await browser?.close()
   await stopServer(server, problems)
   model.closeAllConnections()

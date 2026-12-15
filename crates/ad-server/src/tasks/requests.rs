@@ -157,7 +157,7 @@ impl Tasks {
         }
         check_not_empty(&payload)?;
         let from_user = matches!(origin, Origin::User);
-        let from_app = matches!(origin, Origin::App);
+        let from_app = matches!(origin, Origin::App | Origin::Handoff);
         if let Some(owner) = self.owner() {
             owner.guard(&thread)?;
         }
@@ -301,6 +301,7 @@ impl Tasks {
             earlier_turns,
             command,
             from_app,
+            handoff: matches!(origin, Origin::Handoff),
         };
         tokio::spawn(run::run(self.clone(), live, job));
         if from_user {

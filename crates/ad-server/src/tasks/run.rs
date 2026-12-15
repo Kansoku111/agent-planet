@@ -60,6 +60,7 @@ pub(super) struct Job {
     pub command: Option<Command>,
     /// The app wrote the message (`Tasks::send_from_app`), not the user.
     pub from_app: bool,
+    pub handoff: bool,
 }
 
 /// How a turn ended.
@@ -326,13 +327,15 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
     let policy = tasks.owner().and_then(|owner| owner.policy(&thread));
     let local = local_llm_for(tasks.setup.as_ref(), &selection.model.provider);
     let builtin_tools_on = policy.as_ref().is_none_or(|policy| policy.builtin_tools);
-    let basic_tools_on = local.as_ref().is_none_or(|local| local.basic_tools);
-    let builtin_mcp_on = builtin_tools_on && local.as_ref().is_none_or(|local| local.builtin_mcp);
-    let external_mcp_on = local.as_ref().is_none_or(|local| local.external_mcp);
-    let skill_catalog_on = local.as_ref().is_none_or(|local| local.skill_catalog);
-    let goals_on = goals_offered(&tasks, &thread, &selection.model.provider);
-    let subagents_on = local.as_ref().is_none_or(|local| local.subagents);
-    let web_search_on = policy.as_ref().is_none_or(|policy| policy.web_search)
+    let basic_tools_on = !job.handoff && local.as_ref().is_none_or(|local| local.basic_tools);
+    let builtin_mcp_on =
+        !job.handoff && builtin_tools_on && local.as_ref().is_none_or(|local| local.builtin_mcp);
+    let external_mcp_on = !job.handoff && local.as_ref().is_none_or(|local| local.external_mcp);
+    let skill_catalog_on = !job.handoff && local.as_ref().is_none_or(|local| local.skill_catalog);
+    let goals_on = !job.handoff && goals_offered(&tasks, &thread, &selection.model.provider);
+    let subagents_on = !job.handoff && local.as_ref().is_none_or(|local| local.subagents);
+    let web_search_on = !job.handoff
+        && policy.as_ref().is_none_or(|policy| policy.web_search)
         && local.as_ref().is_none_or(|local| local.web_search);
     let mcp_scope = policy.as_ref().map_or(McpScope::All, |policy| policy.mcp);
     let escalation = !side && policy.as_ref().is_none_or(|policy| policy.escalation);
@@ -460,7 +463,7 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
     let mut team = None;
     let mut extra_guidance: Vec<String> = Vec::new();
     // A side chat only reads and a command runs no conversation, so neither gets the worker.
-    let worker_allowed = policy.as_ref().is_none_or(|policy| policy.custom_worker);
+    let worker_allowed = !job.handoff && policy.as_ref().is_none_or(|policy| policy.custom_worker);
     if let Some(custom) = custom.filter(|_| !side && job.command.is_none() && worker_allowed) {
         let context = WorkerContext {
             thread_id: thread.id.clone(),
@@ -538,6 +541,11 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
         }
     }
     let mut system = match &ptc_turn {
+        _ if job.handoff => {
+            // Keep the boundary at the agent, even if a new tool source is added above.
+            tools.clear();
+            prompt::compact_system_prompt(&workspace, mode, shell.name, false, false)
+        }
         Some(turn) => with_ptc_instructions(turn.instructions(&workspace), local.as_ref()),
         None if local
             .as_ref()

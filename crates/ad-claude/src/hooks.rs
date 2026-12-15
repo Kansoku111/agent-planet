@@ -89,13 +89,21 @@ pub fn settings(server: &Path, options: &HookOptions) -> Value {
         json!([{ "matcher": "AskUserQuestion", "hooks": [{ "type": "command",
             "command": hook_command(server, QUESTION_COMMAND), "timeout": QUESTION_WAIT_SECS }] }]),
     );
+    let mut before = Vec::new();
     if options.subagent_effort {
         // The reply changes the Agent call before it runs.
-        hooks.insert(
-            "PreToolUse".into(),
-            json!([{ "matcher": "Agent|Task", "hooks": [{ "type": "command",
-                "command": hook_command(server, EFFORT_COMMAND), "timeout": 10 }] }]),
+        before.push(
+            json!({ "matcher": "Agent|Task", "hooks": [{ "type": "command",
+            "command": hook_command(server, EFFORT_COMMAND), "timeout": 10 }] }),
         );
+    }
+    // Claude Code reads these settings at launch. A handoff needs a synchronous
+    // veto without restarting it or changing permissions on other turns.
+    if !options.team_leader {
+        before.push(json!({ "hooks": [{ "type": "command", "command": forward, "timeout": 10 }] }));
+    }
+    if !before.is_empty() {
+        hooks.insert("PreToolUse".into(), Value::Array(before));
     }
     let mut settings = json!({ "wheelScrollAccelerationEnabled": false, "hooks": hooks });
     if !options.denied_agents.is_empty() {
@@ -428,7 +436,8 @@ mod tests {
         );
         assert_eq!(settings["wheelScrollAccelerationEnabled"], false);
         let hooks = settings["hooks"].as_object().unwrap();
-        assert_eq!(hooks.len(), 11);
+        assert_eq!(hooks.len(), 12);
+        assert!(hooks["PreToolUse"][0]["hooks"][0].get("async").is_none());
         let stop = &hooks["Stop"][0]["hooks"][0];
         assert_eq!(
             stop["command"],

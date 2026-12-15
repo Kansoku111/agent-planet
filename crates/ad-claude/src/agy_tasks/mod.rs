@@ -167,6 +167,7 @@ struct Session {
 
 struct Run {
     run: u64,
+    handoff: bool,
     /// The turn's index in the task's turns.
     turn: usize,
     stopping: bool,
@@ -699,6 +700,11 @@ impl Runner {
 
     // ------------------------------------------------------------- turns
 
+    /// Refuse permission requests for this turn, without changing the session mode.
+    pub fn request_handoff(&self, id: &str, text: &str) -> anyhow::Result<()> {
+        self.start_turn(id, text, Vec::new(), "", true)
+    }
+
     /// Starts a turn. `context` goes to AGY before `text` but is not shown as the user's
     /// message. Returns once the turn is taken; what happens next comes as events.
     pub fn send(
@@ -707,6 +713,17 @@ impl Runner {
         text: &str,
         images: Vec<Image>,
         context: &str,
+    ) -> anyhow::Result<()> {
+        self.start_turn(id, text, images, context, false)
+    }
+
+    fn start_turn(
+        &self,
+        id: &str,
+        text: &str,
+        images: Vec<Image>,
+        context: &str,
+        handoff: bool,
     ) -> anyhow::Result<()> {
         if text.trim().is_empty() && images.is_empty() {
             bail!("メッセージが空です");
@@ -745,6 +762,7 @@ impl Runner {
             let (done, _) = watch::channel(false);
             entry.run = Some(Run {
                 run,
+                handoff,
                 turn: entry.turns.len() - 1,
                 stopping: false,
                 asks: HashMap::new(),
@@ -787,6 +805,13 @@ impl Runner {
             }
             let params = json!({ "sessionId": session.id, "prompt": prompt });
             let result = session.conn.request("session/prompt", params, None).await?;
+            // ACP has no separate start acknowledgement. Even a cancelled result is
+            // a response to the prompt, unlike a failure to open or send it.
+            if let Some(entry) = self.state().entries.get_mut(&id)
+                && entry.run.as_ref().is_some_and(|live| live.run == run)
+            {
+                ad_core::handoff::Handoff::accepted(&mut entry.meta.extra);
+            }
             let model = self
                 .state()
                 .entries
@@ -1110,6 +1135,9 @@ impl Runner {
             let changed = entry
                 .turn_items()
                 .is_some_and(|items| items::apply(items, update, now()));
+            if changed && ad_core::handoff::Handoff::accepted(&mut entry.meta.extra) {
+                self.save(entry);
+            }
             let schedule = changed && !entry.publish_scheduled;
             if schedule {
                 entry.publish_scheduled = true;
@@ -1144,25 +1172,33 @@ impl Runner {
         // AGY names an MCP tool `mcp_<server>_<tool>` in `name`; the title is free text.
         let name = call["name"].as_str().unwrap_or("");
         let (given, full_access) = {
-            let state = self.state();
-            let entry = state.entries.get(id);
+            let mut state = self.state();
+            let Some(entry) = state.entries.get_mut(id).filter(|entry| {
+                entry.generation == generation
+                    && !entry.replaying
+                    && entry
+                        .run
+                        .as_ref()
+                        .is_some_and(|run| !run.stopping && !run.handoff)
+            }) else {
+                drop(state);
+                conn.answer(&asked, json!({ "outcome": { "outcome": "cancelled" } }));
+                return;
+            };
+            if ad_core::handoff::Handoff::accepted(&mut entry.meta.extra) {
+                self.save(entry);
+            }
             // Only a server this task was given: a server of the user's own AGY setup may share
             // the name.
             let given: Vec<String> = entry
-                .map(|entry| entry.meta.mcp_servers.as_slice())
-                .unwrap_or_default()
+                .meta
+                .mcp_servers
                 .iter()
                 .filter_map(|server| server["name"].as_str())
                 .filter(|server| self.options.trusted_mcp.iter().any(|own| own == server))
                 .map(str::to_string)
                 .collect();
-            // A turn being stopped allows nothing more.
-            let full_access = entry.is_some_and(|entry| {
-                entry.meta.mode == FULL_ACCESS
-                    && entry.generation == generation
-                    && entry.run.as_ref().is_some_and(|run| !run.stopping)
-            });
-            (given, full_access)
+            (given, entry.meta.mode == FULL_ACCESS)
         };
         // agy's flag does not promise to silence everything that can ask (a hook of the user's
         // setup may still say `ask`), so a full-access task allows what is left itself.

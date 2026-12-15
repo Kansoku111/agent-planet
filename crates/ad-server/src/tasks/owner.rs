@@ -284,6 +284,30 @@ impl Tasks {
             .await
     }
 
+    pub(crate) async fn send_preset_request(
+        self: &Arc<Self>,
+        id: &str,
+        text: String,
+        message_id: String,
+        handoff: bool,
+    ) -> anyhow::Result<Value> {
+        let origin = if handoff {
+            super::Origin::Handoff
+        } else {
+            super::Origin::App
+        };
+        self.send_with(
+            id,
+            Payload {
+                text,
+                ..Default::default()
+            },
+            message_id,
+            origin,
+        )
+        .await
+    }
+
     /// The saved record of a task.
     pub fn record(&self, id: &str) -> Option<Thread> {
         self.thread(id)

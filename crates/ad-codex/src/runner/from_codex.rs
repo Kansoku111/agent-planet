@@ -49,6 +49,9 @@ impl Runner {
                             }
                             first
                         });
+                        if state.entries.get_mut(&id).is_some_and(Entry::received_handoff) {
+                            return After::Save(id);
+                        }
                     }
                     After::Nothing
                 }
@@ -195,6 +198,7 @@ impl Runner {
             let live = id.as_ref().and_then(|id| state.live.get(id));
             let current = live.is_some_and(|live| {
                 !live.ended
+                    && !live.handoff
                     && !live.stopping
                     && live
                         .codex_turn
@@ -231,7 +235,7 @@ impl Runner {
                 && params["serverName"]
                     .as_str()
                     .is_some_and(|name| self.trusted_mcp.iter().any(|trusted| trusted == name))
-                && live.is_some_and(|live| !live.ended && !live.stopping)
+                && live.is_some_and(|live| !live.ended && !live.stopping && !live.handoff)
                 && meta.is_some_and(|meta| !meta.is_subagent())
             {
                 return Some(Ok(json!({ "action": "accept" })));

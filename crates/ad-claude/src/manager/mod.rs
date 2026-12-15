@@ -411,6 +411,8 @@ struct Live {
     send_blocked: bool,
     /// Started on a prompt: working from the start, until its turn is seen.
     prompt_pending: bool,
+    /// The submit hook supplied a note; only a successful Stop confirms it.
+    handoff_pending: bool,
     trust_required: bool,
     question: Option<prompts::Pending>,
     /// Changes whenever someone types, so a stale click on a dialog is refused.
@@ -681,14 +683,13 @@ impl Manager {
     /// Called only for an authenticated UserPromptSubmit, including input in the raw terminal.
     pub fn take_handoff_context(&self, id: &str) -> Option<String> {
         let mut state = self.state();
-        let record = state.record_mut(id)?;
-        if record.extra.contains_key("handoffSent") {
+        let context = ad_core::handoff::Handoff::first_context(&state.record(id)?.extra, &[])?;
+        let live = state.live.get_mut(id)?;
+        if live.activity != Activity::Running {
             return None;
         }
-        let note = ad_core::handoff::Handoff::load(&record.extra)?;
-        record.extra.insert("handoffSent".into(), true.into());
-        self.save(&state);
-        Some(note.context())
+        live.handoff_pending = true;
+        Some(context)
     }
 
     pub fn summary(&self, id: &str) -> anyhow::Result<Summary> {

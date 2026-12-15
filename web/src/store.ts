@@ -585,6 +585,9 @@ function handleFrame(frame: any) {
       if (state.route.view === 'terminal' && state.route.id === frame.terminalId) navigate({ view: 'home' })
       break
     }
+    case 'handoffs':
+      updateServer({ handoffs: frame.handoffs })
+      break
     case 'taskPreset': {
       const runs = state.server?.taskPresets ?? []
       updateServer({ taskPresets: [...runs.filter((run) => run.id !== frame.run.id), frame.run] })

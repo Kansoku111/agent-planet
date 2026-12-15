@@ -265,6 +265,7 @@ async fn requests_get_replies_after_hello() {
             "codexLogin",
             "codexModels",
             "codexTasks",
+            "handoffs",
             "login",
             "modelUpdate",
             "openTargets",

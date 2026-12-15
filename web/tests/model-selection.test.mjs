@@ -3,6 +3,22 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { agyFamilies, agyJoin, agyModels, agySplit, agyVisibilityModels, knownAgyModel, visibleAgyFamilies } from '../src/model-selection.ts'
 
+import { effortChoices } from '../src/util.ts'
+
+test('a model change and the effort picker agree on fallback levels and Command Code defaults', () => {
+  const catalog = { effortsByModel: {}, fallbackEfforts: ['low', 'medium', 'high'].map((value) => ({ value })) }
+  const model = JSON.stringify(['openai', 'test'])
+  assert.equal(effortChoices(catalog, model, 'high').current, 'high')
+  assert.equal(effortChoices(catalog, model, 'xhigh').current, 'high')
+  catalog.effortsByModel[model] = []
+  assert.equal(effortChoices(catalog, model, 'high').current, '')
+  const command = JSON.stringify(['command-code', 'test'])
+  assert.equal(effortChoices(catalog, command, 'high').current, '')
+  catalog.effortsByModel[command] = [{ value: '' }, { value: 'high' }]
+  assert.equal(effortChoices(catalog, command, '').current, '')
+  assert.equal(effortChoices(catalog, command, 'medium').current, 'high')
+})
+
 // `agy models` as the server lists it: one entry per level, in AGY's order.
 const listed = [
   { id: 'gemini-4-neon-high', name: 'Gemini 4 Neon (High)' },

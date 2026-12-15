@@ -13,8 +13,13 @@ impl Runner {
         images: Vec<Image>,
         context: &str,
     ) -> anyhow::Result<Value> {
-        self.start_run(id, text, images, context)
+        self.start_run(id, text, images, context, false)
             .map(|(summary, _)| summary)
+    }
+
+    /// A turn-scoped sandbox: do not change the task's saved permissions.
+    pub fn request_handoff(&self, id: &str, text: &str) -> anyhow::Result<()> {
+        self.start_run(id, text, Vec::new(), "", true).map(|_| ())
     }
 
     /// Like `run`, and returns once Codex has taken the turn.
@@ -25,7 +30,7 @@ impl Runner {
         images: Vec<Image>,
         context: &str,
     ) -> anyhow::Result<()> {
-        let (_, ready) = self.start_run(id, text, images, context)?;
+        let (_, ready) = self.start_run(id, text, images, context, false)?;
         wait_ready(ready)
             .await
             .map(|_| ())
@@ -38,6 +43,7 @@ impl Runner {
         text: &str,
         images: Vec<Image>,
         context: &str,
+        handoff: bool,
     ) -> anyhow::Result<(Value, Ready)> {
         let (summary, run, ready) = {
             let _writing = lock(&self.writing);
@@ -103,6 +109,7 @@ impl Runner {
                         turn_key: key,
                         codex_turn: None,
                         acknowledged: false,
+                        handoff,
                         early_completion: None,
                         ended: false,
                         stopping: false,
@@ -178,19 +185,20 @@ impl Runner {
 
     async fn execute(&self, id: &str, run: u64) -> anyhow::Result<()> {
         self.save(id).await?;
-        let (meta, turn_key, text, images, context, reload) = {
+        let (meta, turn_key, text, images, context, reload, handoff) = {
             let mut state = self.state();
             let Some(live) = state.live_run(id, run) else {
                 return Ok(());
             };
-            let (key, context) = (live.turn_key.clone(), live.context.clone());
+            let (key, context, handoff) =
+                (live.turn_key.clone(), live.context.clone(), live.handoff);
             let entry = state.entries.get_mut(id).context("no task")?;
             let reload = std::mem::take(&mut entry.reload);
             let meta = entry.meta.clone();
             let user = entry.live_turn().context("no turn")?["user"].clone();
             let images: Vec<Image> = serde_json::from_value(user["images"].clone())?;
             let text = user["text"].as_str().unwrap_or("").to_string();
-            (meta, key, text, images, context, reload)
+            (meta, key, text, images, context, reload, handoff)
         };
         // Until the conversation is loaded again, a turn that ends early (stopped, no model,
         // a failed request) hands the reload on to the next one.
@@ -314,6 +322,10 @@ impl Runner {
             "approvalPolicy": approval_policy(&meta),
             "sandboxPolicy": sandbox_policy(&meta.permission_mode, &meta.workspace),
         });
+        if handoff {
+            turn_params["approvalPolicy"] = "never".into();
+            turn_params["sandboxPolicy"] = sandbox_policy("read-only", &meta.workspace);
+        }
         if standard_tier {
             turn_params["serviceTierForTurn"] = "default".into();
         }
@@ -322,7 +334,7 @@ impl Runner {
             .as_str()
             .filter(|turn| !turn.is_empty())
             .map(str::to_string);
-        let (early, stopping, done) = {
+        let (early, stopping, done, received) = {
             let mut state = self.state();
             let Some(live) = state.live_run(id, run).filter(|live| !live.ended) else {
                 return Ok(());
@@ -348,8 +360,15 @@ impl Runner {
                 live.early_completion.take(),
                 live.stopping.then_some(turn_id),
                 live.done.clone(),
+                state
+                    .entries
+                    .get_mut(id)
+                    .is_some_and(Entry::received_handoff),
             )
         };
+        if received {
+            self.schedule_save(id, SAVE_DELAY);
+        }
         if let Some(completion) = early {
             self.notification("turn/completed", &completion);
         }

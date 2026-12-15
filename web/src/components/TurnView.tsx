@@ -9,7 +9,7 @@ import { UsageCost } from './UsageCost'
 import { approvalText, duration, fileChanges, formatTokens, formatTokensExact, formatUsd, summarizeTool, toolArgs, usageModelId, type DiffLine, type ToolIcon } from '../util'
 import { CopyButton, Markdown } from './Markdown'
 import { FileRef } from './FileRef'
-import { turnAnswer } from '../turn-answer'
+import { isHandoffPrompt, turnAnswer } from '../turn-answer'
 
 const ICONS: Record<ToolIcon, typeof Wrench> = {
   terminal: SquareTerminal,
@@ -448,7 +448,7 @@ export const TurnView = memo(function TurnView({ turn, workspace, taskCost = nul
     <section className="turn" data-turn-id={turn.id}>
       {!hideUser && (turn.user.notification
         ? <div className="turn-notification" title={turn.user.text}><Bell size={13} /><span>{turn.user.text.split('\n')[0]}</span></div>
-        : /^\[Agent Desk: 引き継ぎ \/ [a-f0-9-]{36}\]/.test(turn.user.text)
+        : isHandoffPrompt(turn.user.text)
           ? <div className="turn-notification" title={turn.user.text}>新しいセッションへの引き継ぎ</div>
           : <UserBubble text={turn.user.text} images={turn.user.images} plan={turn.user.plan} />)}
 

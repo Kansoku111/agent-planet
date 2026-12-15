@@ -23,18 +23,32 @@ impl Handoff {
         Self::deserialize(extra.get("handoff")?).ok()
     }
 
-    /// A failed first send may never have reached the service. Keep the note available
-    /// until the first completed turn, but never replay it on a normal follow-up.
+    /// Old records have no acceptance marker; a completed turn is evidence of delivery.
     pub fn first_context(extra: &Map<String, Value>, turns: &[Value]) -> Option<String> {
-        if !extra.contains_key("handoff") || turns.iter().any(|turn| turn["status"] == "done") {
+        if !extra.contains_key("handoff")
+            || extra.contains_key("handoffSent")
+            || turns.iter().any(|turn| turn["status"] == "done")
+        {
             return None;
         }
         Some(Self::load(extra)?.context())
     }
 
+    /// Called on evidence the session took the prompt, not when opening a session.
+    pub fn accepted(extra: &mut Map<String, Value>) -> bool {
+        if !extra.contains_key("handoff") || extra.contains_key("handoffSent") {
+            return false;
+        }
+        extra.insert("handoffSent".into(), true.into());
+        true
+    }
+
     pub fn summarize(summary: &mut Value) {
-        if let Some(fields) = summary.as_object_mut()
-            && let Some(Value::Object(mut note)) = fields.remove("handoff")
+        let Some(fields) = summary.as_object_mut() else {
+            return;
+        };
+        fields.remove("handoffSent");
+        if let Some(Value::Object(mut note)) = fields.remove("handoff")
             && let Some(from) = note.remove("from")
         {
             fields.insert("handoffFrom".into(), from);

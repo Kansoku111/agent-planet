@@ -33,7 +33,17 @@ pub async fn handle(site: &Site, request: Request) -> Response {
     if !question {
         let accepted = claude.hook(text("id"), text("secret"), &report["event"]);
         if accepted
+            && report["event"]["hook_event_name"] == "PreToolUse"
+            && site
+                .app
+                .presets
+                .handing_off(crate::presets::model::SourceKind::Terminal, text("id"))
+        {
+            return axum::Json(json!({"deny":true})).into_response();
+        }
+        if accepted
             && report["event"]["hook_event_name"] == "UserPromptSubmit"
+            && report["event"]["local_command"] != true
             && let Some(context) = claude.take_handoff_context(text("id"))
         {
             return axum::Json(json!({ "context": context })).into_response();

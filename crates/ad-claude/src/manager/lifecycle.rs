@@ -110,7 +110,7 @@ impl Manager {
         let code_mode = self.options().host.settings(None).code_mode && self.code_mode_consented();
         let (team, cleared) = task.team.unzip();
         let host = &self.options().host;
-        let chosen = task.custom.is_some();
+        let chosen = task.custom.is_some() && task.handoff.is_none();
         // The last choice is kept only while that custom model still runs on Claude Code.
         let custom = task.custom.or_else(|| {
             (task.model.is_none())
@@ -469,6 +469,7 @@ impl Manager {
                 running_ms: if prompt.is_some() { started_ms } else { 0 },
                 send_blocked: false,
                 prompt_pending: prompt.is_some(),
+                handoff_pending: false,
                 trust_required: false,
                 question: None,
                 dialog_revision: 0,

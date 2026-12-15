@@ -101,6 +101,8 @@ enum Origin {
     SideChat { context: String },
     /// The app, writing to a task an agent team or a preset owns.
     App,
+    /// Only write the note. No tools, even for full-access tasks.
+    Handoff,
 }
 
 /// The parameters of `thread.update`.

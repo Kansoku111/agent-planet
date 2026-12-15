@@ -7,7 +7,7 @@ import type { AppState, CatalogModel, PermissionMode } from '../types'
 import { HARNESS_NAME, customModelReady, effortModel, harnessOf, modelDisplayName, providerReady, visibleModels, type Harness } from '../model-selection'
 import { commandCodeStatus } from '../command-code-status'
 export { pickDefaultModel, providerReady } from '../model-selection'
-import { basename, effortLabel, nearestEffort, parseModel, PERMISSION_INFO, pickableEfforts, workspaceLabel } from '../util'
+import { basename, effortChoices, effortLabel, PERMISSION_INFO, workspaceLabel } from '../util'
 import { Dropdown, MenuDivider, MenuHeading, MenuItem } from './Popover'
 import { openProjectDialog } from './ProjectDialog'
 import { useWheelSelect } from './useWheelSelect'
@@ -186,15 +186,8 @@ export function EffortPicker({ model: chosen, value, onChange, portal }: { model
   const catalog = useStore((state) => state.server?.catalog)
   const settings = useStore((state) => state.server?.settings)
   const model = effortModel(settings, chosen)
-  const provider = parseModel(model)?.provider
-  const command = ['command-code', 'command-code-claude'].includes(provider ?? '')
-  const available = !catalog ? [] : command && model ? catalog.effortsByModel[model] ?? [] : (model && catalog.effortsByModel[model]) || catalog.fallbackEfforts
-  const efforts = pickableEfforts(available)
-  const hasDefault = command && available.some((entry) => entry.value === '')
-  const choices = hasDefault ? [{ value: '', name: '既定' }, ...efforts] : efforts
+  const { choices, current, hasDefault } = effortChoices(catalog, model, value)
   const values = choices.map((effort) => effort.value)
-  // A level this model lacks shows (and is sent) as the nearest one it has.
-  const current = hasDefault && !value ? '' : nearestEffort(value, efforts.map((effort) => effort.value))
   const wheel = useWheelSelect<HTMLButtonElement>(values, current, onChange)
   if (!catalog || choices.length <= 1) return null
   return (

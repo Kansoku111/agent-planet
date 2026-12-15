@@ -237,22 +237,27 @@ impl Presets {
         run_id: &str,
         source: &Source,
         prompt: &str,
+        handoff: bool,
     ) -> anyhow::Result<Option<String>> {
         let app = self.app()?;
         match source.kind {
             SourceKind::Thread => {
-                let sent = app.tasks.send_from_app_as(
+                let sent = app.tasks.send_preset_request(
                     &source.id,
                     prompt.to_string(),
-                    Vec::new(),
                     // The turn is found again by it.
                     run_id.to_string(),
+                    handoff,
                 );
                 let reply = ACTING.scope(run_id.to_string(), sent).await?;
                 Ok(reply["turnId"].as_str().map(str::to_string))
             }
             SourceKind::Codex => {
-                app.gp.runner.run(&source.id, prompt, Vec::new(), "")?;
+                if handoff {
+                    app.gp.runner.request_handoff(&source.id, prompt)?;
+                } else {
+                    app.gp.runner.run(&source.id, prompt, Vec::new(), "")?;
+                }
                 let turns = app.gp.runner.turns(&source.id)?;
                 let turn = turns.last().and_then(|turn| turn["id"].as_str());
                 Ok(turn.map(str::to_string))
@@ -262,7 +267,7 @@ impl Presets {
                 Ok(None)
             }
             SourceKind::Agy => {
-                send_to_agy(&app, &source.id, prompt)?;
+                send_to_agy(&app, &source.id, prompt, handoff)?;
                 // The turn just taken is the last one: a message sent meanwhile is refused as busy.
                 let turns = app.agy_tasks.turns(&source.id)?;
                 let turn = turns.last().and_then(|turn| turn["id"].as_str());
@@ -318,7 +323,7 @@ impl Presets {
                 }
             }
             SourceKind::Agy => {
-                if let Err(error) = send_to_agy(&app, &source.id, &text) {
+                if let Err(error) = send_to_agy(&app, &source.id, &text, false) {
                     return Err(Unsent(error).into());
                 }
             }
@@ -351,7 +356,7 @@ impl Presets {
 /// A message to an AGY task as the user's own reaches it: a model the plan no longer offers is
 /// refused, as the task's own sends do, and so is a team's old or switching leader. Fails
 /// before anything is taken, so nothing was sent.
-fn send_to_agy(app: &App, id: &str, text: &str) -> anyhow::Result<()> {
+fn send_to_agy(app: &App, id: &str, text: &str, handoff: bool) -> anyhow::Result<()> {
     app.teams.guard_agy_send(id)?;
     let model = app
         .agy_tasks
@@ -363,7 +368,11 @@ fn send_to_agy(app: &App, id: &str, text: &str) -> anyhow::Result<()> {
     {
         bail!(why);
     }
-    app.agy_tasks.send(id, text, Vec::new(), "")
+    if handoff {
+        app.agy_tasks.request_handoff(id, text)
+    } else {
+        app.agy_tasks.send(id, text, Vec::new(), "")
+    }
 }
 
 #[cfg(test)]
