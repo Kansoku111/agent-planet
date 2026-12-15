@@ -37,8 +37,6 @@ pub struct TurnPolicy {
     pub mcp: McpScope,
     /// Calls may ask to go beyond the task's permissions; nobody watches a preset's worker.
     pub escalation: bool,
-    /// Compaction starts no later than at this many tokens.
-    pub compaction_cap: Option<u64>,
     /// A custom model's orchestrator gets its worker: a team's child may run as one, its leader
     /// hands work to children instead.
     pub custom_worker: bool,

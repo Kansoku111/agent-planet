@@ -26,9 +26,6 @@ use crate::tasks::Changes;
 use crate::tasks::model::Thread;
 use crate::tasks::owner::{self, McpScope, OwnedTask, TurnPolicy};
 
-/// A team's child compacts no later than at this many tokens (features.md 2.6).
-pub const CHILD_COMPACTION_CAP: u64 = 400_000;
-
 /// Tools a Claude child does without: those that would stop it waiting for a person, and
 /// those that start other agents. A child does its own work, so the team stays the size the
 /// user set and everything that runs shows in the team panel.
@@ -337,7 +334,6 @@ impl Teams {
                 web_search: true,
                 mcp: McpScope::All,
                 escalation: true,
-                compaction_cap: Some(CHILD_COMPACTION_CAP),
                 custom_worker: true,
             });
         }
@@ -369,7 +365,6 @@ impl Teams {
             web_search: true,
             mcp: McpScope::All,
             escalation: true,
-            compaction_cap: None,
             custom_worker: false,
         })
     }

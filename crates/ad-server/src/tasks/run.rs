@@ -355,7 +355,7 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
         }),
         false => None,
     };
-    let mut settings = agent_settings(&selection.model, local.as_ref());
+    let settings = agent_settings(&selection.model, local.as_ref());
     let history_store = basic_tools_on
         .then(|| {
             History::open(
@@ -600,9 +600,6 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
         );
     }
 
-    if let Some(cap) = policy.as_ref().and_then(|policy| policy.compaction_cap) {
-        settings.compaction.threshold_cap = Some(cap);
-    }
     let hooks = Arc::new(TaskHooks {
         owner_prompt: owner_section.zip(policy.and_then(|p| p.refresh_prompt)),
         history: history_store,

@@ -42,8 +42,6 @@ pub struct CompactionPolicy {
     pub retain_tokens: Option<u64>,
     /// 要約の出力上限。未指定は `headroom_tokens`。モデルの出力上限は超えない。
     pub summary_max_tokens: Option<u64>,
-    /// しきい値の上限 (旧版のチームの子は 400,000)。
-    pub threshold_cap: Option<u64>,
     /// しきい値を下回らないときにもう一度要約する回数。
     pub retries: u32,
     /// 文脈超過のエラーのあと、要約して送り直す回数。
@@ -64,7 +62,6 @@ impl Default for CompactionPolicy {
             retain_ratio: 0.16,
             retain_tokens: None,
             summary_max_tokens: Some(65_536),
-            threshold_cap: None,
             retries: 1,
             overflow_retries: 1,
             summary_reasoning: SummaryReasoning::Auto,
@@ -109,9 +106,7 @@ impl CompactionPolicy {
                 window / 2
             }
         };
-        let threshold = limit(self.threshold_ratio, self.headroom_tokens)
-            .min(self.threshold_cap.unwrap_or(u64::MAX))
-            .max(1);
+        let threshold = limit(self.threshold_ratio, self.headroom_tokens).max(1);
         let eviction_basis = limit(0.8, 65_536).clamp(1, threshold);
         let retain = if retain >= threshold {
             threshold / 2
@@ -618,7 +613,7 @@ mod tests {
     }
 
     #[test]
-    fn budget_respects_output_limits_small_windows_and_team_caps() {
+    fn budget_respects_output_limits_and_small_windows() {
         let policy = CompactionPolicy::default();
         let large = policy
             .budget(&model(1_000_000, 128_000), &StreamOptions::default())
@@ -659,15 +654,6 @@ mod tests {
                 retain: 983
             }
         );
-        let capped = CompactionPolicy {
-            threshold_cap: Some(400_000),
-            ..Default::default()
-        };
-        let child = capped
-            .budget(&model(1_000_000, 128_000), &StreamOptions::default())
-            .unwrap();
-        assert_eq!(child.threshold, 400_000);
-        assert_eq!(child.eviction_basis, 400_000);
         assert!(
             policy
                 .budget(&model(0, 0), &StreamOptions::default())
