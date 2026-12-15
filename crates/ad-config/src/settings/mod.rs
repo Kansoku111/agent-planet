@@ -209,9 +209,15 @@ pub fn instruction_fits_model(patterns: &[String], model: Option<&str>) -> bool 
 /// Custom models a user keeps, the longest name, and the hand-offs one request may make.
 pub const CUSTOM_MODELS_MAX: usize = 20;
 pub const CUSTOM_MODEL_NAME_MAX: usize = 40;
-pub const CUSTOM_MODEL_CALLS_DEFAULT: u32 = 6;
 pub const CUSTOM_MODEL_CALLS_MAX: u32 = 30;
+pub const CUSTOM_MODEL_CALLS_DEFAULT: u32 = CUSTOM_MODEL_CALLS_MAX;
+pub const CUSTOM_MODEL_REVISIONS_DEFAULT: u32 = 3;
+pub const CUSTOM_MODEL_REVISIONS_MAX: u32 = CUSTOM_MODEL_CALLS_MAX - 1;
 pub const CUSTOM_MODEL_CHECK_MAX: usize = 4000;
+
+fn default_custom_revisions() -> u32 {
+    CUSTOM_MODEL_REVISIONS_DEFAULT
+}
 
 fn default_custom_calls() -> u32 {
     CUSTOM_MODEL_CALLS_DEFAULT
@@ -239,6 +245,9 @@ pub struct CustomModel {
     /// without end.
     #[serde(default = "default_custom_calls")]
     pub max_calls: u32,
+    /// Corrections to one assignment, not counting its first call.
+    #[serde(default = "default_custom_revisions")]
+    pub max_revisions: u32,
     /// Run after each hand-off that changed files (or may have), in the task's folder with the
     /// task's permissions. Set by the
     /// user, never by a model. Empty runs nothing.

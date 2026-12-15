@@ -11,7 +11,6 @@
 //! its agent, a Claude Code, Codex or AGY task as an MCP server the app serves ([`WORKER_SERVER`]).
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use ad_builtin_mcp::{CallContext, ServerSpec, ToolDef, ToolServer};
@@ -46,7 +45,7 @@ const WORKER_NOTE: &str = "You are the worker in a pair of models the user runs 
 
 const REPORT_ASK: &str = "Reply with what you found or changed (files, with line numbers for findings), how you checked it, and anything left undone, unchecked or uncertain.";
 
-const DO_NOT_TAKE_OVER: &str = "Do not do this work yourself. Send a corrected brief, or tell the user what changed, what failed and what is left.";
+const DO_NOT_TAKE_OVER: &str = "Do not do this work yourself. If no retries remain, tell the user what changed, what failed and what is left.";
 /// The tool named one worker; the settings now name another, or none.
 const CUSTOM_CHANGED: &str = "The custom model's settings changed after this tool was described, so nothing ran. Tell the user to choose the model again (the new setting applies from the task's next start or turn).";
 
@@ -106,9 +105,55 @@ fn label_of(target: &Target) -> String {
 /// The calls one task's orchestrator has made for the request it works on.
 #[derive(Default)]
 pub struct Request {
-    used: AtomicU32,
+    /// Each call points to its first call, so revising a revision or switching
+    /// between assignments cannot reset that assignment's allowance.
+    assignments: Mutex<Vec<usize>>,
     /// One hand-off at a time: the diff of one must not take in another's.
     running: tokio::sync::Mutex<()>,
+}
+
+impl Request {
+    /// Reserve before running: failures cost a call, rejected briefs do not.
+    fn reserve(
+        &self,
+        revision_of: &Value,
+        max_calls: u32,
+        max_revisions: u32,
+    ) -> Result<String, String> {
+        let mut calls = lock(&self.assignments);
+        let max_calls = max_calls.max(1) as usize;
+        if calls.len() >= max_calls {
+            return Err(format!(
+                "The worker calls for this request are used up ({max_calls} of {max_calls}), so nothing ran. {DO_NOT_TAKE_OVER}"
+            ));
+        }
+        let call = calls.len() + 1;
+        let first = if revision_of.is_null() {
+            call
+        } else {
+            revision_of.as_u64()
+                .and_then(|n| usize::try_from(n).ok())
+                .and_then(|n| n.checked_sub(1))
+                .and_then(|index| calls.get(index).copied())
+                .ok_or("revisionOf must be a previous worker call number from this request; nothing ran.")?
+        };
+        let revision = calls.iter().filter(|&&root| root == first).count();
+        if revision > max_revisions as usize {
+            return Err(format!(
+                "Assignment {first} has reached its limit of {max_revisions} revisions; nothing ran. Do not reissue this work as new. {DO_NOT_TAKE_OVER}"
+            ));
+        }
+        calls.push(first);
+        let left = max_calls - call;
+        let remaining = left.min(max_revisions as usize - revision);
+        let mut status = format!(
+            "Worker call {call} of {max_calls} ({left} left). Assignment {first}: {remaining} revisions left."
+        );
+        if remaining > 0 {
+            status.push_str(&format!(" For corrections use revisionOf: {first}."));
+        }
+        Ok(status)
+    }
 }
 
 pub(super) fn tools(bridge: &Arc<Bridge>, context: WorkerContext) -> BridgeTools {
@@ -184,12 +229,13 @@ fn guidance(kind: Kind, label: &str, custom: &CustomModel, read_only: bool) -> S
 - The worker is there to spend the tokens. Hand it investigation whose target is clear but large: searching the codebase, listing callers or references, reading many files, summarizing logs or test output. Ask for findings, not changes. Read the source yourself where judgment is needed: what the request means, which of several causes is the real one, and anything where a wrong conclusion would change what gets fixed.
 - The worker may be a smaller model and knows nothing of this conversation. Brief a change with a concrete plan: the exact files and functions, the steps in order, and how to tell it is done. Brief an investigation with the question, the clues you have, where to look and what answer ends it; you need not know the files yet. One focused job per call; split large work into several calls, but when you already know what to fix and how to tell it works, one brief can find the place and make the change: do not split it into an investigation and a change by habit.
 - Each call returns the worker's report, the changed files and the diff{check}. Check them yourself before trusting the report; if something is wrong or missing, send a corrective brief. For a finding, read the lines it rests on. A claim that something is absent (unused, never called, not set) needs one check of your own, such as a search, since the lines a report cites cannot show what it missed.
-- One request may call the worker at most {} times; each result says how many calls are left.
+- One request may call the worker at most {} times in total, including corrections. Each assignment allows at most {} revisions after the initial call. For a correction or retry, set revisionOf to the assignment number in the worker result and include the relevant findings in the brief. Omit revisionOf only for new work. If no revisions remain and the work is still wrong, stop and report it; never resubmit it as new.
 - If the worker keeps failing or the calls run out, do not finish the work yourself: tell the user what changed, what failed and what is left.
 - Answer questions yourself when a quick look settles them; when one needs a long investigation, have the worker investigate and answer from its findings.{own_agents}{read_only}
 - Reply to the user in Japanese unless they write in another language. Your final answer says what was done, how it was checked, and anything left.",
         tool_name(kind),
-        custom.max_calls.max(1)
+        custom.max_calls.max(1),
+        custom.max_revisions
     )
 }
 
@@ -212,6 +258,7 @@ fn parameters() -> Value {
         "type": "object",
         "properties": {
             "goal": { "type": "string", "description": "What the worker must achieve, in one or two sentences: the change, or the question an investigation must answer." },
+            "revisionOf": { "type": "integer", "minimum": 1, "description": "For a correction or retry, the prior worker call number for this assignment in this request. Omit for new work." },
             "context": { "type": "string", "description": "What it needs to know: the relevant files, functions, conventions and constraints." },
             "steps": { "type": "array", "items": { "type": "string" },
                 "description": "The steps in order, each concrete enough to follow without guessing." },
@@ -426,13 +473,14 @@ impl Job {
             Err(error) => return ToolOutput::error(error),
         };
         let _alone = self.request.running.lock().await;
-        let max_calls = self.custom.max_calls.max(1);
-        let call = self.request.used.fetch_add(1, Ordering::SeqCst) + 1;
-        if call > max_calls {
-            return ToolOutput::error(format!(
-                "The worker calls for this request are used up ({max_calls} of {max_calls}), so nothing ran. Do not do the work yourself: tell the user what changed, what failed and what is left."
-            ));
-        }
+        let status = match self.request.reserve(
+            &arguments["revisionOf"],
+            self.custom.max_calls,
+            self.custom.max_revisions,
+        ) {
+            Ok(status) => status,
+            Err(error) => return ToolOutput::error(error),
+        };
         let workspace = self.parent.workspace.to_string_lossy().into_owned();
         let before = bridge
             .snapshots
@@ -448,8 +496,7 @@ impl Job {
         if cancel.is_cancelled() {
             return ToolOutput::error("The worker was stopped.");
         }
-        let left = max_calls - call;
-        let mut parts = vec![format!("Worker call {call} of {max_calls} ({left} left).")];
+        let mut parts = vec![status];
         let failed = answer.is_err();
         match answer {
             Ok(report) => parts.push(format!("## Worker report\n{report}")),
@@ -647,7 +694,7 @@ impl Bridge {
     /// The user gave a task something new to do: its worker calls count from zero again.
     pub fn new_request(&self, task: &str) {
         if let Some(request) = lock(&self.requests).get(task) {
-            request.used.store(0, Ordering::SeqCst);
+            lock(&request.assignments).clear();
         }
     }
 
@@ -795,6 +842,45 @@ mod tests {
         );
         assert!(brief(&json!({ "goal": "x", "steps": [] })).is_err());
         assert!(brief(&json!({ "steps": ["x"] })).is_err());
+    }
+
+    #[test]
+    fn corrections_share_the_original_assignment_limit_and_count_toward_the_total() {
+        let request = Request::default();
+        let call = |prior: Value| request.reserve(&prior, 7, 3);
+        for invalid in [json!(0), json!(1), json!(1.5), json!("1")] {
+            assert!(call(invalid).is_err());
+        }
+        assert!(
+            call(Value::Null)
+                .unwrap()
+                .contains("Assignment 1: 3 revisions left")
+        );
+        assert!(call(json!(1)).is_ok());
+        assert!(call(json!(2)).is_ok());
+        assert!(
+            call(json!(1))
+                .unwrap()
+                .contains("Assignment 1: 0 revisions left")
+        );
+        assert!(call(json!(4)).is_err());
+        assert!(
+            call(Value::Null)
+                .unwrap()
+                .contains("Assignment 5: 2 revisions left")
+        );
+        assert!(call(json!(1)).is_err());
+        assert!(call(json!(5)).is_ok());
+        assert!(call(json!(6)).is_ok());
+        assert!(call(Value::Null).unwrap_err().contains("used up"));
+    }
+
+    #[test]
+    fn zero_revisions_still_allows_new_work() {
+        let request = Request::default();
+        assert!(request.reserve(&Value::Null, 2, 0).is_ok());
+        assert!(request.reserve(&json!(1), 2, 0).is_err());
+        assert!(request.reserve(&Value::Null, 2, 0).is_ok());
     }
 
     #[test]

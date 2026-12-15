@@ -775,7 +775,7 @@ async fn a_codex_task_runs_a_custom_model_as_its_orchestrator() {
     let (running, mut window) = start_with_codex(&folder).await;
     let patch = json!({ "patch": { "customModelsBase": [], "customModels": [{
         "id": "pair", "name": "Pair", "orchestrator": "codex:gpt-6-luna", "orchestratorEffort": "high",
-        "worker": "codex:gpt-6-luna", "workerEffort": "low", "maxCalls": 1 }] } });
+        "worker": "codex:gpt-6-luna", "workerEffort": "low", "maxCalls": 3, "maxRevisions": 1 }] } });
     window.ok("settings.update", patch).await;
     let created = window
         .ok(
@@ -805,25 +805,35 @@ async fn a_codex_task_runs_a_custom_model_as_its_orchestrator() {
     );
 
     let client = connect(&entry).await;
-    let brief = json!({ "goal": "Say hello.", "steps": ["hello"] });
-    let call = || async {
+    let call = async |brief: Value| {
         client
-            .call_tool("worker", brief.clone(), &CancellationToken::new())
+            .call_tool("worker", brief, &CancellationToken::new())
             .await
             .unwrap()
             .to_string()
     };
-    let first = call().await;
-    assert!(first.contains("Worker call 1 of 1"), "{first}");
+    let brief = json!({ "goal": "Say hello.", "steps": ["hello"] });
+    let correction = json!({ "goal": "Fix the greeting.", "steps": ["hello"], "revisionOf": 1 });
+    let first = call(brief.clone()).await;
+    assert!(first.contains("Worker call 1 of 3"), "{first}");
     assert!(first.contains("Ran on: Codex gpt-6-luna"), "{first}");
     let child = sent(&folder, "thread/start")[1].clone();
     let note = child["developerInstructions"].as_str().unwrap();
     assert!(note.contains("You are the worker"), "{note}");
-    assert!(call().await.contains("used up"));
+    let revised = call(correction.clone()).await;
+    assert!(
+        revised.contains("Assignment 1: 0 revisions left"),
+        "{revised}"
+    );
+    assert!(call(correction.clone()).await.contains("reached its limit"));
+    let next = call(json!({ "goal": "Say goodbye.", "steps": ["bye"] })).await;
+    assert!(next.contains("Worker call 3 of 3"), "{next}");
+    assert!(call(brief.clone()).await.contains("used up"));
 
-    // The next request counts from zero.
+    // The next request forgets both the assignments and the total.
     codex_send(&mut window, &task, "hello").await;
-    assert!(call().await.contains("Worker call 1 of 1"));
+    assert!(call(correction).await.contains("previous worker call"));
+    assert!(call(brief).await.contains("Worker call 1 of 3"));
 
     // A model chosen on its own takes the worker away from the next turn.
     let plain = window

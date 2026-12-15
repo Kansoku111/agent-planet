@@ -2790,7 +2790,7 @@ button.history-hit:hover { background: var(--bg-hover); }
 .custom-model-head { display: flex; gap: 8px; align-items: center; }
 .custom-model-head input { flex: 1; min-width: 0; font-weight: 600; }
 .custom-model .ab-effort { white-space: nowrap; }
-.custom-model-row { display: flex; gap: 12px; align-items: center; font-size: 12px; }
+.custom-model-row { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; font-size: 12px; }
 .custom-model-row label { display: flex; gap: 6px; align-items: center; white-space: nowrap; }
 .custom-model-row input[type="number"] { width: 56px; }
 .custom-model-check { flex: 1; min-width: 0; font-family: var(--font-mono); }

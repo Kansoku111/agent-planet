@@ -539,6 +539,8 @@ export interface CustomModel {
   workerEffort: string
   /** Worker calls one request may make. */
   maxCalls: number
+  /** Corrections per assignment, also counted in maxCalls. */
+  maxRevisions: number
   /** Run after each worker call with the task's permissions; empty runs nothing. */
   checkCommand: string
 }

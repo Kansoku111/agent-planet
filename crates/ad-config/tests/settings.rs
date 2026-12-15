@@ -129,7 +129,7 @@ fn updates_are_saved_and_read_back() {
             "customModels": [{"id": "opus-local", "name": " 指揮と実装 ",
                 "orchestrator": r#"["deepseek-official","deepseek-v4-pro"]"#, "orchestratorEffort": "high",
                 "worker": r#"["local-llm","qwen3:8b"]"#, "checkCommand": " npm test "},
-                {"id": "cross", "name": "他のハーネス",
+                {"id": "cross", "name": "他のハーネス", "maxCalls": 6, "maxRevisions": 0,
                 "orchestrator": "agy:gemini-4-neon-high", "worker": "claude:opus"}],
             "agentTeams": {"maxChildren": 3, "models": [{"provider": "deepseek", "model": "deepseek-flash", "effort": null}]},
             "subagentRoutes": {"cl": {"target": "gp", "model": "codex:gpt-6-luna", "effort": "low"},
@@ -175,11 +175,20 @@ fn updates_are_saved_and_read_back() {
     assert_eq!(custom.orchestrator_effort, "high");
     assert_eq!(custom.orchestrator, r#"["deepseek","deepseek-v4-pro"]"#);
     assert_eq!(
-        (custom.max_calls, custom.check_command.as_str()),
-        (6, "npm test")
+        (
+            custom.max_calls,
+            custom.max_revisions,
+            custom.check_command.as_str()
+        ),
+        (30, 3, "npm test")
     );
     let cross = settings.custom_model("custom:cross").unwrap();
     assert!(cross.orchestrator_effort.is_empty());
+    assert_eq!((cross.max_calls, cross.max_revisions), (6, 0));
+    let legacy: ad_config::settings::CustomModel = serde_json::from_value(json!({
+        "id": "old", "name": "Old", "orchestrator": "claude:opus", "worker": "claude:haiku", "maxCalls": 6
+    })).unwrap();
+    assert_eq!((legacy.max_calls, legacy.max_revisions), (6, 3));
     assert_eq!(
         (cross.orchestrator.as_str(), cross.worker.as_str()),
         ("agy:gemini-4-neon-high", "claude:opus")
@@ -267,6 +276,11 @@ fn a_rejected_update_changes_nothing() {
             json!({"customModelsBase": [], "customModels": [{"id": "a", "name": "x",
                 "orchestrator": r#"["anthropic","o"]"#, "worker": r#"["local-llm","w"]"#, "maxCalls": 31}]}),
             "上限回数は 1〜30 回です",
+        ),
+        (
+            json!({"customModelsBase": [], "customModels": [{"id": "a", "name": "x",
+                "orchestrator": "claude:opus", "worker": "claude:haiku", "maxRevisions": 30}]}),
+            "差し戻し上限は 0〜29 回です",
         ),
         (
             json!({"notifications": "yes"}),

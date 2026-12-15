@@ -294,6 +294,7 @@ fn pair() -> ad_config::settings::CustomModel {
         worker: MODEL.into(),
         worker_effort: String::new(),
         max_calls: 2,
+        max_revisions: 3,
         check_command: String::new(),
     }
 }

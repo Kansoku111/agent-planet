@@ -9,12 +9,13 @@ use serde_json::{Map, Value};
 
 use super::team::is_claude_model;
 use super::{
-    CUSTOM_MODEL_CALLS_MAX, CUSTOM_MODEL_CHECK_MAX, CUSTOM_MODEL_NAME_MAX, CUSTOM_MODELS_MAX,
-    CustomInstructionItem, CustomModel, INSTRUCTION_MODEL_MAX, INSTRUCTION_MODELS_MAX,
-    InstructionTargets, LOCAL_LLM_MAX_CONTEXT_WINDOW, LOCAL_LLM_MAX_INSTRUCTION_BYTES,
-    LOCAL_LLM_MAX_MAX_OUTPUT, LOCAL_LLM_MIN_CONTEXT_WINDOW, LOCAL_LLM_MIN_MAX_OUTPUT,
-    LocalLlmSettings, LocalLlmThinking, MAX_TEAM_PRESETS, MAX_TEAM_TAGS, Settings, SideChatChoice,
-    SubagentRoute, SubagentRoutes, TeamPreset, TeamTag, Theme, ToolMode, UsageCurrency, same_tag,
+    CUSTOM_MODEL_CALLS_MAX, CUSTOM_MODEL_CHECK_MAX, CUSTOM_MODEL_NAME_MAX,
+    CUSTOM_MODEL_REVISIONS_MAX, CUSTOM_MODELS_MAX, CustomInstructionItem, CustomModel,
+    INSTRUCTION_MODEL_MAX, INSTRUCTION_MODELS_MAX, InstructionTargets,
+    LOCAL_LLM_MAX_CONTEXT_WINDOW, LOCAL_LLM_MAX_INSTRUCTION_BYTES, LOCAL_LLM_MAX_MAX_OUTPUT,
+    LOCAL_LLM_MIN_CONTEXT_WINDOW, LOCAL_LLM_MIN_MAX_OUTPUT, LocalLlmSettings, LocalLlmThinking,
+    MAX_TEAM_PRESETS, MAX_TEAM_TAGS, Settings, SideChatChoice, SubagentRoute, SubagentRoutes,
+    TeamPreset, TeamTag, Theme, ToolMode, UsageCurrency, same_tag,
 };
 use crate::model_value::{current_model_value, harness_of, parse_model_value};
 
@@ -596,6 +597,16 @@ fn custom_models(value: &Value) -> Result<Vec<CustomModel>> {
                     .and_then(|calls| u32::try_from(calls).ok())
                     .ok_or_else(|| format!("上限回数は 1〜{CUSTOM_MODEL_CALLS_MAX} 回です"))?,
             };
+            let max_revisions = match item.get("maxRevisions") {
+                None | Some(Value::Null) => super::CUSTOM_MODEL_REVISIONS_DEFAULT,
+                Some(count) => count
+                    .as_u64()
+                    .and_then(|n| u32::try_from(n).ok())
+                    .filter(|n| *n <= CUSTOM_MODEL_REVISIONS_MAX)
+                    .ok_or_else(|| {
+                        format!("差し戻し上限は 0〜{CUSTOM_MODEL_REVISIONS_MAX} 回です")
+                    })?,
+            };
             let check_command = text("checkCommand").trim().to_owned();
             if length(&check_command) > CUSTOM_MODEL_CHECK_MAX {
                 return Err(format!(
@@ -611,6 +622,7 @@ fn custom_models(value: &Value) -> Result<Vec<CustomModel>> {
                 worker,
                 worker_effort: effort("workerEffort", "作業役")?,
                 max_calls,
+                max_revisions,
                 check_command,
             })
         })

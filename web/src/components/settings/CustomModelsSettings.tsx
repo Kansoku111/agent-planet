@@ -13,7 +13,8 @@ import { workflowLevels, workflowOptions } from '../../../shared/workflow-effort
 const MODELS_MAX = 20
 const NAME_MAX = 40
 const CALLS_MAX = 30
-const CALLS_DEFAULT = 6
+const REVISIONS_MAX = CALLS_MAX - 1
+const REVISIONS_DEFAULT = 3
 
 const copy = (list: CustomModel[]) => list.map((model) => ({ ...model }))
 const same = (a: CustomModel[], b: CustomModel[]) => JSON.stringify(a) === JSON.stringify(b)
@@ -42,7 +43,8 @@ function problemOf(models: CustomModel[], groups: Groups): string | null {
     names.add(name)
     if (!groupsHold(groups, model.orchestrator)) return `「${name}」の指揮役を選んでください`
     if (!groupsHold(groups, model.worker)) return `「${name}」の作業役を選んでください`
-    if (!Number.isInteger(model.maxCalls) || model.maxCalls < 1 || model.maxCalls > CALLS_MAX) return `上限は1〜${CALLS_MAX}回です`
+    if (!Number.isInteger(model.maxCalls) || model.maxCalls < 1 || model.maxCalls > CALLS_MAX) return `合計上限は1〜${CALLS_MAX}回です`
+    if (!Number.isInteger(model.maxRevisions) || model.maxRevisions < 0 || model.maxRevisions > REVISIONS_MAX) return `差し戻し上限は0〜${REVISIONS_MAX}回です`
   }
   return null
 }
@@ -78,7 +80,7 @@ function CustomModelList({ server }: { server: AppState }) {
     setModels((previous) => previous.map((model, i) => i === index ? { ...model, ...patch } : model))
   const reload = () => { setBase(copy(saved)); setModels(copy(saved)) }
   const add = () => setModels((previous) => [...previous, {
-    id: newId(), name: '', orchestrator: '', orchestratorEffort: '', worker: '', workerEffort: '', maxCalls: CALLS_DEFAULT, checkCommand: '',
+    id: newId(), name: '', orchestrator: '', orchestratorEffort: '', worker: '', workerEffort: '', maxCalls: CALLS_MAX, maxRevisions: REVISIONS_DEFAULT, checkCommand: '',
   }])
   const save = async () => {
     if (saving || stale || problem || (usesClaude && !auth.ready)) return
@@ -119,12 +121,20 @@ function CustomModelList({ server }: { server: AppState }) {
               onChange={(worker) => change(index, { worker, workerEffort: '' })} />
           </div>
           <div className="custom-model-row">
-            <label title="1回の依頼で作業役に頼める回数">
-              上限
+            <label title="1回の依頼で作業役に頼める回数（差し戻しを含む）">
+              合計上限
               <input type="number" min={1} max={CALLS_MAX} value={model.maxCalls} disabled={saving}
                 onChange={(event) => change(index, { maxCalls: Number(event.target.value) })} />
               回
             </label>
+            <label title="同じ作業をやり直せる回数（初回を除く）">
+              差し戻し上限
+              <input type="number" min={0} max={REVISIONS_MAX} value={model.maxRevisions} disabled={saving}
+                onChange={(event) => change(index, { maxRevisions: Number(event.target.value) })} />
+              回
+            </label>
+          </div>
+          <div className="custom-model-row">
             <input className="custom-model-check" value={model.checkCommand} placeholder="検証コマンド（任意）例: npm test" aria-label="検証コマンド" disabled={saving}
               onChange={(event) => change(index, { checkCommand: event.target.value })} />
           </div>
