@@ -140,24 +140,35 @@ try {
     await shot(`settings-${index}`)
     if (label === 'モデル') {
       const [first, second] = rpc.hello.catalog.models.filter(model => model.provider === 'openai-codex')
-      const pickContext = async (model) => {
-        await need('.context-size .ab-picker')
-        await need('[role="menu"] .menu-label', model.name)
-      }
       const size = `document.querySelector('.context-size select')`
-      await pickContext(first)
+      const rows = `Array.from(document.querySelectorAll('.context-size .ab-model-controls'), row => [row.querySelector('button').textContent, row.querySelector('select').value])`
+      const reopenModels = async () => {
+        await need('.settings-tabs [role="tab"]', '一般')
+        await need('.settings-tabs [role="tab"]', 'モデル')
+      }
+      const changeSize = async (value, field = size) => {
+        await evaluate(`${field}.value = ${JSON.stringify(value)}; ${field}.dispatchEvent(new Event('change', { bubbles: true }))`)
+        await until('the selected context size to change', () => evaluate(`${field}.value === ${JSON.stringify(value)}`))
+      }
+      await need('.context-size .ab-picker')
+      await need('[role="menu"] .menu-label', first.name)
       const options = await evaluate(`[...${size}.options].map(o => o.value)`)
       if (!options.includes('128000') || options.some(n => Number(n) > first.maxContextWindow)) problems.push(`ChatGPT context options: ${options}`)
-      const changeSize = async (value) => {
-        await evaluate(`${size}.value = ${JSON.stringify(value)}; ${size}.dispatchEvent(new Event('change', { bubbles: true }))`)
-        await until('the selected context size to change', () => evaluate(`${size}.value === ${JSON.stringify(value)}`))
-      }
       await changeSize('128000')
+      await need('.context-size .account-head button')
+      await need('.context-size .ab-model-controls:last-child .ab-picker')
+      if (await evaluate(`[...document.querySelectorAll('[role="menu"] .menu-label')].some(el => el.textContent === ${JSON.stringify(first.name)})`)) problems.push('context picker offers a duplicate model')
+      await need('[role="menu"] .menu-label', second.name)
+      const last = `document.querySelector('.context-size .ab-model-controls:last-child select')`
+      if (await evaluate(`${last}.value !== ''`)) problems.push('context size leaked to a different model')
+      await changeSize('64000', last)
+      await reopenModels()
+      const saved = await evaluate(rows)
+      if (saved.length !== 2 || !saved.some(([name, size]) => name.endsWith(first.name) && size === '128000') || !saved.some(([name, size]) => name.endsWith(second.name) && size === '64000')) problems.push(`saved context rows: ${JSON.stringify(saved)}`)
       await shot('model-context')
-      await pickContext(second)
-      if (await evaluate(`${size}.value !== ''`)) problems.push('context size leaked to a different model')
-      await pickContext(first)
-      if (await evaluate(`${size}.value !== '128000'`)) problems.push('the selected model lost its context size')
+      await need(`.context-size button[aria-label="ChatGPT / ${second.name} の設定を削除"]`)
+      await reopenModels()
+      if (!await evaluate(`${rows}.length === 1 && ${size}.value === '128000'`)) problems.push('removing a context row changed another model')
       await need('.provider-visibility summary')
       const toggleProvider = (name) => need('.provider-visibility label', name)
       await toggleProvider('Command Code')

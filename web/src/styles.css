@@ -2954,6 +2954,15 @@ button.history-hit:hover { background: var(--bg-hover); }
   gap: 2px 8px;
 }
 
+.context-size .account-head,
+.context-size .ab-model-controls {
+  align-items: center;
+}
+
+.context-size .icon-button {
+  flex: none;
+}
+
 .context-size .dropdown {
   flex: 1;
   min-width: 0;

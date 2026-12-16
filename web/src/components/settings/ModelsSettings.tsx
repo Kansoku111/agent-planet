@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { ChevronDown, ChevronUp } from 'lucide-react'
+import { ChevronDown, ChevronUp, Plus, X } from 'lucide-react'
 import { act, useStore } from '../../store'
 import type { AppState, CatalogModel, Settings } from '../../types'
 import { byNewest, providerHeading, PROVIDER_ORDER } from '../Pickers'
@@ -27,12 +27,49 @@ function contextLimit(model: CatalogModel, limits: Settings['contextLimits']) {
 
 function ContextSize() {
   const server = useStore((state) => state.server)
-  const [target, setTarget] = useState(server?.settings.defaultModel)
+  const [targets, setTargets] = useState<(string | null)[] | null>(null)
   if (!server) return null
   const { catalog, settings, accounts } = server
   const models = catalog.models.filter((model) => model.contextWindow && model.maxContextWindow && isProviderVisible(server, model.provider) &&
     (model.provider !== 'anthropic' || accounts.claude.configured))
-  const model = models.find((entry) => entry.value === target)
+  const available = new Map(models.map((model) => [model.value, model]))
+  // Keep draft rows in order. Also include saved overrides, not every model inheriting a provider limit.
+  const rows = targets?.filter((value) => value === null || available.has(value)) ?? []
+  for (const [value, limit] of Object.entries(settings.contextLimits.models ?? {})) {
+    if (limit != null && available.has(value) && !rows.includes(value)) rows.push(value)
+  }
+  if (!rows.length) rows.push(!targets && settings.defaultModel && available.has(settings.defaultModel) ? settings.defaultModel : null)
+  const used = new Set(rows)
+  return (
+    <section className="account-card context-size">
+      <div className="account-head">
+        <h3>コンテキストサイズを下げる</h3>
+        <button type="button" className="icon-button small" aria-label="コンテキストサイズのモデルを追加" title="モデルを追加"
+          disabled={rows.length >= models.length} onClick={() => setTargets([...rows, null])}><Plus size={18} /></button>
+      </div>
+      {rows.map((target, index) => (
+        <ContextSizeRow key={target ?? `empty-${index}`} server={server} model={target ? available.get(target) : undefined}
+          models={models.filter((entry) => entry.value === target || !used.has(entry.value))}
+          onPick={(value) => setTargets(rows.map((entry, i) => i === index ? value : entry))}
+          onRemove={() => setTargets(rows.filter((_, i) => i !== index))}
+          removable={rows.length > 1 || target !== null} />
+      ))}
+    </section>
+  )
+}
+
+function ContextSizeRow({ server, model, models, onPick, onRemove, removable }: {
+  server: AppState
+  model?: CatalogModel
+  models: CatalogModel[]
+  onPick: (value: string) => void
+  onRemove: () => void
+  removable: boolean
+}) {
+  const { catalog, settings } = server
+  const save = (size: number | null) => model && void act('settings.update', {
+    patch: { contextLimits: { models: { [model.value]: size } } },
+  })
   const name = model ? `${providerHeading(server, model.provider)} / ${model.name}` : 'モデルを選択'
   const selected = model && contextLimit(model, settings.contextLimits)
   const max = model?.maxContextWindow ?? 0
@@ -41,48 +78,45 @@ function ContextSize() {
     size >= 64_000 || max <= 65_536 || size === selected
   )).reverse()
   return (
-    <section className="account-card context-size">
-      <div className="account-head"><h3>コンテキストサイズを下げる</h3></div>
-      <div className="ab-model-controls">
-        <Dropdown portal placement="bottom" width={310} trigger={({ toggle, open }) => (
-          <button type="button" className={`ab-picker${open ? ' active' : ''}`} onClick={toggle}
-            aria-label={`コンテキストサイズのモデル: ${name}`} title={name} aria-haspopup="menu" aria-expanded={open} disabled={!models.length}>
-            <span>{name}</span><ChevronDown size={13} />
-          </button>
-        )}>
-          {(close) => <div className="menu-scroll">
-            {PROVIDER_ORDER.map((provider) => {
-              const entries = models.filter((entry) => entry.provider === provider).sort(byNewest)
-              if (!entries.length) return null
-              return <div key={provider}>
-                <MenuHeading>{providerHeading(server, provider)}</MenuHeading>
-                {entries.map((entry) => {
-                  const limit = contextLimit(entry, settings.contextLimits)
-                  return <MenuItem key={entry.value} label={entry.name} selected={entry.value === target}
-                    hint={limit == null ? undefined : contextLabel(limit)}
-                    onSelect={() => { setTarget(entry.value); close() }} />
-                })}
-              </div>
-            })}
-          </div>}
-        </Dropdown>
-        <select
-          data-no-wheel
-          aria-label="コンテキストサイズ"
-          value={selected ?? ''}
-          disabled={!model || (!sizes.length && selected == null)}
-          onChange={(event) => model && void act('settings.update', {
-            patch: { contextLimits: { models: { [model.value]: event.target.value ? Number(event.target.value) : null } } },
+    <div className="ab-model-controls">
+      <Dropdown portal placement="bottom" width={310} trigger={({ toggle, open }) => (
+        <button type="button" className={`ab-picker${open ? ' active' : ''}`} onClick={toggle}
+          aria-label={`コンテキストサイズのモデル: ${name}`} title={name} aria-haspopup="menu" aria-expanded={open} disabled={!models.length}>
+          <span>{name}</span><ChevronDown size={13} />
+        </button>
+      )}>
+        {(close) => <div className="menu-scroll">
+          {PROVIDER_ORDER.map((provider) => {
+            const entries = models.filter((entry) => entry.provider === provider).sort(byNewest)
+            if (!entries.length) return null
+            return <div key={provider}>
+              <MenuHeading>{providerHeading(server, provider)}</MenuHeading>
+              {entries.map((entry) => {
+                const limit = contextLimit(entry, settings.contextLimits)
+                return <MenuItem key={entry.value} label={entry.name} selected={entry.value === model?.value}
+                  hint={limit == null ? undefined : contextLabel(limit)}
+                  onSelect={() => { onPick(entry.value); close() }} />
+              })}
+            </div>
           })}
-        >
-          <option value="">{model?.contextWindow ? `既定（${contextLabel(model.contextWindow)}）` : 'サイズ'}</option>
-          {selected != null && !sizes.includes(selected) && (
-            <option value={selected} disabled>{contextLabel(selected)}（上限）</option>
-          )}
-          {sizes.map((size) => <option key={size} value={size}>{contextLabel(size)}</option>)}
-        </select>
-      </div>
-    </section>
+        </div>}
+      </Dropdown>
+      <select
+        data-no-wheel
+        aria-label={`${name} のコンテキストサイズ`}
+        value={selected ?? ''}
+        disabled={!model || (!sizes.length && selected == null)}
+        onChange={(event) => save(event.target.value ? Number(event.target.value) : null)}
+      >
+        <option value="">{model?.contextWindow ? `既定（${contextLabel(model.contextWindow)}）` : 'サイズ'}</option>
+        {selected != null && !sizes.includes(selected) && (
+          <option value={selected} disabled>{contextLabel(selected)}（上限）</option>
+        )}
+        {sizes.map((size) => <option key={size} value={size}>{contextLabel(size)}</option>)}
+      </select>
+      {removable && <button type="button" className="icon-button small" aria-label={`${name} の設定を削除`} title="行を削除して既定に戻す"
+        onClick={() => { if (selected != null) save(null); onRemove() }}><X size={15} /></button>}
+    </div>
   )
 }
 
