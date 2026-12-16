@@ -61,6 +61,8 @@ export interface State {
   queued: Record<string, QueuedMessage[]>
   /** New-thread composer choices before a thread exists. */
   draft: { workspace: string | null; model: string | null; effort: string; permissionMode: PermissionMode; toolMode: 'native' | 'ptc' }
+  /** This device's data saver (Settings → スマホ on a phone): pictures wait for a tap, running turns come less often. */
+  dataSaver: boolean
 }
 
 const TOKEN_KEY = 'agent-desk-token'
@@ -69,6 +71,7 @@ const ROUTE_KEY = 'agent-desk-route'
 const SUBAGENT_PANEL_KEY = 'agent-desk-subagent-panel'
 const TEAM_PANEL_KEY = 'agent-desk-team-panel'
 const QUEUED_KEY = 'agent-desk-queued'
+const DATA_SAVER_KEY = 'agent-desk-data-saver'
 
 /** Opened from a phone over remote access; the PC's own window uses 127.0.0.1. */
 export const remoteHost = !['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname)
@@ -160,6 +163,13 @@ function readSubagentPanel() {
   return !isNarrow()
 }
 
+function readDataSaver() {
+  try {
+    return localStorage.getItem(DATA_SAVER_KEY) === 'on'
+  } catch {}
+  return false
+}
+
 function readTeamPanel() {
   if (isNarrow()) return false
   try {
@@ -196,6 +206,7 @@ let state: State = {
   queued: readQueued(),
   // The tool mode comes from the settings with the first hello (native until the user picks PTC).
   draft: { workspace: null, model: null, effort: 'medium', permissionMode: 'workspace-write', toolMode: 'native' },
+  dataSaver: readDataSaver(),
 }
 
 const listeners = new Set<() => void>()
@@ -296,12 +307,34 @@ const AWAY_AFTER_MS = 5_000
 function syncWatch(): boolean {
   if (!socket || socket.readyState !== WebSocket.OPEN) return false
   const ids = away ? [] : watchedIds(state)
-  const key = ids.join('\0')
+  // A closed subagent panel needs only the subagents' state; their items come when it opens.
+  const subagentItems = state.subagentPanel
+  const saver = state.dataSaver
+  const key = [...ids, subagentItems, saver].join('\0')
   if (watchedKey === key) return false
   watchedKey = key
   // Older servers do not have state.watch and keep broadcasting everything; ignore that error.
-  rpc.request('state.watch', { ids }).catch(() => {})
+  rpc.request('state.watch', { ids, subagentItems, saver }).catch(() => {})
   return true
+}
+
+/** Subagent frames come without their items while the panel is closed: opening it reads them. */
+let subagentPanelWas = state.subagentPanel
+subscribe(() => {
+  if (state.subagentPanel === subagentPanelWas) return
+  subagentPanelWas = state.subagentPanel
+  if (!syncWatch() || !state.subagentPanel) return
+  const { route } = state
+  if (route.view === 'thread' || route.view === 'codex' || route.view === 'terminal' || route.view === 'agy') void loadSubagents(route.id)
+})
+
+/** Turns the data saver on or off on this device. */
+export function setDataSaver(on: boolean) {
+  setState({ dataSaver: on })
+  try {
+    localStorage.setItem(DATA_SAVER_KEY, on ? 'on' : 'off')
+  } catch {}
+  syncWatch()
 }
 
 /** Loads the screen's tasks again: their live frames were not sent while unwatched. */
@@ -366,6 +399,22 @@ export async function act(type: string, params: object = {}, timeoutMs = 0): Pro
   }
 }
 
+/** Like `request`, but a result the server would send again unchanged is taken from the last one (`etag`). */
+export function requestCached<T>(type: string, params: Record<string, unknown>): Promise<T> {
+  return rpc.requestCached<T>(type, params)
+}
+
+/** Like `act`, but a result the server would send again unchanged is taken from the last one (`etag`). */
+async function actCached<T>(type: string, params: Record<string, unknown>): Promise<T | null> {
+  try {
+    return await rpc.requestCached<T>(type, params)
+  } catch (error) {
+    if (error instanceof TransportError && socket?.readyState === WebSocket.OPEN) void checkConnection()
+    toast(requestErrorMessage(error), 'error')
+    return null
+  }
+}
+
 /** Reads on their way, each collecting the frames about it that come before its answer. */
 const reads = new Set<{ about(frame: any): boolean; arrived: any[] }>()
 
@@ -402,20 +451,45 @@ export function connect() {
   if (!token || (socket && socket.readyState < WebSocket.CLOSING)) return
   clearTimeout(retryTimer)
   const protocol = location.protocol === 'https:' ? 'wss' : 'ws'
-  const ws = new WebSocket(`${protocol}://${location.host}/ws?t=${encodeURIComponent(token)}`)
+  // A phone saves mobile data: large frames come gzip-compressed (the server's WebSocket has no
+  // permessage-deflate), and a running turn as what changed since the last snapshot (`delta`).
+  const gzip = remoteHost && typeof DecompressionStream === 'function'
+  const packing = remoteHost ? `${gzip ? '&z=gzip' : ''}&d=1` : ''
+  const ws = new WebSocket(`${protocol}://${location.host}/ws?t=${encodeURIComponent(token)}${packing}`)
+  ws.binaryType = 'arraybuffer'
   socket = ws
+  snapshotTexts.clear()
   watchedKey = null
   rpc.attach(ws)
   let opened = false
   setState({ connection: 'connecting' })
+  // A compressed frame is unpacked asynchronously, but frames are still taken in the order they
+  // came: a reply must not overtake the events sent before it (the outbox relies on that).
+  let unpacking = 0
+  let order: Promise<void> = Promise.resolve()
   ws.onmessage = (message) => {
     if (socket !== ws) return
-    let frame
-    try { frame = JSON.parse(message.data) } catch { return }
-    if (!frame || typeof frame !== 'object') return
-    if (rpc.receive(frame, ws)) return
-    for (const read of reads) if (read.about(frame)) read.arrived.push(frame)
-    handleFrame(frame)
+    const data = message.data as string | ArrayBuffer
+    if (typeof data === 'string' && !unpacking) {
+      takeFrame(ws, data)
+      return
+    }
+    unpacking++
+    const text = typeof data === 'string' ? data : inflate(data)
+    order = order
+      .then(async () => {
+        let frame: string
+        try {
+          frame = await text
+        } catch {
+          // A frame that cannot be read leaves the page out of step: connect again, which reads everything.
+          if (socket === ws) ws.close()
+          return
+        }
+        // A failing frame must not stop the ones after it.
+        try { takeFrame(ws, frame) } catch (error) { console.error(error) }
+      })
+      .finally(() => { unpacking-- })
   }
   ws.onopen = () => {
     if (socket !== ws) return
@@ -437,6 +511,47 @@ export function connect() {
     retry = Math.min(retry + 1, 6)
     retryTimer = setTimeout(connect, 400 * 2 ** retry)
   }
+}
+
+/** The text of the last snapshot under each key, for `delta` frames (crates/ad-server/src/ws.rs). */
+const snapshotTexts = new Map<string, string>()
+/** Twice the server's MAX_BASES: with both dropping the least recently sent first, every text it diffs against is here. */
+const MAX_SNAPSHOT_TEXTS = 32
+
+/** The snapshot a `delta` frame makes of the last one under its key; null if it does not fit. */
+export function applyDelta(texts: Map<string, string>, delta: { key: string; at: number; cut: number; text: string; length: number; done: boolean }): string | null {
+  const base = texts.get(delta.key) ?? ''
+  if (delta.at + delta.cut > base.length) return null
+  const text = base.slice(0, delta.at) + delta.text + base.slice(delta.at + delta.cut)
+  if (text.length !== delta.length) return null
+  texts.delete(delta.key)
+  if (!delta.done) texts.set(delta.key, text)
+  for (const oldest of texts.keys()) {
+    if (texts.size <= MAX_SNAPSHOT_TEXTS) break
+    texts.delete(oldest)
+  }
+  return text
+}
+
+function takeFrame(ws: WebSocket, data: string) {
+  if (socket !== ws) return
+  let frame
+  try { frame = JSON.parse(data) } catch { return }
+  if (!frame || typeof frame !== 'object') return
+  if (frame.event === 'delta') {
+    const text = applyDelta(snapshotTexts, frame)
+    // Out of step with the server: connect again, which reads everything.
+    if (text === null) ws.close()
+    else takeFrame(ws, text)
+    return
+  }
+  if (rpc.receive(frame, ws)) return
+  for (const read of reads) if (read.about(frame)) read.arrived.push(frame)
+  handleFrame(frame)
+}
+
+function inflate(data: ArrayBuffer): Promise<string> {
+  return new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('gzip'))).text()
 }
 
 /** Suspension can leave a dead socket OPEN. Probe it before dropping pending requests. */
@@ -680,7 +795,9 @@ function handleFrame(frame: any) {
       // Only tasks whose list was loaded; another task loads its whole list when opened.
       const list = state.subagents[frame.threadId]
       if (!list) break
-      const subagent = frame.subagent as SubagentInfo
+      const { itemsOmitted, ...sent } = frame.subagent as SubagentInfo & { itemsOmitted?: boolean }
+      // Without its items while the panel is closed: the ones held stay until it opens and reads them.
+      const subagent = itemsOmitted ? { ...sent, items: list.find((entry) => entry.id === sent.id)?.items ?? [] } : sent
       const next = list.some((entry) => entry.id === subagent.id)
         ? list.map((entry) => (entry.id === subagent.id ? subagent : entry))
         : [...list, subagent]
@@ -791,7 +908,7 @@ export async function loadCodexTask(taskId: string) {
   // Turns that arrive while the answer is on its way show at once.
   setState((current) => ({ codexTurns: { ...current.codexTurns, [taskId]: current.codexTurns[taskId] ?? [] } }))
   await loadUnderFrames(
-    () => act<{ task: CodexTaskSummary; turns: Turn[]; permissions: CodexPermission[] }>('codex.task.get', { taskId }),
+    () => actCached<{ task: CodexTaskSummary; turns: Turn[]; permissions: CodexPermission[] }>('codex.task.get', { taskId }),
     (frame) => (frame.event === 'codexTask' && frame.task.id === taskId)
       || (['codexTurn', 'codexTurnSpeed', 'codexTaskRemoved'].includes(frame.event) && frame.taskId === taskId),
     (result) => {
@@ -829,7 +946,7 @@ export function upsertAgyTask(task: AgyTaskSummary) {
 export async function loadAgyTask(taskId: string) {
   setState((current) => ({ agyTurns: { ...current.agyTurns, [taskId]: current.agyTurns[taskId] ?? [] } }))
   await loadUnderFrames(
-    () => act<{ task: AgyTaskSummary; turns: Turn[] }>('agy.task.get', { taskId }),
+    () => actCached<{ task: AgyTaskSummary; turns: Turn[] }>('agy.task.get', { taskId }),
     (frame) => (frame.event === 'agyTask' && frame.task.id === taskId)
       || (['agyTurn', 'agyTaskRemoved'].includes(frame.event) && frame.taskId === taskId),
     (result) => {
@@ -1002,7 +1119,7 @@ export const aboutAgentTurns = (id: string) => (frame: any) => (frame.event === 
 
 export async function loadAgentTurns(taskId: string) {
   await loadUnderFrames(
-    () => act<{ turns: Turn[] }>('team.childTurns', { taskId }),
+    () => actCached<{ turns: Turn[] }>('team.childTurns', { taskId }),
     aboutAgentTurns(taskId),
     (result) => setState((current) => ({ agentTurns: { ...current.agentTurns, [taskId]: result.turns } })),
   )
@@ -1029,7 +1146,7 @@ export function navigate(route: Route) {
 
 export async function loadThread(id: string) {
   await loadUnderFrames(
-    () => act<{ turns: Turn[] }>('thread.get', { threadId: id }),
+    () => actCached<{ turns: Turn[] }>('thread.get', { threadId: id }),
     (frame) => (frame.event === 'turn' || frame.event === 'turnSpeed') && frame.threadId === id,
     (result) => setState((current) => ({ turns: { ...current.turns, [id]: result.turns } })),
   )
@@ -1039,7 +1156,7 @@ export async function loadThread(id: string) {
 export async function loadSubagents(id: string) {
   await loadUnderFrames(
     // Quietly: the panel is extra, and a task without a session has no subagents.
-    () => request<{ subagents: SubagentInfo[] }>('subagents.list', { threadId: id }).catch(() => null),
+    () => rpc.requestCached<{ subagents: SubagentInfo[] }>('subagents.list', { threadId: id }).catch(() => null),
     (frame) => frame.event === 'subagent' && frame.threadId === id,
     (result) => setState((current) => ({ subagents: { ...current.subagents, [id]: result.subagents } })),
   )
@@ -1247,7 +1364,7 @@ export function sideChatPickSent(key: string, pick: SideChatPick) {
 export async function loadSideChat(kind: SideChatKind, id: string) {
   await loadUnderFrames(
     // Not `id`: that is the request's own number (rpc-client.ts).
-    () => act<{ chat: SideChatSummary | null; turns: Turn[] }>('sideChat.get', { kind, taskId: id }),
+    () => actCached<{ chat: SideChatSummary | null; turns: Turn[] }>('sideChat.get', { kind, taskId: id }),
     (frame) => (frame.event === 'sideChat' || frame.event === 'sideChatTurn') && frame.kind === kind && frame.id === id,
     (result) => setState((current) => ({ sideChats: { ...current.sideChats, [`${kind}:${id}`]: { chat: result.chat, turns: result.turns } } })),
   )

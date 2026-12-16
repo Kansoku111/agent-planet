@@ -30,7 +30,7 @@
   - ローカル: `http://127.0.0.1:<port>` か `http://localhost:<port>`（`--dev` では 5173 も可）で、Host も許可リストにあること。
   - リモート: Host が許可リストにあり、`origin === "http://" + host`。
   - 失敗は 403、URL が壊れていれば 400。
-- `maxPayload` は 16MB（添付を base64 で送るため）。旧版の permessage-deflate（リモートのみ）は新版（axum）では未実装。
+- `maxPayload` は 16MB（添付を base64 で送るため）。旧版の permessage-deflate（リモートのみ）は新版（axum・tungstenite）では使えない。代わりに新版のスマホは URL に `z=gzip`（ブラウザに `DecompressionStream` があるとき）と `d=1` を付けて、通信量を減らした送り方を頼む（下の 1.3 の「スマホの省データ」）。
 - 新版のリモート接続では、送受信を別タスクに分離し、20 秒ごとの WebSocket Ping（送信キューより優先）、フレームサイズに応じた書き込みタイムアウト（基準 30 秒・上限 180 秒）、65 秒無通信での切断を行う（`crates/ad-server/src/ws.rs`）。
 - close コード: 1011 `initial state unavailable`（hello を作れない）、4001 `remote access ended`（リモートを切った。`index.js:1116-1118`）。
 
@@ -47,7 +47,11 @@
 - 新版の送信キューは 3 層（`crates/ad-server/src/hub.rs`）:
   1. `hello`・RPC 応答・軽量な状態通知（`thread`・`team`・`sideChat`・`settings` 等）は同一 FIFO キューで順序を保つ。
   2. 端末出力（`termData`・`termReset`・`termSize`）は別キューに分離し、512KB を超えた場合は古い `termData` から破棄する。
-  3. 重い全体スナップショット通知（`turn`・`codexTurn`・`agyTurn`・`agentTurn`・`sideChatTurn`・`subagent`・`*Speed`）は後順位で送り、未送信の同一キーは最新で上書き集約する（フルターン到着時は対応する未送信 `*Speed` も破棄）。どの窓・スマホも見ていないタスクの turn 系（`turn`・`codexTurn`・`agyTurn`・`agentTurn`・`sideChatTurn`）は、サーバーが作る前に省く（`Hub::watched`。走っている turn は数 MB になり、60ms ごとに作り直していたため）。
+  3. 重い全体スナップショット通知（`turn`・`codexTurn`・`agyTurn`・`agentTurn`・`sideChatTurn`・`subagent`・`*Speed`）は後順位で送り、未送信の同一キーは最新で上書き集約する（フルターン到着時は対応する未送信 `*Speed` も破棄）。どの窓・スマホも見ていないタスクの turn 系（`turn`・`codexTurn`・`agyTurn`・`agentTurn`・`sideChatTurn`）は、サーバーが作る前に省く（`Hub::watched`。走っている turn は数 MB になり、60ms ごとに作り直していたため）。スマホへは 0.5 秒（省データがオンなら 2 秒）に 1 回だけ送る。ただし終わった turn（`status` が `running` 以外）はすぐ送り、1 と同じキューの通知・応答が入ったときも、待っている分をすぐ送って 0.2 秒は間を空けない（承認待ちや終了の通知のあとに、それを映す turn が遅れないように）。
+- スマホの省データ（新版、`crates/ad-server/src/ws.rs`）:
+  - `z=gzip`: 1KB 以上のフレームを gzip で圧縮してバイナリのメッセージで送る。画面は届いた順に展開してから扱う（展開待ちのあいだに届いたテキストのフレームも後ろに並べる。応答が先の通知を追い越さないため）。
+  - `d=1`: 3 のスナップショット通知を、同じキーで前に送った文字列との差分 `{"event":"delta","key","at","cut","text","length","done"}` で送る。画面は前の文字列の `at` から `cut` 文字（UTF-16 の単位）を `text` に置き換え、長さが `length` になることを確かめてから、元の通知として扱う。キーの最初の差分は空文字列が元。`done`（終わった turn）なら両側とも文字列を忘れる。サーバーは最近送った 16 キー、画面は 32 キー分を持ち、古いものから捨てる（同じ順に使うので、サーバーが元にする文字列は画面に必ず残っている）。合わなければ画面は接続し直し、すべて読み直す。走っている turn は数 MB でも、前の送信との違いは末尾の数語のため。
+- 要求に `etag`（文字列）を付けると、成功の応答に結果の `etag` が付く。前の応答の `etag` を付けて、結果が同じなら `{"id": n, "ok": true, "same": true}` だけを返す（新版。画面の `requestCached` が前の結果を使う）。会話をまるごと返す読み込み（`thread.get`・`codex.task.get`・`agy.task.get`・`team.childTurns`・`subagents.list`・`sideChat.get`・`preset.get`）は、タスクを開き直すたび・画面に戻るたびに呼ぶが、たいてい変わっていないため。
 - 未知のメソッドは `unknown request: <type>`。画面はこの文字列を「サーバーが古いまま動いています…起動し直してください」に置き換える。
 - 終了処理中は `アプリを終了しています`。
 - 画面は **数値の `id` を持つフレームをすべて応答とみなす**。通知に数値の `id` を入れてはいけない。`agentTurn` などの `id` はタスク ID の文字列なので問題ない。
@@ -168,7 +172,7 @@
 | `turn` | `{threadId, turn: Turn}` | 会話の更新。turn 全体を送る。ストリーミング中は 60ms にまとめる（`threads.js:460-474`、`index.js:650-653`） |
 | `turnSpeed` | `{threadId, turnId, speed: OutputSpeed \| null}` | 出力速度。`state:"done"` は turn 全体として送り保存する（`threads.js:481-489`、`index.js:654`） |
 | `removed` | `{threadId}` | タスク削除（`index.js:655-659`） |
-| `subagent` | `{threadId, subagent: SubagentInfo}` | サブエージェントの更新。`threadId` はどの種類のタスクでもよい（`index.js:661-671`） |
+| `subagent` | `{threadId, subagent: SubagentInfo}` | サブエージェントの更新。`threadId` はどの種類のタスクでもよい（`index.js:661-671`）。新版では、サブエージェントのパネルを閉じている画面（`state.watch` の `subagentItems: false`）には `items` を空にして `itemsOmitted: true` を付けて送る。画面は持っている `items` を残し、パネルを開いたら `subagents.list` で読み直す |
 | `terminal` / `terminalRemoved` | `{terminal: TerminalSummary}` / `{terminalId}` | `index.js:682-686` |
 | `team` / `teamRemoved` | `{team: TeamSummary}` / `{teamId}` | `index.js:692-693` |
 | `agentTurn` / `agentTurnSpeed` | `{id, turn: Turn}` / `{id, turnId, speed}` | 画面を持たない Claude の子（チーム、プリセット）の会話（`index.js:523-524, 589-590`） |
@@ -428,7 +432,7 @@ AG の場合、親とのやり取りは元の ACP セッションで行う。親
 |---|---|---|---|
 | `state.get`（画面は未使用。テストが状態を読み直すのに使う） | `{}` | `AppState` | :1029 |
 | `state.ping`（新版。既存 WebSocket の疎通確認） | `{}` | `null` | — |
-| `state.watch`（新版。`turn`・`codexTurn`・`agyTurn`・`agentTurn`・`sideChatTurn`・`subagent` 等の詳細通知を閲覧中タスク ID に絞る。`ids` 省略時は全購読） | `{ids?: string[]}` | `null` | — |
+| `state.watch`（新版。`turn`・`codexTurn`・`agyTurn`・`agentTurn`・`sideChatTurn`・`subagent` 等の詳細通知を閲覧中タスク ID に絞る。`ids` 省略時は全購読。`subagentItems: false` でサブエージェントの `items` を省く。`saver: true` は省データ（スナップショットを 2 秒に 1 回）。省略時は `true`・`false`） | `{ids?: string[], subagentItems?: boolean, saver?: boolean}` | `null` | — |
 | `settings.update` | `{patch}`。検証は `settings.js:141-332`。`customInstructionItems` と `customModels` は、`…Base`（画面が元にした値）が現在値と違えば拒否（別の画面の変更を消さないため）。`modelVisibility` と `providerVisibility` はそれぞれキー単位で併合。新版の `promptPresets` は ID ごとに併合（`{"id": {name, text, workspace, favorite}}`、既存項目の省略フィールドは保持、`"id": null` で削除）。新版の `teamPresets` は名前単位で併合し（`{"名前": {maxChildren, models}}`、`null` で削除）、同じ名前は順番を変えずに上書きする。`teamTags`（☆を付けたタグ）も同様にタグ単位で併合する（`{"タグ": {harness, from?}}`、大文字小文字を区別しない。`from` は名前変更の元） | `{settings}` | :1031 |
 | `app.restart` | `{}` | `null` | :1039 |
 | `remote.set` † | `{enabled}` | `{remoteAccess}` | :1045 |

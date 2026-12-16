@@ -24,9 +24,14 @@ struct Answer {
 }
 
 async fn http(port: u16, method: &str, path: &str, host: &str) -> Answer {
+    http_with(port, method, path, host, "").await
+}
+
+/// `extra`: more header lines, each ending in \r\n.
+async fn http_with(port: u16, method: &str, path: &str, host: &str, extra: &str) -> Answer {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
     let request = format!(
-        "{method} {path} HTTP/1.1\r\nHost: {host}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        "{method} {path} HTTP/1.1\r\nHost: {host}\r\n{extra}Content-Length: 0\r\nConnection: close\r\n\r\n"
     );
     stream.write_all(request.as_bytes()).await.unwrap();
     let mut bytes = Vec::new();
@@ -150,6 +155,37 @@ async fn files_need_the_token() {
         shown
             .head
             .contains("content-security-policy: default-src 'none'")
+    );
+    // An unchanged picture is not downloaded again; a changed one is.
+    let etag = shown
+        .head
+        .lines()
+        .find_map(|line| line.strip_prefix("etag: "))
+        .expect("an etag")
+        .to_string();
+    let host = format!("127.0.0.1:{}", running.port);
+    let path = format!("/local-image?t={TOKEN}&path={encoded}");
+    let again = http_with(
+        running.port,
+        "GET",
+        &path,
+        &host,
+        &format!("If-None-Match: {etag}\r\n"),
+    )
+    .await;
+    assert_eq!((again.status, again.body.as_str()), (304, ""));
+    std::fs::write(&image, "<svg></svg>").unwrap();
+    let changed = http_with(
+        running.port,
+        "GET",
+        &path,
+        &host,
+        &format!("If-None-Match: {etag}\r\n"),
+    )
+    .await;
+    assert_eq!(
+        (changed.status, changed.body.as_str()),
+        (200, "<svg></svg>")
     );
     // Not through a device or share, even to a local file.
     if cfg!(windows) {

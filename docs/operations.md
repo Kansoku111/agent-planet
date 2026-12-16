@@ -70,7 +70,11 @@ GitHub の releases API の形を読む。下書きとプレリリースは除�
 - token は `remote.json`。「新しいリンクを作る」で作り直すと、つないでいるスマホは切断される。
 - PC だけの操作（`ws.rs` の `PC_ONLY`）はスマホから拒否する。サインインのコードとリモートのリンクはスマホに送らない。
 - Windows のファイアウォールの規則名は `AgentPlanet-Remote-Tailscale`（旧版の規則には触れない）。改名前の `AgentDeskPi-Remote-Tailscale` は、許可し直すときに消す。
-- 旧版はスマホ向けの通信を permessage-deflate で圧縮していたが、使っている WebSocket の実装（axum）が対応していないので圧縮しない。
+- 通信量を抑える（モバイル回線のため）。旧版は permessage-deflate で圧縮していたが、使っている WebSocket の実装（axum）が対応していないので、アプリの側で次のようにする（詳細は `docs/spec/protocol.md` の 1.3）。
+  - 1KB 以上のフレームを gzip で送る。走っている turn は 0.5 秒に 1 回、前に送ったものとの差分だけを送る（サーバーは 60ms ごとに turn 全体を作り直していて、長い turn は 1 回で数 MB になる）。
+  - タスクを開き直したときや画面に戻ったときの読み込みは、内容が変わっていなければ中身を送らない（`etag`）。サブエージェントのパネルを閉じている間は、サブエージェントの作業内容を送らない。`/local-image` の画像は `ETag` を付け、変わっていなければ 304 を返す。
+  - 設定 → スマホの「省データ」（スマホごとに保存。`localStorage` の `agent-desk-data-saver`）をオンにすると、画像はタップしてから読み込み、走っている turn は 2 秒に 1 回にする。
+  - 計測（`tests/ops_remote.rs` の `a_phone_downloads_little_while_it_watches_a_long_turn`）: 約 750KB の turn を 60ms ごとに 50 回作り直す（送り元で計 48MB）あいだに、スマホに届くのは約 330KB。
 
 ## 使用量
 

@@ -1502,6 +1502,28 @@ select:focus {
   object-fit: cover;
 }
 
+/* A picture waiting for a tap (data saver). */
+.saver-image {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 6px 10px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.saver-image span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .user-files {
   display: flex;
   flex-wrap: wrap;

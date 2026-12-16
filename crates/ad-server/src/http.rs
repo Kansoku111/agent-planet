@@ -58,7 +58,7 @@ pub fn host_ok(site: &Site, host: &str) -> bool {
 }
 
 /// A query parameter, decoded as `URLSearchParams` would.
-fn query(uri: &Uri, name: &str) -> Option<String> {
+pub(crate) fn query(uri: &Uri, name: &str) -> Option<String> {
     uri.query()?.split('&').find_map(|pair| {
         let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
         let value = value.replace('+', " ");
@@ -180,7 +180,11 @@ async fn handle(State(site): State<Arc<Site>>, request: Request) -> Response {
             if !authorized(&site, uri) {
                 return text(StatusCode::FORBIDDEN, "forbidden");
             }
-            local_image(Path::new(&query(uri, "path").unwrap_or_default())).await
+            local_image(
+                Path::new(&query(uri, "path").unwrap_or_default()),
+                request.headers(),
+            )
+            .await
         }
         _ if request.method() != Method::GET && request.method() != Method::HEAD => {
             text(StatusCode::METHOD_NOT_ALLOWED, "method not allowed")
@@ -213,7 +217,7 @@ async fn attachment(site: &Site, name: &str) -> Response {
     }
 }
 
-async fn local_image(file: &Path) -> Response {
+async fn local_image(file: &Path, headers: &HeaderMap) -> Response {
     let content_type = content_type(file);
     // The page only asks for files `file.stat` found, which are never shares or devices; this
     // keeps any other request from reaching one too.
@@ -223,6 +227,33 @@ async fn local_image(file: &Path) -> Response {
     {
         return text(StatusCode::NOT_FOUND, "not found");
     }
+    // The file can change under the same path, so the page asks each time, and a phone does not
+    // download an unchanged picture again (`304`).
+    let Ok(meta) = tokio::fs::metadata(file).await else {
+        return text(StatusCode::NOT_FOUND, "not found");
+    };
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |since| since.as_nanos());
+    let etag = format!("\"{:x}-{modified:x}\"", meta.len());
+    let known = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.split(',').any(|tag| tag.trim() == etag));
+    if known {
+        let mut response = reply(
+            StatusCode::NOT_MODIFIED,
+            content_type,
+            Some("private, no-cache"),
+            Body::empty(),
+        );
+        if let Ok(value) = HeaderValue::from_str(&etag) {
+            response.headers_mut().insert(header::ETAG, value);
+        }
+        return response;
+    }
     match tokio::fs::read(file).await {
         Ok(bytes) => {
             let mut response = reply(
@@ -231,6 +262,9 @@ async fn local_image(file: &Path) -> Response {
                 Some("private, no-cache"),
                 bytes,
             );
+            if let Ok(value) = HeaderValue::from_str(&etag) {
+                response.headers_mut().insert(header::ETAG, value);
+            }
             // An SVG may carry script; as an <img> it never runs, opened directly it must not either.
             if content_type == "image/svg+xml" {
                 let policy = HeaderValue::from_static(

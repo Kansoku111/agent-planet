@@ -11,15 +11,28 @@
 //!    oldest `termData` chunks on a stalled link.
 //! 3. `coalesced`: heavy full-snapshot updates (`turn`, `codexTurn`, `agyTurn`, `agentTurn`,
 //!    `sideChatTurn`, `subagent`, `*Speed`) coalesce in place by key so a slow mobile link never
-//!    accumulates a backlog of stale snapshots.
+//!    accumulates a backlog of stale snapshots. A phone takes them at most once per `PHONE_PACE`
+//!    (`SAVER_PACE` with its data saver on): the server rebuilds a running turn every 60 ms and a
+//!    long one is megabytes, which a fast mobile link otherwise took every time, on mobile data.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use std::time::Duration;
 
 use serde_json::{Map, Value};
 use tokio::sync::{Notify, watch};
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
+
+/// Least time between two sendings of the snapshots a phone watches.
+pub const PHONE_PACE: Duration = Duration::from_millis(500);
+/// The same with the page's data saver on (a phone's choice in Settings → スマホ).
+pub const SAVER_PACE: Duration = Duration::from_secs(2);
+/// After a state event or a reply, snapshots go out unpaced for this long, so the snapshot that
+/// shows what the event says (a turn ending, an approval to answer) follows it at once.
+const PACE_GRACE: Duration = Duration::from_millis(200);
 
 /// Cap on queued terminal frames per client so noisy PTY output cannot exhaust memory or wedge a
 /// slow phone link.
@@ -30,6 +43,13 @@ struct TerminalEntry {
     frame: String,
 }
 
+struct Coalesced {
+    key: String,
+    frame: String,
+    /// It shows a turn that has ended.
+    settled: bool,
+}
+
 #[derive(Default)]
 struct QueueState {
     /// `hello`, RPC replies, and lightweight state broadcasts in strict FIFO order.
@@ -38,7 +58,13 @@ struct QueueState {
     terminal: VecDeque<TerminalEntry>,
     terminal_bytes: usize,
     /// Full-snapshot broadcasts coalesced by key.
-    coalesced: VecDeque<(String, String)>,
+    coalesced: VecDeque<Coalesced>,
+    /// Least time between bursts of `coalesced` frames; zero for the windows on this PC.
+    pace: Duration,
+    /// `coalesced` frames wait until then.
+    paced_until: Option<Instant>,
+    /// Pacing starts again only after then (`PACE_GRACE`).
+    unpaced_until: Option<Instant>,
     closed: bool,
 }
 
@@ -59,6 +85,10 @@ impl Outbound {
             return;
         }
         queue.ordered.push_back(frame);
+        if !queue.pace.is_zero() {
+            queue.paced_until = None;
+            queue.unpaced_until = Some(Instant::now() + PACE_GRACE);
+        }
         drop(queue);
         self.notify.notify_one();
     }
@@ -83,28 +113,45 @@ impl Outbound {
         self.notify.notify_one();
     }
 
-    fn push_coalesced(&self, key: &str, supersedes_speed: Option<&str>, frame: String) {
+    /// `settled`: the snapshot of a turn that has ended, which goes out without waiting.
+    fn push_coalesced(
+        &self,
+        key: &str,
+        supersedes_speed: Option<&str>,
+        frame: String,
+        settled: bool,
+    ) {
         let mut queue = self.lock();
         if queue.closed {
             return;
         }
+        if settled {
+            queue.paced_until = None;
+        }
         // A full turn snapshot already carries the latest outputSpeed; drop any older speed frame
         // for the same turn so it cannot arrive after a completed turn snapshot.
         if let Some(speed_key) = supersedes_speed {
-            queue
-                .coalesced
-                .retain(|(slot_key, _)| slot_key != speed_key);
+            queue.coalesced.retain(|slot| slot.key != speed_key);
         }
-        if let Some((_, existing)) = queue
+        if let Some(existing) = queue
             .coalesced
             .iter_mut()
             .rev()
-            .find(|(slot_key, _)| slot_key == key)
+            .find(|slot| slot.key == key)
         {
-            *existing = frame;
+            existing.frame = frame;
+            existing.settled = settled;
+            if settled {
+                drop(queue);
+                self.notify.notify_one();
+            }
             return;
         }
-        queue.coalesced.push_back((key.to_string(), frame));
+        queue.coalesced.push_back(Coalesced {
+            key: key.to_string(),
+            frame,
+            settled,
+        });
         drop(queue);
         self.notify.notify_one();
     }
@@ -112,14 +159,32 @@ impl Outbound {
     fn pop(&self) -> Pop {
         let mut queue = self.lock();
         if let Some(frame) = queue.ordered.pop_front() {
-            return Pop::Frame(frame);
+            return Pop::Frame(Outgoing::plain(frame));
         }
         if let Some(entry) = queue.terminal.pop_front() {
             queue.terminal_bytes = queue.terminal_bytes.saturating_sub(entry.frame.len());
-            return Pop::Frame(entry.frame);
+            return Pop::Frame(Outgoing::plain(entry.frame));
         }
-        if let Some((_, frame)) = queue.coalesced.pop_front() {
-            return Pop::Frame(frame);
+        if !queue.coalesced.is_empty() {
+            let now = Instant::now();
+            if let Some(until) = queue.paced_until
+                && now < until
+            {
+                return Pop::Wait(until);
+            }
+            if let Some(slot) = queue.coalesced.pop_front() {
+                let grace = queue.unpaced_until.is_some_and(|until| now < until);
+                if queue.coalesced.is_empty() && !queue.pace.is_zero() && !grace {
+                    queue.paced_until = Some(now + queue.pace);
+                }
+                return Pop::Frame(Outgoing {
+                    frame: slot.frame,
+                    snapshot: Some(Snapshot {
+                        key: slot.key,
+                        settled: slot.settled,
+                    }),
+                });
+            }
         }
         if queue.closed {
             Pop::Closed
@@ -134,9 +199,33 @@ impl Outbound {
     }
 }
 
+/// A frame on its way out.
+pub struct Outgoing {
+    pub frame: String,
+    /// Set for a coalesced snapshot: a newer frame under the same key replaces it.
+    pub snapshot: Option<Snapshot>,
+}
+
+pub struct Snapshot {
+    pub key: String,
+    /// It shows a turn that has ended: no newer frame under its key is expected.
+    pub settled: bool,
+}
+
+impl Outgoing {
+    fn plain(frame: String) -> Self {
+        Outgoing {
+            frame,
+            snapshot: None,
+        }
+    }
+}
+
 enum Pop {
-    Frame(String),
+    Frame(Outgoing),
     Empty,
+    /// Only paced frames are queued; they may go at this time.
+    Wait(Instant),
     Closed,
 }
 
@@ -146,13 +235,19 @@ pub struct Receiver {
 }
 
 impl Receiver {
-    pub async fn recv(&mut self) -> Option<String> {
+    pub async fn recv(&mut self) -> Option<Outgoing> {
         loop {
             let notified = self.outbound.notify.notified();
             match self.outbound.pop() {
                 Pop::Frame(frame) => return Some(frame),
                 Pop::Closed => return None,
                 Pop::Empty => notified.await,
+                Pop::Wait(until) => {
+                    tokio::select! {
+                        () = notified => {}
+                        () = tokio::time::sleep_until(until) => {}
+                    }
+                }
             }
         }
     }
@@ -161,8 +256,8 @@ impl Receiver {
     pub fn try_recv(&mut self) -> Result<String, tokio::sync::mpsc::error::TryRecvError> {
         use tokio::sync::mpsc::error::TryRecvError;
         match self.outbound.pop() {
-            Pop::Frame(frame) => Ok(frame),
-            Pop::Empty => Err(TryRecvError::Empty),
+            Pop::Frame(outgoing) => Ok(outgoing.frame),
+            Pop::Empty | Pop::Wait(_) => Err(TryRecvError::Empty),
             Pop::Closed => Err(TryRecvError::Disconnected),
         }
     }
@@ -184,6 +279,9 @@ pub struct Client {
     /// Task IDs whose detailed turn/subagent frames this client wants. `None` keeps legacy
     /// behavior (receive every broadcast, used by older clients and tests).
     watch: Arc<Mutex<Option<HashSet<String>>>>,
+    /// False while the page's subagent panel is closed: its `subagent` frames then come without
+    /// their items (`itemsOmitted`), which can be hundreds of tool calls each, many a second.
+    subagent_items: Arc<AtomicBool>,
     /// Cancelled to disconnect it (a new link, remote access off).
     pub kicked: CancellationToken,
 }
@@ -201,6 +299,11 @@ impl Client {
         self.outbound.push_ordered(frame.to_string());
     }
 
+    /// As [`Self::send`], for a frame already written out.
+    pub fn send_text(&self, frame: String) {
+        self.outbound.push_ordered(frame);
+    }
+
     /// Sends a direct terminal frame (`termData`, `termReset`, `termSize`) on the bounded
     /// terminal queue so PTY output cannot block RPC replies or status updates.
     pub fn send_terminal(&self, frame: &Value) {
@@ -213,6 +316,23 @@ impl Client {
         *self.watch.lock().unwrap_or_else(PoisonError::into_inner) = ids;
     }
 
+    /// Whether `subagent` frames carry their items (true until the page says otherwise).
+    pub fn set_subagent_items(&self, wanted: bool) {
+        self.subagent_items.store(wanted, Ordering::SeqCst);
+    }
+
+    /// The page's data saver: snapshots come at most once per `SAVER_PACE`.
+    pub fn set_saver(&self, on: bool) {
+        let pace = pace_for(self.remote, on);
+        let mut queue = self.outbound.lock();
+        queue.pace = pace;
+        if pace.is_zero() {
+            queue.paced_until = None;
+        }
+        drop(queue);
+        self.outbound.notify.notify_one();
+    }
+
     fn wants(&self, target: Option<&str>) -> bool {
         let Some(target) = target else {
             return true;
@@ -223,6 +343,37 @@ impl Client {
             Some(ids) => ids.contains(target),
         }
     }
+}
+
+fn pace_for(remote: bool, saver: bool) -> Duration {
+    if saver {
+        SAVER_PACE
+    } else if remote {
+        PHONE_PACE
+    } else {
+        Duration::ZERO
+    }
+}
+
+/// Whether a snapshot shows a turn that has ended: it goes out without waiting for the pace.
+fn settled(event: &str, fields: &Map<String, Value>) -> bool {
+    matches!(
+        event,
+        "turn" | "codexTurn" | "agyTurn" | "agentTurn" | "sideChatTurn"
+    ) && fields
+        .get("turn")
+        .and_then(|turn| turn.get("status"))
+        .and_then(Value::as_str)
+        .is_some_and(|status| status != "running")
+}
+
+/// A `subagent` frame without the subagent's items, for pages whose panel is closed.
+fn without_items(frame: &Map<String, Value>) -> Option<String> {
+    let mut frame = frame.clone();
+    let subagent = frame.get_mut("subagent")?.as_object_mut()?;
+    subagent.insert("items".into(), Value::Array(Vec::new()));
+    subagent.insert("itemsOmitted".into(), Value::Bool(true));
+    Some(Value::Object(frame).to_string())
 }
 
 /// Task ID for events that only matter to clients currently viewing that task.
@@ -336,6 +487,7 @@ impl Hub {
     /// change can fall between that snapshot and the client's first event. It must not broadcast.
     pub fn connect(&self, remote: bool, hello: impl FnOnce() -> Value) -> (Client, Receiver) {
         let outbound = Arc::new(Outbound::default());
+        outbound.lock().pace = pace_for(remote, false);
         let mut clients = self.lock();
         clients.next += 1;
         let client = Client {
@@ -343,6 +495,7 @@ impl Hub {
             remote,
             outbound: outbound.clone(),
             watch: Arc::new(Mutex::new(None)),
+            subagent_items: Arc::new(AtomicBool::new(true)),
             kicked: CancellationToken::new(),
         };
         client.send(&hello());
@@ -402,12 +555,23 @@ impl Hub {
             return;
         }
         frame.insert("event".into(), event.into());
+        let settled = settled(event, &frame);
+        let lean = (event == "subagent"
+            && recipients
+                .iter()
+                .any(|client| !client.subagent_items.load(Ordering::SeqCst)))
+        .then(|| without_items(&frame))
+        .flatten();
         let text = Value::Object(frame).to_string();
         for client in recipients {
             if let Some((key, speed_key)) = &keys {
+                let text = match &lean {
+                    Some(lean) if !client.subagent_items.load(Ordering::SeqCst) => lean,
+                    _ => &text,
+                };
                 client
                     .outbound
-                    .push_coalesced(key, speed_key.as_deref(), text.clone());
+                    .push_coalesced(key, speed_key.as_deref(), text.clone(), settled);
             } else {
                 client.outbound.push_ordered(text.clone());
             }
@@ -541,6 +705,89 @@ mod tests {
         }
         assert!(data_frames.len() < 4);
         assert_eq!(data_frames.last().map(String::as_str), Some("3:"));
+    }
+
+    fn text_of(raw: Result<String, tokio::sync::mpsc::error::TryRecvError>) -> Value {
+        let frame: Value = serde_json::from_str(&raw.expect("a frame")).unwrap();
+        frame["turn"]["text"].clone()
+    }
+
+    #[test]
+    fn a_phone_gets_running_turns_paced_but_endings_and_events_at_once() {
+        let hub = Hub::default();
+        let (phone, mut queue) = hub.connect(true, || json!({ "event": "hello" }));
+        let (_window, mut window) = hub.connect(false, || json!({ "event": "hello" }));
+        queue.try_recv().unwrap();
+        window.try_recv().unwrap();
+        let pace = Duration::from_millis(150);
+        phone.outbound.lock().pace = pace;
+        // The hello opened a grace period; let it pass.
+        std::thread::sleep(PACE_GRACE);
+        let turn = |status: &str, text: &str| json!({ "threadId": "t1", "turn": { "id": "u1", "status": status, "text": text } });
+
+        hub.broadcast("turn", turn("running", "v1"));
+        assert_eq!(text_of(queue.try_recv()), "v1");
+        hub.broadcast("turn", turn("running", "v2"));
+        hub.broadcast("turn", turn("running", "v3"));
+        assert!(
+            queue.try_recv().is_err(),
+            "the next snapshot waits for the pace"
+        );
+        std::thread::sleep(pace);
+        assert_eq!(
+            text_of(queue.try_recv()),
+            "v3",
+            "only the latest one is sent"
+        );
+
+        // A turn that ended does not wait.
+        hub.broadcast("turn", turn("done", "v4"));
+        assert_eq!(text_of(queue.try_recv()), "v4");
+
+        // A state event lets the waiting snapshot follow it.
+        hub.broadcast("turn", turn("running", "v5"));
+        assert!(queue.try_recv().is_err());
+        hub.broadcast("thread", json!({ "thread": { "id": "t1" } }));
+        let event: Value = serde_json::from_str(&queue.try_recv().unwrap()).unwrap();
+        assert_eq!(event["event"], "thread");
+        assert_eq!(text_of(queue.try_recv()), "v5");
+
+        // The windows on this PC are not paced.
+        hub.broadcast("turn", turn("running", "v6"));
+        let latest = std::iter::from_fn(|| window.try_recv().ok()).last();
+        assert_eq!(
+            text_of(latest.ok_or(tokio::sync::mpsc::error::TryRecvError::Empty)),
+            "v6"
+        );
+
+        // The data saver makes the pace longer.
+        phone.set_saver(true);
+        assert_eq!(phone.outbound.lock().pace, SAVER_PACE);
+        phone.set_saver(false);
+        assert_eq!(phone.outbound.lock().pace, PHONE_PACE);
+    }
+
+    #[test]
+    fn subagent_items_are_left_out_while_the_panel_is_closed() {
+        let hub = Hub::default();
+        let (_open, mut wide) = hub.connect(false, || json!({ "event": "hello" }));
+        let (closed, mut narrow) = hub.connect(true, || json!({ "event": "hello" }));
+        wide.try_recv().unwrap();
+        narrow.try_recv().unwrap();
+        closed.set_subagent_items(false);
+        hub.broadcast(
+            "subagent",
+            json!({ "threadId": "t1", "subagent": {
+                "id": "s1", "status": "running", "items": [{ "type": "agent", "text": "long" }]
+            } }),
+        );
+        let full: Value = serde_json::from_str(&wide.try_recv().unwrap()).unwrap();
+        assert_eq!(full["subagent"]["items"].as_array().unwrap().len(), 1);
+        assert!(full["subagent"].get("itemsOmitted").is_none());
+        let lean: Value = serde_json::from_str(&narrow.try_recv().unwrap()).unwrap();
+        assert_eq!(lean["subagent"]["items"], json!([]));
+        assert_eq!(lean["subagent"]["itemsOmitted"], true);
+        assert_eq!(lean["subagent"]["status"], "running");
     }
 
     #[test]

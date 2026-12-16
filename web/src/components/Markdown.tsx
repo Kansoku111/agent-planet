@@ -7,6 +7,7 @@ import { basename, copyText } from '../util'
 import { imageRefs } from '../image-refs'
 import { linkTransform } from '../link-transform'
 import { FileRef, IMAGE_FILE, localImageUrl, looksLikePath, useFileInfo, useFileInfos } from './FileRef'
+import { SaverImage } from './SaverImage'
 
 export function CopyButton({ text, label = 'コピー' }: { text: string; label?: string }) {
   const [done, setDone] = useState(false)
@@ -57,11 +58,11 @@ function CodeBlock({ className, children }: { className?: string; children?: Rea
 function AnswerImage({ src, alt, workspace }: { src?: string; alt?: string; workspace: string | null }) {
   const remote = !src || /^(https?:|data:|\/\/)/i.test(src)
   const info = useFileInfo(remote ? null : src, workspace)
-  if (remote) return src ? <img src={src} alt={alt ?? ''} /> : null
+  if (remote) return src ? <SaverImage src={src} alt={alt ?? ''} /> : null
   if (!info) return <span className="image-missing">{alt || src}</span>
   return (
     <FileRef refText={src} workspace={workspace} className="answer-image">
-      <img src={localImageUrl(info.file)} alt={alt ?? ''} loading="lazy" />
+      <SaverImage src={localImageUrl(info.file)} alt={alt ?? ''} loading="lazy" />
     </FileRef>
   )
 }
@@ -87,7 +88,7 @@ const MentionedImages = memo(function MentionedImages({ text, workspace }: { tex
     <div className="mentioned-images">
       {images.map(({ ref, file }) => (
         <FileRef key={file} refText={ref} workspace={workspace} className="answer-image">
-          <img src={localImageUrl(file)} alt={basename(file)} loading="lazy" />
+          <SaverImage src={localImageUrl(file)} alt={basename(file)} loading="lazy" />
         </FileRef>
       ))}
     </div>

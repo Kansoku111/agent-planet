@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import './TaskPresets.css'
 import { CheckCircle2, ChevronRight, CornerDownRight, FolderOpen, Loader2, PanelLeftOpen, PanelRight, Send, Square, X } from 'lucide-react'
-import { aboutAgentTurns, act, isNarrow, isTouch, loadThread, loadUnderFrames, navigate, onReload, request, setState, toast, useStore } from '../store'
+import { aboutAgentTurns, act, isNarrow, isTouch, loadThread, loadUnderFrames, navigate, onReload, request, requestCached, setState, toast, useStore } from '../store'
 import { getDraft, useDraft, useImeField, imeComposing } from '../drafts'
 import { messageId } from '../outbox'
 import { PRESET_PROMPT_MARK } from '../../shared/task-preset-mark.js'
@@ -295,7 +295,7 @@ function ResultDialog({ id }: { id: string }) {
   const close = () => setState({ presetRun: null })
   useEffect(() => {
     let alive = true
-    const refresh = () => { void request<{ run: TaskPresetRun; turns: Turn[] }>('preset.get', { runId: id }).then((value) => { if (alive) setDetail(value) }).catch((cause) => { if (alive) setError(cause.message) }) }
+    const refresh = () => { void requestCached<{ run: TaskPresetRun; turns: Turn[] }>('preset.get', { runId: id }).then((value) => { if (alive) setDetail(value) }).catch((cause) => { if (alive) setError(cause.message) }) }
     refresh()
     const timer = summary && active(summary) ? setInterval(refresh, 2000) : null
     return () => { alive = false; if (timer) clearInterval(timer) }
@@ -368,7 +368,7 @@ export function PresetView({ id }: { id: string }) {
     const refresh = () => {
       if (worker?.kind === 'thread') void loadThread(worker.id)
       void loadUnderFrames(
-        () => request<{ run: TaskPresetRun; turns: Turn[] }>('preset.get', { runId: id }).catch(() => null),
+        () => requestCached<{ run: TaskPresetRun; turns: Turn[] }>('preset.get', { runId: id }).catch(() => null),
         worker?.kind === 'claude' ? aboutAgentTurns(worker.id) : () => false,
         (value) => {
           if (!alive) return

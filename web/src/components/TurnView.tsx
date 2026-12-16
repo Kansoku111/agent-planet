@@ -9,6 +9,7 @@ import { UsageCost } from './UsageCost'
 import { approvalText, duration, fileChanges, formatTokens, formatTokensExact, formatUsd, summarizeTool, toolArgs, usageModelId, type DiffLine, type ToolIcon } from '../util'
 import { CopyButton, Markdown } from './Markdown'
 import { FileRef } from './FileRef'
+import { SaverImage } from './SaverImage'
 import { isHandoffPrompt, turnAnswer } from '../turn-answer'
 
 const ICONS: Record<ToolIcon, typeof Wrench> = {
@@ -156,7 +157,7 @@ const ToolRow = memo(function ToolRow({ item, workspace }: { item: ToolItem; wor
         <div className="tool-images">
           {summary.images.map((file) => (
             <FileRef key={file} refText={summary.savedPath} workspace={workspace}>
-              <img src={attachmentUrl(file)} alt="生成した画像" loading="lazy" />
+              <SaverImage src={attachmentUrl(file)} alt="生成した画像" loading="lazy" />
             </FileRef>
           ))}
         </div>
@@ -237,7 +238,7 @@ function UserBubble({ text, images, note, plan }: { text: string; images: ImageR
         {pictures.length > 0 && (
           <div className="user-images">
             {pictures.map((image) => (
-              <img key={image.file} src={attachmentUrl(image.file)} alt={image.name || '添付画像'} />
+              <SaverImage key={image.file} src={attachmentUrl(image.file)} alt={image.name || '添付画像'} loading="lazy" />
             ))}
           </div>
         )}

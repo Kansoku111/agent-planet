@@ -2,7 +2,7 @@
 // shows the link as a QR code; a phone only sees that it is connected.
 import { useEffect, useState } from 'react'
 import { AlertTriangle, CheckCircle2, ExternalLink, Loader2, RefreshCw, ShieldCheck, Smartphone } from 'lucide-react'
-import { act, openExternal, useStore } from '../store'
+import { act, openExternal, setDataSaver, useStore } from '../store'
 import type { RemoteAccessState } from '../types'
 import { CopyButton } from './Markdown'
 import { ConfirmDialog } from './Modal'
@@ -160,6 +160,23 @@ function Link({ state }: { state: PcState }) {
   )
 }
 
+/** This phone's own choice, kept on the phone. */
+function DataSaver() {
+  const on = useStore((current) => current.dataSaver)
+  return (
+    <div className="setting">
+      <div>
+        <h3>省データ</h3>
+        <p className="muted">画像はタップで表示し、作業中の表示は 2 秒ごとに更新します。</p>
+      </div>
+      <label className="switch">
+        <input type="checkbox" checked={on} onChange={(event) => setDataSaver(event.target.checked)} />
+        <span />
+      </label>
+    </div>
+  )
+}
+
 export function RemotePanel() {
   const state = useStore((current) => current.server?.remoteAccess)
   const [busy, setBusy] = useState(false)
@@ -174,7 +191,8 @@ export function RemotePanel() {
     return (
       <div className="settings-section">
         <p className="notice"><CheckCircle2 size={14} />このスマホは Tailscale 経由で PC の Agent Planet に接続しています。</p>
-        <p className="fine-print">この設定とサインインは PC で変更します。</p>
+        <DataSaver />
+        <p className="fine-print">接続の設定とサインインは PC で変更します。</p>
       </div>
     )
   }

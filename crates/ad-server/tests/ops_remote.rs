@@ -329,6 +329,202 @@ async fn a_phone_uses_the_app_and_is_refused_what_belongs_to_the_pc() {
     running.stop().await.unwrap();
 }
 
+/// The texts a phone that takes changes (`d=1`) holds, by snapshot key.
+type Bases = std::collections::HashMap<String, String>;
+
+/// A frame a phone got, whether gzip-compressed (binary) or not, sent whole or as the change
+/// from the last one under its key (`delta`), and its size on the wire.
+async fn packed_frame(socket: &mut Socket, bases: &mut Bases) -> (Value, usize) {
+    let (frame, size) = wire_frame(socket).await;
+    if frame["event"] != "delta" {
+        return (frame, size);
+    }
+    // As web/src/store.ts does, in UTF-16 units.
+    let key = frame["key"].as_str().unwrap().to_string();
+    let base: Vec<u16> = bases
+        .remove(&key)
+        .unwrap_or_default()
+        .encode_utf16()
+        .collect();
+    let at = frame["at"].as_u64().unwrap() as usize;
+    let cut = frame["cut"].as_u64().unwrap() as usize;
+    let mut text = base[..at].to_vec();
+    text.extend(frame["text"].as_str().unwrap().encode_utf16());
+    text.extend(&base[at + cut..]);
+    assert_eq!(text.len() as u64, frame["length"].as_u64().unwrap());
+    let text = String::from_utf16(&text).unwrap();
+    let whole = serde_json::from_str(&text).unwrap();
+    if frame["done"] != true {
+        bases.insert(key, text);
+    }
+    (whole, size)
+}
+
+async fn wire_frame(socket: &mut Socket) -> (Value, usize) {
+    loop {
+        let message = tokio::time::timeout(Duration::from_secs(20), socket.next())
+            .await
+            .expect("no frame")
+            .unwrap()
+            .unwrap();
+        let (text, size) = match message {
+            Message::Text(text) => (text.to_string(), text.len()),
+            Message::Binary(bytes) => {
+                let mut text = String::new();
+                std::io::Read::read_to_string(
+                    &mut flate2::read::GzDecoder::new(&bytes[..]),
+                    &mut text,
+                )
+                .unwrap();
+                (text, bytes.len())
+            }
+            _ => continue,
+        };
+        return (serde_json::from_str(&text).unwrap(), size);
+    }
+}
+
+/// What a phone downloaded while a turn ran.
+struct Streamed {
+    /// The bytes of the snapshots the server published.
+    published: usize,
+    downloaded: usize,
+    snapshots: usize,
+    elapsed: Duration,
+}
+
+/// Publishes a long turn the way the server does, a new snapshot every 60 ms for `steps`, then
+/// its end, and reads what the phone gets until that end.
+async fn stream_turn(
+    running: &Running,
+    phone: &mut Socket,
+    bases: &mut Bases,
+    turn_id: &str,
+    steps: usize,
+) -> Streamed {
+    let started = std::time::Instant::now();
+    // Tool results as large as real ones: this crate's source as file reads.
+    let source = include_str!("../src/hub.rs");
+    let mut items: Vec<Value> = (0..30)
+        .map(|index| {
+            json!({ "type": "tool", "id": format!("c{index}"), "name": "read", "status": "completed",
+                "input": { "path": "src/hub.rs" }, "output": source })
+        })
+        .collect();
+    items.push(json!({ "type": "agent", "id": "a1", "text": "" }));
+    let publish = async {
+        let mut published = 0;
+        let mut text = String::new();
+        for step in 0..=steps {
+            text.push_str("送信キューの間引きを確かめています。");
+            items.last_mut().unwrap()["text"] = Value::from(text.clone());
+            let status = if step == steps { "done" } else { "running" };
+            let frame = json!({ "threadId": "t1", "turn": { "id": turn_id, "status": status, "items": items } });
+            published += frame.to_string().len() + r#","event":"turn""#.len();
+            running.app.hub.broadcast("turn", frame);
+            tokio::time::sleep(Duration::from_millis(60)).await;
+        }
+        published
+    };
+    let read = async {
+        let (mut bytes, mut snapshots) = (0, 0);
+        loop {
+            let (frame, size) = packed_frame(phone, bases).await;
+            bytes += size;
+            if frame["event"] == "turn" {
+                snapshots += 1;
+                let text = frame["turn"]["items"][30]["text"].as_str().unwrap();
+                assert!(text.ends_with("確かめています。"), "a whole snapshot");
+                if frame["turn"]["status"] == "done" {
+                    return (bytes, snapshots);
+                }
+            }
+        }
+    };
+    let (published, (downloaded, snapshots)) = tokio::join!(publish, read);
+    Streamed {
+        published,
+        downloaded,
+        snapshots,
+        elapsed: started.elapsed(),
+    }
+}
+
+#[tokio::test]
+async fn a_phone_downloads_little_while_it_watches_a_long_turn() {
+    let folder = Folder::new();
+    let port = free_port();
+    let running = serve_remote(&folder, port, Arc::new(FakeFirewall::default())).await;
+    let mut window = Window::open(&running).await;
+    let reply = window.ok("remote.set", json!({ "enabled": true })).await;
+    let token = token_of(reply["remoteAccess"]["url"].as_str().unwrap());
+    let host = format!("127.0.0.2:{port}");
+    let origin = format!("http://{host}");
+    let mut phone = dial(port, &format!("{token}&z=gzip&d=1"), &host, &origin)
+        .await
+        .unwrap();
+    let mut bases = Bases::new();
+    let (hello, size) = packed_frame(&mut phone, &mut bases).await;
+    assert_eq!(hello["event"], "hello");
+    assert!(
+        size * 3 < hello.to_string().len(),
+        "the hello is compressed"
+    );
+    let watch = json!({ "id": 1, "type": "state.watch", "ids": ["t1"] });
+    phone.send(Message::text(watch.to_string())).await.unwrap();
+    assert_eq!(packed_frame(&mut phone, &mut bases).await.0["id"], 1);
+
+    // A turn of about 750 KB answering for 50 steps: about 38 MB as the server publishes it.
+    let streamed = stream_turn(&running, &mut phone, &mut bases, "u1", 50).await;
+    let Streamed {
+        published,
+        downloaded,
+        snapshots,
+        elapsed,
+    } = streamed;
+    eprintln!(
+        "phone: published {published} B, downloaded {downloaded} B in {snapshots} snapshots, {elapsed:?}"
+    );
+    let paced = elapsed.as_millis() as usize / 500 + 4;
+    assert!(snapshots <= paced, "{snapshots} snapshots in {elapsed:?}");
+    assert!(downloaded * 100 < published, "{downloaded} of {published}");
+    assert!(bases.is_empty(), "the ended turn is forgotten");
+
+    // The data saver: fewer still.
+    let watch = json!({ "id": 2, "type": "state.watch", "ids": ["t1"], "saver": true });
+    phone.send(Message::text(watch.to_string())).await.unwrap();
+    assert_eq!(packed_frame(&mut phone, &mut bases).await.0["id"], 2);
+    let streamed = stream_turn(&running, &mut phone, &mut bases, "u2", 50).await;
+    let Streamed {
+        published,
+        downloaded,
+        snapshots,
+        elapsed,
+    } = streamed;
+    eprintln!(
+        "saver: published {published} B, downloaded {downloaded} B in {snapshots} snapshots, {elapsed:?}"
+    );
+    let paced = elapsed.as_millis() as usize / 2_000 + 4;
+    assert!(snapshots <= paced, "{snapshots} snapshots in {elapsed:?}");
+
+    // A result the phone already holds is not sent again.
+    let ask = json!({ "id": 3, "type": "state.ping", "etag": "" });
+    phone.send(Message::text(ask.to_string())).await.unwrap();
+    let first = packed_frame(&mut phone, &mut bases).await.0;
+    assert_eq!(
+        (first["id"].clone(), first["result"].clone()),
+        (json!(3), Value::Null)
+    );
+    let etag = first["etag"].as_str().unwrap();
+    let ask = json!({ "id": 4, "type": "state.ping", "etag": etag });
+    phone.send(Message::text(ask.to_string())).await.unwrap();
+    assert_eq!(
+        packed_frame(&mut phone, &mut bases).await.0,
+        json!({ "id": 4, "ok": true, "same": true })
+    );
+    running.stop().await.unwrap();
+}
+
 #[tokio::test]
 async fn the_app_stays_up_while_phones_may_connect() {
     let folder = Folder::new();
