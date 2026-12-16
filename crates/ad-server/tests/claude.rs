@@ -44,6 +44,34 @@ fn starts(folder: &Folder) -> Vec<Value> {
         .collect()
 }
 
+/// Waits until the fake has written `text` as the user's message to a conversation file. Claude
+/// Code writes the prompt after its UserPromptSubmit hook, which is what marks the task working,
+/// so a restart right then can come before there is anything to resume.
+async fn recorded(folder: &Folder, text: &str) {
+    let wanted = format!("\"content\":{}", json!(text));
+    let projects = folder.0.join("claude").join("projects");
+    for _ in 0..500 {
+        let found = std::fs::read_dir(&projects)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .flat_map(|project| {
+                std::fs::read_dir(project.path())
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+            })
+            .any(|file| {
+                std::fs::read_to_string(file.path()).is_ok_and(|content| content.contains(&wanted))
+            });
+        if found {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("the fake did not write {text:?} to its conversation");
+}
+
 /// Waits for the fake's `count`th start.
 async fn started(folder: &Folder, count: usize) {
     for _ in 0..500 {
@@ -541,6 +569,7 @@ async fn a_task_the_restart_cut_off_starts_again_with_a_message_to_go_on() {
     let id = create(&mut window, &work).await;
     send(&mut window, &id, "work").await;
     terminal_where(&mut window, "working", &id, |t| t["activity"] == "running").await;
+    recorded(&folder, "work").await;
     // Only the task in the middle of a turn.
     assert_eq!(
         resume::working(&running.app),
