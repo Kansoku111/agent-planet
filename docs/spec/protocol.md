@@ -130,7 +130,7 @@
 | `app` | `AppState["app"]` | `version`、`dshVersion`（新版は送らない）、`platform`（Node の値。`win32` など）、`dataDir`、`myPc`、`uiBuild`、`remote`（この接続がスマホか）、`codeModeConsented` |
 | `settings` | `Settings` | `data-formats.md` の settings.json。画面の型にない `favoriteSkills`、`fastModePeriods` も入る |
 | `accounts` | `Accounts` | `index.js:189-219`。`chatgpt{signedIn,email,plan:null,official,planEnabled,expiresAt,needsOfficialLogin}`、`codex`（Codex の `account/read` の状態）、`claude{configured,masked,workspaceId}`、`claudeAdmin`、`deepseek`、`opencodeGo`、`commandCode{…,modelsCheckedAt,modelsFailed,modelsSkipped}`、`localLlm{configured,keyed,masked}`、`error`。**鍵の本体は送らない**（伏せ字だけ） |
-| `catalog` | `Catalog` | `index.js:344-349`。`providers`、`models:[{value,provider,id,name,description,retired?}]`、`effortsByModel`、`fallbackEfforts`（`low`/`medium`/`high`） |
+| `catalog` | `Catalog` | `index.js:344-349`。`providers`、`models:[{value,provider,id,name,description,retired?,contextWindow?,maxContextWindow?}]`（Rpi は既定と最大のサイズを返す）、`contextOptions`（選択候補）、`effortsByModel`、`fallbackEfforts`（`low`/`medium`/`high`） |
 | `threads` | `ThreadSummary[]` | 通常タスク |
 | `terminals` | `TerminalSummary[]` | Claude Code の端末タスク（CL） |
 | `codexTasks` | `CodexTaskSummary[]` | GP タスク。サブエージェントの子は除き、チーム等が持つものは含む |

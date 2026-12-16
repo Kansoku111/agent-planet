@@ -235,6 +235,14 @@ fn a_rejected_update_changes_nothing() {
             "選べないコンテキストサイズです",
         ),
         (
+            json!({"contextLimits": {"models": {r#"["opencode-go","deepseek-v4-pro"]"#: 999}}}),
+            "選べないコンテキストサイズです",
+        ),
+        (
+            json!({"contextLimits": {"models": {"codex:gpt-6-luna": 128000}}}),
+            "Rpi のモデルを指定してください",
+        ),
+        (
             json!({"usageCurrency": "JPY"}),
             "JPY表示には1 USDあたりの円を設定してください",
         ),

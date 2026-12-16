@@ -413,6 +413,9 @@ export interface CatalogModel {
   id: string
   name: string
   description: string | null
+  /** Rpi models only: the default and the largest supported size. */
+  contextWindow?: number
+  maxContextWindow?: number
   /** The ChatGPT account's own model list no longer has this model (OpenAI retired it). */
   retired?: boolean
   /** Codex's models (`codex:<id>`) carry an empty list, as the old catalog's entries did. */
@@ -427,6 +430,7 @@ export interface Effort {
 export interface Catalog {
   providers: Record<string, string>
   models: CatalogModel[]
+  contextOptions?: number[]
   effortsByModel: Record<string, Effort[]>
   fallbackEfforts: Effort[]
 }
@@ -494,7 +498,12 @@ export interface Settings extends UsageDisplay {
   projectNames: Record<string, string>
   /** Sidebar tint of each project: an index into PROJECT_HUES, or -1 for none. */
   projectColors: Record<string, number>
-  contextLimits: Record<'openai-codex' | 'anthropic', number | null>
+  contextLimits: {
+    'openai-codex': number | null
+    anthropic: number | null
+    /** Absent: inherit the provider setting. Null: use the model's own default. */
+    models?: Record<string, number | null>
+  }
   taskPresets?: Record<TaskPresetKind, { model: string | null; effort: string | null }> & Partial<Record<'reviewRpi' | 'reviewClaude' | 'reviewAgy' | 'reviewSelected', { model: string | null; effort: string | null }>>
   /** Global subagent switch; older saves default to enabled. */
   subagentsEnabled?: boolean

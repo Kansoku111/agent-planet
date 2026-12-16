@@ -171,6 +171,71 @@ fn keys_and_a_local_server_add_their_models() {
 }
 
 #[test]
+fn context_limits_are_saved_per_provider_and_model() {
+    use ad_config::settings::SettingsStore;
+    let home = tempfile::tempdir().unwrap();
+    let catalog = Catalog::new(home.path());
+    let store = || {
+        SettingsStore::open(home.path(), Settings::default())
+            .unwrap()
+            .0
+    };
+    let settings = store();
+    let go = model_value("opencode-go", "deepseek-v4-pro");
+    let flash = model_value("opencode-go", "deepseek-v4.1-flash");
+    let luna = model_value("openai-codex", "gpt-6-luna");
+    settings
+        .update(&json!({"contextLimits": {"openai-codex": 64000}}))
+        .unwrap();
+    settings
+        .update(&json!({"contextLimits": {"models": {&go: 272000, &luna: null}}}))
+        .unwrap();
+    settings
+        .update(&json!({"contextLimits": {"models": {&flash: 128000}}}))
+        .unwrap();
+    let reloaded = store().get();
+    let snapshot = catalog.snapshot(
+        &reloaded,
+        &accounts(&[ApiKeyKind::DeepSeek, ApiKeyKind::OpencodeGo]),
+    );
+    let selected = |key: &str| snapshot.find_value(key).unwrap().model_ref(None, &reloaded);
+    let pro = selected(&go);
+    assert_eq!((pro.context_window, pro.max_output), (272_000, 54_400));
+    assert_eq!(selected(&flash).context_window, 128_000);
+    assert_eq!(
+        selected(&model_value("deepseek", "deepseek-v4-pro")).context_window,
+        1_048_576
+    );
+    assert_eq!(selected(&luna).context_window, 272_000);
+    let other = snapshot
+        .models
+        .iter()
+        .find(|m| m.provider == "openai-codex" && m.value() != luna)
+        .unwrap();
+    assert_eq!(selected(&other.value()).context_window, 64_000);
+    let ui = snapshot.to_json();
+    let entry = ui["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["value"] == go)
+        .unwrap();
+    assert_eq!(entry["contextWindow"], 1_000_000);
+    assert_eq!(entry["maxContextWindow"], 1_000_000);
+    settings
+        .update(&json!({"contextLimits": {"models": {&go: null}}}))
+        .unwrap();
+    let reset = snapshot
+        .find_value(&go)
+        .unwrap()
+        .model_ref(None, &store().get());
+    assert_eq!(
+        (reset.context_window, reset.max_output),
+        (1_000_000, 384_000)
+    );
+}
+
+#[test]
 fn a_chosen_context_size_and_effort_shape_the_model_ref() {
     let home = tempfile::tempdir().unwrap();
     let catalog = Catalog::new(home.path());
@@ -496,13 +561,15 @@ fn the_account_list_is_used_only_for_the_signed_in_account() {
         ..Accounts::default()
     };
     let snapshot = catalog.snapshot(&settings, &mine);
-    assert_eq!(
-        snapshot
-            .find("openai-codex", "gpt-new")
-            .unwrap()
-            .context_window,
-        400_000
-    );
+    let model = snapshot.find("openai-codex", "gpt-new").unwrap();
+    assert_eq!(model.context_window, 400_000);
+    let mut expanded = settings.clone();
+    expanded
+        .context_limits
+        .models
+        .insert(model.value(), Some(1_000_000));
+    assert_eq!(model.model_ref(None, &expanded).context_window, 500_000);
+    assert_eq!(snapshot.to_json()["models"][0]["maxContextWindow"], 500_000);
     assert!(snapshot.find("openai-codex", "gpt-6-luna").is_none());
     let other = Accounts {
         chatgpt_identity: Some("client:someone".into()),
@@ -670,6 +737,23 @@ fn local_llm_overrides_apply_in_catalog() {
     assert_eq!(model.max_output, 2_048);
     assert!(!model.supports_images);
     assert_eq!(model.reasoning_efforts, ["off", "high"]);
+
+    let mut capped = settings.clone();
+    capped.local_llm.context_window = Some(128_000);
+    capped
+        .context_limits
+        .models
+        .insert(model.value(), Some(272_000));
+    let local = catalog.snapshot(&capped, &accounts(&[]));
+    let small = local.find_value(&model.value()).unwrap();
+    assert_eq!(small.max_context_window, 32_768);
+    assert_eq!(small.model_ref(None, &capped).context_window, 32_768);
+    capped
+        .context_limits
+        .models
+        .insert(model.value(), Some(4096));
+    let limited = small.model_ref(None, &capped);
+    assert_eq!((limited.context_window, limited.max_output), (4096, 1024));
 
     let effort_settings = Settings {
         local_llm: LocalLlmSettings {

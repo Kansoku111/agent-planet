@@ -12,8 +12,6 @@ import { ModelsSettings } from './settings/ModelsSettings'
 import { PersonalizeSettings } from './settings/PersonalizeSettings'
 import { SkillsSettings } from './settings/SkillsSettings'
 
-const CONTEXT_OPTIONS = [1_000_000, 500_000, 400_000, 272_000, 200_000, 128_000, 64_000]
-
 export function SettingsDialog({ tab }: { tab: SettingsTab }) {
   const close = () => setState({ settingsOpen: null })
   const tabs: { id: SettingsTab; label: string }[] = [
@@ -48,7 +46,7 @@ export function SettingsDialog({ tab }: { tab: SettingsTab }) {
         </nav>
         <div className="settings-content">
           {tab === 'accounts' && <AccountsSettings />}
-          {tab === 'models' && <ModelsSettings contextOptions={CONTEXT_OPTIONS} />}
+          {tab === 'models' && <ModelsSettings />}
           {tab === 'localLlm' && <LocalLlmSettings />}
           {tab === 'customModels' && <CustomModelsSettings />}
           {tab === 'teams' && <TeamSettings />}

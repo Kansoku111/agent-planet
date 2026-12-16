@@ -56,7 +56,7 @@ let provider = factory.build(&model, &settings.get())?; // 1 回の作業中は�
 
 - ChatGPT の `max_output` は 32768 です。
 - GPT-6.3 Astra の「持続」（`persistent`）は、通常タスクでは OpenAI API キー経由だけで選べます。固定の推論レベルの代わりに [Persistent reasoning](https://developers.openai.com/api/docs/guides/persistent-reasoning) を使います。GP は Codex がアカウントに提示した選択肢に従います。
-- `contextLimits` は ChatGPT と Claude に適用します。小さくした場合は `max_output` も合わせて下げます。
+- `contextLimits.models` で Rpi のモデルごとにコンテキストサイズを指定できます。キーは接続先を含むモデル値です。指定がなければ従来の ChatGPT・Claude の一括設定を引き継ぎ、`null` ならモデルの既定値に戻します。モデルの上限を超える値は上限に丸め、既定値より小さくした場合は `max_output` も制限します。
 - 料金は `ModelInfo::cost_usd` で計算します。サブスクの経路では API 換算の参考値です（`billing()` で区別します）。DeepSeek は時間帯で単価が変わり、時刻が不明なら高い方を使います。
 - GPT-6.3 Astra と GPT-6.2 Astra・Sol は、OpenAI API の従量課金概算と、ChatGPT・GP・Command Code の API 換算で同じ公式単価を使います。新しい回答に適用し、保存済みの換算額は再計算しません。
 - 同梱の単価がない ChatGPT・GP・Command Code（chat）の OpenAI モデルは、OpenCode の公開レジストリの `openai` にある同じ ID の単価で換算します（`openai-registry-prices.json` に保存）。同梱の単価は置き換えません。長文単価などに読めない規則があるモデルや、キャッシュ単価が欠けた部分は未算定にします。レジストリは、まだ調べていないモデルが一覧に出たときか、前回から1日たったときに読みます（Command Code の一覧を読むときは、そのとき読んだものを使います）。OpenAI API の従量課金概算には使いません。

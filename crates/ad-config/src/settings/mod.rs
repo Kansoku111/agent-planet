@@ -106,22 +106,25 @@ pub struct TaskPreset {
     pub effort: Option<String>,
 }
 
-/// A chosen context size per provider; `None` keeps each model's own.
+/// Unedited models inherit the old provider setting. An explicit null opts out.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ContextLimits {
     #[serde(rename = "openai-codex")]
     pub openai_codex: Option<u64>,
     pub anthropic: Option<u64>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub models: BTreeMap<String, Option<u64>>,
 }
 
 impl ContextLimits {
-    pub fn for_provider(&self, provider: &str) -> Option<u64> {
-        match provider {
+    pub fn for_model(&self, provider: &str, id: &str) -> Option<u64> {
+        let key = crate::model_value::model_value(provider, id);
+        self.models.get(&key).copied().unwrap_or(match provider {
             "openai-codex" => self.openai_codex,
             "anthropic" => self.anthropic,
             _ => None,
-        }
+        })
     }
 }
 
@@ -317,7 +320,8 @@ pub struct LocalLlmSettings {
     /// Added to the system prompt after the `js` tool's instructions on local LLM turns in PTC mode,
     /// for every task including team children (not personalization, so a team policy keeps it).
     pub ptc_instructions: String,
-    /// Manual context window override (tokens); `None` uses the server's value or 32,768.
+    /// Manual context limit (tokens), capped at the server's reported allocation.
+    /// Without either value the local default is 32,768.
     pub context_window: Option<u64>,
     /// Manual max output tokens override; `None` derives from the context window.
     pub max_output: Option<u64>,

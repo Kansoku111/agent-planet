@@ -119,13 +119,15 @@ impl ModelInfo {
 
     /// What to send to the provider. `effort` is mapped to the nearest level the
     /// model offers; `None` leaves the server's default. A chosen context size
-    /// (設定) applies to ChatGPT and Claude, with a reply limit that fits it.
+    /// (設定) also limits the reply so the conversation still has room.
     pub fn model_ref(&self, effort: Option<&str>, settings: &Settings) -> ModelRef {
         let (mut context_window, mut max_output) = (self.context_window, self.max_output);
-        if let Some(chosen) = settings.context_limits.for_provider(&self.provider) {
+        if let Some(chosen) = settings.context_limits.for_model(&self.provider, &self.id) {
             context_window = chosen.min(self.max_context_window.max(self.context_window));
             if context_window < self.context_window {
-                max_output = max_output.min(8192.max(context_window / 5));
+                // Small local windows can't reserve the usual 8192-token floor.
+                let floor = 8192.min(context_window / 4);
+                max_output = max_output.min(floor.max(context_window / 5));
             }
         }
         ModelRef {
@@ -209,6 +211,7 @@ impl Snapshot {
                 json!({
                     "value": m.value(), "provider": m.provider, "id": m.id,
                     "name": m.name, "description": null,
+                    "contextWindow": m.context_window, "maxContextWindow": m.max_context_window,
                 })
             })
             .collect();
@@ -221,6 +224,7 @@ impl Snapshot {
         json!({
             "providers": providers,
             "models": models,
+            "contextOptions": crate::settings::CONTEXT_CHOICES,
             "effortsByModel": efforts,
             "fallbackEfforts": [effort("low"), effort("medium"), effort("high")],
         })
@@ -729,7 +733,11 @@ fn local_models(settings: &Settings) -> Vec<ModelInfo> {
             };
             let effective = ad_provider_chat::local::LocalModel {
                 id: model.id.clone(),
-                context_window: local.context_window.or(model.context_window),
+                // A local server may have allocated less than the configured size.
+                context_window: match (local.context_window, model.context_window) {
+                    (Some(limit), Some(reported)) => Some(limit.min(reported)),
+                    (limit, reported) => limit.or(reported),
+                },
                 max_tokens: model.max_tokens,
             };
             let context_window = effective.context_window_or_default();

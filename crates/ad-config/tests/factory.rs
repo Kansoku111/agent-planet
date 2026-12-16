@@ -267,11 +267,16 @@ async fn api_key_routes_use_their_own_server_and_key() {
 
 #[tokio::test]
 async fn opencode_go_routes_each_model_by_its_protocol() {
-    let setup = setup().await;
+    let mut setup = setup().await;
+    setup.settings.context_limits.models.insert(
+        ad_config::model_value::model_value("opencode-go", "deepseek-v4-pro"),
+        Some(272_000),
+    );
     let (_, request) = setup
         .turn("opencode-go", "deepseek-v4-pro", Some("max"))
         .await;
     assert_eq!(request.path, "/opencode/openai/v1/chat/completions");
+    assert_eq!(request.json()["max_tokens"], 54_400);
     assert_eq!(request.header("x-opencode-session"), Some("session-1"));
     assert_eq!(
         request.header("authorization"),

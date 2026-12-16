@@ -138,6 +138,28 @@ try {
       await until('the installed agy version in Settings', () => evaluate(`[...document.querySelectorAll('.update-row')].some(row => row.innerText.includes('Antigravity（agy）') && row.innerText.includes('1.5.20'))`))
     }
     await shot(`settings-${index}`)
+    if (label === 'モデル') {
+      await need('.model-visibility-toggle')
+      const sizes = '.model-visibility-item select[aria-label^="ChatGPT "]'
+      const options = await evaluate(`[...document.querySelector(${JSON.stringify(sizes)}).options].map(o => o.value)`)
+      const firstLabel = await evaluate(`document.querySelector(${JSON.stringify(sizes)}).getAttribute('aria-label')`)
+      const first = rpc.hello.catalog.models.find(model => `ChatGPT ${model.name} のコンテキストサイズ` === firstLabel && model.provider === 'openai-codex')
+      if (!first || !options.includes('128000') || options.some(size => Number(size) > first.maxContextWindow)) problems.push(`ChatGPT context options: ${options}`)
+      const changeSize = async (size) => {
+        await evaluate(`(() => {
+          const select = document.querySelector(${JSON.stringify(sizes)})
+          select.value = ${JSON.stringify(size)}
+          select.dispatchEvent(new Event('change', { bubbles: true }))
+        })()`)
+        await until('only the selected model context to change', () => evaluate(`(() => {
+          const [first, second] = document.querySelectorAll(${JSON.stringify(sizes)})
+          return first.value === ${JSON.stringify(size)} && second.value === ''
+        })()`))
+      }
+      await changeSize('128000')
+      await shot('model-context')
+      await changeSize('')
+    }
   }
   await closeDialog()
 

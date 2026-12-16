@@ -483,7 +483,7 @@ export function LocalLlmSettings() {
         <div className="setting compact local-llm-select-row">
           <div>
             <h4>コンテキスト長</h4>
-            <p className="muted">自動の場合はサーバーの申告値（不明時は 32,768）を使います。</p>
+            <p className="muted">サーバーの申告値が上限です。自動で不明な場合は 32,768 を使います。</p>
           </div>
           <select
             data-no-wheel

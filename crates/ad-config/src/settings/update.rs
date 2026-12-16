@@ -24,8 +24,8 @@ pub const INSTRUCTIONS_MAX: usize = 10_000;
 pub const INSTRUCTION_TITLE_MAX: usize = 100;
 pub const TM_PARENT_HARNESS_MAX: usize = 4000;
 pub const TM_CHILD_HARNESS_MAX: usize = 2000;
-pub const CONTEXT_CHOICES: [u64; 7] = [
-    64_000, 128_000, 200_000, 272_000, 400_000, 500_000, 1_000_000,
+pub const CONTEXT_CHOICES: [u64; 11] = [
+    4096, 8192, 16_384, 32_768, 64_000, 128_000, 200_000, 272_000, 400_000, 500_000, 1_000_000,
 ];
 const LOCAL_MODELS_MAX: usize = 100;
 
@@ -80,6 +80,23 @@ pub(super) fn apply(settings: &mut Settings, patch: &Value) -> Result<()> {
     skills(next, patch)?;
     if let Some(value) = patch.get("contextLimits") {
         let value = record(value, "contextLimits")?;
+        let size = |choice: &Value| -> Result<Option<u64>> {
+            if choice.is_null() {
+                return Ok(None);
+            }
+            choice
+                .as_u64()
+                .filter(|n| CONTEXT_CHOICES.contains(n))
+                .map(Some)
+                .ok_or_else(|| "選べないコンテキストサイズです".into())
+        };
+        if let Some(models) = value.get("models") {
+            for (key, choice) in record(models, "contextLimits.models")? {
+                let (provider, id) = rpi_model(key).ok_or("Rpi のモデルを指定してください")?;
+                let model = crate::model_value::model_value(&provider, &id);
+                next.context_limits.models.insert(model, size(choice)?);
+            }
+        }
         for (provider, limit) in [
             ("openai-codex", &mut next.context_limits.openai_codex),
             ("anthropic", &mut next.context_limits.anthropic),
@@ -87,15 +104,7 @@ pub(super) fn apply(settings: &mut Settings, patch: &Value) -> Result<()> {
             let Some(choice) = value.get(provider) else {
                 continue;
             };
-            *limit = match choice {
-                Value::Null => None,
-                _ => Some(
-                    choice
-                        .as_u64()
-                        .filter(|choice| CONTEXT_CHOICES.contains(choice))
-                        .ok_or("選べないコンテキストサイズです")?,
-                ),
-            };
+            *limit = size(choice)?;
         }
     }
     if let Some(value) = patch.get("taskPresets") {
@@ -816,23 +825,18 @@ const ROUTE_KINDS: [&str; 3] = ["rpi", "cl", "gp"];
 /// subagent.
 const ROUTE_TARGETS: [&str; 4] = ["rpi", "cl", "gp", "agy"];
 
-/// Providers whose models this app's own agent can run as a subagent.
-const SUBAGENT_PROVIDERS: [&str; 8] = [
-    "anthropic",
-    "openai",
-    "openai-codex",
-    "deepseek",
-    "opencode-go",
-    "command-code",
-    "command-code-claude",
-    "local-llm",
-];
+fn rpi_model(model: &str) -> Option<(String, String)> {
+    parse_model_value(model).filter(|(provider, id)| {
+        crate::catalog::PROVIDER_LABELS
+            .iter()
+            .any(|(key, _)| *key == provider)
+            && is_model_id(id)
+    })
+}
 
 fn route_model_ok(target: &str, model: &str) -> bool {
     match target {
-        "rpi" => parse_model_value(model).is_some_and(|(provider, id)| {
-            SUBAGENT_PROVIDERS.contains(&provider.as_str()) && is_model_id(&id)
-        }),
+        "rpi" => rpi_model(model).is_some(),
         "cl" => model.strip_prefix("claude:").is_some_and(is_claude_model),
         "gp" => model.strip_prefix("codex:").is_some_and(plain_id),
         "agy" => model.strip_prefix("agy:").is_some_and(plain_id),

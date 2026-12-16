@@ -105,7 +105,7 @@
 | `desktopTool` / `imageTool` / `historyTool` | `false` / `true` / `false` | |
 | `claudeCodeMode` | `false` | |
 | `skillButtons` / `favoriteSkills` | `[]` / `{}` | ボタンは 5 個まで。`favoriteSkills` は旧版互換の写し |
-| `contextLimits` | `{"openai-codex":null,"anthropic":null}` | |
+| `contextLimits` | `{"openai-codex":null,"anthropic":null}` | 新版の `models` はモデル値をキーにした差分更新。未指定は旧プロバイダー設定を継承、`null` はモデルの既定値、数値はトークン数。 |
 | `taskPresets` | `{delegate:{model,effort},review:{…}}` | `reviewDsh`、`reviewClaude`、`reviewAgy`（新版）、`reviewSelected` が増えることがある。新版は `reviewDsh` を `reviewRpi` として読む |
 | `subagentsEnabled` / `subagentRoutes` | `true` / `{dsh,cl,gp:{target,model,effort}}` | `subagent-routes.js`。新版では `target` に `agy`（モデルは `agy:<id>`）も選べる。新版はキーと `target` の `dsh` を `rpi` として読む |
 | `customInstructionItems` | `[]` | `[{id,title,body,enabled,targets:{dsh,claude,agy},models}]`。`agy`（Antigravity）は新版で追加。古い保存にはなく、オフとして読む（Claude Code 向けの指示を別のハーネスへ広げない）。新版は `targets.dsh` を `targets.rpi` として読む。`models`（新版のみ。空なら書かない）はモデル名の一部（10 個まで・各 64 文字まで・改行とカンマ不可）で、空ならすべてのモデル。指定すると、そのタスク・子・作業役が実際に動くモデル名にどれかが含まれるとき（大文字小文字を区別しない。`claude:`・`codex:`・`agy:` の接頭辞は名前に含めない）だけ適用する。Rpi はモデルの `id` で照合し、毎ターン組み立て直すのでモデルを替えると次のターンから変わる。CL は起動時のモデルで決まり、モデルを指定しない（Claude Code の既定の）タスクには `models` 付きの指示は渡らない |
