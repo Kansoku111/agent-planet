@@ -3,7 +3,7 @@ import { ChevronDown, ChevronUp, Plus, X } from 'lucide-react'
 import { act, useStore } from '../../store'
 import type { AppState, CatalogModel, Settings } from '../../types'
 import { byNewest, providerHeading, PROVIDER_ORDER } from '../Pickers'
-import { agyModels, agyVisibilityModels, isModelVisible, isProviderFiltered, isProviderVisible, isRetiredModel, knownAgyModel, modelDisplayName, retiredModelName } from '../../model-selection'
+import { agyModels, agyVisibilityModels, isModelVisible, isProviderFiltered, isProviderVisible, isRetiredModel, knownAgyModel, modelDisplayName, retiredModelName, visibleModels } from '../../model-selection'
 import { workflowLevels, workflowOptions } from '../../../shared/workflow-effort.js'
 import { DROP_TYPE, ROUTE_KINDS, routeTargets, routesOf, savedModelName, targetGroups, type RouteParent, type SubagentRoute } from '../../subagent-routes'
 import { Dropdown, MenuHeading, MenuItem } from '../Popover'
@@ -29,8 +29,8 @@ function ContextSize() {
   const server = useStore((state) => state.server)
   const [targets, setTargets] = useState<(string | null)[] | null>(null)
   if (!server) return null
-  const { catalog, settings, accounts } = server
-  const models = catalog.models.filter((model) => model.contextWindow && model.maxContextWindow && isProviderVisible(server, model.provider) &&
+  const { settings, accounts } = server
+  const models = visibleModels(server).filter((model) => model.contextWindow && model.maxContextWindow &&
     (model.provider !== 'anthropic' || accounts.claude.configured))
   const available = new Map(models.map((model) => [model.value, model]))
   // Keep draft rows in order. Also include saved overrides, not every model inheriting a provider limit.

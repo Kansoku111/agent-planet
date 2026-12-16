@@ -139,7 +139,7 @@ try {
     }
     await shot(`settings-${index}`)
     if (label === 'モデル') {
-      const [first, second] = rpc.hello.catalog.models.filter(model => model.provider === 'openai-codex')
+      const [first, second, third] = rpc.hello.catalog.models.filter(model => model.provider === 'openai-codex')
       const size = `document.querySelector('.context-size select')`
       const rows = `Array.from(document.querySelectorAll('.context-size .ab-model-controls'), row => [row.querySelector('button').textContent, row.querySelector('select').value])`
       const reopenModels = async () => {
@@ -166,6 +166,20 @@ try {
       const saved = await evaluate(rows)
       if (saved.length !== 2 || !saved.some(([name, size]) => name.endsWith(first.name) && size === '128000') || !saved.some(([name, size]) => name.endsWith(second.name) && size === '64000')) problems.push(`saved context rows: ${JSON.stringify(saved)}`)
       await shot('model-context')
+      const toggleVisibility = (model) => need(`input[aria-label="${model.name} をモデルピッカーに表示"]`)
+      await need('.model-visibility-toggle')
+      await toggleVisibility(second)
+      await toggleVisibility(third)
+      await need('.model-visibility-toggle')
+      if (!await evaluate(`${rows}.length === 1 && ${size}.value === '128000'`)) problems.push('a hidden model still has a context row')
+      await need('.context-size .ab-picker')
+      if (await evaluate(`[...document.querySelectorAll('[role="menu"] .menu-label')].some(el => el.textContent === ${JSON.stringify(third.name)})`)) problems.push('context picker offers a hidden model')
+      await escape()
+      await need('.model-visibility-toggle')
+      await toggleVisibility(second)
+      await toggleVisibility(third)
+      await need('.model-visibility-toggle')
+      if (!await evaluate(`${rows}.some(([name, value]) => name.endsWith(${JSON.stringify(second.name)}) && value === '64000')`)) problems.push('showing a model lost its context size')
       await need(`.context-size button[aria-label="ChatGPT / ${second.name} の設定を削除"]`)
       await reopenModels()
       if (!await evaluate(`${rows}.length === 1 && ${size}.value === '128000'`)) problems.push('removing a context row changed another model')
