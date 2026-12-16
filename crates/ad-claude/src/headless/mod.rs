@@ -461,6 +461,7 @@ impl Runner {
             total_score: None,
             background: Vec::new(),
             output_speed: None,
+            timing: None,
             rev: 0,
         };
         let before = session.score_so_far();
@@ -756,7 +757,9 @@ impl Inner {
         };
         let quiet = matches!(ended, Ended::Closing);
         let now = now_ms();
-        let (turn, report) = live.run.finish(ended, live.before, now);
+        let (turn, report) = live
+            .run
+            .finish(ended, live.before, now, Instant::now().into_std());
         let score = turn.total_score.unwrap_or(live.before);
         let turn = turn_json(&turn);
         let session = state.sessions.get_mut(id).map(|session| {

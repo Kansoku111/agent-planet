@@ -426,7 +426,10 @@ function TurnTimingLine({ timing }: { timing: TurnTiming }) {
     timing.retryMs > 0 ? `再試行 ${timingSeconds(timing.retryMs)}` : null,
   ].filter(Boolean)
   if (!parts.length) return null
-  const detail = `リクエスト ${timing.requests} 回${timing.retries > 0 ? `（再試行 ${timing.retries} 回）` : ''}`
+  // Some engines cannot count requests; zero means unknown, so leave it out.
+  const detail = timing.requests > 0
+    ? `リクエスト ${timing.requests} 回${timing.retries > 0 ? `（再試行 ${timing.retries} 回）` : ''}`
+    : undefined
   return <div className="turn-timing" title={detail}>{parts.join(' · ')}</div>
 }
 

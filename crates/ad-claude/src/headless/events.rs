@@ -190,6 +190,7 @@ mod tests {
             total_score: None,
             background: Vec::new(),
             output_speed: None,
+            timing: None,
             rev: 0,
         }
     }

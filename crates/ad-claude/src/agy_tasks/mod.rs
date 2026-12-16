@@ -174,6 +174,225 @@ struct Run {
     /// Our ID of each open question, and agy's request ID to answer.
     asks: HashMap<String, Value>,
     done: watch::Sender<bool>,
+    timing: AcpTiming,
+}
+
+/// The time breakdown of one AGY turn over ACP. ACP reports no times, so these are the moments
+/// its updates and permission requests arrived (the `now` already read for the items); nothing
+/// is read per chunk beyond that. Request count and retries cannot be known over ACP and stay
+/// 0. Approval waits pause the tool, so they are not counted in its time.
+#[derive(Debug)]
+struct AcpTiming {
+    /// When the model request now awaited began: the turn start, or the end of the last reply
+    /// or tool.
+    request_start: i64,
+    awaiting_output: bool,
+    ttft: i64,
+    generation: i64,
+    /// First and last chunk of the reply now streaming; ACP marks no end of a reply, so a
+    /// reply lasts until the tool call it announced (or the turn's end).
+    reply_start: Option<i64>,
+    reply_last: i64,
+    /// Tool calls seen this turn, by AGY's toolCallId.
+    tools: HashMap<String, ToolRun>,
+    /// The tool each permission request waits for, by our request ID.
+    waits: HashMap<String, String>,
+}
+
+#[derive(Debug, Default)]
+struct ToolRun {
+    /// Start of the stretch the tool has been running; None while waiting for approval or done.
+    running: Option<i64>,
+    /// Stretches the tool ran, with approval waits left out.
+    spans: Vec<(i64, i64)>,
+    waiting: bool,
+    done: bool,
+}
+
+impl AcpTiming {
+    fn new(started: i64) -> AcpTiming {
+        AcpTiming {
+            request_start: started,
+            awaiting_output: true,
+            ttft: 0,
+            generation: 0,
+            reply_start: None,
+            reply_last: started,
+            tools: HashMap::new(),
+            waits: HashMap::new(),
+        }
+    }
+
+    fn on_update(&mut self, update: &Value, now: i64) {
+        match update["sessionUpdate"].as_str() {
+            Some("agent_message_chunk" | "agent_thought_chunk") => {
+                if update["content"]["text"]
+                    .as_str()
+                    .is_some_and(|text| !text.is_empty())
+                {
+                    self.chunk(now);
+                }
+            }
+            Some("tool_call" | "tool_call_update") => self.tool_update(update, now),
+            _ => {}
+        }
+    }
+
+    /// A text or thought chunk of the reply streamed in.
+    fn chunk(&mut self, now: i64) {
+        if self.awaiting_output {
+            self.ttft += (now - self.request_start).max(0);
+            self.awaiting_output = false;
+        }
+        self.reply_start.get_or_insert(now);
+        self.reply_last = now;
+    }
+
+    fn close_reply(&mut self) {
+        if let Some(start) = self.reply_start.take() {
+            self.generation += (self.reply_last - start).max(0);
+        }
+    }
+
+    fn tool_update(&mut self, update: &Value, now: i64) {
+        let id = update["toolCallId"].as_str().unwrap_or("").to_string();
+        let status = update["status"].as_str().unwrap_or("");
+        if !self.tools.contains_key(&id) {
+            // A call arriving with no reply text was the reply's output.
+            if self.awaiting_output {
+                self.ttft += (now - self.request_start).max(0);
+                self.awaiting_output = false;
+            }
+            self.close_reply();
+            self.tools.insert(
+                id.clone(),
+                ToolRun {
+                    running: Some(now),
+                    ..ToolRun::default()
+                },
+            );
+        }
+        let Some(tool) = self.tools.get_mut(&id) else {
+            return;
+        };
+        if tool.done {
+            return;
+        }
+        if matches!(status, "completed" | "failed") {
+            if let Some(start) = tool.running.take() {
+                tool.spans.push((start, now));
+            }
+            tool.waiting = false;
+            tool.done = true;
+            self.after_tools(now);
+        }
+    }
+
+    /// AGY asked for permission for `call`; the tool is not running while the user decides.
+    fn ask(&mut self, call: &Value, request_id: &str, now: i64) {
+        let id = call["toolCallId"].as_str().unwrap_or("").to_string();
+        if !self.tools.contains_key(&id) {
+            if self.awaiting_output {
+                self.ttft += (now - self.request_start).max(0);
+                self.awaiting_output = false;
+            }
+            self.close_reply();
+            self.tools.insert(
+                id.clone(),
+                ToolRun {
+                    running: Some(now),
+                    ..ToolRun::default()
+                },
+            );
+        }
+        if let Some(tool) = self.tools.get_mut(&id)
+            && !tool.done
+            && !tool.waiting
+        {
+            if let Some(start) = tool.running.take() {
+                tool.spans.push((start, now));
+            }
+            tool.waiting = true;
+        }
+        self.waits.insert(request_id.to_string(), id);
+    }
+
+    /// The user (or the app) answered the permission request.
+    fn answered(&mut self, request_id: &str, decision: &str, now: i64) {
+        let Some(id) = self.waits.remove(request_id) else {
+            return;
+        };
+        let Some(tool) = self.tools.get_mut(&id) else {
+            return;
+        };
+        if !tool.waiting {
+            return;
+        }
+        tool.waiting = false;
+        if decision == "allowed" {
+            tool.running = Some(now);
+        } else {
+            tool.done = true;
+            self.after_tools(now);
+        }
+    }
+
+    fn after_tools(&mut self, now: i64) {
+        if self.tools.values().all(|tool| tool.done) {
+            self.request_start = now;
+            self.awaiting_output = true;
+        }
+    }
+
+    fn finish(mut self, at: i64) -> Option<ad_core::TurnTiming> {
+        self.close_reply();
+        let mut spans: Vec<(i64, i64)> = Vec::new();
+        for tool in self.tools.values_mut() {
+            if let Some(start) = tool.running.take() {
+                tool.spans.push((start, at));
+            }
+            spans.append(&mut tool.spans);
+        }
+        let tools_ms = union_ms(&mut spans);
+        let ttft_ms = u64::try_from(self.ttft.max(0)).unwrap_or(0);
+        let generation_ms = u64::try_from(self.generation.max(0)).unwrap_or(0);
+        // ACP gives no request count or retry notice.
+        if ttft_ms == 0 && generation_ms == 0 && tools_ms == 0 {
+            return None;
+        }
+        Some(ad_core::TurnTiming {
+            ttft_ms,
+            generation_ms,
+            tools_ms,
+            retry_ms: 0,
+            requests: 0,
+            retries: 0,
+        })
+    }
+}
+
+/// The summed length of spans, overlapping ones counted once (tools run in parallel).
+fn union_ms(spans: &mut Vec<(i64, i64)>) -> u64 {
+    let mut spans: Vec<(i64, i64)> = spans.drain(..).filter(|(start, end)| end > start).collect();
+    spans.sort_by_key(|(start, _)| *start);
+    let mut total: i64 = 0;
+    let mut current: Option<(i64, i64)> = None;
+    for (start, end) in spans {
+        match current {
+            Some((current_start, current_end)) if start <= current_end => {
+                current = Some((current_start, current_end.max(end)));
+            }
+            Some((current_start, current_end)) => {
+                total += current_end - current_start;
+                current = Some((start, end));
+            }
+            None => current = Some((start, end)),
+        }
+    }
+    if let Some((start, end)) = current {
+        total += end - start;
+    }
+    u64::try_from(total.max(0)).unwrap_or(0)
 }
 
 struct Entry {
@@ -747,7 +966,8 @@ impl Runner {
             entry.turns.push(new_turn(text, &images));
             entry.last_run = run;
             entry.meta.status = "running".into();
-            entry.meta.updated_at = now();
+            let at = now();
+            entry.meta.updated_at = at;
             if entry.meta.title == NEW_TITLE {
                 let line = text.trim().lines().next().unwrap_or("").trim_end();
                 entry.meta.title = clip(
@@ -767,6 +987,7 @@ impl Runner {
                 stopping: false,
                 asks: HashMap::new(),
                 done,
+                timing: AcpTiming::new(at),
             });
             self.save(entry);
             Self::task_event(entry, events);
@@ -1132,9 +1353,13 @@ impl Runner {
                 context_moved = entry.meta.usage.as_ref() != Some(&usage);
                 entry.meta.usage = Some(usage);
             }
+            let at = now();
+            if let Some(run) = entry.run.as_mut() {
+                run.timing.on_update(update, at);
+            }
             let changed = entry
                 .turn_items()
-                .is_some_and(|items| items::apply(items, update, now()));
+                .is_some_and(|items| items::apply(items, update, at));
             if changed && ad_core::handoff::Handoff::accepted(&mut entry.meta.extra) {
                 self.save(entry);
             }
@@ -1220,11 +1445,13 @@ impl Runner {
                 return false;
             }
             let request_id = format!("agy-{}", Uuid::new_v4());
+            let at = now();
             let Some(items) = entry.turn_items() else {
                 return false;
             };
-            items::ask(items, call, &request_id, options, now());
+            items::ask(items, call, &request_id, options, at);
             if let Some(run) = entry.run.as_mut() {
+                run.timing.ask(call, &request_id, at);
                 run.asks.insert(request_id, asked.clone());
             }
             self.save(entry);
@@ -1272,8 +1499,10 @@ impl Runner {
                         json!({ "outcome": { "outcome": "cancelled" } }),
                     ),
                 };
+                let at = now();
                 items::answered(items, request_id, decision);
                 if let Some(run) = entry.run.as_mut() {
+                    run.timing.answered(request_id, decision, at);
                     run.asks.remove(request_id);
                 }
                 let conn = entry.session.as_ref().map(|session| session.conn.clone());
@@ -1306,6 +1535,10 @@ impl Runner {
             run.stopping = true;
             let (run_id, done) = (run.run, run.done.subscribe());
             let asks: Vec<(String, Value)> = run.asks.drain().collect();
+            let at = now();
+            for (request, _) in &asks {
+                run.timing.answered(request, "cancelled", at);
+            }
             if let Some(items) = entry.turn_items() {
                 for (request, _) in &asks {
                     items::answered(items, request, "cancelled");
@@ -1370,11 +1603,12 @@ impl Runner {
                 return None;
             }
             let live = entry.run.take()?;
+            let at = now();
             if let Some(turn) = entry.turns.get_mut(live.turn) {
                 if let Some(items) = turn["items"].as_array_mut() {
                     items::cancel_all(items);
                 }
-                turn["endedAt"] = now().into();
+                turn["endedAt"] = at.into();
                 turn["status"] = match status {
                     Status::Done => "done",
                     Status::Stopped => "cancelled",
@@ -1386,6 +1620,9 @@ impl Runner {
                 }
                 if let Some(usage) = usage {
                     turn["usage"] = usage;
+                }
+                if let Some(timing) = live.timing.finish(at) {
+                    turn["timing"] = json!(timing);
                 }
                 entry.score = entry.score.plus(score_of(&turn["usage"]));
                 turn["totalScore"] = json!(entry.score);
@@ -1564,5 +1801,50 @@ mod tests {
         assert_eq!(usage["score"]["unpriced"], 1);
         assert_eq!(usage["requestsExact"], false);
         assert!(turn_usage(&Value::Null, None, &crate::usage::NoPrices, 0).is_none());
+    }
+
+    #[test]
+    fn acp_timing_leaves_out_approval_waits_and_merges_parallel_tools() {
+        let mut timing = AcpTiming::new(1_000);
+        let chunk = |kind: &str, text: &str| json!({ "sessionUpdate": kind, "content": { "type": "text", "text": text } });
+        let call = |id: &str, status: &str| json!({ "sessionUpdate": "tool_call", "toolCallId": id, "status": status });
+        let update = |id: &str, status: &str| json!({ "sessionUpdate": "tool_call_update", "toolCallId": id, "status": status });
+        // A reply streams from 1.2s to 1.5s: ttft 200ms, generation 300ms.
+        timing.on_update(&chunk("agent_message_chunk", "hi"), 1_200);
+        timing.on_update(&chunk("agent_thought_chunk", "hmm"), 1_500);
+        // Two calls start (2.0s, 2.1s); a waits for approval from 2.2s to 3.2s.
+        timing.on_update(&call("a", "pending"), 2_000);
+        timing.on_update(&call("b", "in_progress"), 2_100);
+        timing.ask(
+            &json!({ "toolCallId": "a", "name": "run_command" }),
+            "r1",
+            2_200,
+        );
+        timing.answered("r1", "allowed", 3_200);
+        timing.on_update(&update("b", "completed"), 3_000);
+        timing.on_update(&update("a", "completed"), 3_700);
+        // The next reply waits from the last tool's end (3.7s) to its first chunk (4.0s).
+        timing.on_update(&chunk("agent_message_chunk", "ok"), 4_000);
+        timing.on_update(&chunk("agent_message_chunk", "!"), 4_300);
+        assert_eq!(
+            timing.finish(5_000),
+            Some(ad_core::TurnTiming {
+                // 3.7s -> 4.0s plus the first wait 1.0s -> 1.2s.
+                ttft_ms: 500,
+                // 1.2s -> 1.5s and 4.0s -> 4.3s.
+                generation_ms: 600,
+                // a: 2.0s..2.2s + 3.2s..3.7s; b: 2.1s..3.0s; union 2.0s..3.0s + 3.2s..3.7s.
+                tools_ms: 1_500,
+                retry_ms: 0,
+                requests: 0,
+                retries: 0,
+            })
+        );
+    }
+
+    #[test]
+    fn a_turn_with_nothing_measured_has_no_timing() {
+        let timing = AcpTiming::new(1_000);
+        assert_eq!(timing.finish(1_000), None);
     }
 }

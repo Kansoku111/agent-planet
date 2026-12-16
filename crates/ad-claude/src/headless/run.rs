@@ -6,7 +6,7 @@
 //! left, as a turn of its own right after. `--replay-user-messages` gives a message back by
 //! its uuid when Claude Code takes it, which is how the turn knows it arrived.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -187,6 +187,162 @@ pub(super) struct Run {
     pub agy_read_only: bool,
     /// The tool a read-only AGY worker ran anyway.
     agy_breach: Option<String>,
+    /// The turn's time breakdown, from the moments its events arrived (and AGY's own step
+    /// durations where it gives them).
+    timing: Timing,
+}
+
+/// Time breakdown of one headless turn. The CLI gives no timestamps of its own (AGY's
+/// stream-json carries step durations, which win where present), so times are event arrival.
+/// Only boundaries are read: turn start, a reply's first output, its end, and tool start/end.
+/// Deltas reuse the `now` already read for the speed meter and never take a new clock.
+#[derive(Debug)]
+struct Timing {
+    /// When the model request now awaited began: the turn start, or the end of the last
+    /// reply/tool. A response that streams no deltas (a step reporting only its duration)
+    /// contributes no TTFT of its own.
+    request_start: Instant,
+    awaiting_output: bool,
+    ttft: Duration,
+    generation: Duration,
+    /// First output and latest text/thought delta of the reply now streaming.
+    reply_start: Option<Instant>,
+    last_output: Option<Instant>,
+    /// Calls running now, calls already closed, and the spans of finished calls.
+    open_tools: HashMap<String, Instant>,
+    done_tools: HashSet<String>,
+    tool_spans: Vec<(Instant, Instant)>,
+    requests: u32,
+}
+
+impl Timing {
+    fn new(started: Instant) -> Timing {
+        Timing {
+            request_start: started,
+            awaiting_output: true,
+            ttft: Duration::ZERO,
+            generation: Duration::ZERO,
+            reply_start: None,
+            last_output: None,
+            open_tools: HashMap::new(),
+            done_tools: HashSet::new(),
+            tool_spans: Vec::new(),
+            requests: 0,
+        }
+    }
+
+    /// An output of the current reply arrived: its first (text, thinking or tool call),
+    /// or a later delta/streamed block.
+    fn output(&mut self, now: Instant) {
+        if self.awaiting_output {
+            self.ttft += now.saturating_duration_since(self.request_start);
+            self.awaiting_output = false;
+        }
+        self.reply_start.get_or_insert(now);
+        self.last_output = Some(now);
+    }
+
+    /// The reply's stream ended (`message_stop`, or the result when it was cut short).
+    fn end_reply(&mut self, now: Instant) {
+        if let Some(start) = self.reply_start.take() {
+            self.generation += now.saturating_duration_since(start);
+        }
+        self.last_output = None;
+        self.request_start = now;
+        self.awaiting_output = true;
+    }
+
+    /// The reply ended with the CLI's own measurement (AGY's `duration_seconds`).
+    fn end_reply_measured(&mut self, duration_ms: u64, now: Instant) {
+        self.generation += Duration::from_millis(duration_ms);
+        self.reply_start = None;
+        self.last_output = None;
+        self.request_start = now;
+        self.awaiting_output = true;
+    }
+
+    fn tool_start(&mut self, id: &str, now: Instant) {
+        self.open_tools.entry(id.to_string()).or_insert(now);
+    }
+
+    /// A tool finished. `measured_ms` is the CLI's own duration when it gave one; that span
+    /// is placed just before the notification, and parallel calls are merged as a union.
+    fn tool_done(&mut self, id: &str, now: Instant, measured_ms: Option<u64>) {
+        if !self.done_tools.insert(id.to_string()) {
+            return;
+        }
+        let open = self.open_tools.remove(id);
+        let (start, end) = match measured_ms {
+            Some(ms) => (
+                now.checked_sub(Duration::from_millis(ms)).unwrap_or(now),
+                now,
+            ),
+            None => {
+                let start = open.unwrap_or(now);
+                (start, now.max(start))
+            }
+        };
+        self.tool_spans.push((start, end));
+        // The next model request can begin once nothing runs.
+        if self.open_tools.is_empty() {
+            self.request_start = now;
+            self.awaiting_output = true;
+        }
+    }
+
+    fn snapshot(&mut self, at: Instant, usage_requests: u32) -> Option<ad_core::TurnTiming> {
+        if let Some(start) = self.reply_start.take() {
+            let end = self.last_output.unwrap_or(at).max(start);
+            self.generation += end.saturating_duration_since(start);
+        }
+        let open: Vec<Instant> = self.open_tools.drain().map(|(_, start)| start).collect();
+        for start in open {
+            self.tool_spans.push((start, at.max(start)));
+        }
+        let tools_ms = union_ms(&mut self.tool_spans);
+        let requests = if self.requests > 0 {
+            self.requests
+        } else {
+            usage_requests
+        };
+        let ms = |duration: Duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
+        let (ttft_ms, generation_ms) = (ms(self.ttft), ms(self.generation));
+        if ttft_ms == 0 && generation_ms == 0 && tools_ms == 0 && requests == 0 {
+            return None;
+        }
+        Some(ad_core::TurnTiming {
+            ttft_ms,
+            generation_ms,
+            tools_ms,
+            retry_ms: 0,
+            requests,
+            retries: 0,
+        })
+    }
+}
+
+/// The summed length of spans, overlapping ones counted once (tools run in parallel).
+fn union_ms(spans: &mut Vec<(Instant, Instant)>) -> u64 {
+    spans.retain(|(start, end)| end > start);
+    spans.sort_by_key(|(start, _)| *start);
+    let mut total = Duration::ZERO;
+    let mut current: Option<(Instant, Instant)> = None;
+    for (start, end) in spans.drain(..) {
+        match &mut current {
+            Some((_, current_end)) if start <= *current_end => {
+                *current_end = (*current_end).max(end);
+            }
+            Some((current_start, current_end)) => {
+                total += current_end.saturating_duration_since(*current_start);
+                current = Some((start, end));
+            }
+            None => current = Some((start, end)),
+        }
+    }
+    if let Some((start, end)) = current {
+        total += end.saturating_duration_since(start);
+    }
+    u64::try_from(total.as_millis()).unwrap_or(u64::MAX)
 }
 
 impl Run {
@@ -224,6 +380,7 @@ impl Run {
             agy_started: false,
             agy_read_only: false,
             agy_breach: None,
+            timing: Timing::new(Instant::now()),
         }
     }
 
@@ -458,6 +615,32 @@ impl Run {
         })
     }
 
+    /// The time breakdown reads the stream's boundaries: a message start is a request, its
+    /// first text/thinking delta or tool call is its first output, and message_stop its end.
+    /// Deltas only reuse the `now` already read, never a new clock.
+    fn time_stream(&mut self, part: &Value, now: Instant) {
+        match part["type"].as_str() {
+            Some("message_start") => self.timing.requests += 1,
+            Some("content_block_start") if part["content_block"]["type"] == "tool_use" => {
+                self.timing.output(now);
+            }
+            Some("content_block_delta") => {
+                let delta = &part["delta"];
+                let text = match delta["type"].as_str() {
+                    Some("text_delta") => delta["text"].as_str(),
+                    Some("thinking_delta") => delta["thinking"].as_str(),
+                    Some("input_json_delta") => delta["partial_json"].as_str(),
+                    _ => None,
+                };
+                if text.is_some_and(|text| !text.is_empty()) {
+                    self.timing.output(now);
+                }
+            }
+            Some("message_stop") => self.timing.end_reply(now),
+            _ => {}
+        }
+    }
+
     /// The text and thinking of the reply give its speed. Tool arguments are not shown, so a
     /// reply that calls a tool leaves none.
     fn measure(&mut self, part: &Value, now: Instant) {
@@ -531,6 +714,8 @@ impl Run {
     }
 
     fn on_result(&mut self, event: &Value, now: Instant) -> bool {
+        // A reply cut off before its message_stop counts up to here.
+        self.timing.end_reply(now);
         self.streaming = None;
         self.result = Some(event.clone());
         self.keep_reply(event["result"].as_str().unwrap_or(""));
@@ -593,6 +778,7 @@ impl Run {
                 if !nested {
                     self.on_stream(&event["event"], pricer);
                     self.measure(&event["event"], now);
+                    self.time_stream(&event["event"], now);
                 }
                 return effects;
             }
@@ -641,6 +827,11 @@ impl Run {
                 let Some(id) = block["id"].as_str() else {
                     continue;
                 };
+                if self.timing.open_tools.contains_key(id) || self.timing.done_tools.contains(id) {
+                    // Already timed when it was first seen.
+                } else {
+                    self.timing.tool_start(id, now);
+                }
                 if name == "Monitor" {
                     self.monitor_calls.insert(id.to_string());
                 }
@@ -675,12 +866,28 @@ impl Run {
             }
             return effects;
         }
+        if event["type"] == "user" {
+            for block in event["message"]["content"].as_array().into_iter().flatten() {
+                if block["type"] == "tool_result"
+                    && let Some(id) = block["tool_use_id"].as_str()
+                {
+                    self.timing.tool_done(id, now, None);
+                }
+            }
+        }
         effects.turn_changed = events::apply_event(&mut self.turn, event, now_ms);
         effects
     }
 
-    /// Ends the turn. `before` is the session's score up to the turn.
-    pub fn finish(mut self, ended: Ended, before: Score, now_ms: i64) -> (Turn, Report) {
+    /// Ends the turn. `before` is the session's score up to the turn; `now` is when it ended
+    /// (for parts still running).
+    pub fn finish(
+        mut self,
+        ended: Ended,
+        before: Score,
+        now_ms: i64,
+        now: Instant,
+    ) -> (Turn, Report) {
         // A message Claude Code never took is said so in the turn, not dropped quietly.
         for steer in self.steers.iter().filter(|steer| !steer.taken) {
             self.turn.items.push(Item::Notice {
@@ -712,9 +919,16 @@ impl Run {
             }
         }
         let speed = self.speed.finish();
+        let usage_requests = self
+            .turn
+            .usage
+            .as_ref()
+            .map_or(0, |usage| u32::try_from(usage.requests.max(0)).unwrap_or(0));
+        let timing = self.timing.snapshot(now, usage_requests);
         let mut turn = self.turn;
         turn.background.clear();
         turn.output_speed = speed;
+        turn.timing = timing;
         turn.status = report.status;
         turn.ended_at = Some(now_ms);
         turn.stop_reason = match (report.status, &self.result) {

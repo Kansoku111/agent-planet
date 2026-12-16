@@ -88,14 +88,31 @@ impl Run {
             | match step["step_type"].as_str() {
                 Some("agent_response") => {
                     let mut changed = false;
-                    if let Some(delta) = step["thinking_delta"].as_str() {
+                    let thought = step["thinking_delta"].as_str();
+                    let text = step["text_delta"].as_str();
+                    if thought.is_some_and(|delta| !delta.is_empty())
+                        || text.is_some_and(|delta| !delta.is_empty())
+                    {
+                        // The reply's first delta ends the wait; later ones are generation.
+                        self.timing.output(now);
+                    }
+                    if let Some(delta) = thought {
                         changed |= self.append_agy(&format!("{id}-thought"), delta, true, now);
                     }
-                    if let Some(delta) = step["text_delta"].as_str() {
+                    if let Some(delta) = text {
                         changed |= self.append_agy(&id, delta, false, now);
                     }
                     if ended {
                         self.speed.pause(false);
+                        // AGY measures the step itself; its seconds win over arrival times.
+                        let measured = step["duration_seconds"]
+                            .as_f64()
+                            .filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
+                            .map(|seconds| (seconds * 1000.0).round() as u64);
+                        match measured {
+                            Some(ms) => self.timing.end_reply_measured(ms, now),
+                            None => self.timing.end_reply(now),
+                        }
                     }
                     changed
                 }
@@ -122,6 +139,7 @@ impl Run {
                         });
                         // A tool call's arguments are not shown, so they leave no speed.
                         self.speed.pause(true);
+                        self.timing.tool_start(&id, now);
                     }
                     if ended {
                         let failed = state != "DONE";
@@ -157,6 +175,12 @@ impl Run {
                                 *ended_at = Some(now_ms);
                             }
                         }
+                        // The tool step's own seconds win; otherwise its received span is used.
+                        let measured = step["duration_seconds"]
+                            .as_f64()
+                            .filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
+                            .map(|seconds| (seconds * 1000.0).round() as u64);
+                        self.timing.tool_done(&id, now, measured);
                     }
                     true
                 }
@@ -250,6 +274,7 @@ impl Run {
             .usage
             .get_or_insert_with(TurnUsage::default)
             .add(&step);
+        self.timing.requests += 1;
         true
     }
 }
@@ -264,7 +289,7 @@ fn text_of(value: &Value) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use super::*;
     use crate::headless::Cli;
@@ -290,9 +315,14 @@ mod tests {
             total_score: None,
             background: Vec::new(),
             output_speed: None,
+            timing: None,
             rev: 0,
         };
         Run::new(turn, Waits::default(), Cli::Agy)
+    }
+
+    fn end_time() -> Instant {
+        Instant::now() + Duration::from_secs(3600)
     }
 
     fn feed(run: &mut Run, lines: &str) -> Vec<Effects> {
@@ -344,6 +374,7 @@ mod tests {
             },
             Score::default(),
             99,
+            end_time(),
         );
         assert_eq!(report.status, TurnStatus::Done);
         assert_eq!(report.text, "hello from probe\n");
@@ -366,6 +397,19 @@ mod tests {
                 points: 0.0,
                 priced: 0,
                 unpriced: 2
+            }
+        );
+        // The tool step's duration_seconds wins, the reply steps' durations are summed,
+        // and TTFT is arrival time since the tool ended (the first response had no delta).
+        assert_eq!(
+            turn.timing.unwrap(),
+            ad_core::TurnTiming {
+                ttft_ms: 100,
+                generation_ms: 7700,
+                tools_ms: 370,
+                retry_ms: 0,
+                requests: 2,
+                retries: 0,
             }
         );
     }
@@ -413,6 +457,7 @@ mod tests {
             },
             Score::default(),
             99,
+            end_time(),
         );
         assert_eq!(report.status, TurnStatus::Error);
         assert_eq!(report.error.as_deref(), Some("invalid model selection"));
@@ -440,6 +485,7 @@ mod tests {
             },
             Score::default(),
             99,
+            end_time(),
         );
         let usage = turn.usage.unwrap();
         assert_eq!((usage.requests, usage.input, usage.output), (1, 116, 7));
@@ -480,6 +526,7 @@ mod tests {
             },
             Score::default(),
             99,
+            end_time(),
         );
         assert_eq!(report.status, TurnStatus::Error);
         assert!(report.error.unwrap().contains("write_to_file"));
@@ -489,7 +536,12 @@ mod tests {
     fn nothing_is_steered_into_a_running_turn() {
         let mut run = run();
         assert_eq!(run.steer("もうひとつ"), None);
-        let (_, report) = run.finish(Ended::NotStarted("no agy".into()), Score::default(), 99);
+        let (_, report) = run.finish(
+            Ended::NotStarted("no agy".into()),
+            Score::default(),
+            99,
+            end_time(),
+        );
         assert_eq!(
             report.error.as_deref(),
             Some("Antigravity を起動できませんでした: no agy")

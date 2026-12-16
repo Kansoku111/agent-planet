@@ -47,6 +47,7 @@ impl Fed {
             total_score: None,
             background: Vec::new(),
             output_speed: None,
+            timing: None,
             rev: 0,
         };
         let waits = Waits {
@@ -77,7 +78,8 @@ impl Fed {
     }
 
     fn end(self, ended: Ended) -> (Turn, Report) {
-        self.run.finish(ended, Score::default(), 20)
+        let end = self.start + Duration::from_secs(3600);
+        self.run.finish(ended, Score::default(), 20, end)
     }
 
     fn exit(self, code: i32) -> (Turn, Report) {
@@ -530,4 +532,64 @@ fn failures_say_what_went_wrong() {
     assert_eq!(report.error.as_deref(), Some("確認してください"));
     let (turn, _) = Fed::new().end(Ended::Closing);
     assert_eq!(turn.error.unwrap().message, CUT_OFF);
+}
+
+#[test]
+fn a_streamed_turn_times_its_replies_and_the_union_of_parallel_tools() {
+    let mut fed = Fed::new();
+    // Measure from the synthetic clock rather than the few microseconds since Fed::new.
+    fed.run.timing = Timing::new(fed.start);
+    let part = |event: Value| json!({ "type": "stream_event", "event": event });
+    let delta = |text: &str| {
+        part(json!({ "type": "content_block_delta", "index": 0,
+            "delta": { "type": "text_delta", "text": text } }))
+    };
+    let message_start = |id: &str| {
+        part(json!({ "type": "message_start", "message": { "id": id, "model": "claude" } }))
+    };
+    let stop = || part(json!({ "type": "message_stop" }));
+
+    fed.at(0, message_start("m1"));
+    fed.at(2, delta("a"));
+    // A delta between the first and the end does not move either boundary.
+    fed.at(4, delta("b"));
+    fed.at(5, stop());
+    // Two calls start together; the later one ends first.
+    fed.at(
+        6,
+        json!({ "type": "assistant", "message": { "id": "m1", "content": [
+            { "type": "tool_use", "id": "a", "name": "Bash", "input": {} },
+            { "type": "tool_use", "id": "b", "name": "Read", "input": {} } ] } }),
+    );
+    let result_of = |id: &str| {
+        json!({ "type": "user", "message": { "content": [
+            { "type": "tool_result", "tool_use_id": id, "content": "ok" } ] } })
+    };
+    fed.at(7, result_of("b"));
+    fed.at(9, result_of("a"));
+    fed.at(11, message_start("m2"));
+    fed.at(12, delta("z"));
+    fed.at(15, stop());
+    fed.at(16, result("done"));
+    let (turn, _) = fed.exit(0);
+    // The second request waited from the last tool's end (9s) to its first delta (12s);
+    // the first waited from the turn start (0s) to its first delta (2s).
+    // Generation: 2s..5s and 12s..15s. Tools: 6s..9s (b's 6s..7s is inside).
+    assert_eq!(
+        turn.timing.unwrap(),
+        ad_core::TurnTiming {
+            ttft_ms: 5_000,
+            generation_ms: 6_000,
+            tools_ms: 3_000,
+            retry_ms: 0,
+            requests: 2,
+            retries: 0,
+        }
+    );
+
+    // A turn that measured nothing carries no timing.
+    let mut fed = Fed::new();
+    fed.event(result("done"));
+    let (turn, _) = fed.exit(0);
+    assert!(turn.timing.is_none());
 }

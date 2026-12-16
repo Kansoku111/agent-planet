@@ -167,6 +167,9 @@ pub struct Turn {
     /// Only a turn run without a terminal measures it; once over, it keeps the settled one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output_speed: Option<crate::speed::Speed>,
+    /// Time breakdown (headless runs; the TUI transcript cannot separate its parts).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timing: Option<ad_core::TurnTiming>,
     #[serde(skip)]
     pub(crate) rev: u64,
 }
@@ -463,6 +466,7 @@ impl Conversation {
             total_score: None,
             background: Vec::new(),
             output_speed: None,
+            timing: None,
             rev: 0,
         });
         self.touch(self.turns.len() - 1);

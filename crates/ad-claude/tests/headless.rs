@@ -546,6 +546,11 @@ async fn the_speed_of_a_reply_is_shown_while_it_arrives_and_kept_with_the_turn()
     );
     assert_eq!(turn["outputSpeed"]["state"], "done", "{turn}");
     assert!(turn["outputSpeed"]["tokensPerSecond"].as_f64().unwrap() > 10.0);
+    // The streamed reply also carries the received time breakdown.
+    let timing = &turn["timing"];
+    assert_eq!(timing["requests"], 1, "{turn}");
+    assert!(timing["ttftMs"].as_u64().is_some(), "{turn}");
+    assert!(timing["generationMs"].as_u64().unwrap() >= 1_000, "{turn}");
     runner.flush().await;
     let saved = std::fs::read_to_string(setup.path("runs").join(format!("{id}.json"))).unwrap();
     assert!(saved.contains("tokensPerSecond"));

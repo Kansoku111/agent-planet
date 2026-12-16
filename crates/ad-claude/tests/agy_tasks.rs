@@ -188,6 +188,10 @@ async fn a_turn_is_echoed_and_the_next_one_reuses_the_session() {
     assert_eq!(turns[0]["status"], "done");
     assert_eq!(turns[0]["usage"]["input"], 100);
     assert_eq!(turns[0]["user"]["text"], "hello there");
+    // ACP gives no request count: the timing keeps it 0 rather than guessing.
+    assert!(turns[0]["timing"].is_object(), "{}", turns[0]["timing"]);
+    assert_eq!(turns[0]["timing"]["requests"], 0);
+    assert_eq!(turns[0]["timing"]["retries"], 0);
     let meta = runner.meta(&id).unwrap();
     assert_eq!(meta.title, "hello there");
     assert_eq!(meta.usage.unwrap()["used"], 120);
