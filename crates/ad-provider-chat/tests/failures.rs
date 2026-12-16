@@ -43,6 +43,18 @@ async fn retries_transient_failures_until_a_reply_arrives() {
     assert_eq!(run.message.stop_reason, StopReason::Stop, "{:?}", run.message.error);
     assert_eq!(run.message.content, [ContentBlock::text("hello")]);
     assert_eq!(server.requests().len(), 7);
+    // Each resend inside the provider tells the caller how long it waits, so the
+    // agent can count that time as retry instead of TTFT.
+    let retries: Vec<u64> = run
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            StreamEvent::Retry { delay_ms } => Some(*delay_ms),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(retries.len(), 6, "{:?}", run.events);
+    assert_eq!(retries[1], 20);
     let requests = server.requests();
     assert!(
         requests.iter().all(|r| r.body == requests[0].body),

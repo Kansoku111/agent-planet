@@ -207,6 +207,7 @@ impl Run {
                 // nothing to strip.
                 if failure.is_invalid_thinking_signature() && request::strip_thinking(&mut plan.body) {
                     tracing::warn!("retrying without earlier thinking blocks: {}", failure.message);
+                    let _ = self.events.send(StreamEvent::Retry { delay_ms: 0 });
                     continue;
                 }
                 let allowed = !policy.require_retry_after || failure.retry_after.is_some();
@@ -221,6 +222,9 @@ impl Run {
                                 "retrying: {}",
                                 failure.message
                             );
+                            let _ = self.events.send(StreamEvent::Retry {
+                                delay_ms: delay.as_millis() as u64,
+                            });
                             tokio::select! {
                                 biased;
                                 () = self.cancel.cancelled() => {

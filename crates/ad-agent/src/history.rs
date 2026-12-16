@@ -184,6 +184,7 @@ impl PartialResponse {
                 }
             }
             StreamEvent::Start
+            | StreamEvent::Retry { .. }
             | StreamEvent::ToolCallEnd { .. }
             | StreamEvent::Done { .. }
             | StreamEvent::Error { .. } => {}

@@ -20,6 +20,8 @@ use tokio::sync::{Semaphore, mpsc};
 
 pub enum Step {
     Event(StreamEvent),
+    /// このミリ秒だけ待つ（仮想時間ではなく実時間）。
+    Sleep(u64),
     /// テストが許可を足すまで止まる。
     Wait(Arc<Semaphore>),
     /// 中断されるまで止まる。
@@ -142,6 +144,14 @@ fn play(steps: VecDeque<Step>, cancel: CancellationToken) -> BoxStream<'static, 
                             return Some((aborted(&text), (steps, cancel, text, true)));
                         }
                         return Some((event, (steps, cancel, text, last)));
+                    }
+                    Step::Sleep(ms) => {
+                        tokio::select! {
+                            _ = tokio::time::sleep(Duration::from_millis(ms)) => continue,
+                            _ = cancel.cancelled() => {
+                                return Some((aborted(&text), (steps, cancel, text, true)));
+                            }
+                        }
                     }
                     Step::Wait(gate) => {
                         tokio::select! {

@@ -4,7 +4,7 @@ import {
   Info, ListChecks, Loader2, MonitorCog, Search, ShieldQuestion, SquareTerminal, Wrench, X,
 } from 'lucide-react'
 import { act, attachmentUrl, isImageAttachment, setSubagentPanel, useStore, type State } from '../store'
-import type { ImageRef, NoticeItem, PlanItem, SteerItem, SubagentInfo, TextItem, ToolItem, Turn, TurnItem, TurnUsage, UsageScore } from '../types'
+import type { ImageRef, NoticeItem, PlanItem, SteerItem, SubagentInfo, TextItem, ToolItem, Turn, TurnItem, TurnTiming, TurnUsage, UsageScore } from '../types'
 import { UsageCost } from './UsageCost'
 import { approvalText, duration, fileChanges, formatTokens, formatTokensExact, formatUsd, summarizeTool, toolArgs, usageModelId, type DiffLine, type ToolIcon } from '../util'
 import { CopyButton, Markdown } from './Markdown'
@@ -409,6 +409,27 @@ function UsageLine({ usage, taskCost, speed, score, previousLegacyEstimate }: { 
   )
 }
 
+/** Sub-minute parts keep one decimal so a short wait is not shown as 0秒. */
+function timingSeconds(ms: number) {
+  const seconds = ms / 1000
+  if (seconds < 0.1) return '0.1秒未満'
+  if (seconds < 10) return `${(Math.round(seconds * 10) / 10).toFixed(1).replace(/\.0$/, '')}秒`
+  return `${Math.round(seconds)}秒`
+}
+
+/** One short line under the worked row, shown only when its steps are open. */
+function TurnTimingLine({ timing }: { timing: TurnTiming }) {
+  const parts = [
+    timing.ttftMs > 0 ? `応答待ち ${timingSeconds(timing.ttftMs)}` : null,
+    timing.generationMs > 0 ? `生成 ${timingSeconds(timing.generationMs)}` : null,
+    timing.toolsMs > 0 ? `ツール ${timingSeconds(timing.toolsMs)}` : null,
+    timing.retryMs > 0 ? `再試行 ${timingSeconds(timing.retryMs)}` : null,
+  ].filter(Boolean)
+  if (!parts.length) return null
+  const detail = `リクエスト ${timing.requests} 回${timing.retries > 0 ? `（再試行 ${timing.retries} 回）` : ''}`
+  return <div className="turn-timing" title={detail}>{parts.join(' · ')}</div>
+}
+
 const CLAUDE_LOGIN_MESSAGE = 'Claude Code のログインが切れました。ターミナルで /login を実行してください。'
 
 export const TurnView = memo(function TurnView({ turn, workspace, taskCost = null, taskScore, hideUser = false, onClaudeLogin }: {
@@ -436,6 +457,7 @@ export const TurnView = memo(function TurnView({ turn, workspace, taskCost = nul
   const toolCount = turn.items.filter((item) => item.type === 'tool' && !item.parentCallId).length
   const showSteps = running || !finalAnswer || expanded
   const foldable = finalAnswer && work.length > 0
+  const showTiming = !running && turn.timing && (!foldable || expanded)
   // Every finished turn shows how long it took, even with nothing to fold.
   const workedLabel = !running && turn.endedAt ? (
     <>
@@ -464,6 +486,8 @@ export const TurnView = memo(function TurnView({ turn, workspace, taskCost = nul
       ) : (
         <div className="worked static">{workedLabel}</div>
       ))}
+
+      {showTiming && turn.timing && <TurnTimingLine timing={turn.timing} />}
 
       {showSteps && work.length > 0 && (
         <div className={`steps ${finalAnswer ? 'folded' : ''}`}>

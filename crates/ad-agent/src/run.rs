@@ -3,6 +3,7 @@
 
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use ad_core::{
     AgentEvent, AssistantMessage, CancellationToken, Context, Message, ModelRef, Provider,
@@ -22,7 +23,7 @@ use crate::history::{
 };
 use crate::hooks::{ContextPurpose, EndDecision, EndInfo, TurnDecision, TurnInfo};
 use crate::repetition::RepetitionTracker;
-use crate::request::{StreamLimits, collect};
+use crate::request::{StreamLimits, StreamTiming, collect};
 use crate::retry::{
     EMPTY_RESPONSE_ERROR, ErrorKind, RetryAttempts, is_empty_overflow, is_silent_overflow,
 };
@@ -238,6 +239,7 @@ pub(crate) async fn execute(
         truncated_calls: 0,
         overflow_retries: 0,
         pressure_compaction_stopped: false,
+        timing: TimingAccum::default(),
     };
     let driven = AssertUnwindSafe(run.drive(input)).catch_unwind().await;
     match driven {
@@ -271,6 +273,34 @@ struct Run {
     /// 事前の要約が失敗したり効かなかったりしたら、この実行では繰り返さない
     /// (毎ターン要約の要求を払い続けないため)。超過エラーからの回復は残る。
     pressure_compaction_stopped: bool,
+    /// いまのターン（モデル要求 1 回と、その後のツール実行）の時間の内訳。
+    timing: TimingAccum,
+}
+
+/// ターンの時間の集計。測るのは要求の開始・最初の出力・終わり、ツールの開始と
+/// 終わり、再試行の区切りだけで、デルタごとには時刻を読まない。
+#[derive(Clone, Debug, Default)]
+struct TimingAccum {
+    ttft: Duration,
+    generation: Duration,
+    tools: Duration,
+    retry: Duration,
+    requests: u32,
+    retries: u32,
+}
+
+impl TimingAccum {
+    fn snapshot(&self) -> ad_core::TurnTiming {
+        let ms = |duration: Duration| duration.as_millis() as u64;
+        ad_core::TurnTiming {
+            ttft_ms: ms(self.ttft),
+            generation_ms: ms(self.generation),
+            tools_ms: ms(self.tools),
+            retry_ms: ms(self.retry),
+            requests: self.requests,
+            retries: self.retries,
+        }
+    }
 }
 
 /// 1 回の要求で得た応答 (履歴に入れた後)。
@@ -293,6 +323,7 @@ impl Run {
         let mut pending = input;
         loop {
             self.shared.lock().emit_agent(AgentEvent::TurnStart);
+            self.timing = TimingAccum::default();
             self.commit_inputs(std::mem::take(&mut pending));
             if self.cancel.is_cancelled() {
                 return self.end(RunStatus::Aborted);
@@ -358,7 +389,7 @@ impl Run {
                     })
                     .collect()
             } else {
-                let outputs = execute_batch(
+                let (outputs, tool_time) = execute_batch(
                     &self.shared,
                     &self.cancel,
                     &turn.tools,
@@ -367,6 +398,7 @@ impl Run {
                     &self.repetition,
                 )
                 .await;
+                self.timing.tools += tool_time;
                 repeated = self.check_repetition(&calls, &outputs, &mut reminders);
                 outputs
             };
@@ -553,10 +585,12 @@ impl Run {
         results
     }
 
-    fn end_turn(&self, reply: &AssistantMessage, results: &[ToolResultMessage]) {
+    fn end_turn(&mut self, reply: &AssistantMessage, results: &[ToolResultMessage]) {
+        let timing = self.timing.snapshot();
         self.shared.lock().emit_agent(AgentEvent::TurnEnd {
             message: Message::Assistant(reply.clone()),
             tool_results: results.iter().cloned().map(Message::ToolResult).collect(),
+            timing: Some(timing),
         });
     }
 
@@ -708,7 +742,8 @@ impl Run {
             tracing::debug!(target: "ad_agent::context", estimate = ?crate::context_breakdown(
                 &context.system_prompt, &context.tools, &context.messages
             ), "model request");
-            let mut reply = self
+            let started = Instant::now();
+            let (mut reply, streamed) = self
                 .stream(
                     current.provider.as_ref(),
                     &current.model,
@@ -716,8 +751,13 @@ impl Run {
                     &current.options,
                 )
                 .await;
+            let elapsed = started.elapsed();
             add_usage(&mut self.usage, &reply.usage);
+            self.timing.requests += 1 + streamed.internal_retries;
+            self.timing.retries += streamed.internal_retries;
 
+            // 失敗して捨てる要求は、まるごと再試行の時間に数える。
+            let mut discarded = false;
             let kind = match reply.stop_reason {
                 StopReason::Aborted => None,
                 StopReason::Error => Some(self.shared.hooks.classify_error(&reply)),
@@ -771,7 +811,9 @@ impl Run {
                         reply.stop_reason = StopReason::Aborted;
                         reply.error = None;
                     } else if summarized || pruned.is_some() {
-                        // 要約できなくても、削った分で通ることがある。
+                        // 要約できなくても、削った分で通ることがある。捨てた要求は再試行に数える。
+                        self.timing.retry += elapsed;
+                        self.timing.retries += 1;
                         continue;
                     }
                 }
@@ -785,16 +827,31 @@ impl Run {
                         retry.max_attempts,
                         retry.delay.as_millis() as u64,
                     );
+                    self.timing.retry += elapsed;
+                    self.timing.retries += 1;
+                    discarded = true;
                     tokio::select! {
                         biased;
                         _ = self.cancel.cancelled() => {
                             reply.stop_reason = StopReason::Aborted;
                             reply.error = None;
                         }
-                        _ = tokio::time::sleep(retry.delay) => continue,
+                        _ = tokio::time::sleep(retry.delay) => {
+                            self.timing.retry += retry.delay;
+                            continue;
+                        }
                     }
                 }
                 _ => {}
+            }
+            // 最後の要求（プロバイダー内の再試行を含む）の内訳。
+            // 捨てた要求の時間は上で再試行に数え済みなので、二重に足さない。
+            if !discarded {
+                self.timing.retry += streamed.internal_retry;
+                if let Some(first) = streamed.first_output {
+                    self.timing.ttft += first;
+                }
+                self.timing.generation += streamed.generation;
             }
             self.commit(Message::Assistant(reply.clone()));
             return Ok(turn(reply));
@@ -840,7 +897,7 @@ impl Run {
         model: &ModelRef,
         context: &Context,
         options: &StreamOptions,
-    ) -> AssistantMessage {
+    ) -> (AssistantMessage, StreamTiming) {
         let shared = &self.shared;
         let mut on_event = |event: &StreamEvent| {
             let mut state = shared.lock();

@@ -1612,6 +1612,14 @@ select:focus {
   color: var(--text-subtle);
 }
 
+.turn-timing {
+  align-self: flex-start;
+  color: var(--text-subtle);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  cursor: default;
+}
+
 .chev {
   flex: none;
   color: var(--text-subtle);

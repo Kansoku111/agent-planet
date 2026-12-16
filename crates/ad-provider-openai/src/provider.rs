@@ -379,6 +379,9 @@ async fn run(
         };
         retries += 1;
         tracing::warn!(retry = retries, ?delay, %error, "retrying the model request");
+        output.emit(StreamEvent::Retry {
+            delay_ms: delay.as_millis() as u64,
+        });
         tokio::select! {
             biased;
             _ = cancel.cancelled() => {

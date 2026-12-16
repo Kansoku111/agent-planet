@@ -494,7 +494,7 @@ AG の場合、親とのやり取りは元の ACP セッションで行う。親
 |---|---|---|
 | 全体 | `AppState`、`Settings`、`Accounts`、`Catalog`、`CatalogModel`、`Effort`、`LoginState`、`Updates`、`UpdateChannel`、`AppRelease`、`ModelUpdate`、`AddedModel`、`CommandCodeSync`、`RemoteAccessState` | hello、設定・更新系 |
 | 設定の中身 | `UsageDisplay`、`CustomInstructionItem`、`SubagentRoute`、`RouteParent`、`TeamSettings`、`TeamModelChoice`、`TeamPreset`、`TeamPersonalizeMode`、`TeamProvider`、`TeamTier` | `Settings` |
-| 通常タスク | `ThreadSummary`、`ThreadStatus`、`PermissionMode`、`ToolMode`、`Turn`、`TurnItem`（`ToolItem`、`TextItem`、`NoticeItem`、`PlanItem`、`SteerItem`）、`PermissionOption`、`TurnUsage`、`OutputSpeed`、`ImageRef`、`Attachment` | `thread.*`、`turn` |
+| 通常タスク | `ThreadSummary`、`ThreadStatus`、`PermissionMode`、`ToolMode`、`Turn`、`TurnItem`（`ToolItem`、`TextItem`、`NoticeItem`、`PlanItem`、`SteerItem`）、`PermissionOption`、`TurnUsage`、`OutputSpeed`、`TurnTiming`（新版、camelCase。`turn.timing`）、`ImageRef`、`Attachment` | `thread.*`、`turn` |
 | 端末 | `TerminalSummary` | `terminal.*` |
 | GP | `CodexTaskSummary`、`CodexModel`、`CodexPermission`、`CodexQuestion` | `codex.*` |
 | AG（新版のみ） | `AgyTaskSummary`、`AgyMode`、`AgyModel`、`AgyStatus` | `agy.task.*`、hello |

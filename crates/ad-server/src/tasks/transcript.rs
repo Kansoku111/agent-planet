@@ -332,6 +332,17 @@ impl Recorder {
         value
     }
 
+    /// Adds one agent turn's time breakdown to the conversation turn.
+    pub fn turn_timing(&mut self, turn: &mut Turn, timing: &ad_core::TurnTiming) {
+        let total = turn.timing.get_or_insert_with(ad_core::TurnTiming::default);
+        total.ttft_ms += timing.ttft_ms;
+        total.generation_ms += timing.generation_ms;
+        total.tools_ms += timing.tools_ms;
+        total.retry_ms += timing.retry_ms;
+        total.requests += timing.requests;
+        total.retries += timing.retries;
+    }
+
     /// The failed response is thrown away, so what it streamed goes too.
     pub fn retrying(&mut self, turn: &mut Turn, text: String) {
         let partial: Vec<String> = self.blocks.drain().map(|(_, id)| id).collect();
@@ -460,6 +471,36 @@ mod tests {
             "id": "t", "startedAt": 1, "status": "running", "user": { "text": "hi" },
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn timing_of_each_request_adds_up_on_the_turn() {
+        let (mut turn, mut recorder) = (turn(), Recorder::default());
+        let first = ad_core::TurnTiming {
+            ttft_ms: 20,
+            generation_ms: 100,
+            tools_ms: 0,
+            retry_ms: 5,
+            requests: 1,
+            retries: 1,
+        };
+        let second = ad_core::TurnTiming {
+            ttft_ms: 30,
+            generation_ms: 200,
+            tools_ms: 400,
+            retry_ms: 0,
+            requests: 2,
+            retries: 0,
+        };
+        recorder.turn_timing(&mut turn, &first);
+        recorder.turn_timing(&mut turn, &second);
+        let timing = turn.timing.unwrap();
+        assert_eq!(timing.ttft_ms, 50);
+        assert_eq!(timing.generation_ms, 300);
+        assert_eq!(timing.tools_ms, 400);
+        assert_eq!(timing.retry_ms, 5);
+        assert_eq!(timing.requests, 3);
+        assert_eq!(timing.retries, 1);
     }
 
     #[test]

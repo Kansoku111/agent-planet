@@ -603,12 +603,17 @@ async fn a_refusal_that_says_when_to_come_back_is_sent_again() {
     })
     .await;
     let provider = api_provider(&server);
-    assert_eq!(
-        text_of(&done(
-            &run(&provider, &model("openai"), &context(), &options("s")).await
-        )),
-        "ok"
-    );
+    let events = run(&provider, &model("openai"), &context(), &options("s")).await;
+    let retries: Vec<u64> = events
+        .iter()
+        .filter_map(|event| match event {
+            StreamEvent::Retry { delay_ms } => Some(*delay_ms),
+            _ => None,
+        })
+        .collect();
+    // Both refusals before any output are reported, so the agent counts them as retries.
+    assert_eq!(retries, [20, 0], "{events:?}");
+    assert_eq!(text_of(&done(&events)), "ok");
     assert_eq!(server.count("POST"), 3);
     // Every attempt sends the same request.
     let bodies: Vec<String> = server.seen().into_iter().map(|s| s.body).collect();

@@ -33,6 +33,8 @@ enum Step {
     Fail(&'static str),
     /// Streams an answer over almost two seconds.
     Paced,
+    /// Waits before the first delta (about 120 ms), then streams for about 160 ms.
+    Timed,
     /// `update_goal` with this action on the goal the `/goal` message named.
     Goal(&'static str),
     /// Waits for the test, then answers with the step.
@@ -148,7 +150,9 @@ fn answer(step: &Step, call: usize) -> Vec<StreamEvent> {
             message.error = Some(error.to_string());
             vec![StreamEvent::Start, StreamEvent::Error { message }]
         }
-        Step::Hang | Step::Paced | Step::Goal(_) | Step::After(..) => unreachable!(),
+        Step::Hang | Step::Paced | Step::Timed | Step::Goal(_) | Step::After(..) => {
+            unreachable!()
+        }
     }
 }
 
@@ -208,6 +212,25 @@ impl Provider for Script {
                 (0, delta("a")),
                 (1100, delta(&text)),
                 (700, StreamEvent::Done { message }),
+            ];
+            return Ok(futures::stream::iter(events)
+                .then(|(wait, event)| async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
+                    event
+                })
+                .boxed());
+        }
+        if let Step::Timed = step {
+            let delta = |text: &str| StreamEvent::TextDelta {
+                index: 0,
+                delta: text.into(),
+            };
+            let message = reply(vec![ContentBlock::text("ab")], StopReason::Stop);
+            let events = [
+                (0, StreamEvent::Start),
+                (120, delta("a")),
+                (160, delta("b")),
+                (0, StreamEvent::Done { message }),
             ];
             return Ok(futures::stream::iter(events)
                 .then(|(wait, event)| async move {
@@ -1569,6 +1592,44 @@ async fn the_speed_of_an_answer_is_sent_while_it_arrives_and_kept_with_the_turn(
     assert!((1.0..10.0).contains(&rate), "{rate}");
     let kept = window.ok("thread.get", json!({ "threadId": thread })).await;
     assert_eq!(kept["turns"][0]["outputSpeed"], turn["outputSpeed"]);
+    running.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_turn_keeps_its_time_breakdown_after_a_restart() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let script = Script::new([Step::Timed]);
+    let (running, mut window) = start(&folder, &script).await;
+    let thread = create(&mut window, &work, "read-only", "計測して").await;
+    let turn = window.turn_ended(&thread).await;
+    assert_eq!(turn["status"], "done", "{turn}");
+    let timing = &turn["timing"];
+    let ttft = timing["ttftMs"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("{timing}"));
+    let generation = timing["generationMs"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("{timing}"));
+    assert!((90..500).contains(&ttft), "{timing}");
+    assert!((110..600).contains(&generation), "{timing}");
+    assert_eq!(timing["toolsMs"], 0, "{timing}");
+    assert_eq!(timing["retryMs"], 0, "{timing}");
+    assert_eq!(timing["requests"], 1, "{timing}");
+    assert_eq!(timing["retries"], 0, "{timing}");
+
+    // Saved with the turn, and read back by a restarted server.
+    let file = folder
+        .paths()
+        .home
+        .join("threads")
+        .join(format!("{thread}.json"));
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+    assert_eq!(&saved["turns"][0]["timing"], timing);
+    running.stop().await.unwrap();
+    let (running, mut window) = start(&folder, &script).await;
+    let got = window.ok("thread.get", json!({ "threadId": thread })).await;
+    assert_eq!(&got["turns"][0]["timing"], timing);
     running.stop().await.unwrap();
 }
 

@@ -460,6 +460,7 @@ pub(crate) async fn summarize(
     let mut retries = RetryAttempts::default();
     let mut shortened = false;
     loop {
+        // Summaries are not part of the turn's timing breakdown (other time).
         let reply = collect(
             request.provider,
             &model,
@@ -469,7 +470,8 @@ pub(crate) async fn summarize(
             limits,
             &mut |_| {},
         )
-        .await;
+        .await
+        .0;
         add_usage(&mut usage, &reply.usage);
         let failure = |error: String, aborted: bool| SummaryFailure {
             error,

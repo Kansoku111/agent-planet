@@ -3,6 +3,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use ad_core::{AgentEvent, CancellationToken, ContentBlock, Tool, ToolContext, ToolOutput};
 use serde_json::Value;
@@ -26,7 +27,8 @@ pub(crate) struct Call {
 
 enum Slot {
     Ready(ToolOutput),
-    Running(JoinHandle<ToolOutput>),
+    /// 結果と、ツールの実行区間（開始・終了）。
+    Running(JoinHandle<(ToolOutput, Instant, Instant)>),
 }
 
 pub(crate) fn emit_start(shared: &Shared, call: &Call) {
@@ -83,6 +85,7 @@ pub(crate) fn reject_all(shared: &Shared, calls: &[Call], reason: &str) -> Vec<T
 }
 
 /// 結果を呼び出し順に返す。中断しても、呼び出しの数だけ結果がある。
+/// あわせて、実行したツールの区間の和集合（並列の重なりを二重に数えない）を返す。
 pub(crate) async fn execute_batch(
     shared: &Arc<Shared>,
     cancel: &CancellationToken,
@@ -90,8 +93,10 @@ pub(crate) async fn execute_batch(
     context: &ToolContext,
     calls: &[Call],
     repetition: &RepetitionTracker,
-) -> Vec<ToolOutput> {
+) -> (Vec<ToolOutput>, Duration) {
     let mut slots: Vec<Slot> = Vec::with_capacity(calls.len());
+    // 各ツールの実行区間。開始と終了の 2 回だけ記録する。
+    let spans: Arc<Mutex<Vec<(Instant, Instant)>>> = Arc::default();
     let mut scheduled: Vec<(String, String)> = Vec::new();
     for call in calls {
         emit_start(shared, call);
@@ -120,7 +125,7 @@ pub(crate) async fn execute_batch(
             ToolExecution::ParallelReadOnly => tool.mutates(),
         };
         if exclusive {
-            join_running(shared, calls, &mut slots).await;
+            join_running(shared, calls, &mut slots, &spans).await;
         }
         // 権限確認や前の実行を待つ間に中断されたら、始めない。
         if cancel.is_cancelled() {
@@ -139,24 +144,70 @@ pub(crate) async fn execute_batch(
             arguments,
         ))));
         if exclusive {
-            join_running(shared, calls, &mut slots).await;
+            join_running(shared, calls, &mut slots, &spans).await;
         }
     }
-    join_running(shared, calls, &mut slots).await;
-    slots
-        .into_iter()
-        .map(|slot| match slot {
-            Slot::Ready(output) => output,
-            Slot::Running(_) => unreachable!("every task was joined"),
-        })
-        .collect()
+    join_running(shared, calls, &mut slots, &spans).await;
+    let spans = spans.lock().unwrap_or_else(|p| p.into_inner());
+    let time = union_duration(&spans);
+    (
+        slots
+            .into_iter()
+            .map(|slot| match slot {
+                Slot::Ready(output) => output,
+                Slot::Running(_) => unreachable!("every task was joined"),
+            })
+            .collect(),
+        time,
+    )
 }
 
-async fn join_running(shared: &Shared, calls: &[Call], slots: &mut [Slot]) {
+/// 区間の和集合の長さ。並列に走ったツールの重なりを二重に数えない。
+fn union_duration(spans: &[(Instant, Instant)]) -> Duration {
+    let mut sorted: Vec<(Instant, Instant)> = spans
+        .iter()
+        .copied()
+        .filter(|(start, end)| end > start)
+        .collect();
+    sorted.sort_by_key(|(start, _)| *start);
+    let mut total = Duration::ZERO;
+    let mut current: Option<(Instant, Instant)> = None;
+    for (start, end) in sorted {
+        match &mut current {
+            Some((_, current_end)) if start <= *current_end => {
+                if end > *current_end {
+                    *current_end = end;
+                }
+            }
+            Some(_) => {
+                let (current_start, current_end) = current.replace((start, end)).unwrap();
+                total += current_end - current_start;
+            }
+            None => current = Some((start, end)),
+        }
+    }
+    if let Some((start, end)) = current {
+        total += end - start;
+    }
+    total
+}
+
+async fn join_running(
+    shared: &Shared,
+    calls: &[Call],
+    slots: &mut [Slot],
+    spans: &Mutex<Vec<(Instant, Instant)>>,
+) {
     for (index, slot) in slots.iter_mut().enumerate() {
         if let Slot::Running(task) = slot {
             let output = match task.await {
-                Ok(output) => output,
+                Ok((output, started, ended)) => {
+                    spans
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .push((started, ended));
+                    output
+                }
                 Err(error) => {
                     // 差し込み口が panic した場合。終了の通知がまだなので配る。
                     let output = ToolOutput::error(format!("Tool execution failed: {error}"));
@@ -237,7 +288,9 @@ async fn run_one(
     call_id: String,
     name: String,
     arguments: Value,
-) -> ToolOutput {
+) -> (ToolOutput, Instant, Instant) {
+    // ツールの実行だけを測る。承認待ち（prepare）と後処理のフックは含めない。
+    let started = Instant::now();
     let grace = shared.settings.tool_abort_grace;
     let mutates = tool.mutates();
     let accepting = Arc::new(AtomicBool::new(true));
@@ -275,6 +328,7 @@ async fn run_one(
         finished = &mut execution => Some(finished),
         _ = cancel.cancelled() => timeout(grace, &mut execution).await.ok(),
     };
+    let ended = Instant::now();
     {
         let _state = shared.lock();
         accepting.store(false, Ordering::SeqCst);
@@ -303,7 +357,7 @@ async fn run_one(
         _ = async { cancel.cancelled().await; sleep(grace).await } => ToolOutput::error(ABORTED_TEXT),
     };
     emit_end(&shared, &call_id, &output);
-    output
+    (output, started, ended)
 }
 
 /// 打ち切ったツールは、最後の途中経過までを残す。
@@ -312,4 +366,24 @@ fn aborted_output(latest: Option<ToolOutput>) -> ToolOutput {
     output.content.push(ContentBlock::text(ABORTED_TEXT));
     output.is_error = true;
     output
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parallel_tool_spans_are_counted_once() {
+        let base = Instant::now();
+        let ms = |n: u64| base + Duration::from_millis(n);
+        // 0-100 と 50-150 は重なるので 150。150-200 は続き。300-310 は別。
+        let spans = [
+            (ms(0), ms(100)),
+            (ms(50), ms(150)),
+            (ms(150), ms(200)),
+            (ms(300), ms(310)),
+        ];
+        assert_eq!(union_duration(&spans), Duration::from_millis(210));
+        assert_eq!(union_duration(&[]), Duration::ZERO);
+    }
 }

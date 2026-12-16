@@ -223,6 +223,7 @@ impl Tasks {
             items: Vec::new(),
             usage: None,
             output_speed: None,
+            timing: None,
             extra: Map::new(),
         };
         let receipt = Receipt {

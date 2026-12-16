@@ -317,6 +317,18 @@ export interface OutputSpeed {
   basis?: 'usage'
 }
 
+/** Time breakdown of a turn (Rpi). Milliseconds; absent parts are zero. */
+export interface TurnTiming {
+  /** Waiting for the first output of the model requests (retries not included). */
+  ttftMs: number
+  generationMs: number
+  toolsMs: number
+  retryMs: number
+  /** Model requests sent, retries included. */
+  requests: number
+  retries: number
+}
+
 /** A command or agent that goes on behind an answered turn. */
 export interface BackgroundWork { label: string; since: number }
 
@@ -338,6 +350,8 @@ export interface Turn {
   previousLegacyEstimate?: boolean
   /** Approximate received text throughput; never a provider decoding benchmark. */
   outputSpeed?: OutputSpeed
+  /** Time breakdown (Rpi; absent on engines that do not measure it and on older turns). */
+  timing?: TurnTiming
 }
 
 /** The kind of ordinary task a side chat sits beside (server/side-chat.js). */

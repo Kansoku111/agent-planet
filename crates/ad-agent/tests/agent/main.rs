@@ -7,3 +7,4 @@ mod control;
 mod goal;
 mod recovery;
 mod support;
+mod timing;

@@ -331,6 +331,7 @@ fn scratch_turn(items: Vec<Item>) -> Turn {
         items,
         usage: None,
         output_speed: None,
+        timing: None,
         extra: Map::new(),
     }
 }

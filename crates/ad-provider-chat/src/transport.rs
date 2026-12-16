@@ -241,6 +241,10 @@ impl Request {
                 None => backoff(policy, retries),
             };
             retries += 1;
+            // 出力のない失敗を捨てて送り直す。外のループが時間を再試行に数えられるよう伝える。
+            let _ = events.send(StreamEvent::Retry {
+                delay_ms: delay.as_millis() as u64,
+            });
             sleep(delay).await;
         }
     }

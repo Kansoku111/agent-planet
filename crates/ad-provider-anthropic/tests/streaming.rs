@@ -230,6 +230,7 @@ async fn thinking_redacted_and_tool_use_split_across_network_chunks() {
             StreamEvent::ToolCallEnd { index } => format!("end {index}"),
             StreamEvent::Done { .. } => "done".to_string(),
             StreamEvent::Error { .. } => "error".to_string(),
+            StreamEvent::Retry { delay_ms } => format!("retry {delay_ms}"),
         };
         seen.push(line);
     }
@@ -264,6 +265,15 @@ async fn retries_overload_and_rate_limit_then_succeeds() {
     .await;
     let events = run(config(&server)).await;
     assert_eq!(text_of(done(&events)), "ok");
+    let retries: Vec<u64> = events
+        .iter()
+        .filter_map(|event| match event {
+            StreamEvent::Retry { delay_ms } => Some(*delay_ms),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(retries.len(), 3, "{events:?}");
+    assert_eq!(retries[0], 10);
     let requests = server.requests();
     assert_eq!(requests.len(), 4);
     assert!(
@@ -283,7 +293,16 @@ async fn gives_up_after_the_retry_budget() {
     assert_eq!(kind, ErrorKind::Overloaded);
     assert_eq!(message.error.as_deref(), Some("529 overloaded_error: Overloaded"));
     assert_eq!(message.stop_reason, StopReason::Error);
-    assert_eq!(events.len(), 1, "no Start without a response");
+    // Two resend notices and the final error; still no Start without a response.
+    assert_eq!(
+        events.iter().filter(|e| matches!(e, StreamEvent::Retry { .. })).count(),
+        2
+    );
+    assert!(
+        events.iter().all(|e| !matches!(e, StreamEvent::Start)),
+        "no Start without a response"
+    );
+    assert_eq!(events.len(), 3);
     assert_eq!(server.requests().len(), 3);
 }
 

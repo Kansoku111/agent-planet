@@ -2,7 +2,7 @@
 //! saved. Field names follow the old app's files (docs/spec/data-formats.md), so that its data
 //! can be imported later; fields this app does not know are kept in `extra`.
 
-use ad_core::PermissionMode;
+use ad_core::{PermissionMode, TurnTiming};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -282,6 +282,9 @@ pub struct Turn {
     /// `OutputSpeed` in web/src/types.ts: kept with the turn once settled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_speed: Option<Value>,
+    /// Time breakdown (Rpi). Absent on turns no engine measured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timing: Option<TurnTiming>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -477,6 +480,39 @@ pub fn now_ms() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn timing_round_trips_and_old_turns_load_without_it() {
+        let old: Turn = serde_json::from_value(json!({
+            "id": "t", "startedAt": 1, "status": "done", "user": { "text": "hi" },
+        }))
+        .unwrap();
+        assert!(old.timing.is_none());
+        assert!(serde_json::to_value(&old).unwrap().get("timing").is_none());
+
+        let timed: Turn = serde_json::from_value(json!({
+            "id": "t", "startedAt": 1, "status": "done", "user": { "text": "hi" },
+            "timing": {
+                "ttftMs": 120, "generationMs": 340, "toolsMs": 560,
+                "retryMs": 78, "requests": 3, "retries": 1,
+            },
+        }))
+        .unwrap();
+        let value = serde_json::to_value(&timed).unwrap();
+        assert_eq!(value["timing"]["ttftMs"], 120);
+        assert_eq!(value["timing"]["toolsMs"], 560);
+        assert_eq!(
+            timed.timing.unwrap(),
+            ad_core::TurnTiming {
+                ttft_ms: 120,
+                generation_ms: 340,
+                tools_ms: 560,
+                retry_ms: 78,
+                requests: 3,
+                retries: 1,
+            }
+        );
+    }
 
     #[test]
     fn old_data_loads_and_keeps_unknown_fields() {

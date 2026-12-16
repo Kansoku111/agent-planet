@@ -144,6 +144,29 @@ pub enum Message {
     ToolResult(ToolResultMessage),
 }
 
+/// Time breakdown of one agent turn (for Rpi, one model request with its tools).
+/// Milliseconds. An engine that cannot measure a part leaves it zero; an engine
+/// that measures nothing leaves `timing` off the turn altogether.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnTiming {
+    /// Waiting for the first output (text, thinking or tool call) of the model
+    /// requests. Provider-internal retries are in `retry_ms`, not here.
+    pub ttft_ms: u64,
+    /// From the first output to the end of the stream.
+    pub generation_ms: u64,
+    /// Tool execution time: the union of parallel calls' spans. Approval waits
+    /// and hooks are not included.
+    pub tools_ms: u64,
+    /// Failed, discarded attempts and the waits before sending again (outer
+    /// retries and provider-internal ones).
+    pub retry_ms: u64,
+    /// Model requests sent, retries included.
+    pub requests: u32,
+    /// Requests that were sent again.
+    pub retries: u32,
+}
+
 // ---------------------------------------------------------------- models
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -193,6 +216,12 @@ pub struct StreamOptions {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum StreamEvent {
     Start,
+    /// The provider failed an attempt before any output and will send it again
+    /// after `delay_ms`. Not part of the reply: the agent counts the wait as a
+    /// retry and ignores the event otherwise.
+    Retry {
+        delay_ms: u64,
+    },
     TextDelta {
         index: usize,
         delta: String,
@@ -419,6 +448,9 @@ pub enum AgentEvent {
     TurnEnd {
         message: Message,
         tool_results: Vec<Message>,
+        /// The turn's time breakdown, when the engine measures it (Rpi does).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        timing: Option<TurnTiming>,
     },
     AgentEnd {
         messages: Vec<Message>,

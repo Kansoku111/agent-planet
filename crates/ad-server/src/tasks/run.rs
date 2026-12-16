@@ -1112,6 +1112,10 @@ impl Turnkeeper {
             AgentEvent::ToolExecutionEnd { call_id, result } => {
                 recorder.tool_end(turn, &call_id, &result);
             }
+            AgentEvent::TurnEnd {
+                timing: Some(timing),
+                ..
+            } => recorder.turn_timing(turn, &timing),
             _ => {}
         }
         None
