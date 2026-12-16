@@ -73,7 +73,14 @@ fn truthy(value: &Value) -> bool {
     }
 }
 
-fn normalize(item: &Value, completed: bool, previous: Option<&Value>, now: i64) -> Option<Value> {
+fn normalize(
+    item: &Value,
+    completed: bool,
+    previous: Option<&Value>,
+    started_at: Option<i64>,
+    completed_at: Option<i64>,
+    now: i64,
+) -> Option<Value> {
     let id = item["id"].clone();
     let kind_of = item["type"].as_str().unwrap_or("");
     match kind_of {
@@ -167,13 +174,21 @@ fn normalize(item: &Value, completed: bool, previous: Option<&Value>, now: i64) 
         "in_progress"
     };
     let earlier = |key: &str| previous.map(|previous| previous[key].clone());
-    let started = [earlier("startedAt"), Some(item["startedAtMs"].clone())]
+    // The notification envelope carries Codex's lifecycle time in milliseconds; the item
+    // itself and the receipt time are fallbacks.
+    let started_at = started_at
+        .map(Value::from)
+        .or_else(|| Some(item["startedAtMs"].clone()).filter(|value| !value.is_null()));
+    let completed_at = completed_at
+        .map(Value::from)
+        .or_else(|| Some(item["completedAtMs"].clone()).filter(|value| !value.is_null()));
+    let started = [earlier("startedAt"), started_at]
         .into_iter()
         .flatten()
         .find(|value| !value.is_null())
         .unwrap_or_else(|| now.into());
     let ended = if completed {
-        [earlier("endedAt"), Some(item["completedAtMs"].clone())]
+        [earlier("endedAt"), completed_at]
             .into_iter()
             .flatten()
             .find(|value| !value.is_null())
@@ -201,7 +216,20 @@ pub fn apply(items: &mut Vec<Value>, method: &str, params: &Value, now: i64) -> 
         };
         let at = position(items, id);
         let previous = at.map(|at| &items[at]);
-        let Some(next) = normalize(item, method == "item/completed", previous, now) else {
+        let started_at = params["startedAtMs"]
+            .as_i64()
+            .or_else(|| item["startedAtMs"].as_i64());
+        let completed_at = params["completedAtMs"]
+            .as_i64()
+            .or_else(|| item["completedAtMs"].as_i64());
+        let Some(next) = normalize(
+            item,
+            method == "item/completed",
+            previous,
+            started_at,
+            completed_at,
+            now,
+        ) else {
             return false;
         };
         match at {
@@ -352,5 +380,22 @@ mod tests {
             50
         ));
         assert!(!apply(&mut items, "thread/started", &json!({}), 50));
+
+        // Lifecycle times on the notification envelope win over the receipt time.
+        apply(
+            &mut items,
+            "item/started",
+            &json!({ "item": { "type": "commandExecution", "id": "e", "command": "x", "cwd": "", "status": "inProgress" }, "startedAtMs": 100 }),
+            5,
+        );
+        apply(
+            &mut items,
+            "item/completed",
+            &json!({ "item": { "type": "commandExecution", "id": "e", "command": "x", "cwd": "", "aggregatedOutput": "", "exitCode": 0, "status": "completed" }, "completedAtMs": 200 }),
+            6,
+        );
+        let envelope = items.iter().find(|item| item["id"] == "e").unwrap();
+        assert_eq!(envelope["startedAt"], 100);
+        assert_eq!(envelope["endedAt"], 200);
     }
 }

@@ -178,7 +178,7 @@ Turn = {
   items: Item[],
   usage?: TurnUsage, totalScore?: UsageScore,
   outputSpeed?,                    // done のものだけ保存
-  timing?: TurnTiming,             // 新版: Rpi の時間内訳。測れない実行方式と古い保存には無い
+  timing?: TurnTiming,             // 新版: Rpi・CL・AG・GP の時間内訳。測れない実行方式と古い保存には無い
   executedModel?
 }
 Item =
@@ -193,7 +193,7 @@ Item =
   | {type: "steer", id, text, images, at, messageId?, delivery?}
 ```
 
-`TurnTiming`（新版、camelCase）は `{ttftMs, generationMs, toolsMs, retryMs, requests, retries}`。ターンの中を次の 4 つに分けたミリ秒と、モデル要求の回数（再試行を含む）・再試行の回数。`ttftMs` は要求を送ってから最初の出力（本文・思考・ツール呼び出し）まで、`generationMs` は最初の出力からストリームの終わりまで、`toolsMs` はツール実行の区間の和集合（並列の重なりを二重に数えず、承認待ちとフックは除く）、`retryMs` は失敗して捨てた要求と送り直す前の待ち（プロバイダー内部の再送を含む）。4 つに入らない時間（要約・承認待ち・フック等）は `endedAt - startedAt` との差になる。Rpi はエージェントのターン（モデル要求 1 回とそのツール実行）ごとに測ってターンへ足し、途中で止まった・失敗したターンにもそこまでの分を残す。古い保存とほかの実行方式のターンには `timing` が無い。
+`TurnTiming`（新版、camelCase）は `{ttftMs, generationMs, toolsMs, retryMs, requests, retries}`。ターンの中を次の 4 つに分けたミリ秒と、モデル要求の回数（再試行を含む）・再試行の回数。`ttftMs` は要求を送ってから最初の出力（本文・思考・ツール呼び出し）まで、`generationMs` は最初の出力からストリームの終わりまで、`toolsMs` はツール実行の区間の和集合（並列の重なりを二重に数えず、承認待ちとフックは除く）、`retryMs` は失敗して捨てた要求と送り直す前の待ち（プロバイダー内部の再送を含む）。4 つに入らない時間（要約・承認待ち・フック等）は `endedAt - startedAt` との差になる。Rpi はエージェントのターン（モデル要求 1 回とそのツール実行）ごとに測ってターンへ足し、途中で止まった・失敗したターンにもそこまでの分を残す。GP（Codex）も同じ形で持ち、アイテムのサーバー時刻（`startedAtMs`/`completedAtMs`）と受信時刻から応答待ち・生成・ツール（承認待ちを除く）・再試行（`error` の `willRetry: true`）を測る。`requests` は `usage.requests`（応答数）に `retries` を足した値。CL（画面なしの `-p` 実行）は `--include-partial-messages` の stream_event の受信時刻から、AG の stream-json はステップの `duration_seconds` を優先して不足分を受信時刻で補い、AG の ACP はチャンク・tool_call・permission の受信時刻から測る（ACP は要求回数が分からないので `requests` は 0、承認待ちは permission 要求から回答までをツール時間から除く）。CL と AG は再試行を測れないので `retryMs`・`retries` は 0。測れない項目は 0 のまま。CL の画面あり（TUI）はトランスクリプトから TTFT と生成を分けられず、ツールも承認待ちを除けないため `timing` を付けない。古い保存と、時間内訳を持たない実行方式のターンには `timing` が無い。
 
 読み込んだとき `running` の turn は、`error`「アプリの終了により中断されました。」にする（`threads.js:182-215`）。
 

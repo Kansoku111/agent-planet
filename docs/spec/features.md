@@ -60,7 +60,7 @@
 | 添付と画像 | 10MB まで、画像はモデルへ、ほかはパスを渡す | `attachments.js`、`image-attachments.js` | `Composer` |
 | 権限モードの切り替え | 旧版は新しいセッションにして要約（24000 字まで）を引き継ぐ。新版は同じ会話で切り替えられるなら引き継ぎは不要 | `runtime.js`(339)、`threads.js` | 権限の選択欄（マウスホイールでは変えない） |
 | 出力速度（約 330 行、フックを含む） | `≈ t/s` の表示。受信中は推定、完了時は課金トークンから（`basis:"usage"`） | `output-speed*.js`、`codex-output-speed.js` | `TurnView` |
-| 時間の内訳（新版） | Rpi のターンごとに応答待ち・生成・ツール・再試行をミリ秒で測って保存し、折りたたみを開いたときに短い 1 行で出す（data-formats.md の `TurnTiming`）。デルタごとには測らず、区切りだけで測る | | `TurnView` |
+| 時間の内訳（新版） | Rpi と CL（画面なし）・AG（stream-json・ACP）・GP（Codex）のターンごとに、測れる項目だけ応答待ち・生成・ツール・再試行をミリ秒で測って保存し、折りたたみを開いたときに短い 1 行で出す（data-formats.md の `TurnTiming`）。CL の画面あり（TUI）は出さない。デルタごとには測らず、区切りだけで測る | | `TurnView` |
 | 通知 | 完了・承認待ちのデスクトップ通知 | `index.js`、`web/src/notification.ts` | 設定 → 一般 |
 
 ### 2.3 モデル・アカウント・使用量

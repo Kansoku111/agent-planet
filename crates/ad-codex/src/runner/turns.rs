@@ -118,6 +118,7 @@ impl Runner {
                         accounting,
                         baseline_known,
                         usage: None,
+                        timing: Timing::default(),
                         context,
                         refusal: None,
                         publish_scheduled: false,
@@ -330,6 +331,7 @@ impl Runner {
             turn_params["serviceTierForTurn"] = "default".into();
         }
         let response = self.server.request("turn/start", turn_params).await?;
+        let accepted = now();
         let turn_id = response["turn"]["id"]
             .as_str()
             .filter(|turn| !turn.is_empty())
@@ -349,6 +351,7 @@ impl Runner {
             }
             live.codex_turn = Some(turn_id.clone());
             live.acknowledged = true;
+            live.timing.start(accepted);
             live.ready.send_if_modified(|ready| {
                 let first = ready.is_none();
                 if first {

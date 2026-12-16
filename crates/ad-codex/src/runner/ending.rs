@@ -18,6 +18,7 @@ impl Runner {
     ) -> Option<Completion> {
         let live = state.live_run(id, run).filter(|live| !live.ended)?;
         live.ended = true;
+        let ended = now();
         let message = message.filter(|message| !message.is_empty());
         let failure = message.clone();
         live.ready.send_if_modified(|ready| {
@@ -39,12 +40,20 @@ impl Runner {
                 .partition(|permission| permission.task == id);
         state.permissions = kept;
         for permission in dismissed {
+            // Waiting until the turn ended is still approval wait, not tool time.
+            if let Some(live) = state.live.get_mut(id) {
+                live.timing.approval(permission.since, ended);
+            }
             // The process may be gone already.
             let _ = self.server.respond(&permission.raw, permission.dismissal());
         }
+        let mut timing = {
+            let live = state.live.get_mut(id)?;
+            let responses = live.accounting.responses();
+            live.timing.snapshot(ended, responses)
+        };
         let entry = state.entries.get_mut(id)?;
         let model = entry.meta.model.clone().unwrap_or_default();
-        let ended = now();
         entry.meta.status = status.name().into();
         entry.meta.updated_at = ended;
         let accounting = &state.live.get(id)?.accounting;
@@ -74,6 +83,11 @@ impl Runner {
         {
             let started = turn["startedAt"].as_i64().unwrap_or(ended);
             if let Some((summary, counted)) = accounting.summarize(&self.price, &model, started) {
+                // The turn's request count is the same number the usage shows, plus the
+                // retried attempts that never produced a response.
+                if let Some(requests) = summary["requests"].as_u64() {
+                    timing.requests = (requests as u32).saturating_add(timing.retries);
+                }
                 turn["usage"] = summary;
                 score = counted;
             }
@@ -89,6 +103,9 @@ impl Runner {
         let total = entry.meta.score.unwrap_or_default().plus(score);
         entry.meta.score = Some(total);
         turn["totalScore"] = json!(total);
+        if timing != ad_core::TurnTiming::default() {
+            turn["timing"] = json!(timing);
+        }
         entry.changed();
         Some(Completion {
             id: id.to_string(),

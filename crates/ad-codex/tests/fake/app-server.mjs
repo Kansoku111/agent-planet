@@ -119,6 +119,31 @@ const scripts = {
     say(turn, 'Hello from the fake.')
     finish(turn)
   },
+  /** Timed thinking, then two parallel tools, then a second response. */
+  async timed(turn) {
+    const think = `think-${turn.id}`
+    itemStarted(turn, { type: 'reasoning', id: think, summary: [], content: [] })
+    await later(80)
+    itemCompleted(turn, { type: 'reasoning', id: think, summary: ['Thinking.'], content: [] })
+    say(turn, 'Partly done.')
+    usage(turn)
+    const a = { type: 'commandExecution', id: 'cmd-a', command: 'a', commandActions: [], cwd: process.cwd(), status: 'inProgress' }
+    const b = { type: 'commandExecution', id: 'cmd-b', command: 'b', commandActions: [], cwd: process.cwd(), status: 'inProgress' }
+    itemStarted(turn, a)
+    itemStarted(turn, b)
+    await later(120)
+    itemCompleted(turn, { ...a, status: 'completed', exitCode: 0, aggregatedOutput: 'a' })
+    itemCompleted(turn, { ...b, status: 'completed', exitCode: 0, aggregatedOutput: 'b' })
+    say(turn, 'Finished.')
+    finish(turn)
+  },
+  /** The first attempt fails and is retried after a wait. */
+  async retry(turn) {
+    notify('error', { threadId: turn.threadId, turnId: turn.id, willRetry: true, error: { message: 'retrying' } })
+    await later(120)
+    say(turn, 'Recovered.')
+    finish(turn)
+  },
   async approve(turn) {
     const shell = { type: 'commandExecution', id: 'cmd-1', command: 'git push', commandActions: [], cwd: process.cwd(), status: 'inProgress' }
     itemStarted(turn, shell)

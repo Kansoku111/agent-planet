@@ -12,6 +12,7 @@ pub mod models;
 pub mod runner;
 pub mod server;
 pub mod store;
+mod timing;
 pub mod usage;
 
 use std::path::PathBuf;

@@ -210,6 +210,11 @@ impl Accumulator {
         true
     }
 
+    /// How many model responses were counted: the same number as the summarized `requests`.
+    pub fn responses(&self) -> u32 {
+        self.responses.len() as u32
+    }
+
     /// The turn's `usage` (`TurnUsage` in web/src/types.ts), when there is enough to say.
     pub fn summarize(&self, price: &Price, model: &str, at: i64) -> Option<(Value, Score)> {
         if !self.has_latest {

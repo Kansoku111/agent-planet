@@ -144,6 +144,98 @@ async fn a_conversation_is_saved_priced_and_resumed() {
 }
 
 #[tokio::test]
+async fn a_turns_time_breakdown_is_saved_and_kept() {
+    let folder = Folder::new();
+    let mut setup = open(&folder);
+    let task = setup.create(&folder).await;
+    setup.send(&task, "timed please").await;
+    assert_eq!(setup.finished(&task).await, "done");
+    let turn = setup.last_turn(&task);
+    let timing = &turn["timing"];
+    let ttft = timing["ttftMs"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("{timing}"));
+    let generation = timing["generationMs"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("{timing}"));
+    let tools = timing["toolsMs"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("{timing}"));
+    assert!(ttft < 120, "{timing}");
+    assert!((60..400).contains(&generation), "{timing}");
+    // The two parallel tools took about 120ms together, not 240ms one after the other.
+    assert!((80..230).contains(&tools), "{timing}");
+    assert_eq!(timing["retryMs"], 0, "{timing}");
+    assert_eq!(timing["retries"], 0, "{timing}");
+    assert_eq!(turn["usage"]["requests"], 2, "{turn:#}");
+    assert_eq!(timing["requests"], 2, "{timing}");
+
+    // Kept on disk and read back.
+    setup.gp.shutdown().await;
+    let again = open(&folder);
+    assert_eq!(
+        again.gp.runner.turns(&task).unwrap().pop().unwrap()["timing"],
+        *timing
+    );
+    assert_conforms(&folder);
+}
+
+#[tokio::test]
+async fn a_retried_request_is_counted_apart_from_waiting() {
+    let folder = Folder::new();
+    let mut setup = open(&folder);
+    let task = setup.create(&folder).await;
+    setup.send(&task, "retry please").await;
+    assert_eq!(setup.finished(&task).await, "done");
+    let turn = setup.last_turn(&task);
+    let timing = &turn["timing"];
+    assert!(timing["retryMs"].as_u64().unwrap() >= 90, "{timing}");
+    assert_eq!(timing["retries"], 1, "{timing}");
+    assert_eq!(turn["usage"]["requests"], 1, "{turn:#}");
+    // The retried attempt counts as a request sent, but never as a response.
+    assert_eq!(timing["requests"], 2, "{timing}");
+
+    setup.send(&task, "fail now").await;
+    assert_eq!(setup.finished(&task).await, "error");
+    let failed = setup.last_turn(&task);
+    let timing = &failed["timing"];
+    assert!(timing["retryMs"].as_u64().unwrap() >= 10, "{timing}");
+    assert_eq!(timing["retries"], 1, "{timing}");
+    assert_eq!(timing["requests"], 1, "{timing}");
+    assert_conforms(&folder);
+}
+
+#[tokio::test]
+async fn approval_wait_is_not_counted_as_tool_time() {
+    use tokio::time::sleep;
+    let folder = Folder::new();
+    let mut setup = open(&folder);
+    let task = setup.create(&folder).await;
+    setup.send(&task, "approve it").await;
+    for kind in ["command", "file"] {
+        let call = setup.pending(&task).await;
+        assert_eq!(call["kind"], kind);
+        sleep(Duration::from_millis(100)).await;
+        setup
+            .gp
+            .runner
+            .respond_permission(&task, call["requestId"].as_str().unwrap(), "accept")
+            .unwrap();
+    }
+    assert_eq!(setup.finished(&task).await, "done");
+    let turn = setup.last_turn(&task);
+    let timing = &turn["timing"];
+    let tools = timing["toolsMs"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("{timing}"));
+    // Two 100ms approval waits fall inside the shell item's span but not in the tool time.
+    assert!(tools < 90, "{timing}");
+    assert_eq!(timing["requests"], 1, "{timing}");
+    assert_eq!(timing["retries"], 0, "{timing}");
+    assert_conforms(&folder);
+}
+
+#[tokio::test]
 async fn approvals_questions_and_other_requests() {
     let folder = Folder::new();
     let mut setup = open(&folder);

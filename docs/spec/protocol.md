@@ -496,7 +496,7 @@ AG の場合、親とのやり取りは元の ACP セッションで行う。親
 | 設定の中身 | `UsageDisplay`、`CustomInstructionItem`、`SubagentRoute`、`RouteParent`、`TeamSettings`、`TeamModelChoice`、`TeamPreset`、`TeamPersonalizeMode`、`TeamProvider`、`TeamTier` | `Settings` |
 | 通常タスク | `ThreadSummary`、`ThreadStatus`、`PermissionMode`、`ToolMode`、`Turn`、`TurnItem`（`ToolItem`、`TextItem`、`NoticeItem`、`PlanItem`、`SteerItem`）、`PermissionOption`、`TurnUsage`、`OutputSpeed`、`TurnTiming`（新版、camelCase。`turn.timing`）、`ImageRef`、`Attachment` | `thread.*`、`turn` |
 | 端末 | `TerminalSummary` | `terminal.*` |
-| GP | `CodexTaskSummary`、`CodexModel`、`CodexPermission`、`CodexQuestion` | `codex.*` |
+| GP | `CodexTaskSummary`、`CodexModel`、`CodexPermission`、`CodexQuestion`、`TurnTiming`（新版、camelCase。`codexTurn` の turn の `timing`） | `codex.*` |
 | AG（新版のみ） | `AgyTaskSummary`、`AgyMode`、`AgyModel`、`AgyStatus` | `agy.task.*`、hello |
 | チーム | `TeamSummary`、`TeamChild`、`TeamChildState`、`ClaudeAuthInspection`、`ClaudeAuthConfirmation` | `team.*` |
 | プリセット | `TaskPresetRun`、`TaskPresetKind`、`TaskPresetSource` | `preset.*` |

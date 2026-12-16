@@ -40,6 +40,7 @@ impl Runner {
             match method {
                 "turn/started" => {
                     if let Some(turn) = params["turn"]["id"].as_str() {
+                        live.timing.start(now());
                         live.codex_turn = Some(turn.to_string());
                         let turn = turn.to_string();
                         live.ready.send_if_modified(|ready| {
@@ -56,6 +57,7 @@ impl Runner {
                     After::Nothing
                 }
                 "thread/tokenUsage/updated" => {
+                    live.timing.response_done(now);
                     if live.accounting.observe(&params["tokenUsage"]) {
                         live.usage = Some(params["tokenUsage"].clone());
                         // Each response of the turn moves the ring; the end saves it.
@@ -93,7 +95,10 @@ impl Runner {
                 }
                 "serverRequest/resolved" => {
                     let key = request_key(&params["requestId"]);
-                    state.permissions.retain(|permission| permission.key != key);
+                    if let Some(at) = state.permissions.iter().position(|permission| permission.key == key) {
+                        let permission = state.permissions.remove(at);
+                        live.timing.approval(permission.since, now());
+                    }
                     state.task_event(&id, events);
                     After::Nothing
                 }
@@ -132,6 +137,10 @@ impl Runner {
                         None => After::Nothing,
                     }
                 }
+                "error" if params["willRetry"] == true => {
+                    live.timing.retry(now());
+                    After::Nothing
+                }
                 "error" if params["willRetry"] != true => {
                     let message = params["error"]["message"]
                         .as_str()
@@ -146,15 +155,17 @@ impl Runner {
                     let Some(entry) = state.entries.get_mut(&id) else {
                         return After::Nothing;
                     };
+                    let at = now();
                     let applied = entry
                         .live_turn()
                         .and_then(|turn| turn["items"].as_array_mut())
-                        .is_some_and(|turn_items| items::apply(turn_items, method, params, now()));
+                        .is_some_and(|turn_items| items::apply(turn_items, method, params, at));
                     if !applied {
                         return After::Nothing;
                     }
                     entry.changed();
                     if let Some(live) = state.live.get_mut(&id) {
+                        live.timing.observe(method, params, at);
                         self.schedule_publish(&id, live);
                     }
                     After::Save(id)
@@ -223,6 +234,7 @@ impl Runner {
                     raw: request.clone(),
                     task: id.clone(),
                     kind: Kind::UserInput,
+                    since: now(),
                 });
                 state.task_event(&id, events);
                 events.push(Event::Approval { task_id: id });
@@ -273,6 +285,7 @@ impl Runner {
                 raw: request.clone(),
                 task: id.clone(),
                 kind,
+                since: now(),
             });
             state.task_event(&id, events);
             events.push(Event::Approval { task_id: id });
@@ -310,9 +323,13 @@ impl Runner {
             if meta.permission_mode == "read-only" || meta.permission_policy == "deny" {
                 bail!("この担当では権限を拡張できません");
             }
+            let since = state.permissions[at].since;
             self.server
                 .respond(&state.permissions[at].raw, json!({ "decision": decision }))?;
             state.permissions.remove(at);
+            if let Some(live) = state.live.get_mut(id) {
+                live.timing.approval(since, now());
+            }
             state.task_event(id, events);
             Ok(())
         })
@@ -351,6 +368,7 @@ impl Runner {
         const GONE: &str = "この質問はすでに終了しています";
         self.publish(|state, events| {
             let at = self.open_request(state, id, request_id, GONE)?;
+            let since = state.permissions[at].since;
             let permission = &state.permissions[at];
             if permission.kind != Kind::UserInput {
                 bail!(GONE);
@@ -375,6 +393,9 @@ impl Runner {
             self.server
                 .respond(&permission.raw, json!({ "answers": response }))?;
             state.permissions.remove(at);
+            if let Some(live) = state.live.get_mut(id) {
+                live.timing.approval(since, now());
+            }
             state.task_event(id, events);
             Ok(())
         })

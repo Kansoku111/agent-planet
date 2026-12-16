@@ -19,6 +19,7 @@ use crate::items;
 use crate::models::{self, Model};
 use crate::server::{AppServer, Handler, Options};
 use crate::store::{self, Files, MODES, Meta};
+use crate::timing::Timing;
 use crate::usage::{self, Accumulator, Price, Score};
 
 mod ending;
@@ -167,6 +168,8 @@ struct Live {
     baseline_known: bool,
     /// The last trusted `tokenUsage`.
     usage: Option<Value>,
+    /// Time breakdown of the turn in progress.
+    timing: Timing,
     context: String,
     /// Why the turn was stopped by Agent Planet.
     refusal: Option<String>,
@@ -223,6 +226,8 @@ struct Permission {
     kind: Kind,
     /// `CodexPermission` in web/src/types.ts.
     view: Value,
+    /// When Codex asked, for keeping the wait out of tool time.
+    since: i64,
 }
 
 impl Permission {
