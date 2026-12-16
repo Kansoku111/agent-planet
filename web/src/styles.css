@@ -2935,27 +2935,18 @@ button.history-hit:hover { background: var(--bg-hover); }
   gap: 2px 8px;
 }
 
-.model-visibility-grid:has(select) {
-  grid-template-columns: minmax(0, 1fr);
-}
-
-.model-visibility-item {
-  display: flex;
-  align-items: center;
-  gap: 8px;
+.context-size .dropdown {
+  flex: 1;
   min-width: 0;
 }
 
-.model-visibility-item select {
-  width: 148px;
-  max-width: 50%;
-  height: 30px;
-  padding: 0 6px;
-  font-size: 12px;
+.context-size select {
+  width: 144px;
+  max-width: 46%;
+  font-size: 13px;
 }
 
 .model-visibility-row {
-  flex: 1;
   display: flex;
   align-items: center;
   gap: 8px;

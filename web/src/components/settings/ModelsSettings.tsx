@@ -2,54 +2,87 @@ import { useState } from 'react'
 import { ChevronDown, ChevronUp } from 'lucide-react'
 import { act, useStore } from '../../store'
 import type { CatalogModel, Settings } from '../../types'
-import { byNewest } from '../Pickers'
+import { byNewest, providerHeading, PROVIDER_ORDER } from '../Pickers'
 import { agyModels, agyVisibilityModels, isModelVisible, isRetiredModel, knownAgyModel, retiredModelName } from '../../model-selection'
 import { workflowLevels, workflowOptions } from '../../../shared/workflow-effort.js'
 import { DROP_TYPE, ROUTE_KINDS, routeTargets, routesOf, savedModelName, targetGroups, type RouteParent, type SubagentRoute } from '../../subagent-routes'
-import { Dropdown, MenuItem } from '../Popover'
+import { Dropdown, MenuHeading, MenuItem } from '../Popover'
 import { CLAUDE_CODE, ModelField, groupsHold, modelGroups } from '../WorkflowModelField'
 import { TaskPresetModels } from '../TaskPresets'
 
-type VisibilityModel = Pick<CatalogModel, 'value' | 'id' | 'name' | 'retired' | 'contextWindow' | 'maxContextWindow'>
+type VisibilityModel = Pick<CatalogModel, 'value' | 'id' | 'name' | 'retired'>
 
 function contextLabel(tokens: number) {
   if (tokens === 1_000_000) return '1M'
   return tokens % 1000 === 0 ? `${tokens / 1000}K` : tokens.toLocaleString()
 }
 
-function ContextSize({ model, provider, label, limits, options }: {
-  model: VisibilityModel
-  provider: string
-  label: string
-  limits: Settings['contextLimits']
-  options: number[]
-}) {
-  const { value, contextWindow, maxContextWindow } = model
-  if (!contextWindow || !maxContextWindow) return null
+function contextLimit(model: CatalogModel, limits: Settings['contextLimits']) {
+  const { provider, value, maxContextWindow } = model
   const inherited = provider === 'openai-codex' || provider === 'anthropic' ? limits[provider] : null
   const choice = limits.models?.[value]
   const requested = choice === undefined ? inherited : choice
-  const selected = requested == null ? null : Math.min(requested, maxContextWindow)
+  return requested == null || !maxContextWindow ? null : Math.min(requested, maxContextWindow)
+}
+
+function ContextSize() {
+  const server = useStore((state) => state.server)
+  const [target, setTarget] = useState(server?.settings.defaultModel)
+  if (!server) return null
+  const { catalog, settings, accounts } = server
+  const models = catalog.models.filter((model) => model.contextWindow && model.maxContextWindow &&
+    (model.provider !== 'anthropic' || accounts.claude.configured))
+  const model = models.find((entry) => entry.value === target)
+  const name = model ? `${providerHeading(server, model.provider)} / ${model.name}` : 'モデルを選択'
+  const selected = model && contextLimit(model, settings.contextLimits)
+  const max = model?.maxContextWindow ?? 0
   // Keep small presets available on short windows and when a local model's allocation changes.
-  const sizes = options.filter((size) => size <= maxContextWindow && (
-    size >= 64_000 || maxContextWindow <= 65_536 || size === selected
+  const sizes = (catalog.contextOptions ?? []).filter((size) => size <= max && (
+    size >= 64_000 || max <= 65_536 || size === selected
   )).reverse()
   return (
-    <select
-      data-no-wheel
-      aria-label={`${label} ${model.name} のコンテキストサイズ`}
-      value={selected ?? ''}
-      disabled={!sizes.length && selected == null}
-      onChange={(event) => void act('settings.update', {
-        patch: { contextLimits: { models: { [value]: event.target.value ? Number(event.target.value) : null } } },
-      })}
-    >
-      <option value="">既定（{contextLabel(contextWindow)}）</option>
-      {selected != null && !sizes.includes(selected) && (
-        <option value={selected} disabled>{contextLabel(selected)}（上限）</option>
-      )}
-      {sizes.map((size) => <option key={size} value={size}>{contextLabel(size)}</option>)}
-    </select>
+    <section className="account-card context-size">
+      <div className="account-head"><h3>コンテキストサイズを下げる</h3></div>
+      <div className="ab-model-controls">
+        <Dropdown portal placement="bottom" width={310} trigger={({ toggle, open }) => (
+          <button type="button" className={`ab-picker${open ? ' active' : ''}`} onClick={toggle}
+            aria-label={`コンテキストサイズのモデル: ${name}`} title={name} aria-haspopup="menu" aria-expanded={open} disabled={!models.length}>
+            <span>{name}</span><ChevronDown size={13} />
+          </button>
+        )}>
+          {(close) => <div className="menu-scroll">
+            {PROVIDER_ORDER.map((provider) => {
+              const entries = models.filter((entry) => entry.provider === provider).sort(byNewest)
+              if (!entries.length) return null
+              return <div key={provider}>
+                <MenuHeading>{providerHeading(server, provider)}</MenuHeading>
+                {entries.map((entry) => {
+                  const limit = contextLimit(entry, settings.contextLimits)
+                  return <MenuItem key={entry.value} label={entry.name} selected={entry.value === target}
+                    hint={limit == null ? undefined : contextLabel(limit)}
+                    onSelect={() => { setTarget(entry.value); close() }} />
+                })}
+              </div>
+            })}
+          </div>}
+        </Dropdown>
+        <select
+          data-no-wheel
+          aria-label="コンテキストサイズ"
+          value={selected ?? ''}
+          disabled={!model || (!sizes.length && selected == null)}
+          onChange={(event) => model && void act('settings.update', {
+            patch: { contextLimits: { models: { [model.value]: event.target.value ? Number(event.target.value) : null } } },
+          })}
+        >
+          <option value="">{model?.contextWindow ? `既定（${contextLabel(model.contextWindow)}）` : 'サイズ'}</option>
+          {selected != null && !sizes.includes(selected) && (
+            <option value={selected} disabled>{contextLabel(selected)}（上限）</option>
+          )}
+          {sizes.map((size) => <option key={size} value={size}>{contextLabel(size)}</option>)}
+        </select>
+      </div>
+    </section>
   )
 }
 
@@ -198,7 +231,7 @@ function ModelVisibility() {
     <section className="account-card">
       <button type="button" className="model-visibility-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
         <span>
-          <h3>モデルの表示とコンテキストサイズ</h3>
+          <h3>モデルピッカーに表示するモデル</h3>
           <span className="muted">
             {total === 0
               ? 'モデル一覧を読み込み中です…'
@@ -227,19 +260,15 @@ function ModelVisibility() {
                   {models.map((model) => {
                     const visible = isVisible(model)
                     return (
-                      <div key={model.value} className="model-visibility-item">
-                        <label className={`model-visibility-row${visible ? '' : ' off'}`} title={model.id}>
-                          <input
-                            type="checkbox"
-                            checked={visible}
-                            onChange={(event) => set([model], event.target.checked)}
-                            aria-label={`${['claude-code', 'anthropic', 'agy'].includes(provider) ? name + ' ' : ''}${model.name} をモデルピッカーに表示`}
-                          />
-                          <span>{model.name}{model.retired && <small className="muted"> · 提供終了の可能性</small>}</span>
-                        </label>
-                        <ContextSize model={model} provider={provider} label={name}
-                          limits={server.settings.contextLimits} options={server.catalog.contextOptions ?? []} />
-                      </div>
+                      <label key={model.value} className={`model-visibility-row${visible ? '' : ' off'}`} title={model.id}>
+                        <input
+                          type="checkbox"
+                          checked={visible}
+                          onChange={(event) => set([model], event.target.checked)}
+                          aria-label={`${['claude-code', 'anthropic', 'agy'].includes(provider) ? name + ' ' : ''}${model.name} をモデルピッカーに表示`}
+                        />
+                        <span>{model.name}{model.retired && <small className="muted"> · 提供終了の可能性</small>}</span>
+                      </label>
                     )
                   })}
                 </div>
@@ -256,6 +285,7 @@ export function ModelsSettings() {
   return (
     <div className="settings-section">
       <ModelVisibility />
+      <ContextSize />
       <TaskPresetModels />
       <Subagents />
     </div>
