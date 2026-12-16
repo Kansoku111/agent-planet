@@ -19,6 +19,8 @@ mod agy_tasks;
 mod bridge;
 #[path = "claude.rs"]
 mod claude;
+#[path = "context_limits.rs"]
+mod context_limits;
 #[path = "contracts.rs"]
 mod contracts;
 #[path = "custom_models.rs"]

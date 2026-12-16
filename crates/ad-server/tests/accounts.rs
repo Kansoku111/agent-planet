@@ -316,7 +316,7 @@ async fn every_settings_tab_saves_what_it_sends() {
         // アカウント
         json!({ "commandCodeZdr": true }),
         // モデル
-        json!({ "contextLimits": { "openai-codex": 272000 } }),
+        json!({ "contextLimits": { "models": { &model: 128000 } } }),
         json!({ "subagentsEnabled": false }),
         json!({ "subagentRoutes": { "cl": route } }),
         json!({ "modelVisibility": { &model: false } }),
@@ -367,7 +367,7 @@ async fn every_settings_tab_saves_what_it_sends() {
     ] {
         assert_eq!(saved[key], expected, "{key}");
     }
-    assert_eq!(saved["contextLimits"]["openai-codex"], 272000);
+    assert_eq!(saved["contextLimits"]["models"][&model], 128000);
     assert_eq!(saved["subagentRoutes"]["cl"], route);
     assert_eq!(saved["modelVisibility"][&model], false);
     assert_eq!(saved["taskPresets"]["delegate"]["effort"], "low");
