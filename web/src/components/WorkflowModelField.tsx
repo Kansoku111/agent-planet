@@ -1,7 +1,7 @@
 import { ChevronDown } from 'lucide-react'
 import type { ReactNode } from 'react'
 import type { AppState } from '../types'
-import { AGY_PREFIX, CLAUDE_CODE_ALIASES, agyModels, claudeCodeModels, providerReady, visibleModels } from '../model-selection'
+import { AGY_PREFIX, CLAUDE_CODE_ALIASES, agyModels, claudeCodeModels, isProviderVisible, providerReady, visibleModels } from '../model-selection'
 import { commandCodeEmptyHint, commandCodeStatus } from '../command-code-status'
 import { effortLabel, parseModel } from '../util'
 import { byNewest, providerHeading, PROVIDER_NOTE, PROVIDER_ORDER } from './Pickers'
@@ -36,7 +36,7 @@ export function modelGroups(server: AppState, allowCodex = false, allowAgy = fal
   const hasCommand = byProvider.has('command-code') || byProvider.has('command-code-claude')
   const command = commandCodeStatus(Boolean(server.accounts.commandCode?.configured), server.settings.modelAutoUpdate !== false, server.modelUpdate?.commandCode)
   const commandNotice = ['checking', 'pending', 'error', 'apply-error'].includes(command.kind) ? command.label : undefined
-  const placeholder: ModelGroup[] = hasCommand ? [] : [{
+  const placeholder: ModelGroup[] = hasCommand || !isProviderVisible(server, 'command-code') ? [] : [{
     id: 'command-code', heading: 'Command Code', note: PROVIDER_NOTE['command-code'], models: [],
     empty: commandCodeEmptyHint(Boolean(server.accounts.commandCode?.configured), server.settings.modelAutoUpdate !== false, server.modelUpdate?.commandCode),
   }]

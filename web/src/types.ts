@@ -486,6 +486,7 @@ export interface Settings extends UsageDisplay {
   anthropicWorkspaceId: string | null
   /** Picker visibility keyed by ACP model value; missing entries are visible. */
   modelVisibility: Record<string, boolean>
+  providerVisibility?: Record<string, boolean>
   browserTool: boolean
   browserHeadless: boolean
   desktopTool: boolean

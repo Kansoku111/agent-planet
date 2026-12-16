@@ -2880,6 +2880,25 @@ button.history-hit:hover { background: var(--bg-hover); }
   font-weight: 600;
 }
 
+.provider-visibility {
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.provider-visibility summary {
+  align-items: center;
+  cursor: pointer;
+  list-style: none;
+}
+
+.provider-visibility[open] summary {
+  margin-bottom: 8px;
+}
+
+.provider-visibility[open] summary svg {
+  transform: rotate(180deg);
+}
+
 .model-visibility-toggle {
   display: flex;
   align-items: center;

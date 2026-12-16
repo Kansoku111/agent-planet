@@ -4,6 +4,7 @@ import { act, isTouch, loadSideChat, onReload, pickSideChatModel, setSideChatPan
 import type { SideChatChoice, SideChatKind } from '../types'
 import { getDraft, useDraft, useImeField, imeComposing } from '../drafts'
 import { TurnView } from './TurnView'
+import { isProviderFiltered } from '../model-selection'
 import { EffortPicker, ModelPicker } from './Pickers'
 import { CodexModelPicker } from './CodexModelPicker'
 import { AgyModelPicker } from './AgyModelPicker'
@@ -49,7 +50,7 @@ function SideChatModel({ kind, shown, onPick }: { kind: SideChatKind; shown: Sid
   }
   return <>
     <ModelPicker portal value={shown.model} onChange={(model) => onPick({ ...shown, model })} />
-    <EffortPicker portal model={shown.model} value={shown.effort ?? ''} onChange={(effort) => onPick({ ...shown, effort })} />
+    {shown.model && <EffortPicker portal model={shown.model} value={shown.effort ?? ''} onChange={(effort) => onPick({ ...shown, effort })} />}
   </>
 }
 
@@ -65,7 +66,6 @@ export const SideChatPanel = memo(function SideChatPanel({ kind, id, workspace }
   const claude = kind === 'terminal'
   const [auth, setAuth] = useState<AuthConsentState>({ ready: false })
   const [authRevision, setAuthRevision] = useState(0)
-  const ready = !claude || auth.ready
   useEffect(() => { void loadSideChat(kind, id) }, [kind, id])
   const own = useStore((state) => (kind === 'thread' ? state.server?.threads : kind === 'codex' ? state.server?.codexTasks : kind === 'agy' ? state.server?.agyTasks : state.server?.terminals)
     ?.find((task) => task.id === id))
@@ -76,7 +76,11 @@ export const SideChatPanel = memo(function SideChatPanel({ kind, id, workspace }
   // A side chat that exists keeps its own otherwise, which another window may have changed since.
   const fresh = Boolean(entry && !entry.chat)
   const carried = pick?.pending ? pick.choice : fresh ? (remembered ?? pick?.choice) : undefined
-  const shown: SideChatChoice = carried ?? entry?.chat ?? { model: own?.model ?? null, effort: own && 'effort' in own ? own.effort ?? null : null }
+  const current: SideChatChoice = carried ?? entry?.chat ?? { model: own?.model ?? null, effort: own && 'effort' in own ? own.effort ?? null : null }
+  // A fresh chat should not silently use a provider the user hid, or switch to another one.
+  const filtered = useStore((state) => kind === 'thread' && (fresh || pick?.pending) && state.server && isProviderFiltered(state.server, current.model))
+  const shown = filtered ? { model: null, effort: null } : current
+  const ready = (!claude || auth.ready) && (kind !== 'thread' || Boolean(entry)) && !filtered
   const turns = entry?.turns ?? []
   const { scroller, stick, showJump, onScroll } = useConversationScroll(draftKey, Boolean(entry), turns)
   const running = Boolean(entry?.chat?.running) || turns.at(-1)?.status === 'running'

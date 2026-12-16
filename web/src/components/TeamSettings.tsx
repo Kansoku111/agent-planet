@@ -2,7 +2,7 @@ import { type CSSProperties, type KeyboardEvent, useEffect, useState } from 'rea
 import { ChevronRight, Plus, Star, Tag, Trash2 } from 'lucide-react'
 import { act, request, setState, startTeam, useStore } from '../store'
 import type { AppState, TeamModelChoice, TeamPersonalizeMode, TeamProvider, TeamSettings as Config, TeamSummary, TeamTag } from '../types'
-import { CUSTOM_PREFIX, agyJoin, agySplit, customModelOf, customModelReady, harnessCustoms, isRetiredModel, isRetiredProvider, knownAgyModel, retiredLabel, retiredModelName, UNUSABLE_CUSTOM_NAME, visibleAgyFamilies } from '../model-selection'
+import { CUSTOM_PREFIX, agyJoin, agySplit, customModelOf, customModelReady, harnessCustoms, isProviderFiltered, isProviderVisible, isRetiredModel, isRetiredProvider, knownAgyModel, modelDisplayName, retiredLabel, retiredModelName, UNUSABLE_CUSTOM_NAME, visibleAgyFamilies } from '../model-selection'
 import { parseModel, pickableEfforts, workspaceLabel } from '../util'
 import type { TeamSettingsPatch } from '../rpc-methods'
 import { Modal } from './Modal'
@@ -184,9 +184,11 @@ function ChildModels({ server, config, onChange }: { server: AppState; config: C
   const models = config.models ?? []
   const groups = [...teamModelGroups(server), ...customGroup(server)]
   const families = visibleAgyFamilies(server)
-  // An unavailable selection may still be removed; a hidden AG model appears only in its own row.
-  const missing = Array.from(new Map(models.filter((entry) => !groupsHold(groups, modelValue(entry)) && !knownAgyModel(server, modelValue(entry)))
-    .map((entry) => [modelValue(entry), entry])).values())
+  // Keep hidden providers and AG models on their saved rows, not in the menu of new choices.
+  const missing = Array.from(new Map(models.filter((entry) => {
+    const value = modelValue(entry)
+    return !isProviderFiltered(server, value) && !groupsHold(groups, value) && !knownAgyModel(server, value)
+  }).map((entry) => [modelValue(entry), entry])).values())
   if (missing.length) groups.unshift({ id: 'current', heading: '選択済み', note: '', models: missing.map((entry) => ({
     value: modelValue(entry), name: savedName(server, entry),
   })) })
@@ -224,7 +226,8 @@ function ChildModels({ server, config, onChange }: { server: AppState; config: C
       // The same model and level may come again under another role.
       const used = new Set(models.filter((other, i) => i !== index && modelValue(other) !== value && sameTag(other.tag, entry.tag)).map(modelValue))
       const choices = groups.map((group) => ({ ...group, models: group.models.filter((model) => holds(model, value) || ![...used].some((other) => holds(model, other))) })).filter((group) => group.models.length)
-      const currentName = knownAgyModel(server, value)?.name
+      const filtered = isProviderFiltered(server, value)
+      const currentName = filtered ? savedName(server, entry) : knownAgyModel(server, value)?.name
       if (!groupsHold(choices, value) && !currentName) {
         choices.unshift({ id: 'current', heading: '選択済み', note: '', models: [{ value, name: savedName(server, entry) }] })
       }
@@ -236,7 +239,7 @@ function ChildModels({ server, config, onChange }: { server: AppState; config: C
         : models.filter((other, i) => i !== index && modelValue(other) === value && sameTag(other.tag, entry.tag)).map((other) => other.effort ?? null))
       const currentEffort = family ? agySplit(families, entry.model)?.effort ?? null : entry.effort ?? null
       const currentLevel = levels.indexOf(currentEffort ?? '')
-      const nextEffort = [...levels.slice(currentLevel + 1), ...levels.slice(0, currentLevel + 1)]
+      const nextEffort = filtered ? undefined : [...levels.slice(currentLevel + 1), ...levels.slice(0, currentLevel + 1)]
         .find((level) => level !== currentEffort && !otherEfforts.has(level))
       const duplicate = <button type="button" className="icon-button team-model-duplicate"
         title={models.length >= MAX_TEAM_MODELS ? `モデルは${MAX_TEAM_MODELS}個まで` : nextEffort ? '別の推論レベルで追加' : '追加できる推論レベルがありません'}
@@ -283,7 +286,8 @@ function LeaderSection({ server, config, onChange }: { server: AppState; config:
   const effort = provider === 'claude' ? config.leader.effort : provider === 'gpt' ? config.gptLeader.effort : config.rpiLeader?.effort ?? null
   const value = provider === 'claude' ? modelValue({ provider, model: model ?? '' }) : model ? modelValue({ provider, model }) : ''
   const groups = leaderGroups(server)
-  const currentName = knownAgyModel(server, value)?.name
+  const filtered = isProviderFiltered(server, value)
+  const currentName = filtered && model ? savedName(server, { provider, model }) : knownAgyModel(server, value)?.name
   if (value && !groupsHold(groups, value) && !currentName) {
     const name = provider === 'claude' ? claudeModelName(server, model ?? null) ?? 'Claude Code の既定'
       : model ? savedName(server, { provider, model }) : ''
@@ -305,7 +309,7 @@ function LeaderSection({ server, config, onChange }: { server: AppState; config:
           onEffort={(next) => onChange(provider === 'claude' ? { leader: { effort: next || null } }
             : provider === 'gpt' ? { gptLeader: { effort: next || null } } : { rpiLeader: { effort: next || null } })} />
         {isRetiredProvider(provider) && <p className="team-warning">OpenScale は廃止されました。リーダーを選び直してください。</p>}
-        <p className="muted">{isRetiredProvider(provider) ? retiredLabel(provider) : PROVIDER_NOTE[provider]}{provider === 'gpt' && !server.accounts.chatgpt.signedIn && ' · 要サインイン'}</p>
+        {!filtered && <p className="muted">{isRetiredProvider(provider) ? retiredLabel(provider) : PROVIDER_NOTE[provider]}{provider === 'gpt' && !server.accounts.chatgpt.signedIn && ' · 要サインイン'}</p>}
       </div>
     </section>
   )
@@ -314,7 +318,7 @@ function LeaderSection({ server, config, onChange }: { server: AppState; config:
 /** A running team's leader: Claude Code, an Rpi model or Antigravity (a Codex leader is not switched). */
 function TeamLeaderField({ server, value, effort, disabled, onChange }: { server: AppState; value: string; effort: string; disabled: boolean; onChange: (model: string, effort: string) => void }) {
   const groups = leaderGroups(server).filter((group) => group.id !== 'codex')
-  const currentName = knownAgyModel(server, value)?.name
+  const currentName = isProviderFiltered(server, value) ? modelDisplayName(server, value) ?? parseModel(value)?.id ?? value : knownAgyModel(server, value)?.name
   if (!groupsHold(groups, value) && !currentName) {
     const name = value.startsWith('claude:') ? claudeModelName(server, value.slice(7) || null) ?? 'Claude Code の既定'
       : value.startsWith('agy:') ? value.slice(4) || 'AGY の既定'
@@ -505,7 +509,7 @@ export function TeamStartDialog({ workspace }: { workspace: string }) {
           フォルダ: <strong>{workspaceLabel(workspace, server.app.myPc, server.settings.projectNames)}</strong>。
           前回のチームの選び方が入っています。このまま始めても、ここで変えてもかまいません。
         </p>
-        <p className="muted">Claude の自動処理には「Claude（API）」の子を推奨します。選択は自動で変更せず、API 利用は従量課金です。</p>
+        {isProviderVisible(server, 'anthropic') && <p className="muted">Claude の自動処理には「Claude（API）」の子を推奨します。選択は自動で変更せず、API 利用は従量課金です。</p>}
         <LeaderSection server={server} config={draft} onChange={change} />
         <section className="account-card">
           <ChildCount config={draft} onChange={change} />

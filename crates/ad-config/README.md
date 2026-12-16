@@ -30,6 +30,7 @@ let provider = factory.build(&model, &settings.get())?; // 1 回の作業中は�
 
 - 旧版と同じキー名です。知らないキーは残して書き戻します。
 - 新版にない機能のキー（PTC、TM の観測者、削除済みの機能）は読み飛ばし、次の保存で消えます。`customInstructions`、`subagentModels`、`favoriteSkills` の中身は、旧版と同じ移行をしてから消します。`deepseek-official` は `deepseek` と読みます。
+- 設定 → モデル →「表示するプロバイダー」で、Rpi の選択候補を接続先単位で絞れます。`providerVisibility` は個別の `modelVisibility` と独立し、未指定なら表示します。非表示の接続先は未接続の案内やその接続先を使うカスタムモデルも候補から外れます。Command Code の両経路は共通、Claude API と Claude Code は別です。接続・既存タスク・保存済みの選択は変更しません。
 - 保存は、一時ファイルに書いて fsync してから rename します。
 - 壊れたファイルは上書きしません。`settings.json.corrupt-<時刻>` に退避してから既定値で起動し、`Recovery` を返します。一部の値だけが読めない場合は、そのキーだけ既定値にします。退避に失敗した場合と、権限などで読めない場合はエラーです。
 - 画面からの変更は `update(patch)`（検査とエラー文は旧版と同じ）、アプリ自身の変更は `mutate(..)` を使います。書き手は 1 つの `SettingsStore` です。

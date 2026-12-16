@@ -95,6 +95,10 @@
         "[\"openai-codex\",\"gpt-6-luna\"]": false
       },
       "notifications": false,
+      "providerVisibility": {
+        "command-code": false,
+        "opencode-go": true
+      },
       "sideChatChoices": {
         "terminal": {
           "effort": null,
@@ -310,6 +314,10 @@
           "workspace": null
         }
       ],
+      "providerVisibility": {
+        "command-code": false,
+        "opencode-go": true
+      },
       "remoteAccess": false,
       "sideChatChoices": {
         "terminal": {

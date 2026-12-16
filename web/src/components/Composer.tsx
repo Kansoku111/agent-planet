@@ -3,7 +3,7 @@ import { ArrowUp, Clock3, CornerDownRight, Loader2, Paperclip, Square, X } from 
 import { act, isTouch, removeQueued, retryQueued, sendMessage, setState, startCustomTask, startThread, steerQueued, uploadAttachment, useStore } from '../store'
 import type { Attachment, PermissionMode, ThreadSummary } from '../types'
 import { UsageRing } from './UsageRing'
-import { customModelOf, effortModel, isRetiredModel } from '../model-selection'
+import { customModelOf, effortModel, isProviderFiltered, isRetiredModel } from '../model-selection'
 import { EffortPicker, ModelPicker, PermissionPicker } from './Pickers'
 import { PtcToggle } from './PtcToggle'
 import { AttachmentStrip } from './AttachmentStrip'
@@ -50,13 +50,14 @@ export const Composer = memo(function Composer({ thread, autoFocus, inputRef }: 
   }, [text])
 
   const running = thread?.status === 'running'
-  const model = thread ? thread.model : draft.model
+  const settings = useStore((state) => state.server?.settings)
+  const model = thread ? thread.model : settings && isProviderFiltered({ settings }, draft.model) ? null : draft.model
   const effort = thread ? thread.effort : draft.effort
   const permissionMode = thread ? thread.permissionMode : draft.permissionMode
   const toolMode = (thread ? thread.toolMode : draft.toolMode) ?? 'native'
   const ptc = useStore((state) => state.server?.app.ptc)
   // A custom model runs its turns on its orchestrator, whose limits apply.
-  const routed = effortModel(useStore((state) => state.server?.settings), model)
+  const routed = effortModel(settings, model)
   // A team's tasks run as the team decides, and a preset's worker as its start screen chose.
   const ptcSwitchable = !thread?.team && !thread?.preset
   // A retired model (OpenScale) is never sent: the user picks a model first.

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { Plus, Trash2 } from 'lucide-react'
 import { act, request, useStore } from '../../store'
 import type { AppState, CustomModel } from '../../types'
-import { harnessOf } from '../../model-selection'
+import { harnessOf, isProviderFiltered, modelDisplayName } from '../../model-selection'
 import { pickableEfforts } from '../../util'
 import type { AuthConsentState } from '../../team-auth-consent'
 import { ClaudeAuthConsent } from '../ClaudeAuthConsent'
@@ -33,7 +33,7 @@ function orchestratorLevels({ catalog }: AppState, { orchestrator, orchestratorE
 }
 
 /** The first reason the list cannot be saved, or null. */
-function problemOf(models: CustomModel[], groups: Groups): string | null {
+function problemOf(models: CustomModel[], groups: Groups, server: AppState): string | null {
   const names = new Set<string>()
   for (const model of models) {
     const name = model.name.trim()
@@ -41,8 +41,11 @@ function problemOf(models: CustomModel[], groups: Groups): string | null {
     if (name.length > NAME_MAX) return `名前は${NAME_MAX}文字までです`
     if (names.has(name)) return `「${name}」が重複しています`
     names.add(name)
-    if (!groupsHold(groups, model.orchestrator)) return `「${name}」の指揮役を選んでください`
-    if (!groupsHold(groups, model.worker)) return `「${name}」の作業役を選んでください`
+    // A hidden provider must not block saving unrelated edits to the list.
+    const saved = server.settings.customModels?.find((entry) => entry.id === model.id)
+    const kept = (role: 'orchestrator' | 'worker') => saved?.[role] === model[role] && isProviderFiltered(server, model[role])
+    if (!groupsHold(groups, model.orchestrator) && !kept('orchestrator')) return `「${name}」の指揮役を選んでください`
+    if (!groupsHold(groups, model.worker) && !kept('worker')) return `「${name}」の作業役を選んでください`
     if (!Number.isInteger(model.maxCalls) || model.maxCalls < 1 || model.maxCalls > CALLS_MAX) return `合計上限は1〜${CALLS_MAX}回です`
     if (!Number.isInteger(model.maxRevisions) || model.maxRevisions < 0 || model.maxRevisions > REVISIONS_MAX) return `差し戻し上限は0〜${REVISIONS_MAX}回です`
   }
@@ -75,7 +78,7 @@ function CustomModelList({ server }: { server: AppState }) {
   const workspace = server.settings.lastWorkspace ?? server.app.myPc
   const stale = !saving && !same(saved, base)
   const dirty = !same(models, base)
-  const problem = problemOf(models, groups)
+  const problem = problemOf(models, groups, server)
   const change = (index: number, patch: Partial<CustomModel>) =>
     setModels((previous) => previous.map((model, i) => i === index ? { ...model, ...patch } : model))
   const reload = () => { setBase(copy(saved)); setModels(copy(saved)) }
@@ -109,12 +112,12 @@ function CustomModelList({ server }: { server: AppState }) {
               onClick={() => setModels((previous) => previous.filter((_, i) => i !== index))}><Trash2 size={15} /></button>
           </div>
           <div className="ab-model-grid">
-            <ModelField label="指揮役" value={model.orchestrator} groups={groups} disabled={saving} wheel={false}
+            <ModelField label="指揮役" value={model.orchestrator} currentName={modelDisplayName(server, model.orchestrator) ?? undefined} groups={groups} disabled={saving} wheel={false}
               effort={model.orchestratorEffort} efforts={orchestratorLevels(server, model)}
               allowDefaultEffort allowClearUnavailableEffort
               onEffort={(orchestratorEffort) => change(index, { orchestratorEffort })}
               onChange={(orchestrator) => change(index, { orchestrator, orchestratorEffort: '' })} />
-            <ModelField label="作業役" value={model.worker} groups={groups} disabled={saving} wheel={false}
+            <ModelField label="作業役" value={model.worker} currentName={modelDisplayName(server, model.worker) ?? undefined} groups={groups} disabled={saving} wheel={false}
               effort={model.workerEffort} efforts={workflowOptions(model.workerEffort, workflowLevels(server.catalog, model.worker)) ?? []}
               allowDefaultEffort allowClearUnavailableEffort
               onEffort={(workerEffort) => change(index, { workerEffort })}

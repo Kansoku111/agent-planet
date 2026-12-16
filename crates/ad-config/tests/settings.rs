@@ -45,6 +45,7 @@ fn a_new_install_has_the_old_apps_shape() {
         "notifications",
         "anthropicWorkspaceId",
         "modelVisibility",
+        "providerVisibility",
         "browserTool",
         "browserHeadless",
         "desktopTool",
@@ -224,12 +225,47 @@ fn updates_are_saved_and_read_back() {
 }
 
 #[test]
+fn provider_visibility_merges_without_rewriting_saved_models() {
+    let home = tempfile::tempdir().unwrap();
+    let (store, _) = open(home.path());
+    let model = r#"["opencode-go","deepseek-v4-pro"]"#;
+    store
+        .update(
+            &json!({"defaultModel": model, "modelVisibility": {model: false},
+        "contextLimits": {"models": {model: 272000}}}),
+        )
+        .unwrap();
+    let original = store.get();
+    for patch in [
+        json!({"opencode-go": false}),
+        json!({"command-code": false}),
+        json!({"opencode-go": true}),
+    ] {
+        store.update(&json!({"providerVisibility": patch})).unwrap();
+    }
+    let restored = open(home.path()).0.get();
+    assert!(restored.provider_visibility["opencode-go"]);
+    assert!(!restored.provider_visibility["command-code"]);
+    assert_eq!(restored.default_model, original.default_model);
+    assert_eq!(restored.model_visibility, original.model_visibility);
+    assert_eq!(restored.context_limits, original.context_limits);
+}
+
+#[test]
 fn a_rejected_update_changes_nothing() {
     let home = tempfile::tempdir().unwrap();
     let (store, _) = open(home.path());
     store.update(&json!({"theme": "light"})).unwrap();
     let before = std::fs::read(home.path().join(SETTINGS_FILE)).unwrap();
     for (patch, message) in [
+        (
+            json!({"providerVisibility": {"codex": false}}),
+            "表示設定のプロバイダーが不正です",
+        ),
+        (
+            json!({"providerVisibility": {"deepseek": 1}}),
+            "providerVisibility の値 は boolean で指定してください",
+        ),
         (
             json!({"theme": "system", "contextLimits": {"anthropic": 1}}),
             "選べないコンテキストサイズです",

@@ -4,7 +4,7 @@ import {
 } from 'lucide-react'
 import { act, setState, useStore } from '../store'
 import type { AppState, CatalogModel, PermissionMode } from '../types'
-import { HARNESS_NAME, customModelReady, effortModel, harnessOf, modelDisplayName, providerReady, visibleModels, type Harness } from '../model-selection'
+import { HARNESS_NAME, customModelReady, effortModel, harnessOf, isProviderFiltered, isProviderVisible, modelDisplayName, providerReady, visibleModels, type Harness } from '../model-selection'
 import { commandCodeStatus } from '../command-code-status'
 export { pickDefaultModel, providerReady } from '../model-selection'
 import { basename, effortChoices, effortLabel, PERMISSION_INFO, workspaceLabel } from '../util'
@@ -61,7 +61,7 @@ export function ModelPicker({ value, onChange, portal, custom = false, onHarness
       groups.set(model.provider, list)
     }
     // The provider must remain discoverable while its inventory is absent or still applying.
-    if (!groups.has('command-code') && !groups.has('command-code-claude')) groups.set('command-code', [])
+    if (server && isProviderVisible(server, 'command-code') && !groups.has('command-code') && !groups.has('command-code-claude')) groups.set('command-code', [])
     // Models the ChatGPT account no longer offers sink to the bottom of their group.
     for (const list of groups.values()) list.sort((a, b) => Number(Boolean(a.retired)) - Number(Boolean(b.retired)) || byNewest(a, b))
     const order = [...new Set([...PROVIDER_ORDER, ...groups.keys()])].filter((provider) => groups.has(provider))
@@ -69,7 +69,7 @@ export function ModelPicker({ value, onChange, portal, custom = false, onHarness
     const customs = server && custom
       ? (server.settings.customModels ?? [])
           .map((model) => ({ value: `custom:${model.id}`, name: model.name, ready: customModelReady(server, model), harness: harnessOf(model.orchestrator) }))
-          .filter((model) => model.harness === 'app' || onHarness)
+          .filter((model) => (model.harness === 'app' || onHarness) && !isProviderFiltered(server, model.value))
       : []
     const selectable = server
       ? [

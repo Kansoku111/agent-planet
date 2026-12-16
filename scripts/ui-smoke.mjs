@@ -158,10 +158,28 @@ try {
       if (await evaluate(`${size}.value !== ''`)) problems.push('context size leaked to a different model')
       await pickContext(first)
       if (await evaluate(`${size}.value !== '128000'`)) problems.push('the selected model lost its context size')
+      await need('.provider-visibility summary')
+      const toggleProvider = (name) => need('.provider-visibility label', name)
+      await toggleProvider('Command Code')
+      await toggleProvider('Claude API')
+      await shot('provider-visibility')
+      await toggleProvider('ChatGPT')
+      if (!await evaluate(`document.querySelector('.context-size .ab-picker').disabled`)) problems.push('hidden provider still offers context settings')
+      await toggleProvider('ChatGPT')
+      if (await evaluate(`${size}.value !== '128000'`)) problems.push('provider filter reset a context size')
       await changeSize('')
+      await need('.settings-section .ab-model-grid .ab-picker')
+      const menu = await evaluate(`document.querySelector('[role="menu"]').innerText`)
+      if (!menu.includes('Claude Code') || menu.includes('Command Code')) problems.push(`filtered workflow menu: ${menu}`)
+      await escape()
     }
   }
   await closeDialog()
+
+  await need('.home-composer button[title="モデル（ホイールで切り替え）"]')
+  const filteredMenu = await evaluate(`document.querySelector('[role="menu"]').innerText`)
+  if (!filteredMenu.includes('ChatGPT') || /Command Code|Claude（API）|API キーを設定/.test(filteredMenu)) problems.push(`filtered home menu: ${filteredMenu}`)
+  await escape()
 
   // The team dialog, the new-task buttons of "My PC", and the composer's menus.
   await need('.tm-button')
@@ -170,6 +188,7 @@ try {
   // one model per level). Nothing is saved: the dialog is closed without starting.
   await need('.team-leader-picker .ab-picker')
   const leaderMenu = await evaluate(`[...document.querySelectorAll('.menu-scroll')].map((menu) => menu.innerText).join('\\n')`)
+  if (leaderMenu.includes('Command Code')) problems.push('hidden Command Code placeholder in team picker')
   if ((leaderMenu.match(/^Gemini Test$/gm) ?? []).length !== 1 || /\((High|Low)\)/.test(leaderMenu)) problems.push(`the leader's Antigravity models: ${JSON.stringify(leaderMenu)}`)
   await evaluate(`[...document.querySelectorAll('.menu-scroll [role^=menuitem], .menu-scroll button')].find((item) => item.textContent.trim() === 'Gemini Test')?.click()`)
   await settle()

@@ -4,6 +4,7 @@ import { setState, useStore } from '../store'
 import { Composer } from './Composer'
 import { composerDraftKey } from '../drafts'
 import { PromptPresets } from './PromptPresets'
+import { isProviderFiltered } from '../model-selection'
 import { pickDefaultModel, WorkspacePicker } from './Pickers'
 
 export function Home() {
@@ -14,7 +15,7 @@ export function Home() {
 
   // Choose a usable model once accounts and the catalog are known.
   useEffect(() => {
-    if (!server) return
+    if (!server || isProviderFiltered(server, draft.model)) return
     const model = pickDefaultModel(server, draft.model)
     if (model !== draft.model) setState((state) => ({ draft: { ...state.draft, model } }))
   }, [server, draft.model])

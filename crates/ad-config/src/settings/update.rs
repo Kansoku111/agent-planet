@@ -66,6 +66,21 @@ pub(super) fn apply(settings: &mut Settings, patch: &Value) -> Result<()> {
     let current = settings.clone();
     let next = settings;
 
+    if let Some(value) = patch.get("providerVisibility") {
+        for (provider, visible) in record(value, "providerVisibility")? {
+            if provider == "command-code-claude"
+                || !crate::catalog::PROVIDER_LABELS
+                    .iter()
+                    .any(|(id, _)| id == provider)
+            {
+                return Err("表示設定のプロバイダーが不正です".into());
+            }
+            next.provider_visibility.insert(
+                provider.clone(),
+                boolean(visible, "providerVisibility の値")?,
+            );
+        }
+    }
     if let Some(value) = patch.get("modelVisibility") {
         // Merged per model, so quick toggles cannot undo each other.
         for (model, visible) in record(value, "modelVisibility")? {

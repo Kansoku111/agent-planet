@@ -1,6 +1,6 @@
 import { useMemo } from 'react'
 import { useStore } from '../store'
-import { UNUSABLE_CUSTOM_NAME, agyFamilies, agyJoin, agySplit, harnessCustoms, visibleAgyFamilies } from '../model-selection'
+import { UNUSABLE_CUSTOM_NAME, agyFamilies, agyJoin, agySplit, customModelOf, harnessCustoms, visibleAgyFamilies } from '../model-selection'
 import { CodexModelPicker } from './CodexModelPicker'
 
 /** Model and reasoning level, as the GP and CL pickers show them; null is AGY's own choice. */
@@ -25,7 +25,7 @@ export function AgyModelPicker({ value, disabled, onChange, custom, onCustom }: 
   // One that is gone stays selected, so that any model can be picked to leave it.
   const task = custom ? { model: custom, effort: customs.find((entry) => entry.id === custom)?.efforts[0] ?? null }
     : { model: chosen?.family.id ?? (value ? value : ''), effort: chosen?.effort ?? null }
-  return <CodexModelPicker currentModelName={custom ? UNUSABLE_CUSTOM_NAME : chosen?.family.name} task={task} models={[...customs, ...models]} disabled={disabled}
+  return <CodexModelPicker currentModelName={custom ? customModelOf(settings, custom)?.name ?? UNUSABLE_CUSTOM_NAME : chosen?.family.name} task={task} models={[...customs, ...models]} disabled={disabled}
     onChange={async (choice) => {
       if (choice.model.startsWith('custom:')) {
         onCustom?.(choice.model)

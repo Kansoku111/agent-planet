@@ -1,9 +1,9 @@
 import { useState } from 'react'
 import { ChevronDown, ChevronUp } from 'lucide-react'
 import { act, useStore } from '../../store'
-import type { CatalogModel, Settings } from '../../types'
+import type { AppState, CatalogModel, Settings } from '../../types'
 import { byNewest, providerHeading, PROVIDER_ORDER } from '../Pickers'
-import { agyModels, agyVisibilityModels, isModelVisible, isRetiredModel, knownAgyModel, retiredModelName } from '../../model-selection'
+import { agyModels, agyVisibilityModels, isModelVisible, isProviderFiltered, isProviderVisible, isRetiredModel, knownAgyModel, modelDisplayName, retiredModelName } from '../../model-selection'
 import { workflowLevels, workflowOptions } from '../../../shared/workflow-effort.js'
 import { DROP_TYPE, ROUTE_KINDS, routeTargets, routesOf, savedModelName, targetGroups, type RouteParent, type SubagentRoute } from '../../subagent-routes'
 import { Dropdown, MenuHeading, MenuItem } from '../Popover'
@@ -30,7 +30,7 @@ function ContextSize() {
   const [target, setTarget] = useState(server?.settings.defaultModel)
   if (!server) return null
   const { catalog, settings, accounts } = server
-  const models = catalog.models.filter((model) => model.contextWindow && model.maxContextWindow &&
+  const models = catalog.models.filter((model) => model.contextWindow && model.maxContextWindow && isProviderVisible(server, model.provider) &&
     (model.provider !== 'anthropic' || accounts.claude.configured))
   const model = models.find((entry) => entry.value === target)
   const name = model ? `${providerHeading(server, model.provider)} / ${model.name}` : 'モデルを選択'
@@ -127,11 +127,12 @@ function Subagents() {
         const model = route.model ?? ''
         const levels = model ? workflowLevels(server.catalog, model) : []
         const listed = targetGroups(groups, route.target)
+        const filtered = isProviderFiltered(server, model)
         const choices = [
           ...(route.target === parent ? [{ id: 'same', heading: '', note: '', models: [{ value: '', name: '指定なし' }] }] : []),
           ...listed,
           // A saved model whose account is not connected stays visible instead of looking unset.
-          ...(model && !groupsHold(listed, model) && !knownAgyModel(server, model)
+          ...(model && !filtered && !groupsHold(listed, model) && !knownAgyModel(server, model)
             ? [{ id: 'saved', heading: '', note: '', models: [{ value: model, name: isRetiredModel(model) ? retiredModelName(model) : `${savedModelName(model)}（利用不可）` }] }] : []),
         ]
         return (
@@ -179,7 +180,7 @@ function Subagents() {
               }
               value={model}
               groups={choices}
-              currentName={knownAgyModel(server, model)?.name}
+              currentName={filtered ? modelDisplayName(server, model) ?? savedModelName(model) : knownAgyModel(server, model)?.name}
               disabled={false}
               effort={route.effort ?? ''}
               efforts={workflowOptions(route.effort ?? '', levels)}
@@ -200,6 +201,30 @@ function Subagents() {
   )
 }
 
+const PROVIDER_FILTERS = PROVIDER_ORDER.filter((id) => id !== 'command-code-claude')
+const API_LABELS: Record<string, string> = { openai: 'OpenAI API', anthropic: 'Claude API', deepseek: 'DeepSeek API' }
+
+function ProviderVisibility({ server }: { server: AppState }) {
+  const count = PROVIDER_FILTERS.filter((id) => isProviderVisible(server, id)).length
+  return (
+    <details className="provider-visibility">
+      <summary className="account-head">
+        <h3>表示するプロバイダー</h3>
+        <span className="model-visibility-action">{count} / {PROVIDER_FILTERS.length}<ChevronDown size={14} /></span>
+      </summary>
+      <div className="model-visibility-grid">
+        {PROVIDER_FILTERS.map((id) => (
+          <label key={id} className="model-visibility-row">
+            <input type="checkbox" checked={isProviderVisible(server, id)}
+              onChange={(event) => void act('settings.update', { patch: { providerVisibility: { [id]: event.target.checked } } })} />
+            <span>{API_LABELS[id] ?? providerHeading(server, id)}</span>
+          </label>
+        ))}
+      </div>
+    </details>
+  )
+}
+
 function ModelVisibility() {
   const server = useStore((state) => state.server)
   const [open, setOpen] = useState(false)
@@ -210,6 +235,7 @@ function ModelVisibility() {
     .map(({ id, name, retired }) => ({ id, name, retired, value: `claude:${id}` }))
   groups.set('claude-code', [...aliases, ...codeModels])
   for (const model of server.catalog.models) {
+    if (!isProviderVisible(server, model.provider)) continue
     if (model.provider === 'anthropic' && !server.accounts.claude.configured) continue
     const list = groups.get(model.provider) ?? []
     list.push(model)
@@ -229,6 +255,7 @@ function ModelVisibility() {
   }
   return (
     <section className="account-card">
+      <ProviderVisibility server={server} />
       <button type="button" className="model-visibility-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
         <span>
           <h3>モデルピッカーに表示するモデル</h3>

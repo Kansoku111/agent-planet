@@ -390,6 +390,8 @@ pub struct Settings {
     pub anthropic_workspace_id: Option<String>,
     /// Picker visibility by model value; a missing entry is visible.
     pub model_visibility: BTreeMap<String, bool>,
+    /// Independent of per-model choices and credentials. Both Command Code routes share one switch.
+    pub provider_visibility: BTreeMap<String, bool>,
     pub browser_tool: bool,
     pub browser_headless: bool,
     pub desktop_tool: bool,
@@ -449,6 +451,7 @@ impl Default for Settings {
             notifications: true,
             anthropic_workspace_id: None,
             model_visibility: BTreeMap::new(),
+            provider_visibility: BTreeMap::new(),
             browser_tool: true,
             browser_headless: false,
             desktop_tool: false,

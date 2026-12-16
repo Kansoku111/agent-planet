@@ -100,6 +100,7 @@
 | `projectNames` / `projectColors` | `{}` / `{}` | キーは絶対パス。色は番号（0〜23）、`-1` は色なし。起動時とプロジェクトが一覧に加わるときに、未割り当てへ使われていない色を割り当てる（全色が使用中なら最も少ない色）。画面は他のプロジェクトの色を選べなくする（全色が使用中なら選べる） |
 | `notifications` | `true` | |
 | `anthropicWorkspaceId` | `null` | |
+| `providerVisibility` | `{}` | Rpi のプロバイダー ID ごとに選択候補の表示を保存。未指定は表示。Command Code の両経路は `command-code` で一括。 |
 | `modelVisibility` | `{}` | 選択欄での表示だけ。AG は `agy:<推論レベルを除いたモデル ID>`、推論レベルなしのモデルはその ID をキーにする |
 | `browserTool` / `browserHeadless` | `true` / `false` | 旧版の `browserBackend`（`chrome` / `browser-use`）は読み込みで捨てる（Browser Use は対象外。ブラウザー操作は Chrome DevTools だけ） |
 | `desktopTool` / `imageTool` / `historyTool` | `false` / `true` / `false` | |

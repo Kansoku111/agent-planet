@@ -10,14 +10,34 @@ export function isRetiredProvider(provider: string | null | undefined) {
   return Boolean(provider && RETIRED_PROVIDERS.has(provider))
 }
 
+function modelProvider(value: string | null | undefined): string | undefined {
+  if (!value?.trimStart().startsWith('[')) return undefined
+  try {
+    const parts: unknown = JSON.parse(value)
+    return Array.isArray(parts) && typeof parts[0] === 'string' ? parts[0] : undefined
+  } catch {
+    return undefined
+  }
+}
+
 /** A saved model value (`["openscale","id"]`) on a removed provider. */
 export function isRetiredModel(value: string | null | undefined) {
-  try {
-    const parts: unknown = JSON.parse(value ?? '')
-    return Array.isArray(parts) && typeof parts[0] === 'string' && isRetiredProvider(parts[0])
-  } catch {
-    return false
-  }
+  return isRetiredProvider(modelProvider(value))
+}
+
+/** Command Code's two protocols use the same account. Claude Code and Codex are separate from API routes. */
+export function isProviderVisible(server: Pick<AppState, 'settings'>, provider: string) {
+  const key = provider === 'command-code-claude' ? 'command-code' : provider
+  return server.settings.providerVisibility?.[key] !== false
+}
+
+/** Also works for saved values whose account is currently disconnected. */
+export function isProviderFiltered(server: Pick<AppState, 'settings'>, value: string | null | undefined) {
+  const custom = customModelOf(server.settings, value)
+  return (custom ? [custom.orchestrator, custom.worker] : [value]).some((entry) => {
+    const provider = modelProvider(entry)
+    return provider !== undefined && !isProviderVisible(server, provider)
+  })
 }
 
 /** A removed provider's name in its saved settings and history: `OpenScale（廃止）`. */
@@ -83,7 +103,7 @@ export const UNUSABLE_CUSTOM_NAME = '使えないカスタムモデル'
 /** The custom models one kind of task takes; `orchestrator` is without its prefix. */
 export function harnessCustoms(server: AppState, harness: Harness) {
   return (server.settings.customModels ?? [])
-    .filter((model) => harnessOf(model.orchestrator) === harness)
+    .filter((model) => harnessOf(model.orchestrator) === harness && !isProviderFiltered(server, CUSTOM_PREFIX + model.id))
     .map((model) => ({
       value: CUSTOM_PREFIX + model.id, name: model.name, ready: customModelReady(server, model),
       presetEffort: model.orchestratorEffort || undefined,
@@ -115,7 +135,7 @@ export function isModelVisible(server: Pick<AppState, 'settings'>, model: Pick<C
 
 /** Keep the full catalog for settings and existing tasks; filter only new choices. */
 export function visibleModels(server: AppState) {
-  return server.catalog.models.filter((model) => isModelVisible(server, model))
+  return server.catalog.models.filter((model) => isProviderVisible(server, model.provider) && isModelVisible(server, model))
 }
 
 /** How a worker, subagent or team child on Antigravity's `agy` is saved. */
@@ -226,13 +246,15 @@ export function claudeCodeModels(server: AppState) {
 
 /** A visible, connected model for a new task. Never fall back to a hidden choice. */
 export function pickDefaultModel(server: AppState, current: string | null): string | null {
+  // Hiding a chosen provider is not consent to switch billing routes.
+  if (isProviderFiltered(server, current ?? server.settings.defaultModel)) return null
   const models = visibleModels(server).filter((model) => model.provider !== 'codex')
   // Prefer available models over possibly retired ones explicitly shown by the user.
   const pick = (allowRetired: boolean) => {
     const usable = (value: string | null) => {
       const custom = customModelOf(server.settings, value)
       // One led by another harness is never the model of an ordinary task.
-      if (custom) return harnessOf(custom.orchestrator) === 'app' && customModelReady(server, custom) ? custom : null
+      if (custom) return harnessOf(custom.orchestrator) === 'app' && !isProviderFiltered(server, value) && customModelReady(server, custom) ? custom : null
       const model = models.find((entry) => entry.value === value)
       return model && providerReady(server, model.provider) && (allowRetired || !model.retired) ? model : null
     }

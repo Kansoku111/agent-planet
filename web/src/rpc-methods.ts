@@ -40,6 +40,7 @@ export type SettingsPatch = {
   usdJpyRate?: number | null
   /** Merged by model. */
   modelVisibility?: Record<string, boolean>
+  providerVisibility?: Record<string, boolean>
   contextLimits?: Partial<Settings['contextLimits']>
   skillButtons?: string[]
   /** Toggles by name; `skillButtons` replaces the whole list. */

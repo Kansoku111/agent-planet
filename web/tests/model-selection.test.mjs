@@ -1,10 +1,42 @@
 // Model selection helpers of web/src/model-selection.ts (run by Node, which strips the types).
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { agyFamilies, agyJoin, agyModels, agySplit, agyVisibilityModels, codexTaskModels, harnessCustoms, knownAgyModel, visibleAgyFamilies } from '../src/model-selection.ts'
+import { agyFamilies, agyJoin, agyModels, agySplit, agyVisibilityModels, claudeCodeModels, codexTaskModels, harnessCustoms, isProviderFiltered, knownAgyModel, pickDefaultModel, visibleAgyFamilies, visibleModels } from '../src/model-selection.ts'
 
 import { effortChoices } from '../src/util.ts'
 import { codexChoice } from '../src/codex-selection.ts'
+
+test('provider filters cover both Command Code routes and future models, independently of saved model choices', () => {
+  const model = (provider, id = 'shared') => ({ id, provider, value: JSON.stringify([provider, id]) })
+  const go = model('opencode-go')
+  const api = model('deepseek')
+  const hidden = model('deepseek', 'other')
+  const models = [go, api, hidden, model('command-code'), model('command-code-claude'), model('anthropic')]
+  const server = {
+    settings: { modelVisibility: { [go.value]: true, [hidden.value]: false }, defaultModel: go.value },
+    accounts: { deepseek: { configured: true }, opencodeGo: { configured: true } }, catalog: { models },
+  }
+  assert.equal(pickDefaultModel(server, null), go.value)
+  server.settings.providerVisibility = { 'opencode-go': false, 'command-code': false, anthropic: false }
+  models.push(model('opencode-go', 'added'))
+  assert.deepEqual(visibleModels(server), [api])
+  assert.ok(claudeCodeModels(server).some(m => m.value === 'claude:shared'))
+  assert.equal(pickDefaultModel(server, go.value), null, 'no automatic switch to the API')
+  assert.equal(pickDefaultModel(server, api.value), api.value)
+  assert.equal(isProviderFiltered(server, model('command-code-claude', 'offline').value), true)
+  server.settings.providerVisibility['opencode-go'] = true
+  assert.deepEqual(visibleModels(server), [go, api, models.at(-1)])
+  assert.equal(pickDefaultModel(server, null), go.value)
+})
+
+test('custom choices using a filtered provider are restored without changing their definition', () => {
+  const custom = { id: 'pair', name: 'Pair', orchestrator: 'claude:opus', worker: '["opencode-go","shared"]' }
+  const server = { settings: { customModels: [custom], providerVisibility: { 'opencode-go': false } },
+    accounts: { opencodeGo: { configured: true } }, catalog: { models: [{ provider: 'opencode-go', value: custom.worker }] } }
+  assert.deepEqual(harnessCustoms(server, 'claude'), [])
+  server.settings.providerVisibility['opencode-go'] = true
+  assert.equal(harnessCustoms(server, 'claude')[0].value, 'custom:pair')
+})
 
 test('a custom model presets only the initial orchestrator level, not later task choices', () => {
   const pair = { id: 'pair', name: 'Pair', orchestrator: 'codex:test', orchestratorEffort: 'high', worker: 'claude:opus', workerEffort: 'low' }
