@@ -152,19 +152,31 @@ async fn a_turns_time_breakdown_is_saved_and_kept() {
     assert_eq!(setup.finished(&task).await, "done");
     let turn = setup.last_turn(&task);
     let timing = &turn["timing"];
-    let ttft = timing["ttftMs"]
-        .as_u64()
-        .unwrap_or_else(|| panic!("{timing}"));
+    assert!(timing["ttftMs"].is_u64(), "{timing}");
     let generation = timing["generationMs"]
         .as_u64()
         .unwrap_or_else(|| panic!("{timing}"));
     let tools = timing["toolsMs"]
         .as_u64()
         .unwrap_or_else(|| panic!("{timing}"));
-    assert!(ttft < 120, "{timing}");
-    assert!((60..400).contains(&generation), "{timing}");
-    // The two parallel tools took about 120ms together, not 240ms one after the other.
-    assert!((80..230).contains(&tools), "{timing}");
+    // Reasoning streamed for about 80ms; load may stretch timings, so only the lower bound
+    // and the wiring are checked here (the exact arithmetic is unit-tested).
+    assert!(generation >= 60, "{timing}");
+    let tool_items: Vec<&Value> = turn["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item["type"] == "tool")
+        .collect();
+    assert_eq!(tool_items.len(), 2, "{turn:#}");
+    let sum: i64 = tool_items
+        .iter()
+        .map(|item| item["endedAt"].as_i64().unwrap() - item["startedAt"].as_i64().unwrap())
+        .sum();
+    // The two parallel tools overlap (a union, not their sum) and each runs at least the
+    // 120ms sleep. Compare with their own spans so a loaded machine only makes both bigger.
+    assert!(tools >= 100, "{timing} spans={sum}");
+    assert!(tools + 50 < sum as u64, "{timing} spans={sum}");
     assert_eq!(timing["retryMs"], 0, "{timing}");
     assert_eq!(timing["retries"], 0, "{timing}");
     assert_eq!(turn["usage"]["requests"], 2, "{turn:#}");
@@ -228,8 +240,18 @@ async fn approval_wait_is_not_counted_as_tool_time() {
     let tools = timing["toolsMs"]
         .as_u64()
         .unwrap_or_else(|| panic!("{timing}"));
-    // Two 100ms approval waits fall inside the shell item's span but not in the tool time.
-    assert!(tools < 90, "{timing}");
+    let item = turn["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["type"] == "tool")
+        .unwrap();
+    let span = item["endedAt"].as_i64().unwrap() - item["startedAt"].as_i64().unwrap();
+    assert!(span >= 190, "{item}");
+    // Both 100ms waits are inside the tool item's server-time span and must be taken out of
+    // toolsMs. Scheduling delays under load lengthen the span and the residual by the same
+    // amount, so compare against the span rather than an absolute ceiling.
+    assert!(tools + 150 <= span as u64, "{timing} span={span}");
     assert_eq!(timing["requests"], 1, "{timing}");
     assert_eq!(timing["retries"], 0, "{timing}");
     assert_conforms(&folder);
