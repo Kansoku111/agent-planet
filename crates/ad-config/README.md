@@ -82,7 +82,7 @@ let provider = factory.build(&model, &settings.get())?; // 1 回の作業中は�
 ## 開発
 
 ```sh
-CARGO_TARGET_DIR=target/<自分の名前> cargo test -p ad-config -j 4
+CARGO_TARGET_DIR=$(node scripts/target-slot.mjs <自分の名前>) cargo test -p ad-config -j 4
 ```
 
 テストは一時フォルダと 127.0.0.1 の偽サーバーだけを使います（`Endpoints::loopback`・`ProviderEndpoints::loopback`）。

@@ -18,8 +18,8 @@ Agent Desk（F:\Agent-Desk-DSH、Node + dsh）を Rust で作り直すリポジ�
 
 ## 開発と検証
 
-- Rust は Cargo ワークスペース（`crates/*`）。コミットの前に `npm run check` で整形・画面の型・clippy（警告も失敗）・テストをまとめて確かめる。担当クレートだけなら `npm run check -- -p <crate>`（ワークスペース全体の build は統合担当だけ）。並行作業中は `-j 4` を付け、`CARGO_TARGET_DIR` を `target/<自分の名前>` にして他の担当とビルドを取り合わない。画面を開く確認（`npm run ui:smoke`、`npm run e2e:*`）は別に動かす。
-- `npm run check` は最初に `target/` を片づける（`scripts/prune-target.mjs`。このチェックアウトの `target/` 直下で5日ビルドしていない置き場を消し、自分の置き場が 20GB を超えたら知らせる。単独では `npm run prune`）。`target/release` と自分の置き場は消さない。
+- Rust は Cargo ワークスペース（`crates/*`）。コミットの前に `npm run check` で整形・画面の型・clippy（警告も失敗）・テストをまとめて確かめる。担当クレートだけなら `npm run check -- -p <crate>`（ワークスペース全体の build は統合担当だけ）。並行作業中は `-j 4` を付け、`CARGO_TARGET_DIR` を `node scripts/target-slot.mjs <自分の名前>` が出す枠（`target/w1`〜`target/w4`）にして他の担当とビルドを取り合わない（同じ枠の担当どうしは cargo のロックで順番待ちするだけ）。画面を開く確認（`npm run ui:smoke`、`npm run e2e:*`）は別に動かす。
+- `npm run check` は最初に `target/` を片づける（`scripts/prune-target.mjs`。このチェックアウトの `target/` 直下で5日ビルドしていない置き場を消し、置き場の合計（`release`・`tmp` を除く）が 40GB を超えたら最終書き込みが古い置き場から上限以下になるまで消し（2時間以内に書き込まれた置き場は使用中とみなして残す）、自分の置き場が 20GB を超えたら知らせる。単独では `npm run prune`）。`target/release` と自分の置き場は消さない。
 - ad-server の結合テストは `tests/integration.rs` にまとめた1つのバイナリ（ファイルごとに別だと 1 個 250MB が 27 個できた）。テストファイルを足したらそこにも載せる（載せ忘れはテストが落とす）。プロセス全体の環境変数を変えるテストは `Cargo.toml` で別の `[[test]]` にする（`gp_real_codex`）。1ファイル分は `cargo test -p ad-server --test integration <ファイル名>::`（名前の部分一致なので `tasks::` は `agy_tasks::` も含む）。
 - 並行作業中は `crates/ad-core`・ルート `Cargo.toml` の `[workspace.dependencies]`・`Cargo.lock` を自分で変えず統合担当へ伝える（クレート固有の依存は担当クレートの `Cargo.toml` に書いてよい）。コミットは担当範囲のパスだけ行う（`git add <自分のパス>` のあと `git commit -m "..." -- <自分のパス>`。`index.lock` で失敗したら少し待って再実行する）。
 - 自動テストはモデルの実 API を呼ばない。127.0.0.1 の偽サーバーや録画した応答で確かめる（課金や外部依存による不安定さを防ぐため）。

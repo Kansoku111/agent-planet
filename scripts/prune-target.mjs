@@ -1,9 +1,14 @@
-// Keeps target/ from filling the drive. Cargo never removes old build outputs, and every
-// agent builds into a target folder of its own (AGENTS.md), so it once reached 127 GB.
+// Keeps target/ from filling the drive. Cargo never removes old build outputs, and agents build
+// into a few shared slots under target/ (target/w1..w4, scripts/target-slot.mjs; AGENTS.md), so
+// target/ once reached 127 GB.
 //
 //   - A target folder directly under this checkout's target/ that no build has written to for
 //     IDLE_DAYS is removed, and so is target/debug. target/release (the shortcut starts the app
 //     from there) and the folder this build uses are never removed, nor anything a link leads to.
+//   - When the folders directly under target/ (target/release, target/tmp and links aside) add up
+//     to more than TOTAL_CAP_GB, the least recently written are removed first until the rest
+//     fits. The folder this build uses is counted too but never removed, and so is a folder
+//     written in the last ACTIVE_HOURS: another agent is likely building in it right now.
 //   - A folder is renamed before it is deleted, so cargo never finds one half deleted. Windows
 //     allows that rename even while a program in the folder runs; the files it holds stay behind
 //     under the new name and go on a later run. A build that starts in a folder idle that long in
@@ -17,48 +22,80 @@ import path from 'node:path'
 
 const IDLE_DAYS = 5
 const CAP_GB = 20
+const TOTAL_CAP_GB = 40
+const ACTIVE_HOURS = 2
 const DAY = 24 * 60 * 60 * 1000
 const REMOVING = '.removing'
 
-/** Each line says what was removed or needs a look; nothing when there was nothing to do. */
-export function pruneTarget(root, targetDir = process.env.CARGO_TARGET_DIR || 'target') {
+/**
+ * Each line says what was removed or needs a look; nothing when there was nothing to do.
+ * `totalCapGb` is a parameter so a test can try the total cap with small folders.
+ */
+export function pruneTarget(root, targetDir = process.env.CARGO_TARGET_DIR || 'target', { totalCapGb = TOTAL_CAP_GB } = {}) {
   const done = []
   try {
     const target = real(path.join(root, 'target'))
     if (!target) return done
     const current = real(path.resolve(root, targetDir)) ?? path.resolve(root, targetDir)
-    const kept = new Set(['release', 'tmp'].map((name) => same(path.join(target, name))))
-    kept.add(same(current))
-    kept.add(same(path.join(current, 'debug')))
+    // Not build slots: never removed and not counted toward the total.
+    const ignored = new Set(['release', 'tmp'].map((name) => same(path.join(target, name))))
+    // The folder this build uses stays even before cargo has written CACHEDIR.TAG into it.
+    const kept = new Set([...ignored, same(current), same(path.join(current, 'debug'))])
+    // Folders directly under target/ that are build slots and survived the idle rule.
+    const places = []
 
     for (const entry of fs.readdirSync(target, { withFileTypes: true })) {
       // A junction or link is not followed: what it leads to may be outside target/.
       if (!entry.isDirectory() || entry.isSymbolicLink()) continue
       const dir = path.join(target, entry.name)
-      if (kept.has(same(dir))) continue
       if (entry.name.endsWith(REMOVING)) {
         remove(dir, entry.name, done)
         continue
       }
-      if (entry.name !== 'debug' && !fs.existsSync(path.join(dir, 'CACHEDIR.TAG'))) continue
-      const idle = (Date.now() - lastWrite(dir)) / DAY
-      if (idle < IDLE_DAYS) continue
-      const size = gigabytes(dir)
+      if (!kept.has(same(dir)) && entry.name !== 'debug' && !fs.existsSync(path.join(dir, 'CACHEDIR.TAG'))) continue
+      const wrote = lastWrite(dir)
+      const bytes = bytesIn(dir)
+      const idle = (Date.now() - wrote) / DAY
+      if (kept.has(same(dir)) || idle < IDLE_DAYS) {
+        const removable = !kept.has(same(dir))
+        if (!ignored.has(same(dir))) places.push({ name: entry.name, dir, wrote, bytes, removable })
+        continue
+      }
       const moved = `${dir}.${Date.now()}${REMOVING}`
       try {
         fs.renameSync(dir, moved)
       } catch (error) {
         done.push(`kept target/${entry.name}: ${error.message}`)
+        places.push({ name: entry.name, dir, wrote, bytes, removable: true })
         continue
       }
       if (remove(moved, entry.name, done)) {
-        done.push(`removed target/${entry.name} (${size} GB, unused for ${Math.floor(idle)} days)`)
+        done.push(`removed target/${entry.name} (${toGb(bytes)} GB, unused for ${Math.floor(idle)} days)`)
       }
     }
 
+    const cap = totalCapGb * 1024 ** 3
+    let total = places.reduce((sum, place) => sum + place.bytes, 0)
+    places.sort((a, b) => a.wrote - b.wrote || a.name.localeCompare(b.name))
+    for (const place of places) {
+      if (total <= cap) break
+      if (!place.removable || Date.now() - place.wrote < ACTIVE_HOURS * 60 * 60 * 1000) continue
+      const moved = `${place.dir}.${Date.now()}${REMOVING}`
+      try {
+        fs.renameSync(place.dir, moved)
+      } catch (error) {
+        done.push(`kept target/${place.name}: ${error.message}`)
+        continue
+      }
+      if (!remove(moved, place.name, done)) continue
+      done.push(`removed target/${place.name} (${toGb(place.bytes)} GB, target/ over ${totalCapGb} GB)`)
+      total -= place.bytes
+    }
+    if (total > cap) done.push(`target/ keeps ${toGb(total)} GB: over the ${totalCapGb} GB total with nothing more to remove`)
+
     const debug = path.join(current, 'debug')
     if (fs.existsSync(debug)) {
-      const size = gigabytes(debug)
+      const size = toGb(bytesIn(debug))
       if (size > CAP_GB) done.push(`${debug} is ${size} GB: cargo clean empties it`)
     }
   } catch (error) {
@@ -100,7 +137,7 @@ function lastWrite(dir) {
   return Math.max(...places.map((place) => fs.statSync(place, { throwIfNoEntry: false })?.mtimeMs ?? 0))
 }
 
-function gigabytes(dir) {
+function bytesIn(dir) {
   let bytes = 0
   const pending = [dir]
   while (pending.length) {
@@ -111,8 +148,10 @@ function gigabytes(dir) {
       else if (entry.isFile()) bytes += fs.statSync(file, { throwIfNoEntry: false })?.size ?? 0
     }
   }
-  return Math.round((bytes / 1024 ** 3) * 10) / 10
+  return bytes
 }
+
+const toGb = (bytes) => Math.round((bytes / 1024 ** 3) * 10) / 10
 
 if (import.meta.filename === path.resolve(process.argv[1] ?? '')) {
   const lines = pruneTarget(path.resolve(import.meta.dirname, '..'))
