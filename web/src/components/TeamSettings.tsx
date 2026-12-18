@@ -513,10 +513,6 @@ export function TeamStartDialog({ workspace }: { workspace: string }) {
         <LeaderSection server={server} config={draft} onChange={change} />
         <section className="account-card">
           <ChildCount config={draft} onChange={change} />
-          <LeanChildrenSwitch config={draft} onChange={change} />
-          <TeamPersonalizeSlider value={draft.personalizeMode ?? 'all'} disabled={starting} onChange={(personalizeMode) => change({ personalizeMode })} />
-          {/* As in the old app: the team's own tasks (a task leader, task children) use it. */}
-          <PtcToggle mode={draft.toolMode} disabled={starting} unavailable={ptcUnavailable(server)} onChange={(toolMode) => change({ toolMode })} />
         </section>
         <RetiredOn config={draft} onChange={change} />
         <ChildModels server={server} config={draft} onChange={change} />
@@ -526,6 +522,10 @@ export function TeamStartDialog({ workspace }: { workspace: string }) {
         </button>
         {details && (
           <section className="account-card">
+            <LeanChildrenSwitch config={draft} onChange={change} />
+            <TeamPersonalizeSlider value={draft.personalizeMode ?? 'all'} disabled={starting} onChange={(personalizeMode) => change({ personalizeMode })} />
+            {/* As in the old app: the team's own tasks (a task leader, task children) use it. */}
+            <PtcToggle mode={draft.toolMode} disabled={starting} unavailable={ptcUnavailable(server)} onChange={(toolMode) => change({ toolMode })} />
             <BypassSwitch config={draft} onChange={change} />
           </section>
         )}
