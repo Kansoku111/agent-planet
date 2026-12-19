@@ -121,6 +121,8 @@ pub(super) async fn run(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) {
         team.close(true).await;
     }
     tasks.finish(&live, ending).await;
+    // A follow-up the server kept while the turn ran starts now, with or without a window.
+    tasks.schedule_drain(&live.thread_id);
 }
 
 /// The saved history of the model, kept in step with the agent's.

@@ -56,6 +56,16 @@ export interface AgyTaskSummary {
   usage?: { used: number; size: number }; team?: { id: string; role?: string } | null
 }
 
+/** A follow-up the server keeps while a turn runs and starts when it ends. */
+export interface QueuedFollowUp {
+  id: string
+  text: string
+  images: ImageRef[]
+  /** Why its turn could not be started (stays until removed). */
+  error?: string
+  at?: number
+}
+
 export interface ThreadSummary {
   handoffFrom?: string
   preset?: { runId: string; browser?: boolean }
@@ -77,6 +87,8 @@ export interface ThreadSummary {
   score?: UsageScore
   status: ThreadStatus
   pendingApproval: boolean
+  /** Follow-ups waiting on the server for the running turn to end (newer servers only). */
+  queued?: QueuedFollowUp[]
   /** The agent team this task works for: as a child ({ id, childId }), or as a GPT leader ({ id, role: 'leader' }). */
   team?: { id: string; childId?: string; role?: 'leader' }
 }

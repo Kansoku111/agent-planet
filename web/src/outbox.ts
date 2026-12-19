@@ -142,17 +142,25 @@ export class Outbox {
         continue
       }
       const thread = this.options.thread(threadId)
-      if (!thread || (thread.status !== 'idle' && !(allowError && thread.status === 'error')) || message.phase !== 'queued') return
+      if (!thread || message.phase !== 'queued') return
+      // While a turn runs the message goes to the server's queue for the task: it is started
+      // when the turn ends even if this window is closed meanwhile. An errored turn still
+      // waits for an explicit retry.
+      const running = thread.status === 'running'
+      if (!running && thread.status !== 'idle' && !(allowError && thread.status === 'error')) return
       this.update(threadId, message.id, { phase: 'sending', operation: 'send', error: undefined })
       try {
-        const result = await this.options.request('thread.send', { ...this.params(threadId, message), deferIfBusy: true }) as { status?: string; turnId?: string }
-        // Another turn started after the idle notification. Wait for its end, not a manual retry.
+        const result = await this.options.request('thread.send', {
+          ...this.params(threadId, message), deferIfBusy: true, ...(running ? { queue: true } : {}),
+        }) as { status?: string; turnId?: string }
+        // Another turn started after the idle notification (or an older server took no queue).
+        // Wait for its end, not a manual retry.
         if (result.status === 'busy') {
           this.update(threadId, message.id, { phase: 'queued', operation: undefined })
           return
         }
         if (result.status === 'uncertain') { this.markUncertain(threadId, message.id); return }
-        if (!result.turnId) throw new Error('メッセージの受領結果を確認できませんでした')
+        if (result.status !== 'queued' && !result.turnId) throw new Error('メッセージの受領結果を確認できませんでした')
         this.acknowledge(threadId, message.id)
       } catch (error) {
         await this.failedRequest(threadId, message.id, error)

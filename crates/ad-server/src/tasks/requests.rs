@@ -334,6 +334,47 @@ impl Tasks {
     ) -> anyhow::Result<Value> {
         let operation = self.operation(id);
         let _operation = operation.lock().await;
+        self.steer_locked(id, payload, message_id, from_user).await
+    }
+
+    /// `thread.steerQueued`: moves a follow-up kept on the server into the running turn.
+    pub async fn steer_queued(
+        self: &Arc<Self>,
+        id: &str,
+        message_id: &str,
+    ) -> anyhow::Result<Value> {
+        let operation = self.operation(id);
+        let _operation = operation.lock().await;
+        let thread = self.check_open(id)?;
+        if let Some(owner) = self.owner() {
+            owner.guard(&thread)?;
+        }
+        let Some(entry) = thread
+            .queued()
+            .into_iter()
+            .find(|entry| entry.id == message_id)
+        else {
+            return Ok(json!({ "steered": false }));
+        };
+        let reply = self
+            .steer_locked(id, entry.payload.clone(), entry.id.clone(), true)
+            .await?;
+        if reply["steered"] == Value::Bool(true) {
+            // Delivered: the entry goes. If removing it cannot be saved, the turn's receipt
+            // still makes the drain drop it later without starting it a second time.
+            self.remove_queued(id, message_id).await;
+        }
+        Ok(reply)
+    }
+
+    /// The caller holds the task's operation lock.
+    async fn steer_locked(
+        &self,
+        id: &str,
+        payload: Payload,
+        message_id: String,
+        from_user: bool,
+    ) -> anyhow::Result<Value> {
         let thread = self.check_open(id)?;
         if let Some(owner) = self.owner() {
             owner.guard(&thread)?;
@@ -439,24 +480,26 @@ impl Tasks {
 
     /// `thread.messageStatus`.
     pub async fn message_status(&self, id: &str, message_id: &str) -> anyhow::Result<Value> {
-        self.thread(id).context(NOT_FOUND)?;
-        if let Some(live) = self.live_task(id) {
-            let state = live.lock();
-            return Ok(match state.transcript.receipt(message_id) {
-                Some(receipt) => receipt.reply(),
-                None => json!({ "status": "missing" }),
-            });
-        }
-        Ok(match self.transcript_of(id).await {
-            Ok(transcript) => match transcript.receipt(message_id) {
-                Some(receipt) => receipt.reply(),
-                None => json!({ "status": "missing" }),
-            },
-            Err(error) => {
-                tracing::warn!("cannot read the conversation: {error:#}");
-                json!({ "status": "uncertain" })
+        let thread = self.thread(id).context(NOT_FOUND)?;
+        let receipt = if let Some(live) = self.live_task(id) {
+            live.lock().transcript.receipt(message_id).cloned()
+        } else {
+            match self.transcript_of(id).await {
+                Ok(transcript) => transcript.receipt(message_id).cloned(),
+                Err(error) => {
+                    tracing::warn!("cannot read the conversation: {error:#}");
+                    return Ok(json!({ "status": "uncertain" }));
+                }
             }
-        })
+        };
+        if let Some(receipt) = receipt {
+            return Ok(receipt.reply());
+        }
+        if thread.queued().iter().any(|entry| entry.id == message_id) {
+            // Waiting on the server: the window can forget its copy.
+            return Ok(json!({ "status": "accepted", "kind": "send", "queued": true }));
+        }
+        Ok(json!({ "status": "missing" }))
     }
 
     /// `thread.cancel`.

@@ -122,6 +122,40 @@ fn saved_goal<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Goal>
     Ok(serde_json::from_value(value).ok())
 }
 
+/// A follow-up the server keeps while a turn runs: it starts as the next turn when that one
+/// ends, whether or not a window is open. Saved in the task's `queued` list (`threads.json`)
+/// and sent to the UI in `ThreadSummary`.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct QueuedMessage {
+    pub id: String,
+    #[serde(flatten)]
+    pub payload: Payload,
+    /// Why the turn could not be started; it stays until the user drops it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub at: u64,
+}
+
+impl Thread {
+    /// Follow-ups waiting for the running turn to end, in order (the `queued` field the UI reads).
+    pub fn queued(&self) -> Vec<QueuedMessage> {
+        self.extra
+            .get("queued")
+            .and_then(|value| serde_json::from_value(value.clone()).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn set_queued(&mut self, queued: &[QueuedMessage]) {
+        if queued.is_empty() {
+            self.extra.remove("queued");
+        } else if let Ok(value) = serde_json::to_value(queued) {
+            self.extra.insert("queued".into(), value);
+        }
+    }
+}
+
 impl Thread {
     /// `ThreadSummary` in web/src/types.ts.
     pub fn summary(&self, running: bool, pending_approval: bool) -> Value {

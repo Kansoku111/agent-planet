@@ -117,6 +117,14 @@
 | 割り込み（steer） | タスクが `running` のときだけ。`{steered:false}` が返れば `queued` に戻す。新版の通常タスクは、再試行の待機中や文脈超過の要約中に受け付けた割り込みも、次のモデルへの再要求に含める。 |
 | `RequestError` | 照合して、残っていれば `failed`。 |
 
+新版（Rpi の通常タスク）では、作業中のタスクに送るとき（`status === "running"`）は `thread.send` に `queue:true` を付ける（`deferIfBusy:true` も付ける。古いサーバーは `{status:"busy"}` を返すので、その場合は上の表のとおり `idle` を待つ）。
+
+- サーバーは実行中のターンがあればメッセージをタスクの `queued` リスト（`threads.json`、`ThreadSummary.queued`）に保存し、`{status:"queued", messageId}` を返す。画面はそれを受領として送信待ちから消す。同じ ID・同じ内容の再送は同じ応答を返し、内容が違えば拒否する。
+- ターンが終わると（`error` で終わった場合も）、サーバーが先頭を次のターンとして始める。ウィンドウを閉じていても、別の端末で見ていても、アプリを再起動しても続く（起動時に保存された `queued` を始める。終了処理中は始めず次回に残す）。最後のウィンドウが閉じても、サーバーは始められる `queued` がある間は終了しない（`exit_when_idle`）。
+- 画面からの操作: `thread.steerQueued` は待っているメッセージを実行中のターンへの割り込みにする（コマンド・/goal は `{steered:false}`）。`thread.dropQueued` は取り消す（先頭を消すと、待っていれば次を始める）。`thread.retryQueued` は開始できなかったメッセージをもう一度試す。
+- ターンを始められなかったメッセージには `queued[].error` が付き、先頭にある間は後ろも始まらない（画面に理由と「再試行」「×」を出す）。
+- `thread.messageStatus` は待機中の ID を `{status:"accepted", kind:"send", queued:true}` と返す。
+
 サーバー側の義務（`threads.js`）:
 
 - `messageId` ごとの受領記録 `{messageId, payload:{text,images}, status:"accepted"|"pending", kind:"send"|"steer", turnId}` をタスクの会話ファイルに持つ。
@@ -233,9 +241,12 @@
 |---|---|---|---|
 | `thread.get` | `{threadId}` | `{thread, turns: Turn[]}` | :42 |
 | `thread.create` | `{workspace, model?, effort?, permissionMode?, toolMode?, text, images, createId?}` | `{thread, removed?}` | :73 |
-| `thread.messageStatus` | `{threadId, messageId}` | `{status:"accepted", turnId, kind}` または `{status:"missing"\|"uncertain"}` | :119 |
-| `thread.send` | `{threadId, text, images, messageId?, deferIfBusy?}` | `{status:"accepted", turnId, kind:"send"}`。新版では `deferIfBusy:true` のとき作業中の拒否を `{status:"busy"}` で返す | :121 |
+| `thread.messageStatus` | `{threadId, messageId}` | `{status:"accepted", turnId, kind}`（新版でサーバーの `queued` に待機中なら `{status:"accepted", kind:"send", queued:true}`）または `{status:"missing"\|"uncertain"}` | :119 |
+| `thread.send` | `{threadId, text, images, messageId?, deferIfBusy?, queue?}` | `{status:"accepted", turnId, kind:"send"}`。新版では `deferIfBusy:true` のとき作業中の拒否を `{status:"busy"}` で返す。`queue:true` で作業中なら保存して `{status:"queued", messageId}` | :121 |
 | `thread.steer` | `{threadId, text, images, messageId?}` | `{status:"accepted", turnId, kind:"steer", steered:true}` / `{steered:false}` / `{status:"uncertain", steered?}` | :125 |
+| `thread.steerQueued`（新版） | `{threadId, messageId}` | サーバーの `queued` のメッセージを実行中のターンへの割り込みにする。`thread.steer` と同じ応答（待っていなければ `{steered:false}`） | — |
+| `thread.retryQueued`（新版） | `{threadId, messageId}` | `{retrying:true}`。`queued[].error` を消して始め直す（待っていなければ `{retrying:false}`） | — |
+| `thread.dropQueued`（新版） | `{threadId, messageId}` | `{removed:true\|false}` | — |
 | `thread.cancel` | `{threadId}` | `null` | :129 |
 | `thread.update` | `{threadId, title?(120 字まで), archived?, pinned?, model?, effort?, permissionMode?, toolMode?}` | `{thread}`。実行中は権限と toolMode を変えられない。プリセットのタスクは制限あり（`threads.js:648-720`） | :131 |
 | `thread.remove` | `{threadId}` | `null`。プロジェクトを設定に保存してから消す（`threads.js:751-831`） | :141 |

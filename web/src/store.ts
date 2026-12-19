@@ -1257,6 +1257,21 @@ export async function retryQueued(threadId: string, index: number) {
   if (message) await outbox.retry(threadId, message.id)
 }
 
+/** Steers a follow-up the server keeps into the running turn. */
+export async function steerServerQueued(threadId: string, messageId: string) {
+  await act('thread.steerQueued', { threadId, messageId })
+}
+
+/** Tries again a follow-up whose turn the server could not start. */
+export async function retryServerQueued(threadId: string, messageId: string) {
+  await act('thread.retryQueued', { threadId, messageId })
+}
+
+/** Removes a follow-up the server keeps (it stays on hold if removing it fails). */
+export async function removeServerQueued(threadId: string, messageId: string) {
+  await act('thread.dropQueued', { threadId, messageId })
+}
+
 export function removeQueued(threadId: string, index: number) {
   const message = state.queued[threadId]?.[index]
   if (!message) return

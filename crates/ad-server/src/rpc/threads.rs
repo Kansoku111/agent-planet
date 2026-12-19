@@ -82,6 +82,9 @@ struct Send {
     thread_id: String,
     #[serde(default)]
     defer_if_busy: bool,
+    /// Keep the message as a follow-up on the server while this task is running.
+    #[serde(default)]
+    queue: bool,
     #[serde(flatten)]
     message: Message,
 }
@@ -185,11 +188,17 @@ pub fn register(router: &mut Router) {
             thread_id,
             message,
             defer_if_busy,
+            queue,
         } = parse(params)?;
         let payload = message.payload()?;
         let id = message_id(message.message_id.as_ref())?
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-        match ctx.app.tasks.send(&thread_id, payload, id).await {
+        match ctx
+            .app
+            .tasks
+            .send_from_window(&thread_id, payload, id, queue)
+            .await
+        {
             Err(error) if defer_if_busy && error.is::<crate::tasks::Busy>() => {
                 Ok(json!({ "status": "busy" }))
             }
@@ -204,6 +213,21 @@ pub fn register(router: &mut Router) {
         let id = message_id(message.message_id.as_ref())?
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
         ctx.app.tasks.steer(&thread_id, payload, id).await
+    });
+    router.add("thread.steerQueued", |ctx: Ctx, params| async move {
+        let request: MessageRef = parse(params)?;
+        let id = message_id(Some(&Value::String(request.message_id)))?.unwrap_or_default();
+        ctx.app.tasks.steer_queued(&request.thread_id, &id).await
+    });
+    router.add("thread.retryQueued", |ctx: Ctx, params| async move {
+        let request: MessageRef = parse(params)?;
+        let id = message_id(Some(&Value::String(request.message_id)))?.unwrap_or_default();
+        ctx.app.tasks.retry_queued(&request.thread_id, &id).await
+    });
+    router.add("thread.dropQueued", |ctx: Ctx, params| async move {
+        let request: MessageRef = parse(params)?;
+        let id = message_id(Some(&Value::String(request.message_id)))?.unwrap_or_default();
+        ctx.app.tasks.drop_queued(&request.thread_id, &id).await
     });
     router.add("thread.messageStatus", |ctx: Ctx, params| async move {
         let request: MessageRef = parse(params)?;

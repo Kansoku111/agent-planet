@@ -149,7 +149,9 @@ Thread = {
   preset?: {runId, browser},
   sideChatOf?: {kind, id},         // サイドチャット用の内部タスク
   carryover?: "permission"|"resume-failed",  // 次の送信で会話の要約を引き継ぐ
-  restoreNote?, ab?                // ab は AB の作業用（飛ばす）
+  restoreNote?, ab?,               // ab は AB の作業用（飛ばす）
+  queued?: {id, text, images, error?, at}[]  // 新版: 実行中のターンが終わったら次のターンとして送るフォローアップ。
+                                   // サーバーが保存して自動で始める（protocol.md §2.5）。旧版は知らないキーとして残す
 }
 ```
 

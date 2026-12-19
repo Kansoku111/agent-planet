@@ -315,6 +315,8 @@ pub fn start(config: ServerConfig, listener: TcpListener) -> anyhow::Result<Runn
     // After Codex: a team may report to a Codex leader as it picks up.
     app.teams.start();
     app.presets.start();
+    // Follow-ups saved while a turn ran start again even if the app was closed meanwhile.
+    app.tasks.resume_queued();
     tokio::spawn({
         let agy = app.agy.clone();
         let hub = app.hub.clone();
@@ -407,7 +409,7 @@ pub async fn exit_when_idle(app: Arc<App>, after: Duration) {
                 }
             }
             _ = tokio::time::sleep(after) => {
-                if !app.busy() && !app.backend.settings.get().remote_access {
+                if !app.busy() && !app.tasks.has_queued() && !app.backend.settings.get().remote_access {
                     tracing::info!("all windows closed; shutting down");
                     app.shutdown.cancel();
                     return;

@@ -54,7 +54,7 @@
 |---|---|---|---|
 | 作成・送信・停止・再開 | 作成の冪等性、送信の受領記録、初回の題名（最初の依頼から 48 字） | `threads.js`(1571)、`thread-utils.js`、`rpc-handlers-threads.js` | `Home`、`ThreadView`、`Composer`、`outbox.ts` |
 | 会話の記録と配信 | turn と項目への畳み込み、60ms にまとめた配信、`.live.json`、使わない会話をメモリから外す（10 分・4 件） | `transcript.js`、`transcript-writer.js` | `TurnView`、`Markdown` |
-| 割り込み（steer）と予約送信 | 実行中の追加指示、結果不明の扱い | `threads.js:1241-1332` | `Composer` |
+| 割り込み（steer）と予約送信 | 実行中の追加指示、結果不明の扱い。新版（Rpi）は作業中の予約送信をサーバーがタスクに保存し（`ThreadSummary.queued`）、ターンが終わると（失敗時も）自動で次のターンにするので、ウィンドウを閉じていても続く（protocol.md §2.5） | `threads.js:1241-1332` | `Composer` |
 | 承認 | ツールの承認カード | `threads.js:1475` | `TurnView` |
 | タスクの操作 | 名前、ピン、アーカイブ、削除、複数選択の削除（チームのリーダーを含むと子タスクと報告も消えることを確認で示す） | `threads.js` | `Sidebar` |
 | 添付と画像 | 10MB まで、画像はモデルへ、ほかはパスを渡す | `attachments.js`、`image-attachments.js` | `Composer` |

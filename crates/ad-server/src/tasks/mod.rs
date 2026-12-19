@@ -20,6 +20,7 @@ pub mod one_shot;
 pub mod owner;
 mod prompt;
 mod ptc;
+mod queue;
 mod removal;
 mod requests;
 mod run;
@@ -42,7 +43,7 @@ use anyhow::{Context as _, anyhow, bail};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 use sha2::{Digest as _, Sha256};
-use tokio::sync::{Notify, oneshot, watch};
+use tokio::sync::{Notify, mpsc, oneshot, watch};
 
 use crate::attachments;
 use crate::builtin_mcp::BuiltinMcp;
@@ -53,8 +54,8 @@ use crate::setup::Setup;
 use crate::skills::{self, Skill, SkillTool};
 use approval::{Answer, Ask};
 use model::{
-    CreateReceipt, Decision, FileRef, Index, Item, NEW_TITLE, Payload, Permission, Receipt,
-    ReceiptStatus, SendKind, SideChatOf, SteerItem, Thread, ToolStatus, Transcript, Turn,
+    CreateReceipt, Decision, FileRef, Index, Item, NEW_TITLE, Payload, Permission, QueuedMessage,
+    Receipt, ReceiptStatus, SendKind, SideChatOf, SteerItem, Thread, ToolStatus, Transcript, Turn,
     TurnStatus, UserInput, mode_name, now_ms,
 };
 use run::{Ending, Job};
@@ -235,6 +236,8 @@ pub struct Tasks {
     side: side_chat::SideChats,
     closing: CancellationToken,
     recovery: Option<String>,
+    /// Task IDs whose saved follow-ups should start; a worker task drains them.
+    drain_wakeup: mpsc::UnboundedSender<String>,
 }
 
 impl Tasks {
@@ -246,6 +249,7 @@ impl Tasks {
     ) -> anyhow::Result<Arc<Self>> {
         let store = Store::new(&paths.home);
         let (index, recovery) = store.load_index()?;
+        let (drain_wakeup, mut drain_rx) = mpsc::unbounded_channel::<String>();
         let sandbox = Arc::new(SandboxRunner::new(SandboxOptions::new(
             paths.home.join("sandbox"),
         )));
@@ -277,6 +281,16 @@ impl Tasks {
             side: Default::default(),
             closing: CancellationToken::new(),
             recovery,
+            drain_wakeup,
+        });
+        // A task of its own so that a turn ending only wakes the queue (its future cannot await
+        // send_locked, which spawns the turn: that would make the types depend on each other).
+        let weak = Arc::downgrade(&tasks);
+        tokio::spawn(async move {
+            while let Some(id) = drain_rx.recv().await {
+                let Some(tasks) = weak.upgrade() else { return };
+                tasks.drain_queued(&id).await;
+            }
         });
         tasks.load_side_chats();
         Ok(tasks)

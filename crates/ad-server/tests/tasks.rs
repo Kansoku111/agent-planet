@@ -2010,3 +2010,230 @@ async fn batch_evict_results_and_recall_after_restart_keeps_the_transcript() {
             .contains("retained-0")
     );
 }
+
+/// Waits until the model was asked at least `count` times.
+async fn wait_requests(script: &Script, count: usize) {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    while script.requests() < count {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the model was not called {count} times"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+}
+
+async fn wait_idle(running: &Running) {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    while busy(running).await {
+        assert!(tokio::time::Instant::now() < deadline, "still busy");
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_follow_up_queued_on_the_server_runs_after_the_window_closed() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let gate = Arc::new(Notify::new());
+    let script = Script::new([
+        Step::After(gate.clone(), Box::new(Step::Text("一回目"))),
+        Step::Text("二回目"),
+    ]);
+    let (running, mut window) = start(&folder, &script).await;
+    let thread = create(&mut window, &work, "workspace-write", "最初の依頼").await;
+    wait_requests(&script, 1).await;
+    let follow = new_id();
+    let queued = json!({
+        "threadId": thread, "messageId": follow, "text": "次の依頼", "images": [],
+        "queue": true, "deferIfBusy": true,
+    });
+    assert_eq!(
+        window.ok("thread.send", queued.clone()).await,
+        json!({ "status": "queued", "messageId": follow })
+    );
+    // The same ID and text give the same answer; another text is refused.
+    assert_eq!(
+        window.ok("thread.send", queued.clone()).await,
+        json!({ "status": "queued", "messageId": follow })
+    );
+    let mut different = queued;
+    different["text"] = "別の内容".into();
+    assert_eq!(
+        window.request("thread.send", different).await.unwrap_err(),
+        "同じ messageId に異なるメッセージは送信できません"
+    );
+    let got = window.ok("thread.get", json!({ "threadId": thread })).await;
+    assert_eq!(got["thread"]["status"], "running");
+    assert_eq!(got["thread"]["queued"][0]["id"], follow.as_str());
+    assert_eq!(got["thread"]["queued"][0]["text"], "次の依頼");
+    let status = window
+        .ok(
+            "thread.messageStatus",
+            json!({ "threadId": thread, "messageId": follow }),
+        )
+        .await;
+    assert_eq!(status["status"], "accepted", "{status}");
+    assert_eq!(status["queued"], true);
+
+    // No window is open when the first turn ends; the server starts the queued message.
+    drop(window);
+    gate.notify_one();
+    wait_requests(&script, 2).await;
+    wait_idle(&running).await;
+    assert_eq!(script.texts(1).last().unwrap(), "次の依頼");
+
+    let mut window = Window::open(&running).await;
+    let got = window.ok("thread.get", json!({ "threadId": thread })).await;
+    assert_eq!(got["thread"]["status"], "idle");
+    assert!(got["thread"]["queued"].is_null(), "{got}");
+    let turns = got["turns"].as_array().unwrap();
+    assert_eq!(turns.len(), 2);
+    assert_eq!(turns[0]["status"], "done");
+    assert_eq!(turns[1]["status"], "done");
+    assert_eq!(turns[1]["user"]["text"], "次の依頼");
+    running.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_queued_follow_up_starts_even_when_the_turn_failed() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let gate = Arc::new(Notify::new());
+    let script = Script::new([
+        Step::After(gate.clone(), Box::new(Step::Fail("401 unauthorized"))),
+        Step::Text("続きをやりました"),
+    ]);
+    let (running, mut window) = start(&folder, &script).await;
+    let thread = create(&mut window, &work, "workspace-write", "最初の依頼").await;
+    wait_requests(&script, 1).await;
+    let follow = new_id();
+    window
+        .ok(
+            "thread.send",
+            json!({
+                "threadId": thread, "messageId": follow, "text": "続けて", "images": [],
+                "queue": true, "deferIfBusy": true,
+            }),
+        )
+        .await;
+    gate.notify_one();
+    let failed = window.turn_ended(&thread).await;
+    assert_eq!(failed["status"], "error", "{failed}");
+    let next = window.turn_ended(&thread).await;
+    assert_eq!(next["status"], "done", "{next}");
+    assert_eq!(next["user"]["text"], "続けて");
+    assert_eq!(script.texts(1).last().unwrap(), "続けて");
+    let got = window.ok("thread.get", json!({ "threadId": thread })).await;
+    assert_eq!(got["thread"]["status"], "idle");
+    assert!(got["thread"]["queued"].is_null(), "{got}");
+    running.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_queued_follow_up_can_be_steered_or_dropped() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let gate = Arc::new(Notify::new());
+    let read = Step::Tool(
+        "read",
+        json!({ "file_path": work.join("none.txt").to_string_lossy() }),
+    );
+    let script = Script::new([
+        Step::After(gate.clone(), Box::new(read)),
+        Step::Text("割り込みを読みました"),
+    ]);
+    let (running, mut window) = start(&folder, &script).await;
+    let thread = create(&mut window, &work, "workspace-write", "最初の依頼").await;
+    wait_requests(&script, 1).await;
+    let steer_id = new_id();
+    let drop_id = new_id();
+    for (id, text) in [(&steer_id, "割り込む指示"), (&drop_id, "取り消す指示")] {
+        window
+            .ok(
+                "thread.send",
+                json!({
+                    "threadId": thread, "messageId": id, "text": text, "images": [],
+                    "queue": true, "deferIfBusy": true,
+                }),
+            )
+            .await;
+    }
+    let frame = window
+        .wait_for("two queued follow-ups", |frame| {
+            frame["event"] == "thread"
+                && frame["thread"]["id"] == thread.as_str()
+                && frame["thread"]["queued"]
+                    .as_array()
+                    .is_some_and(|queued| queued.len() == 2)
+        })
+        .await;
+    assert_eq!(frame["thread"]["queued"][0]["id"], steer_id.as_str());
+    assert_eq!(frame["thread"]["queued"][1]["id"], drop_id.as_str());
+
+    let dropped = window
+        .ok(
+            "thread.dropQueued",
+            json!({ "threadId": thread, "messageId": drop_id }),
+        )
+        .await;
+    assert_eq!(dropped, json!({ "removed": true }));
+    let steered = window
+        .ok(
+            "thread.steerQueued",
+            json!({ "threadId": thread, "messageId": steer_id }),
+        )
+        .await;
+    assert_eq!(steered["steered"], true, "{steered}");
+    assert_eq!(steered["kind"], "steer");
+    let got = window.ok("thread.get", json!({ "threadId": thread })).await;
+    assert!(got["thread"]["queued"].is_null(), "{got}");
+
+    gate.notify_one();
+    let turn = window.turn_ended(&thread).await;
+    assert_eq!(turn["status"], "done", "{turn}");
+    let asked = script.texts(1);
+    assert!(asked.iter().any(|text| text == "割り込む指示"), "{asked:?}");
+    assert!(
+        asked.iter().all(|text| !text.contains("取り消す指示")),
+        "{asked:?}"
+    );
+    assert_eq!(script.requests(), 2, "the dropped follow-up made no turn");
+    running.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn queued_follow_ups_survive_a_restart_and_start_on_their_own() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let script = Script::new([Step::Hang]);
+    let (running, mut window) = start(&folder, &script).await;
+    let thread = create(&mut window, &work, "workspace-write", "最初の依頼").await;
+    wait_requests(&script, 1).await;
+    window
+        .ok(
+            "thread.send",
+            json!({
+                "threadId": thread, "messageId": new_id(), "text": "再開の依頼", "images": [],
+                "queue": true, "deferIfBusy": true,
+            }),
+        )
+        .await;
+    let got = window.ok("thread.get", json!({ "threadId": thread })).await;
+    assert_eq!(got["thread"]["queued"][0]["text"], "再開の依頼");
+    running.stop().await.unwrap();
+
+    let script = Script::new([Step::Text("再開しました")]);
+    let (running, mut window) = start(&folder, &script).await;
+    wait_requests(&script, 1).await;
+    wait_idle(&running).await;
+    let got = window.ok("thread.get", json!({ "threadId": thread })).await;
+    assert!(got["thread"]["queued"].is_null(), "{got}");
+    let turns = got["turns"].as_array().unwrap();
+    assert_eq!(turns.len(), 2);
+    assert_eq!(turns[0]["status"], "error", "{}", turns[0]);
+    assert_eq!(turns[1]["status"], "done", "{}", turns[1]);
+    assert_eq!(turns[1]["user"]["text"], "再開の依頼");
+    assert_eq!(script.texts(0).last().unwrap(), "再開の依頼");
+    running.stop().await.unwrap();
+}

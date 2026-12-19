@@ -1,6 +1,6 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type RefObject } from 'react'
 import { ArrowUp, Clock3, CornerDownRight, Loader2, Paperclip, Square, X } from 'lucide-react'
-import { act, isTouch, removeQueued, retryQueued, sendMessage, setState, startCustomTask, startThread, steerQueued, uploadAttachment, useStore } from '../store'
+import { act, isTouch, removeQueued, removeServerQueued, retryQueued, retryServerQueued, sendMessage, setState, startCustomTask, startThread, steerQueued, steerServerQueued, uploadAttachment, useStore } from '../store'
 import type { Attachment, PermissionMode, ThreadSummary } from '../types'
 import { UsageRing } from './UsageRing'
 import { customModelOf, effortModel, isProviderFiltered, isRetiredModel } from '../model-selection'
@@ -20,6 +20,8 @@ export const Composer = memo(function Composer({ thread, autoFocus, inputRef }: 
   const key = composerDraftKey(thread?.id)
   const draft = useStore((state) => state.draft)
   const queued = useStore((state) => (thread ? state.queued[thread.id] : undefined)) ?? []
+  // Follow-ups already handed to the server for this task (they outlive this window).
+  const serverQueued = thread?.queued ?? []
   // Unsent text survives switching between threads.
   const [text, updateText] = useDraft(key)
   const [attachments, setAttachments] = useState<Attachment[]>([])
@@ -149,8 +151,36 @@ export const Composer = memo(function Composer({ thread, autoFocus, inputRef }: 
       onDragLeave={() => setDragging(false)}
       onDrop={onDrop}
     >
-      {queued.length > 0 && (
+      {(serverQueued.length > 0 || queued.length > 0) && (
         <div className="queued">
+          {serverQueued.map((message) => (
+            <div key={message.id} className="queued-item">
+              <Clock3 size={13} />
+              <span className="queued-text">{message.text || `添付 ${message.images.length} 件`}</span>
+              <span className="queued-note" title={message.error}>
+                {message.error ? '送信できませんでした' : '作業が終わったら送信'}
+              </span>
+              {message.error && (
+                <button type="button" className="steer-button" title={message.error} onClick={() => void retryServerQueued(thread!.id, message.id)}>
+                  再試行
+                </button>
+              )}
+              {thread?.status === 'running' && !message.error && (
+                <button
+                  type="button"
+                  className="steer-button"
+                  title="作業中のエージェントに今すぐ送ります（次のステップで読みます）"
+                  onClick={() => void steerServerQueued(thread.id, message.id)}
+                >
+                  <CornerDownRight size={13} />
+                  割り込む
+                </button>
+              )}
+              <button type="button" className="icon-button small" aria-label="送信待ちを取り消す" onClick={() => void removeServerQueued(thread!.id, message.id)}>
+                <X size={13} />
+              </button>
+            </div>
+          ))}
           {queued.map((message, index) => (
             <div key={message.id} className="queued-item">
               <Clock3 size={13} />
