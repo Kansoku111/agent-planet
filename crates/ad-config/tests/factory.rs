@@ -127,6 +127,7 @@ async fn setup_with(
                 id: "qwen3:8b".into(),
                 context_window: Some(16_000),
                 max_tokens: None,
+                timings_per_token: false,
             }],
             ..LocalLlmSettings::default()
         },

@@ -1,8 +1,5 @@
-//! How fast the current answer arrives, for the line under a running turn.
-//!
-//! Live, it is the rate of the text received. Once the answer is complete and the service
-//! reports its output, it is that output over the time it took to arrive. Neither is the
-//! model's decoding speed. The rules are the old app's (output-speed.js).
+//! Prefer the engine's decode speed. Otherwise estimate arrival speed from text
+//! while streaming and from billed output, when available, at completion.
 
 use std::time::{Duration, Instant};
 
@@ -50,6 +47,7 @@ pub struct SpeedMeter {
     tokens: f64,
     /// From the billed output, which includes hidden thinking and tool arguments.
     billed: Option<f64>,
+    measured: Option<f64>,
     last: Option<(f64, Option<&'static str>)>,
     shown: Option<Speed>,
 }
@@ -85,7 +83,9 @@ impl SpeedMeter {
             self.first_at = None;
             self.last_at = None;
             self.tokens = 0.0;
-            self.publish(None, "streaming", None);
+            if self.measured.is_none() {
+                self.publish(None, "streaming", None);
+            }
         }
         self.block = Some(index);
         self.response_at.get_or_insert(now);
@@ -95,6 +95,13 @@ impl SpeedMeter {
             Some(_) => self.tokens += estimate_tokens(text),
         }
         self.last_at = Some(now);
+    }
+
+    /// Spans reasoning and text. Publish at the normal tick, not on every token.
+    pub fn measured(&mut self, rate: f64) {
+        if self.streaming && rate > 0.0 && (rate * 10.0).is_finite() {
+            self.measured = Some(rate);
+        }
     }
 
     /// The service's count of the response's output.
@@ -117,8 +124,11 @@ impl SpeedMeter {
     /// Silence within a response counts: a slow answer cannot be told from a slow network.
     pub fn tick(&mut self, now: Instant) {
         if self.streaming && self.last_at.is_some() {
-            let rate = self.rate(now);
-            self.publish(rate, "streaming", None);
+            if self.measured.is_some() {
+                self.publish(self.measured, "streaming", Some("server"));
+            } else {
+                self.publish(self.rate(now), "streaming", None);
+            }
         }
     }
 
@@ -126,13 +136,11 @@ impl SpeedMeter {
     /// response that is sent again.
     pub fn pause(&mut self, discard: bool) {
         if self.streaming {
-            self.last = match self.billed {
-                Some(rate) => Some((rate, Some("usage"))),
-                None => self
-                    .last_at
-                    .and_then(|last| self.rate(last))
-                    .map(|rate| (rate, None)),
-            };
+            self.last = self
+                .measured
+                .map(|rate| (rate, Some("server")))
+                .or_else(|| self.billed.map(|rate| (rate, Some("usage"))))
+                .or_else(|| self.rate(self.last_at?).map(|rate| (rate, None)));
         }
         if discard {
             self.last = None;
@@ -155,7 +163,7 @@ impl SpeedMeter {
             .map(|rate| Speed {
                 tokens_per_second: ((rate * 10.0).round() / 10.0).max(0.1),
                 state,
-                estimated: true,
+                estimated: basis != Some("server"),
                 basis,
             });
     }
@@ -192,6 +200,37 @@ mod tests {
         meter.push(at(t, 6000), 1, &"x".repeat(96));
         meter.tick(at(t, 6000));
         assert_eq!(rate(&meter), None, "24 tokens");
+    }
+
+    #[test]
+    fn server_rate_spans_blocks_and_supersedes_usage_but_not_a_discard() {
+        let t = Instant::now();
+        let mut meter = SpeedMeter::default();
+        meter.push(t, 0, "thinking");
+        meter.measured(73.24);
+        assert_eq!(rate(&meter), None);
+        meter.tick(at(t, 300));
+        assert_eq!(rate(&meter), Some(73.2));
+        meter.push(at(t, 400), 1, "answer");
+        assert_eq!(rate(&meter), Some(73.2));
+        meter.measured(80.37);
+        meter.usage(at(t, 2000), 100);
+        let done = meter.finish().unwrap();
+        assert_eq!(
+            (done.tokens_per_second, done.basis, done.estimated),
+            (80.4, Some("server"), false)
+        );
+
+        meter.start();
+        meter.push(t, 0, "x");
+        meter.measured(0.0);
+        meter.measured(f64::NAN);
+        assert_eq!(meter.finish(), None);
+        meter.start();
+        meter.measured(40.0);
+        meter.pause(true);
+        meter.measured(50.0);
+        assert_eq!(meter.finish(), None);
     }
 
     #[test]

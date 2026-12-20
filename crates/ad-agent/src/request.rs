@@ -96,7 +96,7 @@ fn is_output(event: &StreamEvent) -> bool {
     )
 }
 
-/// `on_event` には差分と `Start` だけを渡す。終端の内容は戻り値になる。
+/// `on_event` には差分・生成速度と `Start` を渡す。終端の内容は戻り値になる。
 /// 戻り値の `stop_reason` は、中断なら `Aborted`、失敗なら `Error`。
 /// 時刻はこの関数に入ったとき（要求を送る直前）から測る。
 pub(crate) async fn collect(

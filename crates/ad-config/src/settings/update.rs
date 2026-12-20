@@ -705,6 +705,7 @@ fn merge_local_llm(current: &LocalLlmSettings, value: &Value) -> Result<LocalLlm
                 id: id.to_owned(),
                 context_window,
                 max_tokens,
+                timings_per_token: model["timingsPerToken"] == true,
             });
         }
         next.models = models;

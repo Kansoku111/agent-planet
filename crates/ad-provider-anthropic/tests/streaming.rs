@@ -223,6 +223,7 @@ async fn thinking_redacted_and_tool_use_split_across_network_chunks() {
     for event in &events {
         let line = match event {
             StreamEvent::Start => "start".to_string(),
+            StreamEvent::DecodeSpeed { .. } => panic!("unexpected decode speed"),
             StreamEvent::ThinkingDelta { index, delta } => format!("thinking {index} {delta}"),
             StreamEvent::TextDelta { index, delta } => format!("text {index} {delta}"),
             StreamEvent::ToolCallStart { index, id, name } => format!("call {index} {id} {name}"),

@@ -60,7 +60,8 @@ async fn answer(mut stream: TcpStream, bodies: Bodies) {
     let head = String::from_utf8_lossy(&bytes[..body_start]);
     let request = head.lines().next().unwrap_or_default().to_string();
     let (kind, body) = if request.starts_with("GET /v1/models ") {
-        let list = json!({ "data": [{ "id": MODEL, "context_length": 32768 }] });
+        let list =
+            json!({ "data": [{ "id": MODEL, "owned_by": "llamacpp", "context_length": 32768 }] });
         ("application/json", list.to_string())
     } else if request.starts_with("POST /v1/chat/completions ") {
         let parsed: Value = serde_json::from_slice(&bytes[body_start..]).unwrap();
@@ -69,7 +70,8 @@ async fn answer(mut stream: TcpStream, bodies: Bodies) {
             json!({ "choices": [{ "index": 0, "delta": { "role": "assistant", "content": "OK" },
                 "finish_reason": null }] }),
             json!({ "choices": [{ "index": 0, "delta": {}, "finish_reason": "stop" }],
-                "usage": { "prompt_tokens": 10, "completion_tokens": 2 } }),
+                "usage": { "prompt_tokens": 10, "completion_tokens": 2 },
+                "timings": { "predicted_per_second": 93.6 } }),
         ];
         let mut body: String = chunks
             .iter()
@@ -182,7 +184,14 @@ async fn local_llm_settings_trim_context_and_apply_overrides() {
     let turn = window.turn_ended(&thread).await;
     assert_eq!(turn["status"], "done", "{turn}");
 
+    assert_eq!(
+        turn["outputSpeed"],
+        json!({
+            "tokensPerSecond": 93.6, "estimated": false, "basis": "server", "state": "done"
+        })
+    );
     let first = bodies.lock().unwrap().remove(0);
+    assert_eq!(first["timings_per_token"], true);
     let names = tool_names(&first);
     let shell_tool = if cfg!(windows) { "pwsh" } else { "bash" };
     assert_eq!(

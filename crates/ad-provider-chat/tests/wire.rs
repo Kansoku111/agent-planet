@@ -209,6 +209,48 @@ async fn local_server_needs_no_key_and_opts_models_into_reasoning_effort() {
 }
 
 #[tokio::test]
+async fn only_local_streams_report_positive_decode_rates_including_usage_only_chunks() {
+    let response = || {
+        Reply::sse(&[
+            text("a"),
+            data(json!({ "timings": { "predicted_per_second": 0 } })),
+            data(json!({ "timings": { "predicted_per_second": "fast" } })),
+            data(json!({ "choices": [{ "delta": { "content": "b" } }],
+            "timings": { "predicted_per_second": 52.6 } })),
+            finish("stop"),
+            data(json!({ "choices": [], "usage": { "completion_tokens": 2 },
+            "timings": { "predicted_per_second": 48.3 } })),
+            done(),
+        ])
+    };
+    let server = Server::start(vec![response(), response()]).await;
+    for config in [presets::local_llm(&server.url), presets::deepseek()] {
+        let model = model(&config.id, "m");
+        let output = run(&provider_at(&server.url, config), &model).await;
+        assert_eq!(output.message.usage.output, 2);
+        let rates: Vec<_> = output
+            .events
+            .iter()
+            .filter_map(|e| match e {
+                StreamEvent::DecodeSpeed { tokens_per_second } => Some(*tokens_per_second),
+                _ => None,
+            })
+            .collect();
+        if model.provider == "local-llm" {
+            assert_eq!(rates, [52.6, 48.3]);
+        } else {
+            assert!(rates.is_empty());
+        }
+    }
+    assert!(
+        server
+            .requests()
+            .iter()
+            .all(|r| r.body.get("timings_per_token").is_none())
+    );
+}
+
+#[tokio::test]
 async fn vendor_headers_and_per_model_dialects() {
     let server = Server::start(vec![hello(), hello(), hello()]).await;
     let options = StreamOptions {

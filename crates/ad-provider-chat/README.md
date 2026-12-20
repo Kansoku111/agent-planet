@@ -22,6 +22,8 @@ let local = ChatProvider::new(presets::local_llm("http://localhost:11434/v1"), A
 
 OpenCode Go と Command Code には、Messages・Responses などの別の API を使うモデルもある。それらはこのクレートでは扱わない。モデルの一覧・コンテキスト長・料金・選べる推論レベルは呼び出し側のカタログが持つ。ローカル LLM のモデル一覧だけは `local::discover_models` で取得できる。
 
+ローカル LLM の生成速度は、応答の `timings.predicted_per_second`（llama.cpp・Strata）を優先する。実測値がなければ受信側の推定値を `≈` 付きで表示する。モデル一覧の `owned_by` が `llamacpp` または `llama.cpp` なら、タスクの要求で `timings_per_token: true` を送り生成中も実測値を使う。以前の保存済み接続ではモデル一覧を再取得すると有効になる。Strata は通常の最終チャンクの値を使う。
+
 ## 推論レベル（`ModelRef::reasoning`）
 
 - `None`: 推論に関するパラメーターを何も送らず、サーバーの既定に任せる。

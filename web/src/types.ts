@@ -324,9 +324,8 @@ export type TurnItem = ToolItem | TextItem | NoticeItem | PlanItem | SteerItem
 export interface OutputSpeed {
   tokensPerSecond: number
   state: 'streaming' | 'paused' | 'done'
-  estimated: true
-  /** Set when the settled value came from the provider's billed output tokens. */
-  basis?: 'usage'
+  estimated: boolean
+  basis?: 'usage' | 'server'
 }
 
 /** Time breakdown of a turn (Rpi). Milliseconds; absent parts are zero. */
@@ -586,7 +585,7 @@ export type LocalLlmThinking = 'none' | 'reasoning-effort' | 'qwen' | 'qwen-chat
 
 export interface LocalLlmSettings {
   baseURL: string | null
-  models: { id: string; contextWindow?: number; maxTokens?: number }[]
+  models: { id: string; contextWindow?: number; maxTokens?: number; timingsPerToken?: boolean }[]
   basicTools?: boolean
   builtinMcp?: boolean
   externalMcp?: boolean

@@ -732,13 +732,12 @@ fn local_models(settings: &Settings) -> Vec<ModelInfo> {
                 | LocalLlmThinking::Deepseek => &["off", "high"],
             };
             let effective = ad_provider_chat::local::LocalModel {
-                id: model.id.clone(),
                 // A local server may have allocated less than the configured size.
                 context_window: match (local.context_window, model.context_window) {
                     (Some(limit), Some(reported)) => Some(limit.min(reported)),
                     (limit, reported) => limit.or(reported),
                 },
-                max_tokens: model.max_tokens,
+                ..model.clone()
             };
             let context_window = effective.context_window_or_default();
             let max_output = match local.max_output {

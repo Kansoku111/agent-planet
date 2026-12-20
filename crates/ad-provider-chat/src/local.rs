@@ -27,6 +27,9 @@ pub struct LocalModel {
     /// Reply limit the server names, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_tokens: Option<u64>,
+    /// Only llama.cpp is known to accept this non-standard request option.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub timings_per_token: bool,
 }
 
 impl LocalModel {
@@ -120,6 +123,7 @@ pub fn parse_model_list(body: &Value) -> Vec<LocalModel> {
             id: id.to_owned(),
             context_window,
             max_tokens,
+            timings_per_token: matches!(entry["owned_by"].as_str(), Some("llamacpp" | "llama.cpp")),
         });
         if models.len() >= MAX_MODELS {
             break;
@@ -193,7 +197,7 @@ mod tests {
         let models = parse_model_list(&json!({ "data": [
             { "id": "qwen3:8b" },
             { "id": "vllm", "max_model_len": 65536, "max_output_tokens": 70000 },
-            { "id": "llama.gguf", "meta": { "n_ctx": 8192, "n_ctx_train": 131072 } },
+            { "id": "llama.gguf", "owned_by": "llamacpp", "meta": { "n_ctx": 8192, "n_ctx_train": 131072 } },
             { "id": "qwen3:8b" },
             { "id": "has space" },
         ] }));
@@ -201,6 +205,8 @@ mod tests {
         assert_eq!(models[1].context_window, Some(65536));
         assert_eq!(models[1].max_tokens, None, "a limit above the window is ignored");
         assert_eq!(models[2].context_window, Some(8192));
+        assert!(models[2].timings_per_token);
+        assert!(!models[0].timings_per_token);
         assert_eq!(parse_model_list(&json!({ "models": ["a", { "name": "b" }] })).len(), 2);
         assert_eq!(
             parse_model_list(&json!({ "models": { "org/m": { "context_length": 4096 } } }))[0].id,
@@ -215,6 +221,7 @@ mod tests {
             id: "m".into(),
             context_window,
             max_tokens,
+            timings_per_token: false,
         };
         assert_eq!(model(None, None).max_output(), 8192);
         assert_eq!(model(Some(2048), None).max_output(), 1024);

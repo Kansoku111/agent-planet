@@ -309,7 +309,7 @@ impl Request {
                     saw_done = true;
                     break;
                 }
-                apply_event(reply, &event, events)?;
+                apply_event(reply, &event, events, self.config.id == crate::presets::LOCAL_LLM)?;
             }
             if ended {
                 break;
@@ -331,6 +331,7 @@ fn apply_event(
     reply: &mut Accumulator,
     event: &SseEvent,
     events: &UnboundedSender<StreamEvent>,
+    local: bool,
 ) -> Result<(), Failure> {
     let is_error = event.event.as_deref() == Some("error");
     // Some proxies send empty `data:` lines as a heartbeat.
@@ -354,9 +355,19 @@ fn apply_event(
         return Err(Failure::in_stream(error));
     }
     let mut out = Vec::new();
-    let result = reply.apply(&chunk, &mut out);
+    reply.apply(&chunk, &mut out)?;
+    // llama.cpp may send this on every delta, Strata on the final chunk only.
+    // The usage-only chunk can have empty choices. Ignore pre-output samples on retries.
+    if local
+        && reply.has_output()
+        && let Some(tokens_per_second) = chunk.pointer("/timings/predicted_per_second").and_then(Value::as_f64)
+        && tokens_per_second.is_finite()
+        && tokens_per_second > 0.0
+    {
+        out.push(StreamEvent::DecodeSpeed { tokens_per_second });
+    }
     send_all(events, out);
-    result
+    Ok(())
 }
 
 fn send_all(events: &UnboundedSender<StreamEvent>, out: Vec<StreamEvent>) {

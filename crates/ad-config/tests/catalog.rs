@@ -97,6 +97,7 @@ fn keys_and_a_local_server_add_their_models() {
                 id: "gyro-gyro-s-abliterated-huihui".into(),
                 context_window: Some(8192),
                 max_tokens: None,
+                timings_per_token: false,
             }],
             ..LocalLlmSettings::default()
         },
@@ -722,6 +723,7 @@ fn local_llm_overrides_apply_in_catalog() {
                 id: "qwen3:8b".into(),
                 context_window: Some(32_768),
                 max_tokens: None,
+                timings_per_token: false,
             }],
             context_window: Some(16_384),
             max_output: Some(2_048),

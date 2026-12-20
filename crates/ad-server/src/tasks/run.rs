@@ -647,11 +647,19 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
         mode,
         runner: History::runner(&tasks.sandbox, hooks.history.as_ref()),
     };
-    let options = StreamOptions {
+    let mut options = StreamOptions {
         session_id: Some(session.clone()),
         temperature: local.as_ref().and_then(|local| local.temperature),
         ..StreamOptions::default()
     };
+    if local.as_ref().is_some_and(|local| {
+        local
+            .models
+            .iter()
+            .any(|m| m.id == model.id && m.timings_per_token)
+    }) {
+        options.extra = serde_json::json!({ "timings_per_token": true });
+    }
     let agent = Agent::builder(selection.provider, selection.model, context)
         .system_prompt(system)
         .tools(tools)
@@ -1100,6 +1108,9 @@ impl Turnkeeper {
                 StreamEvent::ThinkingDelta { index, delta } => {
                     self.meter.push(std::time::Instant::now(), index, &delta);
                     recorder.delta(turn, index, &delta, true);
+                }
+                StreamEvent::DecodeSpeed { tokens_per_second } => {
+                    self.meter.measured(tokens_per_second)
                 }
                 // Tool arguments are not text to be read.
                 StreamEvent::ToolCallStart { .. } | StreamEvent::ToolCallDelta { .. } => {

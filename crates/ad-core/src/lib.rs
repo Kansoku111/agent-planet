@@ -222,6 +222,10 @@ pub enum StreamEvent {
     Retry {
         delay_ms: u64,
     },
+    /// Cumulative decode rate reported by the engine, not a content delta.
+    DecodeSpeed {
+        tokens_per_second: f64,
+    },
     TextDelta {
         index: usize,
         delta: String,
