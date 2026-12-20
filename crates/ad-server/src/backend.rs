@@ -90,6 +90,7 @@ pub struct Backend {
     home: PathBuf,
     my_pc: PathBuf,
     pub settings: SettingsStore,
+    pub local_sync: tokio::sync::Mutex<()>,
     pub credentials: Arc<CredentialFile>,
     pub catalog: Arc<Catalog>,
     pub factory: ProviderFactory,
@@ -127,6 +128,7 @@ impl Backend {
             home: paths.home.clone(),
             my_pc: paths.my_pc.clone(),
             settings,
+            local_sync: Default::default(),
             credentials,
             catalog,
             factory,
@@ -360,6 +362,17 @@ impl Setup for Backend {
         let accounts = Accounts::read(&self.credentials)?;
         let snapshot = self.catalog.snapshot(&settings, &accounts);
         let Some(info) = snapshot.find_value(model) else {
+            if let Some((provider, id)) = parse_model_value(model)
+                && provider == "local-llm"
+            {
+                let (profile, raw) = ad_config::local_llm::split_model(&id);
+                let label = settings
+                    .local_connection(profile)
+                    .map_or("ローカル LLM", LocalLlmSettings::label);
+                bail!(
+                    "{label} の {raw} は利用できません。サーバーを起動してモデル一覧を開くか、モデルを選び直してください。"
+                );
+            }
             // A route whose models are listed only with its key: say that the key is missing.
             if let Some((provider, _)) = parse_model_value(model)
                 && provider != "local-llm"
@@ -414,8 +427,9 @@ impl Setup for Backend {
         self.settings.get().custom_model(value).cloned()
     }
 
-    fn local_llm(&self) -> Option<LocalLlmSettings> {
-        Some(self.settings.get().local_llm.clone())
+    fn local_llm(&self, model: &str) -> Option<LocalLlmSettings> {
+        let (id, _) = ad_config::local_llm::split_model(model);
+        self.settings.get().local_connection(id).cloned()
     }
 
     fn subagents(&self) -> SubagentSettings {

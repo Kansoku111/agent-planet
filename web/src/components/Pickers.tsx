@@ -2,7 +2,7 @@ import { useMemo } from 'react'
 import {
   Brain, ChevronDown, FolderOpen, FolderPlus, KeyRound, Monitor, Shield, ShieldAlert, ShieldCheck, X,
 } from 'lucide-react'
-import { act, setState, useStore } from '../store'
+import { act, getState, setState, useStore } from '../store'
 import type { AppState, CatalogModel, PermissionMode } from '../types'
 import { HARNESS_NAME, customModelReady, effortModel, harnessOf, isProviderFiltered, isProviderVisible, modelDisplayName, providerReady, visibleModels, type Harness } from '../model-selection'
 import { commandCodeStatus } from '../command-code-status'
@@ -11,6 +11,10 @@ import { basename, effortChoices, effortLabel, PERMISSION_INFO, workspaceLabel }
 import { Dropdown, MenuDivider, MenuHeading, MenuItem } from './Popover'
 import { openProjectDialog } from './ProjectDialog'
 import { useWheelSelect } from './useWheelSelect'
+
+export function refreshLocalModels() {
+  if (getState().server?.accounts.localLlm?.configured) void act('localLlm.refresh')
+}
 
 export const PROVIDER_ORDER = ['openai-codex', 'openai', 'anthropic', 'deepseek', 'opencode-go', 'command-code', 'command-code-claude', 'local-llm']
 export const providerHeading = (server: AppState, provider: string) => provider === 'anthropic' ? 'Claude（API）' : server.catalog.providers[provider] ?? provider
@@ -92,7 +96,7 @@ export function ModelPicker({ value, onChange, portal, custom = false, onHarness
           ref={wheel.ref}
           type="button"
           className={`chip ${open ? 'active' : ''} ${wheel.pending ? 'wheeling' : ''}`}
-          onClick={toggle}
+          onClick={() => { if (!open) refreshLocalModels(); toggle() }}
           title="モデル（ホイールで切り替え）"
         >
           <span>{label}</span>

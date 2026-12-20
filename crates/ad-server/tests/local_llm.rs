@@ -93,6 +93,80 @@ async fn answer(mut stream: TcpStream, bodies: Bodies) {
     let _ = stream.shutdown().await;
 }
 
+#[tokio::test]
+async fn named_connections_route_same_model_independently_and_refresh_without_starting_servers() {
+    let folder = Folder::new();
+    let work = folder.0.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let (first, first_seen) = fake_local_server().await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    drop(listener);
+    let second = format!("http://{address}/v1");
+    let running = start_server(&folder, "local", TOKEN, offline(), None).await;
+    let mut window = Window::open(&running).await;
+    let a = window
+        .ok("localLlm.save", json!({"name":"First", "baseURL":first}))
+        .await;
+    assert_eq!(a["connectionId"], "main");
+    let b = window
+        .ok("localLlm.save", json!({"name":"Second", "baseURL":second}))
+        .await;
+    let id = b["connectionId"].as_str().unwrap();
+    assert_eq!(b["modelCount"], 0);
+    let value = model_value("local-llm", &format!("@{id}:{MODEL}"));
+    let state = window.ok("state.get", json!({})).await;
+    let models = |s: &Value| {
+        s["catalog"]["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["provider"] == "local-llm")
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(models(&state).len(), 1);
+    assert_eq!(models(&state)[0]["value"], model_value("local-llm", MODEL));
+    window.ok("settings.update", json!({"patch":{"localLlm":{"connectionId":id,"temperature":0.2,"basicTools":false,"maxOutput":1024}}})).await;
+    let listener = TcpListener::bind(address).await.unwrap();
+    let seen = Bodies::default();
+    let record = seen.clone();
+    let endpoint = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            answer(stream, record.clone()).await;
+        }
+    });
+    window.ok("localLlm.refresh", json!({})).await;
+    let state = window.ok("state.get", json!({})).await;
+    assert_eq!(models(&state).len(), 2);
+    assert_eq!(models(&state)[1]["name"], format!("Second / {MODEL}"));
+    assert_eq!(state["settings"]["localLlm"]["temperature"], Value::Null);
+    let created = window.ok("thread.create", json!({"workspace":work,"model":value,"effort":"medium","permissionMode":"read-only","text":"hello","images":[]})).await;
+    let thread = created["thread"]["id"].as_str().unwrap();
+    let turn = window.turn_ended(thread).await;
+    assert_eq!(turn["status"], "done", "{turn}");
+    let body = seen.lock().unwrap().remove(0);
+    assert_eq!(body["model"], MODEL);
+    assert_eq!(body["temperature"], 0.2);
+    assert_eq!(body["max_tokens"], 1024);
+    assert_eq!(body["timings_per_token"], true);
+    assert!(body.get("tools").is_none());
+    assert!(first_seen.lock().unwrap().is_empty());
+    endpoint.abort();
+    let _ = endpoint.await;
+    window.ok("localLlm.refresh", json!({})).await;
+    let state = window.ok("state.get", json!({})).await;
+    assert_eq!(models(&state).len(), 1);
+    assert_eq!(state["settings"]["localConnections"][id]["maxOutput"], 1024);
+    window
+        .ok("localLlm.remove", json!({"connectionId":id}))
+        .await;
+    let state = window.ok("state.get", json!({})).await;
+    assert!(state["settings"]["localConnections"].get(id).is_none());
+    assert_eq!(state["settings"]["localLlm"]["baseURL"], first);
+    running.stop().await.unwrap();
+}
+
 fn tool_names(body: &Value) -> Vec<String> {
     body.get("tools")
         .and_then(Value::as_array)

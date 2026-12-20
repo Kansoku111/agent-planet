@@ -60,7 +60,8 @@ export function resetLabel(at: number | null, now = Date.now()) {
 /** Remove the provider prefix without truncating a model's own slash. */
 export function usageModelId(key: string) {
   const separator = key.indexOf('/')
-  return separator < 0 ? key : key.slice(separator + 1)
+  const id = separator < 0 ? key : key.slice(separator + 1)
+  return key.startsWith('local-llm/') ? id.replace(/^@[a-f0-9]{32}:/, '') : id
 }
 
 /** Precise token counts for tooltips (12,345). */

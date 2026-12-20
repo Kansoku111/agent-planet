@@ -289,6 +289,7 @@ pub enum LocalLlmThinking {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct LocalLlmSettings {
+    pub name: String,
     #[serde(rename = "baseURL")]
     pub base_url: Option<String>,
     pub models: Vec<LocalModel>,
@@ -340,6 +341,7 @@ impl Default for LocalLlmSettings {
     /// while omitting heavy MCP schemas, skill catalogs, global personalization and extras.
     fn default() -> Self {
         LocalLlmSettings {
+            name: String::new(),
             base_url: None,
             models: Vec::new(),
             basic_tools: true,
@@ -432,7 +434,10 @@ pub struct Settings {
     pub model_auto_update: bool,
     pub remote_access: bool,
     pub custom_instruction_items: Vec<CustomInstructionItem>,
+    /// Unqualified, pre-profile model choices stay on this endpoint only.
     pub local_llm: LocalLlmSettings,
+    pub local_connections: BTreeMap<String, LocalLlmSettings>,
+    pub local_main_retired: bool,
     pub custom_models: Vec<CustomModel>,
     /// Ask Command Code for zero data retention.
     pub command_code_zdr: bool,
@@ -494,6 +499,8 @@ impl Default for Settings {
             remote_access: false,
             custom_instruction_items: Vec::new(),
             local_llm: LocalLlmSettings::default(),
+            local_connections: BTreeMap::new(),
+            local_main_retired: false,
             custom_models: Vec::new(),
             command_code_zdr: false,
             agent_teams: TeamSettings::default(),

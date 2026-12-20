@@ -4,7 +4,7 @@ import type { AppState } from '../types'
 import { AGY_PREFIX, CLAUDE_CODE_ALIASES, agyModels, claudeCodeModels, isProviderVisible, providerReady, visibleModels } from '../model-selection'
 import { commandCodeEmptyHint, commandCodeStatus } from '../command-code-status'
 import { effortLabel, parseModel } from '../util'
-import { byNewest, providerHeading, PROVIDER_NOTE, PROVIDER_ORDER } from './Pickers'
+import { byNewest, refreshLocalModels, providerHeading, PROVIDER_NOTE, PROVIDER_ORDER } from './Pickers'
 import { Dropdown, MenuDivider, MenuHeading, MenuItem } from './Popover'
 import { useWheelSelect } from './useWheelSelect'
 
@@ -111,7 +111,7 @@ export function ModelField(props: {
       portal
       width={300}
       trigger={({ toggle, open }) => (
-        <button ref={modelWheel.ref} type="button" className={`ab-picker ${open ? 'active' : ''} ${modelWheel.pending ? 'wheeling' : ''}`} aria-label={`${label}: ${name}`} title={name} aria-haspopup="menu" aria-expanded={open} disabled={disabled} onClick={toggle}>
+        <button ref={modelWheel.ref} type="button" className={`ab-picker ${open ? 'active' : ''} ${modelWheel.pending ? 'wheeling' : ''}`} aria-label={`${label}: ${name}`} title={name} aria-haspopup="menu" aria-expanded={open} disabled={disabled} onClick={() => { if (!open) refreshLocalModels(); toggle() }}>
           <span>{wheelName}</span>
           <ChevronDown size={13} />
         </button>

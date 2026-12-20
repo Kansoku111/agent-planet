@@ -214,15 +214,17 @@ impl ProviderFactory {
     }
 
     /// The local server's key, if it was saved for the server at `base_url`.
-    fn local_key(&self, base_url: String) -> ApiKey {
+    fn local_key(&self, profile: String, base_url: String) -> ApiKey {
         let credentials = self.credentials.clone();
-        ApiKey::resolver(move || match credentials.local_llm_key(&base_url) {
-            Ok(key) => key,
-            Err(error) => {
-                tracing::warn!("{error}");
-                None
-            }
-        })
+        ApiKey::resolver(
+            move || match credentials.connection_key(&profile, &base_url) {
+                Ok(key) => key,
+                Err(error) => {
+                    tracing::warn!("{error}");
+                    None
+                }
+            },
+        )
     }
 
     /// The provider for `model`. Pass the same `ModelRef` (or one from the same
@@ -358,7 +360,8 @@ impl ProviderFactory {
                 }
             }
             "local-llm" => {
-                let local = &settings.local_llm;
+                let (profile, model_id) = ad_provider_chat::local::split_model(model_id);
+                let local = settings.local_connection(profile).ok_or_else(unknown)?;
                 let base_url = local.base_url.as_deref().ok_or(BuildError::NoLocalServer)?;
                 if !is_model_id(model_id) || !local.models.iter().any(|m| m.id == model_id) {
                     return Err(unknown());
@@ -390,7 +393,10 @@ impl ProviderFactory {
                         config.compat.require_reasoning_content = true;
                     }
                 }
-                self.chat(config, self.local_key(base_url.to_owned()))?
+                self.chat(
+                    config,
+                    self.local_key(profile.to_owned(), base_url.to_owned()),
+                )?
             }
             other => return Err(BuildError::UnknownProvider(other.to_owned())),
         })

@@ -59,6 +59,7 @@ export type SettingsPatch = {
   customModels?: CustomModel[]
   customModelsBase?: CustomModel[]
   localLlm?: {
+    connectionId?: string
     baseURL?: string | null
     models?: { id: string; contextWindow?: number | null; maxTokens?: number | null }[]
     basicTools?: boolean

@@ -183,10 +183,10 @@ impl Tasks {
         // A model that cannot be chosen fails with its own reason when the turn starts.
         if started.is_some() {
             let selected = self.setup.select(model, &thread.effort);
-            if let Ok(provider) = selected.map(|selected| selected.model.provider)
-                && !run::goals_offered(self, &thread, &provider)
+            if let Ok(selected) = selected
+                && !run::goals_offered(self, &thread, &selected.model)
             {
-                if run::local_llm_for(self.setup.as_ref(), &provider).is_some() {
+                if run::local_llm_for(self.setup.as_ref(), &selected.model).is_some() {
                     bail!(
                         "このローカル LLM では /goal がオフです。設定の「ローカル LLM」で「目標（/goal）」をオンにしてください。"
                     );

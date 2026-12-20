@@ -192,6 +192,9 @@ struct Data {
     /// one it is sent to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     local_llm_key_origin: Option<String>,
+    /// Profile id → (normalized endpoint, secret). Never put these in settings.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    local_keys: BTreeMap<String, (String, String)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     chatgpt: Option<ChatGptCredential>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -343,6 +346,42 @@ impl CredentialFile {
             data.api_keys.insert(field, key.to_owned());
             data.local_llm_key_origin = Some(origin);
             true
+        })
+    }
+
+    pub fn connection_key(&self, id: &str, url: &str) -> Result<Option<String>, CredentialError> {
+        if id == "main" {
+            return self.local_llm_key(url);
+        }
+        Ok(self
+            .read()?
+            .local_keys
+            .remove(id)
+            .filter(|(saved, _)| saved == url)
+            .map(|(_, key)| key))
+    }
+
+    pub fn set_connection_key(
+        &self,
+        id: &str,
+        url: &str,
+        key: Option<&str>,
+    ) -> Result<(), CredentialError> {
+        if id == "main" {
+            return match key {
+                Some(key) => self.set_local_llm_key(url, key),
+                None => self.remove_api_key(ApiKeyKind::LocalLlm),
+            };
+        }
+        let key = key
+            .map(|k| checked_key(ApiKeyKind::LocalLlm, k))
+            .transpose()?;
+        self.change(|data| match key {
+            Some(key) => {
+                data.local_keys.insert(id.into(), (url.into(), key.into()));
+                true
+            }
+            None => data.local_keys.remove(id).is_some(),
         })
     }
 

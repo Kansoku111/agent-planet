@@ -190,28 +190,28 @@ pub(super) fn builtin_tools(shell: &Shell) -> Vec<Arc<dyn Tool>> {
     ]
 }
 
-/// Local LLM settings when `provider` is the local server; `None` for cloud providers.
+/// Local settings follow the selected endpoint, not the last one edited in the UI.
 pub(super) fn local_llm_for(
     setup: &dyn crate::setup::Setup,
-    provider: &str,
+    model: &ModelRef,
 ) -> Option<LocalLlmSettings> {
-    if provider == LOCAL_LLM {
-        setup.local_llm()
+    if model.provider == LOCAL_LLM {
+        setup.local_llm(&model.id)
     } else {
         None
     }
 }
 
-/// Whether a turn of `thread` on `provider` is offered the goal tools: not in a side chat, nor
+/// Whether a turn of `thread` on `model` is offered the goal tools: not in a side chat, nor
 /// where the owner's policy or the local LLM's settings leave them out. Without them the model
 /// can never mark a goal done, so `/goal` is refused and no goal round runs.
-pub(super) fn goals_offered(tasks: &Tasks, thread: &Thread, provider: &str) -> bool {
+pub(super) fn goals_offered(tasks: &Tasks, thread: &Thread, model: &ModelRef) -> bool {
     thread.side_chat_of.is_none()
         && tasks
             .owner()
             .and_then(|owner| owner.policy(thread))
             .is_none_or(|policy| policy.goals)
-        && local_llm_for(tasks.setup.as_ref(), provider).is_none_or(|local| local.goals)
+        && local_llm_for(tasks.setup.as_ref(), model).is_none_or(|local| local.goals)
 }
 
 /// Byte budget per scope for `AGENTS.md` / `CLAUDE.md` files; `0` skips loading them.
@@ -333,14 +333,14 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
     let side = thread.side_chat_of.is_some();
     // How an agent team runs the turns of its tasks.
     let policy = tasks.owner().and_then(|owner| owner.policy(&thread));
-    let local = local_llm_for(tasks.setup.as_ref(), &selection.model.provider);
+    let local = local_llm_for(tasks.setup.as_ref(), &selection.model);
     let builtin_tools_on = policy.as_ref().is_none_or(|policy| policy.builtin_tools);
     let basic_tools_on = !job.handoff && local.as_ref().is_none_or(|local| local.basic_tools);
     let builtin_mcp_on =
         !job.handoff && builtin_tools_on && local.as_ref().is_none_or(|local| local.builtin_mcp);
     let external_mcp_on = !job.handoff && local.as_ref().is_none_or(|local| local.external_mcp);
     let skill_catalog_on = !job.handoff && local.as_ref().is_none_or(|local| local.skill_catalog);
-    let goals_on = !job.handoff && goals_offered(&tasks, &thread, &selection.model.provider);
+    let goals_on = !job.handoff && goals_offered(&tasks, &thread, &selection.model);
     let subagents_on = !job.handoff && local.as_ref().is_none_or(|local| local.subagents);
     let web_search_on = !job.handoff
         && policy.as_ref().is_none_or(|policy| policy.web_search)
@@ -656,7 +656,7 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
         local
             .models
             .iter()
-            .any(|m| m.id == model.id && m.timings_per_token)
+            .any(|m| m.id == ad_config::local_llm::split_model(&model.id).1 && m.timings_per_token)
     }) {
         options.extra = serde_json::json!({ "timings_per_token": true });
     }

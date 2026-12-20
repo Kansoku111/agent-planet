@@ -151,6 +151,50 @@ async fn a_saved_key_never_goes_to_another_server() {
 }
 
 #[tokio::test]
+async fn named_keys_stay_with_their_own_endpoint_after_restart() {
+    let list = || Reply::json(json!({"data":[{"id":"same"}]}));
+    let a = FakeServer::start(move |_| list()).await;
+    let b = FakeServer::start(move |_| list()).await;
+    let folder = tempfile::tempdir().unwrap();
+    let (settings, _) = SettingsStore::open(folder.path(), Settings::default()).unwrap();
+    let keys = CredentialFile::new(folder.path());
+    local_llm::save_connection(&settings, &keys, None, "first", &a.url, Some(KEY)).unwrap();
+    let id = local_llm::save_connection(
+        &settings,
+        &keys,
+        None,
+        "second",
+        &b.url,
+        Some("another-key"),
+    )
+    .unwrap();
+    assert!(local_llm::save_connection(&settings, &keys, None, "duplicate", &b.url, None).is_err());
+    let (settings, _) = SettingsStore::open(folder.path(), Settings::default()).unwrap();
+    assert!(
+        !serde_json::to_string(&*settings.get())
+            .unwrap()
+            .contains("another-key")
+    );
+    local_llm::refresh(&settings, &keys).await.unwrap();
+    assert_eq!(
+        a.take()[0].header("authorization"),
+        Some(&*format!("Bearer {KEY}"))
+    );
+    assert_eq!(
+        b.take()[0].header("authorization"),
+        Some("Bearer another-key")
+    );
+    assert!(keys.connection_key(&id, &a.url).unwrap().is_none());
+    local_llm::remove(&settings, &keys).unwrap();
+    assert_eq!(
+        keys.connection_key(&id, &b.url).unwrap().as_deref(),
+        Some("another-key")
+    );
+    let new_id = local_llm::save_connection(&settings, &keys, None, "third", &a.url, None).unwrap();
+    assert_ne!(new_id, "main");
+}
+
+#[tokio::test]
 async fn nothing_is_saved_when_the_server_gives_no_list() {
     let server = FakeServer::start(|_| Reply::status(401)).await;
     let folder = tempfile::tempdir().unwrap();

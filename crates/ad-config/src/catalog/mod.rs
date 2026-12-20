@@ -431,7 +431,10 @@ impl Catalog {
         {
             models.extend(list.models.iter().map(|m| command_code_model(m, &lists)));
         }
-        models.extend(local_models(settings));
+        let multiple = settings.local_servers().count() > 1;
+        for (profile, local) in settings.local_servers() {
+            models.extend(local_models(profile, local, multiple));
+        }
         Snapshot { models }
     }
 
@@ -711,8 +714,11 @@ fn command_code_model(model: &CommandCodeModel, lists: &Lists) -> ModelInfo {
     }
 }
 
-fn local_models(settings: &Settings) -> Vec<ModelInfo> {
-    let local = &settings.local_llm;
+fn local_models(
+    profile: &str,
+    local: &crate::settings::LocalLlmSettings,
+    multiple: bool,
+) -> Vec<ModelInfo> {
     let Some(base_url) = local.base_url.as_deref() else {
         return Vec::new();
     };
@@ -746,8 +752,16 @@ fn local_models(settings: &Settings) -> Vec<ModelInfo> {
             };
             ModelInfo {
                 provider: "local-llm".into(),
-                id: model.id.clone(),
-                name: model.id.clone(),
+                id: if profile == "main" {
+                    model.id.clone()
+                } else {
+                    format!("@{profile}:{}", model.id)
+                },
+                name: if multiple {
+                    format!("{} / {}", local.label(), model.id)
+                } else {
+                    model.id.clone()
+                },
                 api: Api::Chat,
                 context_window,
                 max_context_window: context_window,

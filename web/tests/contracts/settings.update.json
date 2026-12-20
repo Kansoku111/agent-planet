@@ -234,6 +234,7 @@
       "historyTool": true,
       "imageTool": true,
       "lastWorkspace": "D:/work/project",
+      "localConnections": {},
       "localLlm": {
         "aggressivePrune": true,
         "applyPersonalize": false,
@@ -254,6 +255,7 @@
             "maxTokens": 8192
           }
         ],
+        "name": "",
         "ptcInstructions": "",
         "skillCatalog": false,
         "subagents": false,
@@ -263,6 +265,7 @@
         "thinkingReplayChars": null,
         "webSearch": false
       },
+      "localMainRetired": false,
       "modelAutoUpdate": false,
       "modelVisibility": {
         "[\"openai-codex\",\"gpt-6-luna\"]": false

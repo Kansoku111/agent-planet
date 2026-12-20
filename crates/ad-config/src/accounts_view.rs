@@ -43,6 +43,17 @@ pub fn accounts_view(
         .base_url
         .as_deref()
         .and_then(|url| credentials.local_llm_key(url).ok().flatten());
+    let keyed: Vec<_> = settings
+        .local_servers()
+        .filter(|(id, _)| *id != "main")
+        .filter_map(|(id, profile)| {
+            credentials
+                .connection_key(id, profile.base_url.as_deref()?)
+                .ok()
+                .flatten()
+                .map(|_| id)
+        })
+        .collect();
     json!({
         "chatgpt": chatgpt,
         "openai": key(ApiKeyKind::OpenAi),
@@ -55,11 +66,11 @@ pub fn accounts_view(
             "modelsFailed": command_code.failed,
             "modelsSkipped": command_code.skipped,
         })),
-        "localLlm": {
-            "configured": local.base_url.is_some() && !local.models.is_empty(),
+        "localLlm": with(json!({
+            "configured": settings.local_servers().next().is_some(),
             "keyed": local_key.is_some(),
             "masked": local_key.as_deref().map(mask_secret),
-        },
+        }), if keyed.is_empty() { Value::Null } else { json!({"keyedConnections":keyed}) }),
         "error": error,
     })
 }

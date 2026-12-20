@@ -141,7 +141,7 @@
 |---|---|---|
 | `app` | `AppState["app"]` | `version`、`dshVersion`（新版は送らない）、`platform`（Node の値。`win32` など）、`dataDir`、`myPc`、`uiBuild`、`remote`（この接続がスマホか）、`codeModeConsented` |
 | `settings` | `Settings` | `data-formats.md` の settings.json。画面の型にない `favoriteSkills`、`fastModePeriods` も入る |
-| `accounts` | `Accounts` | `index.js:189-219`。`chatgpt{signedIn,email,plan:null,official,planEnabled,expiresAt,needsOfficialLogin}`、`codex`（Codex の `account/read` の状態）、`claude{configured,masked,workspaceId}`、`claudeAdmin`、`deepseek`、`opencodeGo`、`commandCode{…,modelsCheckedAt,modelsFailed,modelsSkipped}`、`localLlm{configured,keyed,masked}`、`error`。**鍵の本体は送らない**（伏せ字だけ） |
+| `accounts` | `Accounts` | `index.js:189-219`。`chatgpt{signedIn,email,plan:null,official,planEnabled,expiresAt,needsOfficialLogin}`、`codex`（Codex の `account/read` の状態）、`claude{configured,masked,workspaceId}`、`claudeAdmin`、`deepseek`、`opencodeGo`、`commandCode{…,modelsCheckedAt,modelsFailed,modelsSkipped}`、`localLlm{configured,keyed,masked,keyedConnections?}`（追加接続のキーは設定済み ID だけ）、`error`。**鍵の本体は送らない**（伏せ字だけ） |
 | `catalog` | `Catalog` | `index.js:344-349`。`providers`、`models:[{value,provider,id,name,description,retired?,contextWindow?,maxContextWindow?}]`（Rpi は既定と最大のサイズを返す）、`contextOptions`（選択候補）、`effortsByModel`、`fallbackEfforts`（`low`/`medium`/`high`） |
 | `threads` | `ThreadSummary[]` | 通常タスク |
 | `terminals` | `TerminalSummary[]` | Claude Code の端末タスク（CL） |
@@ -294,8 +294,10 @@
 
 | メソッド | 引数 | 戻り値 | 行 |
 |---|---|---|---|
-| `localLlm.set` | `{baseURL, key}` | `{settings, models}` | :20 |
-| `localLlm.remove` | `{}` | `{settings}` | :33 |
+| `localLlm.set` | `{baseURL, key}`（旧画面の単一接続） | `{settings, models, forgotKey}` | :20 |
+| `localLlm.save` | `{connectionId?, name?, baseURL, key?}`。ID なしは追加。キー省略は維持、空文字は解除。停止中でも登録可 | `{connectionId, modelCount}` | 新版 |
+| `localLlm.refresh` | `{}`。起動時・モデル選択や接続設定を開くときに登録先の `/models` を並行取得。応答のない接続先は候補に出さない | `null` | 新版 |
+| `localLlm.remove` | `{connectionId?}`（省略時は `main`） | `{settings}` | :33 |
 | `account.setKey` | `{provider, key, force?}` | `{check, accounts}` | :42 |
 | `commandCode.refresh` | `{}` | `{accounts}` | :76 |
 | `account.verify` | `{provider}` | `{check \| null}` | :84 |

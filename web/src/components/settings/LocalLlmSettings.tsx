@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import { CheckCircle2, Loader2, RefreshCw } from 'lucide-react'
+import { createContext, useContext, useEffect, useState } from 'react'
+import { Check, Loader2, Pencil, Plus, RefreshCw } from 'lucide-react'
 import { act, request, toast, useStore } from '../../store'
 import { INSTRUCTIONS_MAX } from '../../../shared/text-limits.js'
 import type { SettingsPatch } from '../../rpc-methods'
@@ -156,80 +156,128 @@ function ToggleRow({ title, description, checked, onChange }: {
   )
 }
 
-function ConnectionCard() {
-  const account = useStore((state) => state.server?.accounts.localLlm)
-  const saved = useStore((state) => state.server?.settings.localLlm)
-  const [url, setUrl] = useState(saved?.baseURL ?? '')
-  const [key, setKey] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const [forgotKey, setForgotKey] = useState(false)
+const ConnectionId = createContext('main')
 
-  const connect = async () => {
+function connectionName(local: SavedLocalLlm) {
+  if (local.name) return local.name
+  if (local.baseURL === 'http://127.0.0.1:47831/v1') return 'Strata'
+  return local.baseURL?.replace(/^https?:\/\//, '').replace(/\/v1$/, '') ?? ''
+}
+
+function ConnectionEditor({ id, profile, cancel, done }: {
+  id?: string; profile?: SavedLocalLlm; cancel?: () => void; done: (id?: string) => void
+}) {
+  const account = useStore((state) => state.server?.accounts.localLlm)
+  const keyed = id === 'main' ? account?.keyed : id && account?.keyedConnections?.includes(id)
+  const [name, setName] = useState(profile?.name ?? '')
+  const [url, setUrl] = useState(profile?.baseURL ?? '')
+  const [key, setKey] = useState('')
+  const [clearKey, setClearKey] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  const submit = async (remove = false) => {
+    if (busy || (remove && !window.confirm(`「${connectionName(profile!)}」を削除しますか？`))) return
     setBusy(true)
-    setError(null)
-    setForgotKey(false)
     try {
-      const result = await request<{ models: { id: string }[]; forgotKey?: boolean }>('localLlm.set', { baseURL: url, key })
-      setKey('')
-      setForgotKey(Boolean(result.forgotKey))
-      toast(`ローカル LLM のモデルを ${result.models.length} 件読み込みました`, 'success')
+      if (remove) {
+        await request('localLlm.remove', { connectionId: id })
+        done()
+      } else {
+        const result = await request<{ connectionId: string; modelCount: number }>('localLlm.save', {
+          connectionId: id, name, baseURL: url, key: clearKey ? '' : key.trim() || undefined,
+        })
+        if (result.modelCount) toast(`ローカル LLM のモデルを ${result.modelCount} 件読み込みました`, 'success')
+        else toast('未接続のまま保存しました。サーバーの起動後にモデル一覧を開いてください。', 'info')
+        done(result.connectionId)
+      }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      setBusy(false)
     }
-    setBusy(false)
   }
-
   return (
-    <section className="account-card">
-      <div className="account-head">
-        <div>
-          <h3>接続</h3>
-          <p className="muted">Ollama・LM Studio・vLLM・llama.cpp などの OpenAI 互換サーバー</p>
-        </div>
-        {account?.configured && <span className="badge success"><CheckCircle2 size={12} /> 接続済み</span>}
+    <form className="local-editor" onSubmit={(event) => { event.preventDefault(); void submit() }}>
+      <input value={url} readOnly={Boolean(id)} onChange={(event) => setUrl(event.target.value)}
+        placeholder="http://localhost:11434/v1" aria-label="ローカル LLM の URL" />
+      <input value={name} onChange={(event) => setName(event.target.value)} maxLength={48}
+        placeholder="接続名（任意）" aria-label="接続名" />
+      <div className="inline-form">
+        <input type="password" autoComplete="off" value={key} disabled={clearKey} onChange={(event) => setKey(event.target.value)}
+          placeholder={keyed ? 'API キー（設定済み）' : 'API キー（任意）'} aria-label="ローカル LLM の API キー" />
+        {keyed && <button type="button" className="button ghost" onClick={() => setClearKey(!clearKey)}>{clearKey ? '元に戻す' : 'キーを解除'}</button>}
       </div>
-      {account?.configured && saved && (
-        <div className="account-row">
-          <div className="local-models">{saved.models.map((model) => <code key={model.id}>{model.id}</code>)}</div>
-          <button type="button" className="button" disabled={busy} onClick={() => void act('localLlm.remove')}>削除</button>
-        </div>
-      )}
-      <form
-        className="inline-form wrap"
-        onSubmit={(event) => {
-          event.preventDefault()
-          void connect()
-        }}
-      >
-        <input
-          className="local-llm-url"
-          value={url}
-          onChange={(event) => setUrl(event.target.value)}
-          placeholder="http://localhost:11434/v1"
-          aria-label="ローカル LLM の URL"
-        />
-        <input
-          type="password"
-          autoComplete="off"
-          value={key}
-          onChange={(event) => setKey(event.target.value)}
-          placeholder={account?.keyed ? account.masked ?? 'API キー' : 'API キー（任意）'}
-          aria-label="ローカル LLM の API キー"
-        />
+      {error && <p className="form-error" role="alert">{error}</p>}
+      <div className="local-actions">
+        {id && <button type="button" className="button ghost" disabled={busy} onClick={() => void submit(true)}>削除</button>}
+        {cancel && <button type="button" className="button" disabled={busy} onClick={cancel}>キャンセル</button>}
         <button type="submit" className="button primary" disabled={!url.trim() || busy}>
-          {busy ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />} {account?.configured ? '再読み込み' : '接続'}
+          {busy && <Loader2 size={14} className="spin" />}{id ? '保存' : '接続先を追加'}
         </button>
-      </form>
-      {error && <p className="form-error">{error}</p>}
-      {forgotKey && (
-        <p className="form-warning" role="alert">
-          保存していた API キーは別の接続先のものだったため、送らずに削除しました。この接続先にキーが必要なら、入力して「再読み込み」を押してください。
-        </p>
-      )}
-    </section>
+      </div>
+    </form>
   )
 }
+
+export function LocalLlmSettings() {
+  const settings = useStore((state) => state.server?.settings)
+  const [selected, select] = useState<string>()
+  const [editing, edit] = useState<string>()
+  const [busy, setBusy] = useState(false)
+  const refresh = async () => {
+    setBusy(true)
+    await act('localLlm.refresh')
+    setBusy(false)
+  }
+  useEffect(() => { void refresh() }, [])
+  if (!settings) return null
+  const servers: Record<string, SavedLocalLlm> = {
+    ...(settings.localLlm?.baseURL ? { main: settings.localLlm } : {}), ...settings.localConnections,
+  }
+  const entries = Object.entries(servers)
+  const id = selected && servers[selected] ? selected : (entries.find(([, s]) => s.models.length)?.[0] ?? entries[0]?.[0])
+  // A refresh in another window must not move a settings edit to a different endpoint.
+  if (id && selected !== id) select(id)
+  const editor = !id || editing === 'new' ? 'new' : editing && servers[editing] ? editing : null
+  return (
+    <div className="settings-section">
+      <section className="account-card local-connections">
+        <div className="account-head">
+          <h3>接続先</h3>
+          {!editor && <div className="local-actions">
+            <button type="button" className="icon-button" title="再読み込み" aria-label="再読み込み" disabled={busy} onClick={() => void refresh()}>
+              <RefreshCw size={14} className={busy ? 'spin' : ''} />
+            </button>
+            <button type="button" className="button ghost" onClick={() => edit('new')}><Plus size={14} /> 追加</button>
+          </div>}
+        </div>
+        {editor ? <ConnectionEditor key={editor} id={editor === 'new' ? undefined : editor} profile={servers[editor]}
+          cancel={id ? () => edit(undefined) : undefined} done={(next) => { select(next); edit(undefined) }} /> : (
+          <div className="local-list">
+            {entries.map(([key, profile]) => {
+              const name = connectionName(profile)
+              const online = profile.models.length > 0
+              return <div className={`local-row${id === key ? ' selected' : ''}`} key={key}>
+                <button type="button" className="local-choice" aria-pressed={id === key} title={profile.baseURL ?? ''} onClick={() => select(key)}>
+                  <span className={`local-dot${online ? ' online' : ''}`} />
+                  <span className="local-name">{name}</span>
+                  <span className="local-status">{online ? '接続中' : '未接続'}</span>
+                  {id === key && <Check size={14} />}
+                </button>
+                <button type="button" className="icon-button" aria-label={`${name} を編集`} title="編集" onClick={() => edit(key)}><Pencil size={14} /></button>
+              </div>
+            })}
+          </div>
+        )}
+      </section>
+      {id && <ConnectionId.Provider value={id} key={id}>
+        <div hidden={Boolean(editor)}><ConnectionSettings saved={servers[id]} /></div>
+      </ConnectionId.Provider>}
+    </div>
+  )
+}
+
 
 function LocalInstructionsCard({ saved, applyPersonalize, onTogglePersonalize }: {
   saved: string
@@ -288,6 +336,7 @@ function LocalInstructionsField({ field, title, note, placeholder, saved }: {
   placeholder: string
   saved: string
 }) {
+  const connectionId = useContext(ConnectionId)
   const [draft, setDraft] = useState(saved)
   const [base, setBase] = useState(saved)
   const [saving, setSaving] = useState(false)
@@ -303,7 +352,7 @@ function LocalInstructionsField({ field, title, note, placeholder, saved }: {
     setSaving(true)
     setError(null)
     try {
-      await request('settings.update', { patch: { localLlm: { [field]: draft } } })
+      await request('settings.update', { patch: { localLlm: { connectionId, [field]: draft } } })
       toast(draft.trim() ? `${title}を保存しました` : `${title}を消去しました`, 'success')
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
@@ -352,14 +401,12 @@ function LocalInstructionsField({ field, title, note, placeholder, saved }: {
   )
 }
 
-export function LocalLlmSettings() {
-  const saved = useStore((state) => state.server?.settings.localLlm)
-  const settingsLoaded = useStore((state) => Boolean(state.server?.settings))
-  if (!settingsLoaded) return null
+function ConnectionSettings({ saved }: { saved: SavedLocalLlm }) {
+  const connectionId = useContext(ConnectionId)
 
   const current = resolved(saved)
   const presetId = activePreset(current)
-  const update = (patch: LocalLlmPatch) => void act('settings.update', { patch: { localLlm: patch } })
+  const update = (patch: LocalLlmPatch) => void act('settings.update', { patch: { localLlm: { ...patch, connectionId } } })
 
   const instructionOptions = INSTRUCTION_BUDGETS.some((entry) => entry.value === current.instructionMaxBytes)
     ? INSTRUCTION_BUDGETS
@@ -372,8 +419,6 @@ export function LocalLlmSettings() {
 
   return (
     <div className="settings-section">
-      <ConnectionCard />
-
       <section className="account-card">
         <div className="account-head">
           <div>

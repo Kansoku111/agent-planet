@@ -51,7 +51,7 @@ impl Tasks {
         }
         let effort = request.effort.as_deref().unwrap_or_default();
         let selection = self.setup.select(&request.model_value, effort)?;
-        let local = run::local_llm_for(self.setup.as_ref(), &selection.model.provider);
+        let local = run::local_llm_for(self.setup.as_ref(), &selection.model);
         let (mode, cwd) = (request.mode, request.workspace);
         let shell = run::shell_of(self, mode);
         let basic_tools_on = local.as_ref().is_none_or(|local| local.basic_tools);

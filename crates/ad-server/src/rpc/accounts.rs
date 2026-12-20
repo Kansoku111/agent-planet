@@ -50,6 +50,30 @@ struct LocalServer {
     key: Option<String>,
 }
 
+#[derive(Deserialize)]
+struct Connection {
+    #[serde(default, rename = "connectionId")]
+    connection_id: Option<String>,
+    #[serde(default)]
+    name: String,
+    #[serde(flatten)]
+    server: LocalServer,
+}
+
+pub(crate) async fn refresh_local(app: &App) -> anyhow::Result<()> {
+    let backend = &app.backend;
+    let Ok(_guard) = backend.local_sync.try_lock() else {
+        return Ok(());
+    };
+    if backend.settings.get().local_servers().next().is_none() {
+        return Ok(());
+    }
+    let before = app.config_view();
+    local_llm::refresh(&backend.settings, &backend.credentials).await?;
+    app.publish_config(&before);
+    Ok(())
+}
+
 /// The UI's provider names of the keys set in 設定 → アカウント.
 fn key_kind(provider: &str) -> anyhow::Result<ApiKeyKind> {
     Ok(match provider {
@@ -315,11 +339,50 @@ pub fn register(router: &mut Router) {
         Ok(accounts_reply(&ctx.app))
     });
     router.add("localLlm.set", |ctx: Ctx, params| async move {
-        connect_local(ctx.app, parse(params)?).await
+        let _guard = ctx.app.backend.local_sync.lock().await;
+        connect_local(ctx.app.clone(), parse(params)?).await
     });
-    router.add("localLlm.remove", |ctx: Ctx, _| async move {
+    router.add("localLlm.refresh", |ctx: Ctx, _| async move {
+        refresh_local(&ctx.app).await?;
+        Ok(Value::Null)
+    });
+    router.add("localLlm.save", |ctx: Ctx, params| async move {
+        let request: Connection = parse(params)?;
+        let backend = &ctx.app.backend;
+        let _guard = backend.local_sync.lock().await;
         let before = ctx.app.config_view();
-        local_llm::remove(&ctx.app.backend.settings, &ctx.app.backend.credentials)?;
+        let id = local_llm::save_connection(
+            &backend.settings,
+            &backend.credentials,
+            request.connection_id.as_deref(),
+            &request.name,
+            request.server.base_url.as_deref().unwrap_or_default(),
+            request.server.key.as_deref(),
+        )?;
+        local_llm::refresh(&backend.settings, &backend.credentials).await?;
+        ctx.app.publish_config(&before);
+        let count = backend
+            .settings
+            .get()
+            .local_connection(&id)
+            .map_or(0, |local| local.models.len());
+        Ok(json!({ "connectionId": id, "modelCount": count }))
+    });
+    router.add("localLlm.remove", |ctx: Ctx, params| async move {
+        let request: Connection = parse(params)?;
+        let backend = &ctx.app.backend;
+        let _guard = backend.local_sync.lock().await;
+        let before = ctx.app.config_view();
+        let id = request.connection_id.as_deref().unwrap_or("main");
+        if id == "main" {
+            local_llm::remove(&backend.settings, &backend.credentials)?;
+        } else {
+            backend.settings.mutate(|settings| {
+                settings.local_connections.remove(id);
+                Ok(())
+            })?;
+            backend.credentials.set_connection_key(id, "", None)?;
+        }
         ctx.app.publish_config(&before);
         Ok(json!({ "settings": ctx.app.backend.settings_json() }))
     });

@@ -231,6 +231,15 @@ export function modelDisplayName(server: AppState | null | undefined, value: str
   if (value.startsWith(CUSTOM_PREFIX)) return customModelOf(server?.settings, value)?.name ?? null
   const model = server?.catalog.models.find((entry) => entry.value === value)
   if (model) return model.name
+  if (modelProvider(value) === 'local-llm') {
+    const id = JSON.parse(value)[1]
+    if (typeof id === 'string') {
+      const route = /^@([a-f0-9]{32}):/.exec(id)
+      const local = route ? server?.settings.localConnections?.[route[1]] : server?.settings.localLlm
+      const raw = route ? id.slice(route[0].length) : id
+      return `${local?.name ? local.name + ' / ' : ''}${raw}（未接続）`
+    }
+  }
   // A saved model on a removed provider is no longer in the catalog; it keeps its name, marked retired.
   return isRetiredModel(value) ? retiredModelName(value) : null
 }
@@ -242,6 +251,13 @@ export function claudeCodeModels(server: AppState) {
     .map((model) => ({ ...model, value: `claude:${model.id}` }))
   return [...aliases, ...listed.filter((model) => !aliases.some((alias) => alias.value === model.value))]
     .filter((model) => isModelVisible(server, model))
+}
+
+/** A stopped endpoint must not silently send a draft to another server or paid API. */
+export function localUnavailable(server: AppState, value: string | null | undefined) {
+  const pair = customModelOf(server.settings, value)
+  return [value, pair?.orchestrator, pair?.worker].some((id) => modelProvider(id) === 'local-llm'
+    && !server.catalog.models.some((model) => model.value === id))
 }
 
 /** A visible, connected model for a new task. Never fall back to a hidden choice. */
@@ -259,6 +275,8 @@ export function pickDefaultModel(server: AppState, current: string | null): stri
       return model && providerReady(server, model.provider) && (allowRetired || !model.retired) ? model : null
     }
     if (usable(current)) return current
+    const chosen = current ?? server.settings.defaultModel
+    if (localUnavailable(server, chosen)) return chosen
     // A retired choice (the draft's or the default) is kept, not replaced by another route: the user picks its successor.
     if (isRetiredModel(current)) return current
     if (usable(server.settings.defaultModel)) return server.settings.defaultModel

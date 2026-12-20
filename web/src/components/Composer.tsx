@@ -3,7 +3,7 @@ import { ArrowUp, Clock3, CornerDownRight, Loader2, Paperclip, Square, X } from 
 import { act, isTouch, removeQueued, removeServerQueued, retryQueued, retryServerQueued, sendMessage, setState, startCustomTask, startThread, steerQueued, steerServerQueued, uploadAttachment, useStore } from '../store'
 import type { Attachment, PermissionMode, ThreadSummary } from '../types'
 import { UsageRing } from './UsageRing'
-import { customModelOf, effortModel, isProviderFiltered, isRetiredModel } from '../model-selection'
+import { customModelOf, effortModel, isProviderFiltered, isRetiredModel, localUnavailable } from '../model-selection'
 import { EffortPicker, ModelPicker, PermissionPicker } from './Pickers'
 import { PtcToggle } from './PtcToggle'
 import { AttachmentStrip } from './AttachmentStrip'
@@ -63,7 +63,8 @@ export const Composer = memo(function Composer({ thread, autoFocus, inputRef }: 
   // A team's tasks run as the team decides, and a preset's worker as its start screen chose.
   const ptcSwitchable = !thread?.team && !thread?.preset
   // A retired model (OpenScale) is never sent: the user picks a model first.
-  const canSend = (text.trim().length > 0 || attachments.length > 0) && uploading === 0 && !sending && Boolean(model) && !isRetiredModel(model)
+  const offline = useStore((state) => state.server && localUnavailable(state.server, model))
+  const canSend = !offline && (text.trim().length > 0 || attachments.length > 0) && uploading === 0 && !sending && Boolean(model) && !isRetiredModel(model)
 
   const addFiles = async (files: File[]) => {
     for (const file of files) {

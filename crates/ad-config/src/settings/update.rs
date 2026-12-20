@@ -145,7 +145,22 @@ pub(super) fn apply(settings: &mut Settings, patch: &Value) -> Result<()> {
         next.custom_instruction_items = instructions(value)?;
     }
     if let Some(value) = patch.get("localLlm") {
-        next.local_llm = merge_local_llm(&current.local_llm, value)?;
+        if let Some(id) = value
+            .get("connectionId")
+            .and_then(Value::as_str)
+            .filter(|id| *id != "main")
+        {
+            let profile = next
+                .local_connections
+                .get_mut(id)
+                .ok_or("接続先が見つかりません")?;
+            if value.get("baseURL").is_some() || value.get("models").is_some() {
+                return Err("接続先の変更はローカル LLM 設定で行ってください".into());
+            }
+            *profile = merge_local_llm(profile, value)?;
+        } else {
+            next.local_llm = merge_local_llm(&current.local_llm, value)?;
+        }
     }
     if let Some(value) = patch.get("customModels") {
         // A stale editor must not drop a model another window added.
@@ -849,7 +864,11 @@ fn rpi_model(model: &str) -> Option<(String, String)> {
         crate::catalog::PROVIDER_LABELS
             .iter()
             .any(|(key, _)| *key == provider)
-            && is_model_id(id)
+            && if provider == "local-llm" {
+                ad_provider_chat::local::is_local_choice(id)
+            } else {
+                is_model_id(id)
+            }
     })
 }
 

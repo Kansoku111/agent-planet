@@ -311,6 +311,15 @@ pub fn start(config: ServerConfig, listener: TcpListener) -> anyhow::Result<Runn
     // Filled before anything of GP runs, so that no report is lost.
     let _ = slot.set(Arc::downgrade(&app));
     app.tasks.side_chat_engines(side_copies);
+    if app.backend.settings.get().local_servers().next().is_some() {
+        let app = app.clone();
+        tokio::spawn(async move {
+            tokio::select! {
+                result = rpc::refresh_local(&app) => if let Err(error) = result { tracing::warn!(%error, "local model refresh failed"); },
+                _ = app.shutdown.cancelled() => {}
+            }
+        });
+    }
     app.gp.start();
     // After Codex: a team may report to a Codex leader as it picks up.
     app.teams.start();

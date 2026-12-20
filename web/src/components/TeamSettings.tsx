@@ -8,6 +8,7 @@ import type { TeamSettingsPatch } from '../rpc-methods'
 import { Modal } from './Modal'
 import { claudeEfforts, claudeModelName } from './TerminalPickers'
 import { ClaudeAuthConsent } from './ClaudeAuthConsent'
+import { refreshLocalModels } from './Pickers'
 import { TeamHarness } from './TeamHarness'
 import { TeamPresetMenu } from './TeamPresetMenu'
 import { TeamTagsCard } from './TeamTagsCard'
@@ -37,7 +38,7 @@ const savedName = (server: AppState, entry: { provider: TeamProvider; model: str
   : entry.provider === 'agy' ? server.agyModels?.find((model) => model.id === entry.model)?.name ?? entry.model
   : entry.provider === 'custom' ? customModelOf(server.settings, modelValue(entry))?.name ?? UNUSABLE_CUSTOM_NAME
   : isRetiredProvider(entry.provider) ? retiredModelName(modelValue(entry))
-  : server.catalog.models.find((model) => model.value === modelValue(entry))?.name ?? entry.model
+  : modelDisplayName(server, modelValue(entry)) ?? entry.model
 function pickerChoice(server: AppState, value: string): TeamModelChoice | null {
   if (value.startsWith('claude:')) return { provider: 'claude', model: value.slice(7), effort: null }
   if (value.startsWith('codex:')) return { provider: 'codex', model: value.slice(6), effort: null }
@@ -206,7 +207,7 @@ function ChildModels({ server, config, onChange }: { server: AppState; config: C
       <div className="team-models-actions">
         <TeamPresetMenu presets={server.settings.teamPresets ?? []} config={config} onChange={onChange} />
         <Dropdown placement="bottom" portal width={300} trigger={({ toggle, open }) => (
-          <button type="button" className="button ghost" aria-haspopup="menu" aria-expanded={open} onClick={toggle}><Plus size={14} /> モデルを選択</button>
+          <button type="button" className="button ghost" aria-haspopup="menu" aria-expanded={open} onClick={() => { if (!open) refreshLocalModels(); toggle() }}><Plus size={14} /> モデルを選択</button>
         )}>
           {() => <div className="menu-scroll">
             {groups.map((group, index) => <div key={group.id}>
@@ -322,7 +323,7 @@ function TeamLeaderField({ server, value, effort, disabled, onChange }: { server
   if (!groupsHold(groups, value) && !currentName) {
     const name = value.startsWith('claude:') ? claudeModelName(server, value.slice(7) || null) ?? 'Claude Code の既定'
       : value.startsWith('agy:') ? value.slice(4) || 'AGY の既定'
-      : isRetiredModel(value) ? retiredModelName(value) : server.catalog.models.find((entry) => entry.value === value)?.name ?? value
+      : modelDisplayName(server, value) ?? value
     groups.unshift({ id: 'current', heading: '選択済み', note: '', models: [{ value, name }] })
   }
   const efforts = (model: string) => valueEfforts(server, model)

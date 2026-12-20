@@ -1,10 +1,22 @@
 // Model selection helpers of web/src/model-selection.ts (run by Node, which strips the types).
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { agyFamilies, agyJoin, agyModels, agySplit, agyVisibilityModels, claudeCodeModels, codexTaskModels, harnessCustoms, isProviderFiltered, knownAgyModel, pickDefaultModel, visibleAgyFamilies, visibleModels } from '../src/model-selection.ts'
+import { agyFamilies, agyJoin, agyModels, agySplit, agyVisibilityModels, claudeCodeModels, codexTaskModels, harnessCustoms, isProviderFiltered, knownAgyModel, localUnavailable, modelDisplayName, pickDefaultModel, visibleAgyFamilies, visibleModels } from '../src/model-selection.ts'
 
 import { effortChoices } from '../src/util.ts'
 import { codexChoice } from '../src/codex-selection.ts'
+
+test('a saved offline local choice never moves to a namesake or the cloud', () => {
+  const value = JSON.stringify(['local-llm', `@${'a'.repeat(32)}:same:8b`])
+  const server = { settings: { defaultModel: value }, accounts: { localLlm: { configured: true } },
+    catalog: { models: [{ value: '["local-llm","same:8b"]', provider: 'local-llm' }] } }
+  assert.equal(pickDefaultModel(server, null), value)
+  assert.equal(localUnavailable(server, value), true)
+  assert.equal(modelDisplayName(server, value), 'same:8b（未接続）')
+  server.catalog.models.push({ value, provider: 'local-llm', name: 'Strata / same:8b' })
+  assert.equal(localUnavailable(server, value), false)
+  assert.equal(modelDisplayName(server, value), 'Strata / same:8b')
+})
 
 test('provider filters cover both Command Code routes and future models, independently of saved model choices', () => {
   const model = (provider, id = 'shared') => ({ id, provider, value: JSON.stringify([provider, id]) })

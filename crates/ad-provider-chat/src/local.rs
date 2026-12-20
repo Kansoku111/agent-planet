@@ -75,6 +75,18 @@ pub fn is_model_id(id: &str) -> bool {
         && id.chars().all(|c| c.is_ascii_alphanumeric() || "._:/@+-".contains(c))
 }
 
+/// A raw id cannot start with `@`. Keep endpoint identity in history, never on the wire.
+pub fn split_model(id: &str) -> (&str, &str) {
+    id.strip_prefix('@')
+        .and_then(|s| s.split_once(':'))
+        .unwrap_or(("main", id))
+}
+
+pub fn is_local_choice(id: &str) -> bool {
+    let (profile, raw) = split_model(id);
+    is_model_id(raw) && (raw == id || (profile.len() == 32 && profile.bytes().all(|b| b.is_ascii_hexdigit())))
+}
+
 fn positive(value: Option<&Value>) -> Option<u64> {
     value.and_then(Value::as_u64).filter(|n| *n > 0)
 }

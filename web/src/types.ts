@@ -469,8 +469,8 @@ export interface Accounts {
   deepseek: { configured: boolean; masked: string | null }
   opencodeGo?: { configured: boolean; masked: string | null }
   commandCode?: { configured: boolean; masked: string | null; modelsCheckedAt: number | null; modelsFailed: boolean; modelsSkipped: number }
-  /** configured: a server URL with models; keyed: a key is stored for it. Older servers lack it. */
-  localLlm?: { configured: boolean; keyed: boolean; masked: string | null }
+  /** Configured endpoints can be offline. Only available models enter the catalog. */
+  localLlm?: { configured: boolean; keyed: boolean; masked: string | null; keyedConnections?: string[] }
   claudeAdmin: { configured: boolean; masked: string | null }
   error: string | null
 }
@@ -544,6 +544,8 @@ export interface Settings extends UsageDisplay {
   customInstructionItems: CustomInstructionItem[]
   /** A local OpenAI-compatible server, its models, and local-only context/inference settings. */
   localLlm?: LocalLlmSettings
+  localConnections?: Record<string, LocalLlmSettings>
+  localMainRetired?: boolean
   /** Two models picked as one (`custom:<id>`), in the order they were added. */
   customModels?: CustomModel[]
   agentTeams: TeamSettings
@@ -584,6 +586,7 @@ export interface CustomModel {
 export type LocalLlmThinking = 'none' | 'reasoning-effort' | 'qwen' | 'qwen-chat-template' | 'deepseek'
 
 export interface LocalLlmSettings {
+  name?: string
   baseURL: string | null
   models: { id: string; contextWindow?: number; maxTokens?: number; timingsPerToken?: boolean }[]
   basicTools?: boolean

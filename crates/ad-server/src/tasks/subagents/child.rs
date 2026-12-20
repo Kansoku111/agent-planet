@@ -183,7 +183,7 @@ async fn build(
             .await?
             .context("このサブエージェントの会話の記録がありません")?,
     };
-    let local = run::local_llm_for(tasks.setup.as_ref(), &selection.model.provider);
+    let local = run::local_llm_for(tasks.setup.as_ref(), &selection.model);
     let mode = team.lead.mode;
     let shell = run::shell_of(&tasks, mode);
     let basic_tools_on = local.as_ref().is_none_or(|local| local.basic_tools);

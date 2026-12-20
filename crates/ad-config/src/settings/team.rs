@@ -112,9 +112,8 @@ fn model_ok(provider: &str, model: &str) -> bool {
         "claude" => is_claude_model(model),
         CUSTOM_PROVIDER => crate::model_value::is_custom_id(model),
         // A local server's ids may carry a tag or a path (qwen3:8b).
-        "local" | "commandCode" | "commandCodeClaude" => {
-            ad_provider_chat::local::is_model_id(model)
-        }
+        "local" => ad_provider_chat::local::is_local_choice(model),
+        "commandCode" | "commandCodeClaude" => ad_provider_chat::local::is_model_id(model),
         _ => is_plain_model(model),
     }
 }

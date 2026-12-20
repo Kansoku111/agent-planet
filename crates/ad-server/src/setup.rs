@@ -57,7 +57,7 @@ pub trait Setup: Send + Sync + 'static {
     /// Settings for the user's own local OpenAI-compatible server (設定 → ローカル LLM).
     /// Scripted test setups leave this `None` so dummy `"local-llm"` models keep full tools
     /// unless a test explicitly tests local LLM policies.
-    fn local_llm(&self) -> Option<LocalLlmSettings> {
+    fn local_llm(&self, _model: &str) -> Option<LocalLlmSettings> {
         None
     }
 

@@ -4,7 +4,7 @@ import { act, isTouch, loadSideChat, onReload, pickSideChatModel, setSideChatPan
 import type { SideChatChoice, SideChatKind } from '../types'
 import { getDraft, useDraft, useImeField, imeComposing } from '../drafts'
 import { TurnView } from './TurnView'
-import { isProviderFiltered } from '../model-selection'
+import { isProviderFiltered, localUnavailable } from '../model-selection'
 import { EffortPicker, ModelPicker } from './Pickers'
 import { CodexModelPicker } from './CodexModelPicker'
 import { AgyModelPicker } from './AgyModelPicker'
@@ -80,7 +80,8 @@ export const SideChatPanel = memo(function SideChatPanel({ kind, id, workspace }
   // A fresh chat should not silently use a provider the user hid, or switch to another one.
   const filtered = useStore((state) => kind === 'thread' && (fresh || pick?.pending) && state.server && isProviderFiltered(state.server, current.model))
   const shown = filtered ? { model: null, effort: null } : current
-  const ready = (!claude || auth.ready) && (kind !== 'thread' || Boolean(entry)) && !filtered
+  const offline = useStore((state) => state.server && localUnavailable(state.server, current.model))
+  const ready = !offline && (!claude || auth.ready) && (kind !== 'thread' || Boolean(entry)) && !filtered
   const turns = entry?.turns ?? []
   const { scroller, stick, showJump, onScroll } = useConversationScroll(draftKey, Boolean(entry), turns)
   const running = Boolean(entry?.chat?.running) || turns.at(-1)?.status === 'running'

@@ -127,8 +127,16 @@ impl Provider for ChatProvider {
                 self.config.id
             );
         }
-        let compat = self.config.compat_for(&model.id);
-        let body = build_body(&self.config.id, &compat, model, context, options)?;
+        let wire_id = if self.config.id == crate::presets::LOCAL_LLM {
+            crate::local::split_model(&model.id).1
+        } else {
+            &model.id
+        };
+        let compat = self.config.compat_for(wire_id);
+        let mut body = build_body(&self.config.id, &compat, model, context, options)?;
+        if wire_id != model.id {
+            body["model"] = Value::from(wire_id);
+        }
         let key = self.key.get();
         if key.is_none() && self.config.api_key_required {
             bail!("{} の API キーが設定されていません", self.config.name);
