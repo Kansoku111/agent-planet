@@ -1506,6 +1506,73 @@ async fn a_used_skill_and_agents_md_are_improved_from_past_turns_and_put_back() 
 }
 
 #[tokio::test]
+async fn audits_span_registered_projects_without_requiring_usage_or_creating_restore_points() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let other = folder.0.join("other");
+    let nested = other.join("nested");
+    std::fs::create_dir_all(other.join(".git")).unwrap();
+    std::fs::create_dir_all(&nested).unwrap();
+    let script = Script::new([]);
+    let (running, mut window) = start(&folder, &script).await;
+    for dir in [&work, &other, &nested] {
+        window.ok("project.create", json!({"path": dir})).await;
+    }
+    for method in ["skills.audit", "agentsMd.audit"] {
+        assert!(
+            window
+                .request(method, json!({}))
+                .await
+                .unwrap_err()
+                .contains("監査対象")
+        );
+    }
+    let home = folder.paths().home;
+    for dir in [
+        work.join(".agents/skills"),
+        other.join(".claude/skills"),
+        home.join("skills"),
+    ] {
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("shared.md"),
+            "---\nname: shared\ndescription: test\n---\nTest.",
+        )
+        .unwrap();
+    }
+    for file in [
+        work.join("AGENTS.md"),
+        other.join("CLAUDE.md"),
+        home.join("AGENTS.md"),
+    ] {
+        std::fs::write(file, "rule").unwrap();
+    }
+    let material = home.join("improve");
+    for (method, file) in [
+        ("skills.audit", "audit-skills.md"),
+        ("agentsMd.audit", "audit-agents.md"),
+    ] {
+        let result = window.ok(method, json!({})).await;
+        assert_eq!(result["count"], 3);
+        let prompt = result["prompt"].as_str().unwrap();
+        assert!(
+            prompt.contains(file) && prompt.contains("報告のみ") && prompt.contains("通し番号")
+        );
+        let text = std::fs::read_to_string(material.join(file)).unwrap();
+        if method == "skills.audit" {
+            assert_eq!(text.matches("shared.md").count(), 3);
+            assert_eq!(text.matches("0回").count(), 3);
+        } else {
+            assert!(text.contains("CLAUDE.md") && text.contains("nested"));
+            assert_eq!(text.matches("AGENTS.md").count(), 2);
+        }
+    }
+    assert!(!material.join("snapshots").exists());
+    assert_eq!(script.requests(), 0);
+    running.stop().await.unwrap();
+}
+
+#[tokio::test]
 async fn session_data_names_the_skills_a_task_loaded_by_turn() {
     let folder = Folder::new();
     let work = workspace(&folder);

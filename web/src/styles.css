@@ -5699,8 +5699,8 @@ button.team-node:disabled {
 .skill-row.missing { opacity: 0.55; }
 
 /* Settings → Skills */
-.skills-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.skills-bar select { min-width: 0; max-width: 60%; }
+.skills-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
+.skills-bar select { min-width: 0; max-width: 100%; margin-right: auto; }
 .skill-group { display: flex; flex-direction: column; }
 .skill-group h3 { margin: 0 0 4px; font-size: 12px; color: var(--text-muted); }
 .skill-row { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--border); }

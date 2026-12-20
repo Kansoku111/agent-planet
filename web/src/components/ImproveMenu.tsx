@@ -7,9 +7,9 @@ import { MenuItem } from './Popover'
 export function ImproveKindItems({ kinds, restorable, onPick, onRestore }: {
   /** Only these; all by default. */
   kinds?: ImproveKind[]
-  restorable: boolean
+  restorable?: boolean
   onPick: (kind: ImproveKind) => void
-  onRestore: () => void
+  onRestore?: () => void
 }) {
   const agy = useStore((state) => state.server?.agyStatus === 'ready' || state.server?.agyStatus === 'failed')
   return (
@@ -17,7 +17,7 @@ export function ImproveKindItems({ kinds, restorable, onPick, onRestore }: {
       {IMPROVE_KINDS.filter(({ id }) => (id !== 'ag' || agy) && (!kinds || kinds.includes(id))).map(({ id, label }) => (
         <MenuItem key={id} label={label} onSelect={() => onPick(id)} />
       ))}
-      {restorable && <MenuItem icon={<RotateCcw size={14} />} label="元に戻す" danger onSelect={onRestore} />}
+      {restorable && onRestore && <MenuItem icon={<RotateCcw size={14} />} label="元に戻す" danger onSelect={onRestore} />}
     </>
   )
 }

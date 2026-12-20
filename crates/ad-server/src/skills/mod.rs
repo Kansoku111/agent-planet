@@ -58,12 +58,16 @@ pub struct Skill {
     pub body: String,
 }
 
-/// The folders searched, from the one whose skill wins to the one whose skill loses.
-fn roots(app_home: &Path, user: &UserFolders, workspace: &Path) -> Vec<Root> {
-    let project = workspace
+fn project_root(workspace: &Path) -> &Path {
+    workspace
         .ancestors()
         .find(|dir| dir.join(".git").exists())
-        .unwrap_or(workspace);
+        .unwrap_or(workspace)
+}
+
+/// The folders searched, from the one whose skill wins to the one whose skill loses.
+fn roots(app_home: &Path, user: &UserFolders, workspace: &Path) -> Vec<Root> {
+    let project = project_root(workspace);
     let root = |path: PathBuf, scope, skip_system| Root {
         path,
         scope,

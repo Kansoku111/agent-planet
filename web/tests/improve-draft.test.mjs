@@ -33,7 +33,7 @@ function setup(t) {
   const calls = []
   t.mock.method(RpcClient.prototype, 'request', async (type, params) => {
     calls.push({ type, params })
-    return type.endsWith('.improve') ? { prompt } : null
+    return type.endsWith('.improve') || type.endsWith('.audit') ? { prompt } : null
   })
   return calls
 }
@@ -47,7 +47,10 @@ function blocked(text) {
   assert.match(state.toasts.at(-1)?.text, /新規タスク/)
 }
 
-for (const [type, skill] of [['agentsMd.improve'], ['skills.improve', { file: 'skill.md', target: 'skill' }]]) {
+for (const [type, skill] of [
+  ['agentsMd.improve'], ['skills.improve', { file: 'skill.md', target: 'skill' }],
+  ['skills.audit', 'skills.audit'], ['agentsMd.audit', 'agentsMd.audit'],
+]) {
   test(`${type}: an existing draft, upload, attachment or send prevents even preparing the prompt`, async (t) => {
     const calls = setup(t)
     setDraft(key, 'A の下書き')
@@ -91,7 +94,7 @@ for (const [type, skill] of [['agentsMd.improve'], ['skills.improve', { file: 's
     setDraft(other, '返信')
     assert.equal(holdNewComposer(other), undefined)
     await openImproveTask('rpi', 'B', skill)
-    assert.deepEqual(calls, [{ type, params: { workspace: 'B', ...skill } }])
+    assert.deepEqual(calls, [{ type, params: type.endsWith('.audit') ? {} : { workspace: 'B', ...skill } }])
     assert.equal(getDraft(other), '返信')
     assert.equal(getDraft(key), prompt)
     assert.equal(getState().draft.workspace, 'B')

@@ -647,6 +647,14 @@ impl Tasks {
         Ok(Some(loaded))
     }
 
+    pub(crate) fn user_instruction_files(&self) -> Vec<PathBuf> {
+        let mut files = vec![self.paths.home.join("AGENTS.md")];
+        if let Some(agents) = &self.user.agents {
+            files.push(agents.join("AGENTS.md"));
+        }
+        files
+    }
+
     /// The instruction files of a folder, not yet added to any conversation. `max_bytes == 0`
     /// skips reading instruction files altogether.
     async fn load_instructions(
@@ -657,13 +665,8 @@ impl Tasks {
         if max_bytes == 0 {
             return Ok(None);
         }
-        // The old app's user files: AGENTS.md in the data folder and in the agents folder.
-        let mut user_files = vec![self.paths.home.join("AGENTS.md")];
-        if let Some(agents) = &self.user.agents {
-            user_files.push(agents.join("AGENTS.md"));
-        }
         let settings = InstructionSettings {
-            user_files,
+            user_files: self.user_instruction_files(),
             max_bytes,
             ..InstructionSettings::default()
         };

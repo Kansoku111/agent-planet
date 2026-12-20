@@ -523,6 +523,50 @@ fn the_material_has_the_chosen_parts_of_every_kind_and_nothing_else() {
 }
 
 #[test]
+fn audits_keep_cross_engine_evidence_but_not_other_workspaces_or_tool_contents() {
+    let now = chrono::Utc::now().timestamp_millis();
+    let home = data_folder(now);
+    let history = HistoryStore::new(&home.0, "unused", Some(home.0.join("claude")));
+    let improver = Improver::new(&home.0, history);
+    let file = skill(&home.0, "yomiyasu").file;
+    std::fs::write(file, "---\nname: yomiyasu\ndescription: test\n---\nbody").unwrap();
+    let global = home.0.join("AGENTS.md");
+    std::fs::write(&global, "rule").unwrap();
+    write(
+        home.0.join("agy-tasks/a2.json"),
+        &json!({"id":"a2", "workspace": home.0.join("hidden"), "turns":[saved_turn(now,"非表示の会話",vec![])]}),
+    );
+    let tool = crate::skills::SkillTool {
+        app_home: home.0.clone(),
+        user: Default::default(),
+    };
+    let projects = [home.0.join("work").to_string_lossy().into_owned()];
+    for target in [Audit::Skills(tool), Audit::Agents(vec![global])] {
+        let skills = matches!(target, Audit::Skills(_));
+        let prepared = improver.audit(target, &projects, now).unwrap();
+        let text = std::fs::read_to_string(prepared.material).unwrap();
+        assert_eq!(
+            text.matches("使用: yomiyasu").count(),
+            if skills { 4 } else { 0 }
+        );
+        assert_eq!(text.contains("共通・4回"), skills);
+        for part in [
+            "短くして",
+            "語尾が硬い",
+            "GP の答え",
+            "CL の答え",
+            "読んで",
+            "turn ID:",
+        ] {
+            assert!(text.contains(part), "{part}");
+        }
+        for hidden in ["非表示の会話", "SECRET", "TOOL", "古い", "side"] {
+            assert!(!text.contains(hidden), "{hidden}");
+        }
+    }
+}
+
+#[test]
 fn only_references_can_be_checked_but_notifications_alone_make_no_material() {
     let now = chrono::Utc::now().timestamp_millis();
     let home = data_folder(now);

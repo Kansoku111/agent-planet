@@ -5,6 +5,7 @@
 //! the window puts in a new task's message field. Nothing is sent until the user sends it,
 //! on the model they chose then.
 
+mod audit;
 mod input;
 mod snapshot;
 
@@ -18,6 +19,7 @@ use chrono::TimeZone as _;
 use super::{Skill, is_skill_name, mentioned};
 use input::{Input, Source, classify};
 
+pub(crate) use audit::Audit;
 pub use snapshot::Snapshots;
 
 pub const WINDOW_MS: i64 = 30 * 24 * 60 * 60 * 1000;

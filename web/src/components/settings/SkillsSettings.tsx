@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
-import { FolderOpen, GripVertical, Languages, Loader2, Trash2 } from 'lucide-react'
+import { ChevronDown, ChevronLeft, ChevronRight, FolderOpen, GripVertical, Languages, Loader2, Trash2 } from 'lucide-react'
 import { request, toast, useStore } from '../../store'
 import { requestErrorMessage } from '../../rpc-client'
 import { workspaceLabel } from '../../util'
@@ -8,9 +8,9 @@ import { ConfirmDialog } from '../Modal'
 import { ClaudeAuthConsent } from '../ClaudeAuthConsent'
 import type { AuthConsentState } from '../../team-auth-consent'
 import { FavoriteSkillButton, saveSkillButtons, SKILL_BUTTONS_MAX, useSkillButtons } from '../SkillFavorites'
-import { Dropdown } from '../Popover'
+import { Dropdown, MenuDivider, MenuItem } from '../Popover'
 import { ImproveKindItems } from '../ImproveMenu'
-import { openImproveTask, type ImproveKind } from '../../improve'
+import { openImproveTask, type Audit, type ImproveKind } from '../../improve'
 
 interface SkillEntry {
   name: string
@@ -115,6 +115,7 @@ export function SkillsSettings() {
   const [removing, setRemoving] = useState(false)
   // Uses in the last 30 days by name, from every kind of task.
   const [uses, setUses] = useState<Record<string, number> | null>(null)
+  const [audit, setAudit] = useState<Audit | null>(null)
   const [improving, setImproving] = useState<string | null>(null)
   const [restoring, setRestoring] = useState<SkillEntry | null>(null)
   const busy = translating || removing || improving !== null || deleting !== null || restoring !== null || confirmTranslate
@@ -171,11 +172,11 @@ export function SkillsSettings() {
     setRemoving(false)
   }
 
-  const improve = async (skill: SkillEntry, kind: ImproveKind) => {
+  const improve = async (target: SkillEntry | Audit, kind: ImproveKind) => {
     if (!workspace) return
-    setImproving(skill.file)
+    setImproving(typeof target === 'string' ? 'audit' : target.file)
     try {
-      await openImproveTask(kind, workspace, skill)
+      await openImproveTask(kind, workspace, target)
     } catch (reason) {
       toast(requestErrorMessage(reason), 'error')
     }
@@ -253,6 +254,25 @@ export function SkillsSettings() {
             {translating ? <Loader2 size={14} className="spin" /> : <Languages size={14} />} 日本語にする
           </button>
         )}
+        <Dropdown portal placement="bottom" align="right" width={190} onClose={() => setAudit(null)}
+          trigger={({ toggle, open }) => (
+            <button type="button" className="button" disabled={busy || !workspace} onClick={toggle} aria-haspopup="menu" aria-expanded={open}>
+              {improving === 'audit' && <Loader2 size={14} className="spin" />}一括監査 <ChevronDown size={14} />
+            </button>
+          )}>
+          {(close) => audit ? (
+            <>
+              <MenuItem icon={<ChevronLeft size={14} />} label={audit === 'skills.audit' ? 'Skills 全体' : 'AGENTS.md 全体'} onSelect={() => setAudit(null)} />
+              <MenuDivider />
+              <ImproveKindItems onPick={(kind) => { close(); void improve(audit, kind) }} />
+            </>
+          ) : (
+            <>
+              <MenuItem label="Skills 全体" hint={<ChevronRight size={14} />} onSelect={() => setAudit('skills.audit')} />
+              <MenuItem label="AGENTS.md 全体" hint={<ChevronRight size={14} />} onSelect={() => setAudit('agentsMd.audit')} />
+            </>
+          )}
+        </Dropdown>
       </div>
       {error && <p className="notice notice-warning" role="alert">{error}</p>}
       {!error && !skills && workspace && <p className="skill-empty">読み込み中…</p>}

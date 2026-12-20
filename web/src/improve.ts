@@ -5,6 +5,7 @@ import { composerDraftKey, getDraft, newComposerInUse, setDraft } from './drafts
 import { unsentFate, type UnsentKind } from './improve-unsent'
 import { getState, navigate, request, setState, startAgyTask, startCodexTask, startTerminal, subscribe, toast } from './store'
 
+export type Audit = 'skills.audit' | 'agentsMd.audit'
 export type ImproveKind = 'rpi' | 'cl' | 'gp' | 'ag'
 
 export const IMPROVE_KINDS: { id: ImproveKind; label: string }[] = [
@@ -69,18 +70,20 @@ function lastRpiChoice() {
 
 function canOpenImproveTask(kind: ImproveKind) {
   if (kind !== 'rpi' || !newComposerInUse()) return true
-  toast('新規タスクの入力欄が使用中のため、改善依頼を開けません')
+  toast('新規タスクの入力欄が使用中のため、依頼を開けません')
   return false
 }
 
-/** Opens an unsent request to improve a skill or the project's AGENTS.md. */
-export async function openImproveTask(kind: ImproveKind, workspace: string, skill?: { file: string; target: string }) {
+/** With no target, improve this project's AGENTS.md. Audits use the workspace only to start the task. */
+export async function openImproveTask(kind: ImproveKind, workspace: string, target?: { file: string; target: string } | Audit) {
   // Preparing the request writes material on the server. Avoid it for an occupied
   // field, and check again in case the user started a draft while we waited.
   if (!canOpenImproveTask(kind)) return
-  const { prompt } = skill
-    ? await request<{ prompt: string }>('skills.improve', { workspace, file: skill.file, target: skill.target })
-    : await request<{ prompt: string }>('agentsMd.improve', { workspace })
+  const { prompt } = typeof target === 'string'
+    ? await request<{ prompt: string }>(target, {})
+    : target
+      ? await request<{ prompt: string }>('skills.improve', { workspace, file: target.file, target: target.target })
+      : await request<{ prompt: string }>('agentsMd.improve', { workspace })
   if (!canOpenImproveTask(kind)) return
   setState({ settingsOpen: null })
   if (kind === 'rpi') {

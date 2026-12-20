@@ -257,6 +257,7 @@
 | `skills.delete` | `{threadId\|workspace, file, target}` | `{deleted}`。同梱スキルは不可。`target` が実体と違えば拒否 | :50 |
 | `skills.translate` | `{threadId\|workspace, engine}` | `{translated}`。**課金が発生する**（Claude Code の Haiku か Codex の Luna を利用者が選ぶ） | :61 |
 | `skills.usage`（新版） | `{threadId\|workspace}` | `{counts: {名前: 回数}}`。過去30日に全種類のタスクで使われた turn の数（features.md 2.4「スキルと AGENTS.md の改善」）。モデルは使わない | — |
+| `skills.audit`・`agentsMd.audit`（新版） | `{}` | `{prompt, count}`。登録プロジェクト横断の監査材料を作成し、報告のみを依頼する文と対象ファイル数を返す。対象がなければ失敗。モデル呼び出し・復元用の写しはなし | — |
 | `skills.improve`（新版） | `{threadId\|workspace, file, target}` | `{prompt, count}`。材料を `improve/` に書き、対象を写してから依頼文を返す。タスクは画面が開く。使われていなければ失敗 | — |
 | `skills.restore`（新版） | 同上 | `{restored:true}`。最後の改善の前に写した状態へ戻す | — |
 | `agentsMd.state`（新版） | `{workspace}` | `{changed}`。写した後に AGENTS.md が変わったか | — |

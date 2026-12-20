@@ -68,6 +68,14 @@ pub fn register(router: &mut Router) {
         .await??;
         Ok(json!({ "counts": counts }))
     });
+    router.add("skills.audit", |ctx, _| async move {
+        let target = improve::Audit::Skills(ctx.app.tasks.skill_tool());
+        audit(ctx, target).await
+    });
+    router.add("agentsMd.audit", |ctx, _| async move {
+        let target = improve::Audit::Agents(ctx.app.tasks.user_instruction_files());
+        audit(ctx, target).await
+    });
     // Writes the material and the copy to put back; the window opens the task.
     router.add("skills.improve", |ctx, params| async move {
         let place = parse::<Place>(params)?;
@@ -138,6 +146,18 @@ pub fn register(router: &mut Router) {
     router.add("skills.delete", |ctx, params| async move {
         delete(ctx, parse::<Place>(params)?).await
     });
+}
+
+/// Only registered projects, never a list of paths supplied by the caller.
+async fn audit(ctx: Ctx, target: improve::Audit) -> Reply {
+    let mut workspaces = ctx.app.backend.settings.get().workspaces.clone();
+    if matches!(target, improve::Audit::Skills(_)) {
+        workspaces.push(ctx.app.paths.my_pc.to_string_lossy().into_owned());
+    }
+    let improver = ctx.app.improver.clone();
+    let prepared =
+        tokio::task::spawn_blocking(move || improver.audit(target, &workspaces, now())).await??;
+    Ok(json!({ "prompt": prepared.prompt, "count": prepared.count }))
 }
 
 /// The task's folder, or the folder the window named.
