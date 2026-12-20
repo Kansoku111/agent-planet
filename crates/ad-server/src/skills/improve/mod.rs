@@ -143,8 +143,23 @@ pub fn scenes<'a>(
     found
 }
 
+/// Redact the original text before splitting a quote: either end of a long URL
+/// can survive a head/tail cut without the prefix that identifies the secret.
+fn redact(text: &str) -> std::borrow::Cow<'_, str> {
+    use std::sync::LazyLock;
+    static SECRET: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r#"(?i)https?://(?:[\w.-]+/api/(?:v\d+/)?webhooks/|hooks\.slack\.com/services/)[^\s<>"'`]+"#,
+            r"|\b(?:sk-(?:proj-|ant-)?|github_pat_|gh[pousr]_|AIza|xox[baprs]-)[a-z0-9_-]{16,}",
+            r#"|(?P<label>\bbearer[ \t]+|(?:\b|_)(?:x[-_])?(?:api[-_]?key|access[-_]?token|refresh[-_]?token|client[-_]?secret|password|token|authorization|apiキー|パスワード)["']?[ \t]*[:=：][ \t]*["']?(?:(?:bearer|basic)[ \t]+)?)(?:<REDACTED>|[^\s<>"'`,;&}\]]+)"#,
+        )).expect("credential patterns")
+    });
+    SECRET.replace_all(text, "${label}<REDACTED>")
+}
+
 fn cut(text: &str, max: usize) -> String {
-    let text = text.trim();
+    let clean = redact(text);
+    let text = clean.trim();
     if text.chars().count() <= max {
         return text.to_string();
     }
@@ -165,7 +180,8 @@ fn input_quote(input: &Input, max: usize) -> String {
         Source::Addition => "（利用者の追加指示）\n",
         Source::Reference => "（参考・混在の可能性。本人の新規依頼は元の会話で要確認）\n",
     };
-    let text = input.text;
+    let clean = redact(input.text);
+    let text = clean.as_ref();
     let len = text.chars().count();
     // A user may append the actual request after many pages of context.
     let quoted = if len > max {
@@ -411,7 +427,8 @@ impl Improver {
     fn write(&self, name: &str, text: &str) -> anyhow::Result<PathBuf> {
         std::fs::create_dir_all(&self.dir)?;
         let file = self.dir.join(name);
-        std::fs::write(&file, text)?;
+        // Also cover metadata that is not excerpted, such as tool names.
+        std::fs::write(&file, redact(text).as_bytes())?;
         Ok(file)
     }
 

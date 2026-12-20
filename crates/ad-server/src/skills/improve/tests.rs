@@ -25,6 +25,38 @@ fn session(kind: TaskKind, turns: Vec<TurnRecord>) -> SessionTurns {
 }
 
 #[test]
+fn instruction_regression_masks_before_cutting_either_end() {
+    let text = format!(
+        "before https://discord.com/api/webhooks/123/{} after",
+        "PrivatePart".repeat(100)
+    );
+    let quoted = input_quote(&classify(&text).unwrap(), 100);
+    assert!(quoted.contains("before") && quoted.contains("after"));
+    assert!(!quoted.contains("PrivatePart"));
+    assert_eq!(quoted.matches("<REDACTED>").count(), 1);
+    let auth = "Authorization: Bearer PrivatePart";
+    assert_eq!(redact(&redact(auth)), redact(auth));
+    for text in [
+        "Authorization: Bearer PrivatePart.example",
+        "{\"X-Api-Key\": \"PrivatePart\"}",
+        "OPENAI_API_KEY=PrivatePart",
+        "APIキー：PrivatePart",
+        "password: PrivatePart",
+        "Authorization: Basic PrivatePart==",
+        "https://discordapp.com/api/v10/webhooks/123/PrivatePart",
+        "?access_token=PrivatePart&foo=bar",
+        "key sk-proj-PrivatePart1234567890",
+        "https://hooks.slack.com/services/PrivatePart/abc",
+    ] {
+        assert!(!cut(text, 200).contains("PrivatePart"));
+    }
+    assert_eq!(
+        cut("APIキーの設定・turn-1234・token count 80", 200),
+        "APIキーの設定・turn-1234・token count 80"
+    );
+}
+
+#[test]
 fn each_kind_counts_its_own_way_of_using_a_skill_and_only_real_names() {
     let known: HashSet<&str> = ["kfix", "yomiyasu", "hodomia", "forma"].into();
     let now = 100 * DAY;

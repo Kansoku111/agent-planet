@@ -34,6 +34,7 @@ ad-codex = { path = "../ad-codex" }
 # `error_info`: how long a ChatGPT failure asks to wait (src/tasks/run.rs).
 ad-provider-openai = { path = "../ad-provider-openai" }
 anyhow.workspace = true
+regex.workspace = true
 async-trait.workspace = true
 serde.workspace = true
 serde_json.workspace = true
