@@ -62,7 +62,7 @@ app.builtin_mcp.http.revoke(&grant.id); // そのタスクを止めるとき。�
 `ChromeStart` は、誰が Chrome を起動するかを決める。
 
 - `ByHost`（ad-server の通常タスク）: ad-mcp は stdio サーバーをプロセスツリーごと止めるので、サーバーが起動した Chrome は一緒に閉じる。そのためアプリが起動する。`Builtins::chrome` の `ensure` を、ブラウザーのツールを呼ぶ前に毎回呼ぶ。
-- `ByServer`（GP・CL など、自分でサーバーを起動するエージェント）: `ad-server mcp chrome` が中継し、最初のツール呼び出しで起動する。
+- `ByServer`（「ブラウザを使う」を選んだ委託・レビューの CL 作業役など）: `ad-server mcp chrome` が中継し、最初のツール呼び出しで起動する。通常の GP・CL タスクにはこのブラウザーを渡さない。
 
 どちらでも、タスクを始めただけでは Chrome は開かない。
 
