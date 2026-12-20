@@ -772,4 +772,11 @@ fn local_llm_overrides_apply_in_catalog() {
         .clone();
     assert_eq!(model.reasoning_efforts, ["off", "low", "medium", "high"]);
     assert_eq!(model.max_output, 4_096);
+
+    let mut wide = effort_settings;
+    wide.local_llm.context_window = None;
+    wide.local_llm.models[0].context_window = Some(262_144);
+    let snapshot = catalog.snapshot(&wide, &accounts(&[]));
+    let model = snapshot.find("local-llm", "qwen3:8b").unwrap();
+    assert_eq!(model.model_ref(None, &wide).max_output, 32_768);
 }

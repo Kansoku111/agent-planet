@@ -199,6 +199,7 @@ Rust の代わりの候補は、PTY が `portable-pty`、端末の画面の再�
 | 区分 | 内容 | 旧版・dsh |
 |---|---|---|
 | 組み込みツール | 読み・書き・編集、検索（glob/grep）、シェル（Windows は PowerShell）と背景ジョブ、Web 検索と取得、TODO、利用者への質問、MCP のツールとリソース | `tool-fs`、`tool-fs-search`、`tool-pwsh`/`tool-bash`、`tool-jobs`、`tool-web`、`tool-todo`、`user-questions`、`mcp-resources` |
+| ローカル LLM の最大出力 | 「自動」はサーバーの出力上限を優先し、通知がなければコンテキスト長の 1/4（1,024〜32,768 トークン）、長さも不明なら 8,192 とする。思考と回答の合計が対象。送信時は入力に応じて残りの枠に収める。 | `ad-provider-chat`、`ad-config` |
 | プロジェクトの指示の読み込み | Rpi はアプリのデータフォルダと `~/.agents` の `AGENTS.md`、Git ルートから作業フォルダまでの `AGENTS.md`・`CLAUDE.md` と各 `.local.md` を読む。各階層で同じ内容・`@AGENTS.md` だけの再参照は重ねない。利用者とプロジェクトの上限は各 65,536 B（ローカル LLM は既定 8,192 B、0 で無効）。深い階層の指示は読み取り時に追加し、先に書き込もうとしたときは指示を返してその変更を保留する。PTC の対象と制約は `docs/ptc.md` を参照。 | `agent-instructions` |
 | 権限とサンドボックス | 読み取り専用: 書き込みは拒否し、必要なら承認を求める。ワークスペース: 中の編集とコマンドは自動、外は承認。フルアクセス: 制限も承認もなし。承認は ad-agent の `Hooks::before_tool_call`（非同期で `Allow`/`Rewrite`/`Deny` を返すので、利用者の回答を待てる。2026-11-29 時点）に載せられる。**この決定には「サンドボックスの外で実行する」指定がなく、画面の選択肢（`PermissionOption`）に当たる型もまだない** | `sandbox`、`sandbox-policy`、`approval`、`permission`、`session-policy-plugin.js` |
 | 要約（compaction） | 手動と自動。自動判定はコンテキストサイズの 85% と、返答枠と 8,032 トークンの余白を引いた値の小さい方。小さな文脈で余白を確保できない場合は半分。Rpi は自動要約の判定時に[古いツール結果の一括退避](../rpi-context.md)で十分な空きを作れる場合だけ退避し、要約を見送る。チームの親・子もメインセッションと同じ基準を使う | `compaction-basic`、`tool-result-pruner`、`compaction-*`、`context-overflow-*`、`output-budget.js`、`team-child-compaction.js` |

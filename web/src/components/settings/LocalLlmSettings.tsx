@@ -507,7 +507,7 @@ export function LocalLlmSettings() {
         <div className="setting compact local-llm-select-row">
           <div>
             <h4>最大出力トークン数</h4>
-            <p className="muted">1 回の応答の上限です。自動はコンテキスト長から計算します。</p>
+            <p className="muted">自動ではサーバーの出力上限を優先し、未指定ならコンテキスト長の 1/4（最大 32,768）を使います。</p>
           </div>
           <select
             data-no-wheel

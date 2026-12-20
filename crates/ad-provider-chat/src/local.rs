@@ -1,6 +1,5 @@
 //! A local or self-hosted server (Ollama, LM Studio, vLLM, llama.cpp): its URL
-//! and the models it lists. The rules and messages follow the previous app's
-//! `server/local-llm.js`.
+//! and the models it lists.
 
 use std::time::Duration;
 
@@ -13,6 +12,9 @@ use serde_json::Value;
 pub const DEFAULT_CONTEXT_WINDOW: u64 = 32_768;
 /// Leaves room for the reply in [`DEFAULT_CONTEXT_WINDOW`].
 pub const DEFAULT_MAX_OUTPUT: u64 = 8_192;
+// Reasoning and the final answer share this budget. Cap the inferred reserve
+// so a large window still leaves room for conversation history.
+const MAX_INFERRED_OUTPUT: u64 = 32_768;
 const MAX_MODELS: usize = 100;
 const MAX_LIST_BYTES: usize = 4 * 1024 * 1024;
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(8);
@@ -45,7 +47,7 @@ impl LocalModel {
                 let context = self.context_window_or_default();
                 max.min(1.max(context / 4).max(context.saturating_sub(131_072)))
             }
-            (None, Some(context)) => DEFAULT_MAX_OUTPUT.min(1024.max(context / 4)),
+            (None, Some(context)) => (context / 4).clamp(1024, MAX_INFERRED_OUTPUT),
             (None, None) => DEFAULT_MAX_OUTPUT,
         }
     }
@@ -216,7 +218,7 @@ mod tests {
     }
 
     #[test]
-    fn budgets_the_reply_like_the_previous_app() {
+    fn infers_reply_budget_from_context_only_without_a_reported_limit() {
         let model = |context_window, max_tokens| LocalModel {
             id: "m".into(),
             context_window,
@@ -226,7 +228,11 @@ mod tests {
         assert_eq!(model(None, None).max_output(), 8192);
         assert_eq!(model(Some(2048), None).max_output(), 1024);
         assert_eq!(model(Some(16384), None).max_output(), 4096);
-        assert_eq!(model(Some(1_000_000), None).max_output(), 8192);
+        assert_eq!(model(Some(32_768), None).max_output(), 8_192);
+        assert_eq!(model(Some(65_536), None).max_output(), 16_384);
+        assert_eq!(model(Some(131_072), None).max_output(), 32_768);
+        assert_eq!(model(Some(1_000_000), None).max_output(), 32_768);
+        assert_eq!(model(Some(262_144), Some(4096)).max_output(), 4096);
         assert_eq!(model(Some(32768), Some(30000)).max_output(), 8192);
         assert_eq!(model(Some(1_000_000), Some(384_000)).max_output(), 384_000);
     }
