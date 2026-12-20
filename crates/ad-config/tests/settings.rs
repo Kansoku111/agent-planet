@@ -48,6 +48,7 @@ fn a_new_install_has_the_old_apps_shape() {
         "providerVisibility",
         "browserTool",
         "browserHeadless",
+        "browserKind",
         "desktopTool",
         "imageTool",
         "historyTool",
@@ -104,6 +105,16 @@ fn a_new_install_has_the_old_apps_shape() {
     assert_eq!(value["agentTeams"]["models"], json!([]));
     assert_eq!(value["agentTeams"]["maxChildren"], 6);
     assert_eq!(value["projectColors"].as_object().unwrap().len(), 1);
+}
+
+#[test]
+fn browser_product_is_saved_and_validated() {
+    let home = tempfile::tempdir().unwrap();
+    let (store, _) = open(home.path());
+    assert_eq!(store.get().browser_kind.as_str(), "auto");
+    store.update(&json!({"browserKind":"brave"})).unwrap();
+    assert!(store.update(&json!({"browserKind":"../../other"})).is_err());
+    assert_eq!(open(home.path()).0.get().browser_kind.as_str(), "brave");
 }
 
 #[test]

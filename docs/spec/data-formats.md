@@ -54,7 +54,8 @@
 | `improve/`（新版のみ） | スキルと AGENTS.md の改善の材料（`skill-<名前>.md`、`agents-<ハッシュ>.md`）・一括監査の材料（`audit-skills.md`、`audit-agents.md`。種類ごとに上書き。いずれも**過去の会話の利用者の発言と最終応答を含む**）と、改善の前に写した対象（`snapshots/<ハッシュ>/manifest.json` と `files/`。元に戻したときに上書き・削除したファイルは同じ場所の `replaced/`）。features.md 2.4 | `crates/ad-server/src/skills/improve/` | 対象外 |
 | `dsh-home/.credentials.yaml` | API キー、ChatGPT（SIWC）の認可 | `credentials.js` | 確認（4.2） |
 | `remote.json` | スマホ接続の token | `remote.js` | 不要（接続し直し） |
-| `chrome-tool-profile/`、`chrome-tool.json` | ブラウザー操作ツールの専用プロファイル（**ログイン状態を含む**） | `chrome-mcp.js`、`chrome-state.js` | 確認 |
+| `chrome-tool-profile/`、`chrome-tool.json` | 従来のブラウザー操作用プロファイル（**ログイン状態を含む**）。新版のデータフォルダー内にある場合は 起動元の記録・移行済みの製品名・インストール済み製品に一意に一致する `Last Version` のいずれかで製品を確認したときだけ再利用 | `chrome-mcp.js`、`chrome-state.js` | 確認 |
+| `browser-tools/<製品>/chrome-tool-profile/`、同階層の `chrome-tool.json`（新版のみ） | Agent Planet Browser の製品別プロファイルと接続先。**ログイン状態を含む** | `ad-browser/src/{product,state}.rs` | 対象外 |
 | `browser-profile/` | アプリの窓のプロファイル | `system.js` | 不要 |
 | `browser-use/` | browser-use の Python venv | `browser-use.js` | 不要（作り直し） |
 | `desktop-ui/` | デスクトップ操作の作業場所（画面の文字が残る） | `desktop-ui.js` | 不要 |
@@ -102,7 +103,8 @@
 | `anthropicWorkspaceId` | `null` | |
 | `providerVisibility` | `{}` | Rpi のプロバイダー ID ごとに選択候補の表示を保存。未指定は表示。Command Code の両経路は `command-code` で一括。 |
 | `modelVisibility` | `{}` | 選択欄での表示だけ。AG は `agy:<推論レベルを除いたモデル ID>`、推論レベルなしのモデルはその ID をキーにする |
-| `browserTool` / `browserHeadless` | `true` / `false` | 旧版の `browserBackend`（`chrome` / `browser-use`）は読み込みで捨てる（Browser Use は対象外。ブラウザー操作は Chrome DevTools だけ） |
+| `browserTool` / `browserHeadless` | `true` / `false` | ブラウザー操作の有効化と非表示起動。旧版の `browserBackend` は読み込みで捨てる |
+| `browserKind` | `"auto"` | `"brave"` / `"chrome"` / `"edge"` / `"auto"`（Chrome → Edge → Brave）。`AGENT_PLANET_CHROME` の明示パスは設定より優先 |
 | `desktopTool` / `imageTool` / `historyTool` | `false` / `true` / `false` | |
 | `claudeCodeMode` | `false` | |
 | `skillButtons` / `favoriteSkills` | `[]` / `{}` | ボタンは 5 個まで。`favoriteSkills` は旧版互換の写し |
@@ -358,7 +360,7 @@ Run = { id, requestId, fingerprint, source, sourceSession, sourceModel, kind: "d
 | `equivalent-pricing.json` | `{version:1, checkedAt, entries}` |
 | `remote.json` | `{token /* 48 hex */}` |
 | `subagent-bridge.json` | `{secret}` |
-| `chrome-tool.json` | ブラウザー操作ツールの状態（ポートなど） |
+| `chrome-tool.json` | ブラウザーの接続状態。新版は `{product,profile,pid,token,headless,port,endpoint}`。古いポート番号だけでは再接続しない |
 
 ### 3.13 home の外
 

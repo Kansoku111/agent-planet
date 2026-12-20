@@ -7,6 +7,8 @@ AI エージェントのタスクやチームを並べて動かす Windows 向�
 - Windows 10 / 11（x64）と Microsoft Edge
 - Node.js 22.19 以上（Codex（GP）や内蔵ツールを使う場合。初回起動時に必要なパッケージを自動で入れます）
 
+エージェントが操作するブラウザーは「設定 → 一般 → 操作ブラウザ」で Brave・Chrome・Edge から選べます。自動は Chrome → Edge → Brave の順です。普段使いと別のプロファイルを使用し、通常の 26 操作は Rust で実行します。[Agent Planet Browser の仕様・検証結果](docs/agent-planet-browser.md)
+
 ## 入れ方（配布 zip）
 
 1. [Releases](https://github.com/Kansoku111/agent-planet/releases) から `AgentPlanet-<版>-windows-x64.zip` をダウンロードして展開します。

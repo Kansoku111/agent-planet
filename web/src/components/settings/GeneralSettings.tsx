@@ -8,6 +8,7 @@ import { UsageDisplaySettings } from './UsageDisplaySettings'
 export function GeneralSettings() {
   const settings = useStore((state) => state.server?.settings)
   const platform = useStore((state) => state.server?.app.platform)
+  const browserOverride = useStore((state) => state.server?.app.browserOverride)
   const codeModeConsented = useStore((state) => state.server?.app.codeModeConsented)
   if (!settings) return null
   const update = (patch: SettingsPatch) => void act('settings.update', { patch })
@@ -52,13 +53,26 @@ export function GeneralSettings() {
       <div className="setting">
         <div>
           <h3>ブラウザ操作</h3>
-          <p className="muted">専用プロファイルの Chrome をエージェントが操作します。</p>
+          <p className="muted">普段使いとは別のプロファイルを使います。</p>
         </div>
         <label className="switch">
           <input type="checkbox" aria-label="ブラウザ操作" checked={settings.browserTool} onChange={(event) => update({ browserTool: event.target.checked })} />
           <span />
         </label>
       </div>
+      {settings.browserTool && (
+        <label className="setting">
+          <h3>操作ブラウザ</h3>
+          {browserOverride ? <span title="AGENT_PLANET_CHROME">環境変数で指定</span> : (
+            <select value={settings.browserKind} onChange={(event) => update({ browserKind: event.target.value as typeof settings.browserKind })}>
+              <option value="auto">自動</option>
+              <option value="brave">Brave</option>
+              <option value="chrome">Chrome</option>
+              <option value="edge">Edge</option>
+            </select>
+          )}
+        </label>
+      )}
       {settings.browserTool && (
         <div className="setting">
           <div>

@@ -81,7 +81,7 @@
 | goal（約 290） | `/goal` で登録し、完了まで自動で次のラウンド。停止で解除。再起動後は自動継続しない。モデルは自分で goal を作れない（`create_goal` を出さない）。目標ツールを渡さない turn（ローカル LLM の「目標（/goal）」= `localLlm.goals` が既定のオフ、プリセットの作業役、サイドチャット）では `/goal` を受け付けず、既にある目標もラウンドを進めない。アプリが送ったメッセージ（TM の子の報告、プリセットの自動の報告など）で始まったターンでは、モデルは目標を完了・中断できるが、変更・一時停止・再開はできない（利用者がそのターンに指示を足すとできる） | `goal-*.js` | 通常タスク、TM の dsh の親 | dsh の goal（**新版で自作**） | M |
 | サブエージェント（約 1,200） | 同じ種類の子（dsh 内）、別の種類への橋渡し（`subagent` MCP、時間切れ 6 時間）、委託先の設定、パネル表示 | `subagents.js`(537)、`subagent-bridge*.js`、`subagent-dsh.js`、`subagent-routes.js`、`subagent-effort-hook.js` | `SubagentPanel`、設定 → モデル | Claude Code、Codex | L |
 | MCP の配り方 | タスクの種類ごとに渡す MCP を決める | `mcp-servers.js`(92) | 設定 → 一般 | — | S |
-| ブラウザー操作（約 400） | Chrome DevTools か Browser Use（どちらか一方）。専用 Chrome を共有 | `chrome-mcp.js`、`chrome-state.js`、`browser-use*.js` | 設定 → 一般 | `chrome-devtools-mcp` 1.10.1（**Node が要る**）、Chrome、browser-use 1.0.0（Python） | S（中継を保つ場合） |
+| ブラウザー操作（約 400） | 旧版は Chrome DevTools または Browser Use。新版は [Agent Planet Browser](../agent-planet-browser.md) で Brave・Chrome・Edge を操作 | `chrome-mcp.js`、`chrome-state.js`、`browser-use*.js` | 設定 → 一般 | インストール済みのブラウザー。新版は診断だけ `chrome-devtools-mcp` 1.10.1（Node） | L |
 | デスクトップ操作（約 1,200、Windows） | 画面の撮影・マウス・キー、UI 要素の操作 | `desktop-mcp.js`、`desktop-ui.js`、`desktop.js`、`desktop-helper.ps1`(383) | 設定 → 一般 | PowerShell、`agent-desktop` 1.0.2 | M〜L |
 | 画像生成（約 250） | Codex の app-server で `generate_image`。直列、5 分未使用で終了 | `imagegen.js`、`imagegen-mcp.js` | 設定 → 一般 | 同梱 Codex、Codex のサインイン | S（GP の後） |
 | 会話履歴の検索（約 320、既定オフ） | 保存済み会話を読み取り専用で検索 | `history.js`、`history-mcp.js` | 設定 → 一般 | `~/.claude` | S |
@@ -118,7 +118,7 @@
 - モデル・費用（API換算）・ターン数。
 - サーバーがモデルを使わずに保存済みの会話から作る（`session.data`）。名前と数だけで、ツールの入出力や要約の本文は出さない。開いたときと、タスクが作業を始めた・終えたときに読み直す。サブエージェントやチームの子の分は含めない。
 
-Agent Planet 自前のタスク（Native／PTC）では、組み込みブラウザーのページ移動・画面確認・入力などは直接使える。コンソール・通信・パフォーマンスなどの高度な操作は、`mcp__chrome__advanced` で操作名を選び、`arguments` を省くと詳細が分かる。実行するには `arguments` を渡す（引数がなければ `{}`）。参照だけでは Chrome は起動せず、モデルに渡すツール一覧も変わらない。ブラウザー設定がオフならこの入口も渡さない。利用者が設定した MCP サーバーと外部エージェントへ渡す定義は変えない。
+Agent Planet 自前のタスク（Native／PTC）では、組み込みブラウザーのページ移動・画面確認・入力などは直接使える。コンソール・通信・パフォーマンスなどの高度な操作は、`mcp__chrome__advanced` で操作名を選び、`arguments` を省くと詳細が分かる。実行するには `arguments` を渡す（引数がなければ `{}`）。参照だけではブラウザーは起動せず、モデルに渡すツール一覧も変わらない。ブラウザー設定がオフならこの入口も渡さない。利用者が設定した MCP サーバーと外部エージェントへ渡す定義は変えない。
 
 GP・CL・チームの子は外部のエージェントなので、Agent Desk のツールは**新版でも MCP（stdio か HTTP）として出す必要がある**。Rust にまとめる場合も、サーバーの実行ファイルのサブコマンドか HTTP の MCP が要る。
 
@@ -258,7 +258,7 @@ Rust の代わりの候補は、PTY が `portable-pty`、端末の画面の再�
 |---|---|---|
 | 権限モードの直列化 | `ad-core` の `FullAccess` を `danger-full-access` にする | 直す（必須） |
 | 承認の流れ | 通常タスクの承認カードに必要。差し込み口は ad-agent の `before_tool_call` にある | 承認後に権限を上げて 1 回だけ実行する方法（ad-tools・ad-sandbox への渡し方）と、画面の選択肢の型を決める |
-| Node への依存 | `chrome-devtools-mcp`、`agent-desktop`、`@openai/codex` の入手と更新 | 最初は旧版と同じ外部プログラムとして起動し、置き換えは後で考える |
+| Node への依存 | `chrome-devtools-mcp`、`agent-desktop`、`@openai/codex` の入手と更新 | ブラウザーの通常 26 操作は Rust で実行。DevTools のトレース分析・Lighthouse 監査でのみ単発の Node を起動 |
 | モデル定義の元 | 旧版は pi-ai の定義と価格を使う | 段 2 の前に決める |
 | 対応 OS | 旧版は Windows が中心で、CI は Ubuntu も通す。`plan.md` のサンドボックスの記述は Windows | Windows を先にし、ほかは「未対応」と表示する |
 

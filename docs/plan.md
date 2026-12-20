@@ -11,7 +11,7 @@
 
 入れる（2026-11-30 利用者が判断）: GPT の hosted web_search（通常タスクでモデルが Web を調べる機能）。担当 websearch（F:\Agent-Planet-wt\websearch、wave4/websearch）。旧版で削除済みの Plan・eco・チャット＋Web 検索・高速モード・AB・チェックポイント。
 
-ブラウザー操作の次期計画: [Agent Planet Browser 制作計画](agent-planet-browser.md)。先に Brave を選択可能にし、現行の操作と比較しながら Rust で CDP に直接接続する方式へ移す。
+[Agent Planet Browser の実装・検証結果](agent-planet-browser.md)。Brave・Chrome・Edge を Rust から CDP で直接操作する。Node.js はブラウザーのトレース分析・監査時だけ使う。
 
 ## 構成
 - `web/`: 旧版の画面をコピー。サーバーとのやり取り（WebSocket JSON-RPC と HTTP）は旧版と同じ形を保ち、画面側の変更は最小にする。

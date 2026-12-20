@@ -515,6 +515,7 @@ export interface Settings extends UsageDisplay {
   providerVisibility?: Record<string, boolean>
   browserTool: boolean
   browserHeadless: boolean
+  browserKind: 'auto' | 'brave' | 'chrome' | 'edge'
   desktopTool: boolean
   imageTool: boolean
   historyTool?: boolean
@@ -748,6 +749,7 @@ export interface AppState {
     version: string; platform: string; dataDir: string; myPc: string; uiBuild: string; remote: boolean
     /** Claude Code has recorded the user's consent to Code Mode. */
     codeModeConsented?: boolean
+    browserOverride?: boolean
     /** What the user should know about this start, such as a damaged file that was moved aside. */
     notices?: string[]
     /** Whether PTC can be switched on: it needs Node.js (docs/ptc.md); `reason` says why not. */

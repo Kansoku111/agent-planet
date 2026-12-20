@@ -31,6 +31,7 @@
         "toolMode": "ptc"
       },
       "browserHeadless": true,
+      "browserKind": "brave",
       "browserTool": true,
       "claudeCodeMode": true,
       "commandCodeZdr": true,
@@ -201,6 +202,7 @@
       "agyDefaults": null,
       "anthropicWorkspaceId": null,
       "browserHeadless": true,
+      "browserKind": "brave",
       "browserTool": true,
       "claudeCodeMode": true,
       "codexDefaults": null,

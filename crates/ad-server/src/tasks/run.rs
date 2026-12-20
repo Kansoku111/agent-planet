@@ -1,6 +1,6 @@
 //! One task turn: the agent is built from the saved history, its events become the turn's
 //! items and the saved history, and the ending is recorded. The agent lives only as long as
-//! the turn, so idle tasks keep nothing in memory.
+//! the turn. PTC sessions and browser tabs can survive between turns.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -115,6 +115,12 @@ pub(super) async fn run(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) {
     // the lost variables on its next turn.
     if ptc && ending.status == TurnStatus::Cancelled {
         tasks.ptc.close(&live.thread_id);
+    }
+    if let Some(host) = tasks.builtin_mcp.get()
+        && (ending.status == TurnStatus::Cancelled
+            || tasks.thread(&live.thread_id).is_some_and(|t| t.archived))
+    {
+        host.close_browser(&live.thread_id).await;
     }
     // A turn that broke off before ending its subagents must not leave them running.
     if let Some(team) = live.team.get().and_then(std::sync::Weak::upgrade) {
@@ -403,7 +409,8 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
     let builtin = match tasks.builtin_mcp.get().filter(|_| !side && offered) {
         Some(host) => {
             let browser_only = matches!(mcp_scope, McpScope::Browser(_));
-            host.add_to(&workspace, &mut servers, browser_only).await
+            host.add_to(&workspace, &mut servers, browser_only, &thread.id)
+                .await
         }
         None => Default::default(),
     };

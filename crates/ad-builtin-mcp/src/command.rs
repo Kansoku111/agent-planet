@@ -7,20 +7,21 @@ use std::sync::Arc;
 
 use anyhow::{Context as _, bail};
 
-use crate::chrome::{self, SharedChrome};
+use crate::chrome;
 use crate::desktop::DesktopServer;
 use crate::history::{HistoryServer, HistoryStore, default_claude_home};
-use crate::tasks::{CHROME, DESKTOP, HISTORY, browser_programs};
+use crate::tasks::{CHROME, DESKTOP, HISTORY};
 
 pub const USAGE: &str = "mcp <name> [options]  (an MCP server on stdio)
   mcp desktop [--home <data folder>]
   mcp history --home <data folder> --workspace <folder> [--claude-home <folder>]
-  mcp chrome (--home <data folder> | --state <file> --profile <dir>) [--workspace <folder>] [--headless]";
+  mcp chrome (--home <data folder> | --state <file> --profile <dir>) [--workspace <folder>] [--browser auto|brave|chrome|edge] [--headless] [--read-only]";
 
 #[derive(Debug, Default, PartialEq)]
 struct Options {
     values: HashMap<&'static str, String>,
     headless: bool,
+    read_only: bool,
 }
 
 impl Options {
@@ -28,6 +29,10 @@ impl Options {
         let mut options = Options::default();
         let mut args = args.iter();
         while let Some(arg) = args.next() {
+            if arg == "--read-only" && known.contains(&"--read-only") {
+                options.read_only = true;
+                continue;
+            }
             if arg == "--headless" && known.contains(&"--headless") {
                 options.headless = true;
                 continue;
@@ -84,13 +89,21 @@ pub async fn run(args: &[String]) -> anyhow::Result<i32> {
                 rest,
                 &[
                     "--home",
+                    "--browser",
                     "--state",
                     "--profile",
                     "--workspace",
                     "--headless",
+                    "--read-only",
                 ],
             )?;
-            let home = options.path("--home");
+            let product = ad_browser::detect(
+                options
+                    .values
+                    .get("--browser")
+                    .map_or("auto", String::as_str),
+            )?;
+            let home = options.path("--home").map(|p| product.folder(&p));
             let file = |option: &str, within: fn(&std::path::Path) -> PathBuf| {
                 options
                     .path(option)
@@ -99,11 +112,18 @@ pub async fn run(args: &[String]) -> anyhow::Result<i32> {
             };
             let state = file("--state", chrome::state_file)?;
             let profile = file("--profile", chrome::profile_dir)?;
-            let (node, script) = browser_programs()?;
-            let port = tokio::task::spawn_blocking(move || chrome::debug_port(&state)).await??;
-            let browser = SharedChrome::new(port, profile, options.headless);
-            let workspace = options.path("--workspace");
-            return chrome::proxy(&node, &script, &browser, workspace.as_deref()).await;
+            let workspace = options
+                .path("--workspace")
+                .unwrap_or(std::env::current_dir()?);
+            let config = ad_browser::Config {
+                product,
+                state,
+                profile,
+                headless: options.headless,
+            };
+            return chrome::serve(config, workspace, options.read_only)
+                .await
+                .map(|()| 0);
         }
         other => bail!("unknown MCP server: {other}\n{USAGE}"),
     }

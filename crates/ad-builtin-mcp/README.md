@@ -12,7 +12,7 @@ Agent Planet がエージェントに出す MCP サーバー。サーバーを�
 ```text
 ad-server mcp desktop [--home <data folder>]
 ad-server mcp history --home <data folder> --workspace <folder> [--claude-home <folder>]
-ad-server mcp chrome (--home <data folder> | --state <file> --profile <dir>) [--workspace <folder>] [--headless]
+ad-server mcp chrome (--home <data folder> | --state <file> --profile <dir>) [--workspace <folder>] [--browser auto|brave|chrome|edge] [--headless] [--read-only]
 ```
 
 HTTP の経路は次のように守る。
@@ -53,29 +53,18 @@ app.builtin_mcp.http.revoke(&grant.id); // そのタスクを止めるとき。�
 
 | 名前 | 設定（既定） | 中身 |
 |---|---|---|
-| `chrome` | `browserTool`（オン）、`browserHeadless`（オフ） | chrome-devtools-mcp（Node の外部プログラム）を専用の Chrome につなぐ |
+| `chrome` | `browserTool`（オン）、`browserHeadless`（オフ）、`browserKind`（自動） | [Agent Planet Browser](../../docs/agent-planet-browser.md) の 30 操作を stdio で公開 |
 | `desktop` | `desktopTool`（オフ）。Windows だけ | PowerShell の helper で画面・マウス・キーを扱う。agent-desktop があれば `ui_*` も出す |
 | `history` | `historyTool`（オフ） | 保存済みの会話の検索。読み取り専用 |
 
 出せないサーバーがあるときは、理由を `notices` で返す。別のサーバーに黙って切り替えない。
 
-`ChromeStart` は、誰が Chrome を起動するかを決める。
-
-- `ByHost`（ad-server の通常タスク）: ad-mcp は stdio サーバーをプロセスツリーごと止めるので、サーバーが起動した Chrome は一緒に閉じる。そのためアプリが起動する。`Builtins::chrome` の `ensure` を、ブラウザーのツールを呼ぶ前に毎回呼ぶ。
-- `ByServer`（「ブラウザを使う」を選んだ委託・レビューの CL 作業役など）: `ad-server mcp chrome` が中継し、最初のツール呼び出しで起動する。通常の GP・CL タスクにはこのブラウザーを渡さない。
-
-どちらでも、タスクを始めただけでは Chrome は開かない。
-
-ad-server（`src/builtin_mcp.rs`）は通常タスクに次のように登録する。
-
-- `BuiltinMcp::enable(実行ファイル)` を呼ぶまでは、何も渡さない。テストのバイナリが自分自身をサーバーとして起動しないため。
-- 利用者の mcp.json に同じ名前のサーバーがあれば、そちらを使い、組み込みは飛ばして知らせる。
-
 ### chrome
 
-- データフォルダの `chrome-tool.json`（デバッグ用ポート）と `chrome-tool-profile`（プロファイル）を使う。名前は旧版と同じ。利用者のふだんの Chrome とはサインインを共有しない。
-- Chrome は、このプロセスのハンドルを引き継がせずに起動する。標準ライブラリの spawn では Chrome が `ad-server mcp chrome` の標準出力を持ち続け、クライアントに EOF が届かない。
-- アプリや `ad-server mcp chrome` を終えても、Chrome は開いたままになる。ただし、呼び出し元の Job Object がプロセスの離脱を許さない場合は、その Job と一緒に終わることがある。
+- Rpi は `ad-server/src/builtin_mcp.rs` から `ad-browser` を直接呼ぶ。`BuiltinMcp::enable` 前、設定がオフのとき、サイドチャットには渡さない。`mcp.json` に `chrome` があれば利用者のサーバーを優先し、名前も一覧も変えない。
+- 委託・レビューでブラウザーを許可した CL 作業役は `ad-server mcp chrome` を使う。通常の GP・CL には追加しない。`--read-only` ではファイルを書けない。指定なしでもファイルの範囲は作業フォルダー内。
+- どちらも最初の操作で起動する。`--home` なら `browser-tools/<製品>/` に `chrome-tool-profile` と `chrome-tool.json` を保存する。以前の専用プロファイルで製品を確認できた場合だけ従来の場所を使う。
+- Windows では標準入出力を継承しない。タスクまたは stdio 接続の終了時は、その作業が開いたタブだけ閉じる。`keepOpen: true` の通常タブ、他の接続のタブ、所有者不明のタブは閉じない。
 
 ### desktop
 
@@ -95,9 +84,9 @@ ad-server（`src/builtin_mcp.rs`）は通常タスクに次のように登録す
 
 | プログラム | 探す場所 | 上書きする環境変数 |
 |---|---|---|
-| Node.js | `PATH` の絶対パス | `AGENT_PLANET_NODE` |
+| Node.js（ブラウザーでは診断時のみ） | `PATH` の絶対パス | `AGENT_PLANET_NODE` |
 | chrome-devtools-mcp 1.10.1 | アプリの `node_modules` | `AGENT_PLANET_CHROME_DEVTOOLS_MCP`（`build/src/bin/chrome-devtools-mcp.js`） |
-| Chrome / Edge | 既定のインストール先（Chrome を優先） | `AGENT_PLANET_CHROME` |
+| Chrome / Edge / Brave | 既定のインストール先（自動は左記の順） | `AGENT_PLANET_CHROME` |
 | agent-desktop 1.0.2 | アプリの `node_modules` の実行ファイル（Windows の x64・arm64） | `AGENT_PLANET_AGENT_DESKTOP` |
 
 どれもタスクの作業フォルダでは探さない。ワークスペースに置かれたプログラムを実行しないため。
@@ -108,7 +97,7 @@ ad-server（`src/builtin_mcp.rs`）は通常タスクに次のように登録す
   作業役（`agent-desk-worker`）はアプリの状態が要るので、このクレートではなく `ad-server` が出す（`gp.rs`、`bridge/`）。チームのツール
   `agent-team` は、定義（`team.rs`）がこのクレートで、実行は `ad-server` の `teams/`。
 - `ui_*` は agent-desktop が見つかるときだけ一覧に出す（旧版は常に出し、呼ぶとエラーになる）。
-- chrome-devtools-mcp の更新確認を止める（`CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS`）。旧版は止めておらず、利用者のホームに書き込み、npm registry に問い合わせる別プロセスが残る。
+- `chrome-devtools-mcp` のサーバーは起動しない。トレース分析・Lighthouse だけ既存のライブラリを単発の Node.js で使い、更新確認と利用統計を無効にする。
 
 ## テスト
 
@@ -119,4 +108,4 @@ ad-server（`src/builtin_mcp.rs`）は通常タスクに次のように登録す
 | コマンド | すること | 必要なもの |
 |---|---|---|
 | `cargo test -p ad-builtin-mcp --test desktop -- --ignored` | 実際の helper で画面とウィンドウ一覧を読む。入力はしない。中身は表示も保存もしない | Windows（`ui_list` の確認には agent-desktop も） |
-| `cargo test -p ad-server --test integration mcp:: -- --ignored` | タスクから headless の Chrome を操作する（一時プロファイル、`data:` の URL） | Chrome か Edge、chrome-devtools-mcp |
+| `cargo test -p ad-server --test integration mcp:: -- --ignored` | タスクからブラウザーを直接操作する（一時プロファイル、画面なし、`data:` の URL） | Chrome / Edge / Brave のいずれか |

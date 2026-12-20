@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+ad-browser = { path = "../ad-browser" }
 ad-core.workspace = true
 anyhow.workspace = true
 serde.workspace = true
@@ -33,14 +34,6 @@ http-body-util = "0.1"
 bytes = "1"
 # MIT OR Apache-2.0: the endpoint tokens.
 getrandom.workspace = true
-
-[target.'cfg(windows)'.dependencies]
-# MIT OR Apache-2.0: starting the browser without passing on this process's handles.
-windows-sys = { workspace = true, features = [
-    "Win32_Foundation",
-    "Win32_Security",
-    "Win32_System_Threading",
-] }
 
 [dev-dependencies]
 # The client side, to test the servers the way an agent reaches them.

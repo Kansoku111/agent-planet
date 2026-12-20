@@ -24,6 +24,7 @@ export type SettingsPatch = {
   notifications?: boolean
   browserTool?: boolean
   browserHeadless?: boolean
+  browserKind?: Settings['browserKind']
   desktopTool?: boolean
   imageTool?: boolean
   historyTool?: boolean

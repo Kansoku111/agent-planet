@@ -219,6 +219,9 @@ pub(super) fn apply(settings: &mut Settings, patch: &Value) -> Result<()> {
             *field = boolean(value, key)?;
         }
     }
+    if let Some(value) = patch.get("browserKind") {
+        next.browser_kind = choose::<super::BrowserKind>(value, "browserKind")?;
+    }
     if let Some(value) = patch.get("theme") {
         next.theme = choose::<Theme>(value, "theme")?;
     }

@@ -396,7 +396,7 @@ function computeSummary(item: ToolItem, workspace?: string | null): ToolSummary 
   }
   const input = toolArgs(item)
 
-  // The browser tool (chrome-devtools-mcp, mounted as the "chrome" MCP server).
+  // Agent Planet Browser retains the chrome tool names in saved conversations.
   if (name.startsWith('mcp__chrome__')) {
     const action = name.slice('mcp__chrome__'.length)
     if (action === 'advanced' && typeof input.name === 'string') {

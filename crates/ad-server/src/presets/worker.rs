@@ -56,7 +56,9 @@ impl Presets {
         let instructions = format!("{}\n\n{custom}", protocol::worker_instructions(run));
         let mut args = worker_args(!run.reads_only(), &instructions);
         if run.browser {
-            let servers = app.builtin_mcp.browser_for_claude(run.workspace.as_ref());
+            let servers = app
+                .builtin_mcp
+                .browser_for_claude(run.workspace.as_ref(), run.reads_only());
             if !servers.is_empty() {
                 args.push("--mcp-config".into());
                 args.push(json!({ "mcpServers": servers }).to_string());

@@ -298,13 +298,21 @@ The permission notice is under "MIT License" below.
 
 Parts of `crates/ad-builtin-mcp/` (the desktop helper script and the desktop, history and browser servers) are copied or ported from the previous Agent Desk, https://github.com/Kansoku111/agent-desk, by the same author under the MIT License.
 
+## Chrome DevTools MCP (Apache-2.0)
+
+`crates/ad-browser/src/tools.json` is a snapshot of the tool definitions returned
+by [Chrome DevTools MCP 1.10.1](https://github.com/ChromeDevTools/chrome-devtools-mcp),
+Copyright 2025–2026 Google LLC. Agent Planet selects the tools for its startup
+options and embeds the definitions in Rust. The trace category list in
+`diagnostics.rs` follows the same version. The Apache License 2.0 is reproduced above.
+
 ## Programs started as separate processes
 
 These are not linked into Agent Planet; it installs them through npm and runs them. Their licenses come with their packages.
 
 | Package | License | Used for |
 |---|---|---|
-| `chrome-devtools-mcp` 1.10.1 | Apache-2.0 | Browser tool |
+| `chrome-devtools-mcp` 1.10.1 | Apache-2.0 | On-demand trace analysis and Lighthouse only |
 | `agent-desktop` 1.0.2 | Apache-2.0 | UI element tools of the desktop server |
 | `@openai/codex` 0.177.4 | Apache-2.0 | GP tasks and image generation |
 

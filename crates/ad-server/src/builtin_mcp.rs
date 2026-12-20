@@ -6,10 +6,10 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use ad_builtin_mcp::chrome::SharedChrome;
+use ad_browser::{Browser, Config, Definition, TOOLS};
 use ad_builtin_mcp::{
-    BuiltinRequest, CHROME, ChromeStart, HttpGrant, HttpHost, ServerSpec, ToolServer, ToolSwitches,
-    Transport, builtin_servers,
+    BuiltinRequest, CHROME, HttpGrant, HttpHost, ServerSpec, ToolServer, ToolSwitches, Transport,
+    builtin_servers,
 };
 use ad_config::Settings;
 use ad_core::{CancellationToken, Tool, ToolContext, ToolOutput, ToolSpec};
@@ -26,8 +26,7 @@ pub struct BuiltinMcp {
     /// Where this server listens.
     base: String,
     program: OnceLock<PathBuf>,
-    /// Shared by the turns, so that tasks calling the browser together start it once.
-    browser: Mutex<Option<Arc<SharedChrome>>>,
+    browsers: Mutex<BTreeMap<String, Arc<Browser>>>,
     /// MCP servers the app serves itself, at `/mcp/{id}` (src/http.rs).
     pub http: HttpHost,
 }
@@ -37,7 +36,7 @@ pub struct BuiltinMcp {
 pub struct TurnBuiltins {
     /// Tools the settings ask for that this turn does not get, and why.
     pub notices: Vec<String>,
-    browser: Option<Arc<SharedChrome>>,
+    browser: Option<Arc<Browser>>,
 }
 
 const ADVANCED_BROWSER: &str = "mcp__chrome__advanced";
@@ -72,23 +71,17 @@ impl TurnBuiltins {
         let Some(browser) = &self.browser else {
             return tools;
         };
-        let prefix = format!("mcp__{CHROME}__");
-        let mut offered = Vec::new();
+        let mut offered = tools;
         let mut advanced = BTreeMap::new();
-        for tool in tools {
-            let spec = tool.spec();
-            let Some(name) = spec.name.strip_prefix(&prefix) else {
-                offered.push(tool);
-                continue;
-            };
-            let tool: Arc<dyn Tool> = Arc::new(NeedsBrowser {
-                tool,
+        for def in TOOLS.iter() {
+            let tool: Arc<dyn Tool> = Arc::new(BrowserTool {
+                def,
                 browser: browser.clone(),
             });
-            if BASIC_BROWSER_TOOLS.contains(&name) {
-                offered.push(tool);
+            if BASIC_BROWSER_TOOLS.contains(&def.spec.name.as_str()) {
+                offered.push(tool)
             } else {
-                advanced.insert(name.to_owned(), tool);
+                advanced.insert(def.spec.name.clone(), tool);
             }
         }
         if !advanced.is_empty() {
@@ -167,38 +160,36 @@ impl Tool for AdvancedBrowser {
     }
 }
 
-struct NeedsBrowser {
-    tool: Arc<dyn Tool>,
-    browser: Arc<SharedChrome>,
+struct BrowserTool {
+    def: &'static Definition,
+    browser: Arc<Browser>,
 }
-
 #[async_trait]
-impl Tool for NeedsBrowser {
+impl Tool for BrowserTool {
     fn spec(&self) -> ToolSpec {
-        self.tool.spec()
+        let mut spec = self.def.spec.clone();
+        spec.name = format!("mcp__{CHROME}__{}", spec.name);
+        spec
     }
-
     fn mutates(&self) -> bool {
-        self.tool.mutates()
+        !self.def.read_only
     }
-
     async fn execute(
         &self,
-        call_id: &str,
-        arguments: Value,
+        _call_id: &str,
+        args: Value,
         context: &ToolContext,
         cancel: CancellationToken,
-        on_update: Option<Box<dyn Fn(ToolOutput) + Send + Sync>>,
+        _on_update: Option<Box<dyn Fn(ToolOutput) + Send + Sync>>,
     ) -> ToolOutput {
-        let started = tokio::select! {
-            started = self.browser.ensure() => started,
-            _ = cancel.cancelled() => return ToolOutput::error("中断しました"),
-        };
-        if let Err(error) = started {
-            return ToolOutput::error(format!("ブラウザーを起動できませんでした: {error:#}"));
-        }
-        self.tool
-            .execute(call_id, arguments, context, cancel, on_update)
+        self.browser
+            .call(
+                &self.def.spec.name,
+                args,
+                &context.cwd,
+                context.mode,
+                cancel,
+            )
             .await
     }
 }
@@ -207,6 +198,7 @@ fn switches(settings: &Settings) -> ToolSwitches {
     ToolSwitches {
         browser: settings.browser_tool,
         browser_headless: settings.browser_headless,
+        browser_kind: settings.browser_kind.as_str(),
         desktop: settings.desktop_tool,
         history: settings.history_tool,
     }
@@ -240,7 +232,7 @@ impl BuiltinMcp {
             home,
             base: format!("http://127.0.0.1:{port}"),
             program: OnceLock::new(),
-            browser: Mutex::default(),
+            browsers: Mutex::default(),
             http: HttpHost::new(shutdown),
         })
     }
@@ -266,7 +258,7 @@ impl BuiltinMcp {
     /// The browser server alone, as entries of a headless Claude Code's `mcpServers` (a
     /// preset's worker whose start screen asked for the browser). Claude Code starts the
     /// browser itself.
-    pub fn browser_for_claude(&self, workspace: &Path) -> Map<String, Value> {
+    pub fn browser_for_claude(&self, workspace: &Path, read_only: bool) -> Map<String, Value> {
         let Some(program) = self.program.get() else {
             return Map::new();
         };
@@ -278,7 +270,7 @@ impl BuiltinMcp {
             home: &self.home,
             workspace,
             switches: browser,
-            chrome_start: ChromeStart::ByServer,
+            read_only,
         });
         built
             .servers
@@ -305,7 +297,7 @@ impl BuiltinMcp {
             home: &self.home,
             workspace,
             switches: desktop,
-            chrome_start: ChromeStart::ByServer,
+            read_only: false,
         });
         built
             .servers
@@ -322,6 +314,7 @@ impl BuiltinMcp {
         workspace: &Path,
         servers: &mut Vec<McpServerConfig>,
         browser_only: bool,
+        task: &str,
     ) -> TurnBuiltins {
         let mut turn = TurnBuiltins::default();
         let Some(program) = self.program.get().cloned() else {
@@ -332,258 +325,125 @@ impl BuiltinMcp {
             switches.desktop = false;
             switches.history = false;
         }
-        let home = self.home.clone();
-        let workspace = workspace.to_path_buf();
-        // It may write the browser's port file.
-        let built = tokio::task::spawn_blocking(move || {
-            builtin_servers(&BuiltinRequest {
-                program: &program,
-                home: &home,
-                workspace: &workspace,
-                switches,
-                chrome_start: ChromeStart::ByHost,
-            })
-        })
-        .await;
-        let built = match built {
-            Ok(built) => built,
-            Err(error) => {
-                turn.notices.push(format!(
-                    "組み込みの MCP サーバーを準備できませんでした: {error}"
-                ));
-                return turn;
-            }
-        };
-        turn.notices = built.notices;
+        let browser = switches.browser;
+        switches.browser = false;
+        let built = builtin_servers(&BuiltinRequest {
+            program: &program,
+            home: &self.home,
+            workspace,
+            switches,
+            read_only: false,
+        });
         let taken: Vec<String> = servers
             .iter()
             .filter_map(|server| normalize_server_name(&server.name).ok())
             .collect();
         for spec in built.servers {
             if taken.contains(&spec.name) {
-                turn.notices.push(format!(
-                    "mcp.json に {} があるので、同じ名前の組み込みの MCP サーバーは使いません。",
-                    spec.name
-                ));
-                continue;
+                turn.notices.push(conflict(&spec.name));
+            } else {
+                servers.push(mcp_config(spec))
             }
-            if spec.name == CHROME {
-                turn.browser = built.chrome.clone().map(|browser| self.shared(browser));
+        }
+        if browser {
+            if taken.iter().any(|n| n == CHROME) {
+                turn.notices.push(conflict(CHROME));
+            } else {
+                match Config::new(&self.home, switches.browser_kind, switches.browser_headless) {
+                    Ok(config) => turn.browser = Some(self.session(task, config).await),
+                    Err(error) => turn
+                        .notices
+                        .push(format!("ブラウザー操作を使えません: {error:#}")),
+                }
             }
-            servers.push(mcp_config(spec));
         }
         turn
     }
-
-    fn shared(&self, wanted: Arc<SharedChrome>) -> Arc<SharedChrome> {
-        let mut browser = self.browser.lock().unwrap_or_else(PoisonError::into_inner);
-        match &*browser {
-            Some(current)
-                if current.port() == wanted.port() && current.headless() == wanted.headless() =>
-            {
-                current.clone()
+    async fn session(&self, task: &str, config: Config) -> Arc<Browser> {
+        let session = Arc::new(Browser::new(config));
+        let previous = {
+            let mut sessions = self.browsers.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(existing) = sessions.get(task).filter(|b| b.config == session.config) {
+                return existing.clone();
             }
-            _ => {
-                *browser = Some(wanted.clone());
-                wanted
-            }
+            sessions.insert(task.into(), session.clone())
+        };
+        if let Some(previous) = previous {
+            previous.close().await;
+        }
+        session
+    }
+    pub async fn close_browser(&self, id: &str) {
+        let session = self
+            .browsers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(id);
+        if let Some(session) = session {
+            session.close().await;
         }
     }
+    pub async fn close_browsers(&self) {
+        let sessions =
+            std::mem::take(&mut *self.browsers.lock().unwrap_or_else(PoisonError::into_inner));
+        futures::future::join_all(sessions.values().map(|b| b.close())).await;
+    }
+}
+fn conflict(name: &str) -> String {
+    format!("mcp.json に {name} があるので、同じ名前の組み込みの MCP サーバーは使いません。")
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicBool, Ordering};
-
-    use ad_core::{ContentBlock, PermissionMode};
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
     use super::*;
-
-    struct Fake {
-        name: &'static str,
-        ran: Arc<AtomicBool>,
-    }
-
-    #[async_trait]
-    impl Tool for Fake {
-        fn spec(&self) -> ToolSpec {
-            ToolSpec {
-                name: self.name.into(),
-                description: format!("Full description for {}", self.name),
-                parameters: json!({ "type": "object", "properties": { "pageId": { "type": "integer" } } }),
-            }
-        }
-
-        async fn execute(
-            &self,
-            _call_id: &str,
-            arguments: Value,
-            _context: &ToolContext,
-            _cancel: CancellationToken,
-            _on_update: Option<Box<dyn Fn(ToolOutput) + Send + Sync>>,
-        ) -> ToolOutput {
-            self.ran.store(true, Ordering::SeqCst);
-            ToolOutput::text(json!({ "name": self.name, "arguments": arguments }).to_string())
-        }
-    }
-
-    fn context() -> ToolContext {
-        let folder = std::env::temp_dir();
-        ToolContext {
-            cwd: folder.clone(),
+    use ad_core::PermissionMode;
+    #[tokio::test]
+    async fn native_browser_schema_is_lazy_and_stable() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().to_path_buf();
+        let config = Config {
+            state: home.join("unused"),
+            profile: home.join("profile"),
+            headless: true,
+            product: ad_browser::Product {
+                kind: "brave".into(),
+                program: home.join("missing"),
+            },
+        };
+        let turn = TurnBuiltins {
+            notices: vec![],
+            browser: Some(Arc::new(Browser::new(config))),
+        };
+        assert!(TurnBuiltins::default().wrap(vec![]).is_empty());
+        let tools = turn.wrap(vec![]);
+        let specs = || tools.iter().map(|t| t.spec()).collect::<Vec<_>>();
+        let before = specs();
+        assert_eq!(before.len(), 20);
+        let advanced = tools.last().unwrap();
+        assert_eq!(advanced.spec().name, ADVANCED_BROWSER);
+        assert_eq!(
+            advanced.spec().parameters["properties"]["name"]["enum"]
+                .as_array()
+                .unwrap()
+                .len(),
+            11
+        );
+        let context = ToolContext {
+            cwd: home.clone(),
             mode: PermissionMode::ReadOnly,
             runner: Arc::new(ad_sandbox::SandboxRunner::new(
-                ad_sandbox::SandboxOptions::new(folder.join("ad-builtin-mcp-test")),
+                ad_sandbox::SandboxOptions::new(home.clone()),
             )),
-        }
-    }
-
-    #[tokio::test]
-    async fn only_browser_tools_wait_for_the_browser() {
-        // Nothing listens on the port and the program does not exist: starting it fails.
-        let port = {
-            let free = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-            free.local_addr().unwrap().port()
         };
-        let profile = std::env::temp_dir().join(format!("ad-browser-wrap-{}", std::process::id()));
-        let browser = SharedChrome::new(port, profile.clone(), true)
-            .with_program(profile.join("no-such-browser"));
-        let turn = TurnBuiltins {
-            notices: Vec::new(),
-            browser: Some(Arc::new(browser)),
-        };
-        let ran = [(); 2].map(|_| Arc::new(AtomicBool::new(false)));
-        let tools: Vec<Arc<dyn Tool>> = vec![
-            Arc::new(Fake {
-                name: "mcp__chrome__navigate_page",
-                ran: ran[0].clone(),
-            }),
-            Arc::new(Fake {
-                name: "mcp__files__read",
-                ran: ran[1].clone(),
-            }),
-        ];
-        let tools = turn.wrap(tools);
-        let mut outputs = Vec::new();
-        for tool in &tools {
-            let output = tool
-                .execute("1", Value::Null, &context(), CancellationToken::new(), None)
-                .await;
-            outputs.push(output);
-        }
-        assert!(outputs[0].is_error);
-        assert!(!ran[0].load(Ordering::SeqCst));
-        assert!(!outputs[1].is_error);
-        assert!(ran[1].load(Ordering::SeqCst));
-        let _ = std::fs::remove_dir_all(profile);
-    }
-
-    #[tokio::test]
-    async fn advanced_browser_actions_are_disclosed_and_run_without_changing_the_tool_list() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let temp = std::env::temp_dir();
-        let browser = SharedChrome::new(listener.local_addr().unwrap().port(), temp.clone(), true)
-            .with_program(temp.join(format!("no-browser-{}", uuid::Uuid::new_v4())));
-        let turn = TurnBuiltins {
-            notices: Vec::new(),
-            browser: Some(Arc::new(browser)),
-        };
-        let ran = Arc::new(AtomicBool::new(false));
-        let fake = |name| {
-            Arc::new(Fake {
-                name,
-                ran: ran.clone(),
-            }) as Arc<dyn Tool>
-        };
-        let tools = vec![
-            fake("mcp__chrome__take_snapshot"),
-            fake("mcp__chrome__get_network_request"),
-            fake("mcp__chrome__emulate"),
-            fake("mcp__other__inspect"),
-        ];
-        // With no app-owned browser, the user's own MCP tools pass through, even if named chrome.
-        let untouched = TurnBuiltins::default().wrap(tools.clone());
-        assert_eq!(untouched.len(), tools.len());
-        for (before, after) in tools.iter().zip(&untouched) {
-            assert!(Arc::ptr_eq(before, after));
-        }
-        let network = tools[1].spec();
-        let tools = turn.wrap(tools);
-        let before: Vec<_> = tools.iter().map(|tool| tool.spec()).collect();
-        assert_eq!(
-            before
-                .iter()
-                .map(|spec| spec.name.as_str())
-                .collect::<Vec<_>>(),
-            [
-                "mcp__chrome__take_snapshot",
-                "mcp__other__inspect",
-                ADVANCED_BROWSER
-            ]
-        );
-        assert_eq!(
-            before[2].parameters["properties"]["name"]["enum"],
-            json!(["emulate", "get_network_request"])
-        );
-        assert!(!json!(before).to_string().contains(&network.description));
-
-        let context = context();
-        let call =
-            |input| tools[2].execute("advanced", input, &context, CancellationToken::new(), None);
-        // Nothing answers on the debugging port yet. Lookup must not even try to open Chrome.
-        let lookup = call(json!({ "name": "get_network_request" })).await;
-        let schema = ToolSpec {
-            name: "get_network_request".into(),
-            ..network
-        };
-        assert!(!lookup.is_error);
-        assert_eq!(
-            lookup.content,
-            [ContentBlock::text(json!(schema).to_string())]
-        );
+        let run = |v| advanced.execute("call", v, &context, CancellationToken::new(), None);
+        assert!(!run(json!({"name":"get_network_request"})).await.is_error);
+        assert!(run(json!({"name":"list_pages"})).await.is_error);
         assert!(
-            call(json!({ "name": "take_snapshot", "arguments": {} }))
+            run(json!({"name":"get_network_request","arguments":{}}))
                 .await
                 .is_error
         );
-        assert!(
-            call(json!({ "name": "get_network_request", "arguments": [] }))
-                .await
-                .is_error
-        );
-        assert!(!ran.load(Ordering::SeqCst));
-
-        let args = json!({ "pageId": 7 });
-        let answer = async {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            let mut request = [0; 1024];
-            assert!(stream.read(&mut request).await.unwrap() > 0);
-            stream
-                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
-                .await
-                .unwrap();
-        };
-        let (output, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            tokio::join!(
-                call(json!({ "name": "get_network_request", "arguments": args })),
-                answer
-            )
-        })
-        .await
-        .unwrap();
-        assert!(!output.is_error);
-        assert_eq!(
-            output.content,
-            [ContentBlock::text(
-                json!({ "name": "mcp__chrome__get_network_request", "arguments": args })
-                    .to_string()
-            )]
-        );
-        assert!(ran.load(Ordering::SeqCst));
-        assert_eq!(
-            before,
-            tools.iter().map(|tool| tool.spec()).collect::<Vec<_>>()
-        );
+        assert_eq!(before, specs());
+        assert!(!home.join("profile").exists());
     }
 }

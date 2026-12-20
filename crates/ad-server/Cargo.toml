@@ -18,6 +18,7 @@ name = "gp_real_codex"
 path = "tests/gp_real_codex.rs"
 
 [dependencies]
+ad-browser = { path = "../ad-browser" }
 ad-core.workspace = true
 ad-agent = { path = "../ad-agent" }
 ad-tools = { path = "../ad-tools" }
@@ -71,6 +72,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_Threading"] }
 
 [dev-dependencies]
+tempfile.workspace = true
 # The tests run a stand-in for claude (examples/fake-claude-server.rs), never the real one.
 ad-claude = { path = "../ad-claude", features = ["fake"] }
 # MIT: the WebSocket client of the integration tests.

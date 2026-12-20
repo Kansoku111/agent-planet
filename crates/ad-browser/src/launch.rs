@@ -173,7 +173,7 @@ mod tests {
 
     #[test]
     fn a_started_program_gets_the_words_and_none_of_the_handles() {
-        let node = crate::external::node().expect("this test needs Node.js");
+        let node = crate::diagnostics::node().expect("this test needs Node.js");
         let folder = std::env::temp_dir().join(format!("ad-chrome launch {}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let out: PathBuf = folder.join("seen.json");

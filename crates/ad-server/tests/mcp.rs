@@ -1,12 +1,11 @@
 //! The built-in MCP servers in the app: `ad-server mcp <name>` on stdio, the servers the
-//! app serves over HTTP, and what a task gets from them. ad-mcp is the client throughout.
-//! No test starts a browser or touches the screen.
+//! app serves over HTTP, and what a task gets from them. Native browser tools bypass ad-mcp.
+//! Only the opt-in headless test starts a browser.
 
 mod common;
 
 use std::collections::{BTreeMap, VecDeque};
-use std::net::Ipv4Addr;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -149,33 +148,10 @@ async fn the_desktop_server_lists_its_tools_without_touching_the_screen() {
     assert!(home.join("mcp-desktop/desktop-helper.ps1").is_file());
 }
 
-/// A listener that answers like Chrome's debugging port.
-async fn fake_debugging_port() -> u16 {
-    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-        .await
-        .unwrap();
-    let port = listener.local_addr().unwrap().port();
-    tokio::spawn(async move {
-        while let Ok((mut stream, _)) = listener.accept().await {
-            let mut request = [0u8; 1024];
-            let _ = stream.read(&mut request).await;
-            let _ = stream
-                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
-                .await;
-        }
-    });
-    port
-}
-
 #[tokio::test]
-async fn the_browser_server_runs_devtools_against_the_shared_chrome() {
+async fn browser_stdio_lists_all_tools_without_node_or_browser_start() {
     let folder = Folder::new();
     let home = folder.0.join("data");
-    let port = fake_debugging_port().await;
-    save(&home.join("chrome-tool.json"), json!({ "port": port }));
-    let devtools = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fake-devtools-mcp.cjs");
-    // Naming a browser that does not exist means none can be started by this test.
-    let no_browser = folder.0.join("no-browser").to_string_lossy().into_owned();
     let server = connect(stdio(
         "chrome",
         &[
@@ -183,31 +159,21 @@ async fn the_browser_server_runs_devtools_against_the_shared_chrome() {
             "chrome",
             "--home",
             &home.to_string_lossy(),
-            "--workspace",
-            "project",
             "--headless",
         ],
         &[
-            (
-                "AGENT_PLANET_CHROME_DEVTOOLS_MCP",
-                &devtools.to_string_lossy(),
-            ),
-            ("AGENT_PLANET_CHROME", &no_browser),
+            ("AGENT_PLANET_NODE", "no-node"),
+            ("AGENT_PLANET_CHROME", SERVER),
         ],
     ))
     .await;
-    assert_eq!(tool_names(&server), ["navigate_page"]);
-    let result = call(&server, "navigate_page", json!({})).await;
-    let started: Value = serde_json::from_str(text(&result)).unwrap();
-    let args = started["args"].as_array().unwrap();
-    assert_eq!(args[0], format!("--browserUrl=http://127.0.0.1:{port}"));
-    assert_eq!(args.last().unwrap(), "--workspace=project");
-    assert_eq!(started["statistics"], "1");
-    assert_eq!(started["updates"], "1");
-    // The proxy ends when its client closes it.
-    tokio::time::timeout(Duration::from_secs(20), server.shutdown())
-        .await
-        .expect("the proxy did not end");
+    assert_eq!(tool_names(&server).len(), 30);
+    assert_eq!(
+        call(&server, "navigate_page", json!({})).await["isError"],
+        true
+    );
+    assert!(!home.join("browser-tools").exists());
+    server.shutdown().await;
 }
 
 #[test]
@@ -562,37 +528,52 @@ async fn a_users_server_of_the_same_name_is_used_instead() {
     running.stop().await.unwrap();
 }
 
-/// Closes the browser that `home`'s port file names, over its DevTools socket.
-async fn close_browser(home: &Path) {
-    let saved: Value =
-        serde_json::from_slice(&std::fs::read(home.join("chrome-tool.json")).unwrap()).unwrap();
-    let port = u16::try_from(saved["port"].as_u64().unwrap()).unwrap();
-    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
-        .await
-        .expect("the browser is not running");
-    let request = format!(
-        "GET /json/version HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+#[tokio::test]
+async fn a_user_chrome_server_is_neither_augmented_nor_folded_into_advanced() {
+    let folder = Folder::new();
+    let work = folder.0.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let script = Arc::new(Script::default());
+    let home = folder.0.join("user-history");
+    save(&home.join("settings.json"), json!({"historyTool":true}));
+    *script.mcp.lock().unwrap() = Some(json!({"mcpServers":{"chrome":{"command":SERVER,
+        "args":["mcp","history","--home",home,"--workspace",work]}}}));
+    let (running, mut window) = with_history(&folder, &script).await;
+    running
+        .app
+        .backend
+        .settings
+        .mutate(|s| {
+            s.history_tool = false;
+            s.browser_tool = true;
+            Ok(())
+        })
+        .unwrap();
+    script.push(Step::Text("確認しました"));
+    let turn = task(&mut window, &work, "確認").await;
+    assert!(
+        notices(&turn)
+            .iter()
+            .any(|n| n.contains("mcp.json に chrome"))
     );
-    stream.write_all(request.as_bytes()).await.unwrap();
-    // Chrome may keep the connection open, so the answer is complete once its JSON parses.
-    let mut answer = Vec::new();
-    let body = loop {
-        let mut part = [0u8; 4096];
-        let read = tokio::time::timeout(Duration::from_secs(10), stream.read(&mut part))
-            .await
-            .expect("no answer from the browser")
-            .unwrap();
-        answer.extend_from_slice(&part[..read]);
-        let said = String::from_utf8_lossy(&answer);
-        if let Some((_, body)) = said.split_once("\r\n\r\n")
-            && let Ok(body) = serde_json::from_str::<Value>(body)
-        {
-            break body;
-        }
-        assert!(read > 0, "the browser's answer: {said}");
-    };
-    let socket = body["webSocketDebuggerUrl"].as_str().unwrap();
-    let (mut socket, _) = tokio_tungstenite::connect_async(socket).await.unwrap();
+    assert_eq!(
+        script.mcp_tools(),
+        ["mcp__chrome__read", "mcp__chrome__search"]
+    );
+    running.stop().await.unwrap();
+}
+
+/// Connect only to the browser endpoint recorded in our temporary home.
+async fn close_browser(home: &Path) {
+    let saved: Value = serde_json::from_slice(
+        &std::fs::read(ad_browser::Config::new(home, "auto", true).unwrap().state).unwrap(),
+    )
+    .unwrap();
+    let port = u16::try_from(saved["port"].as_u64().unwrap()).unwrap();
+    let endpoint = saved["endpoint"].as_str().unwrap();
+    assert!(endpoint.starts_with("/devtools/browser/"));
+    let url = format!("ws://127.0.0.1:{port}{endpoint}");
+    let (mut socket, _) = tokio_tungstenite::connect_async(url).await.unwrap();
     let close = json!({ "id": 1, "method": "Browser.close" }).to_string();
     futures::SinkExt::send(&mut socket, close.into())
         .await
@@ -607,7 +588,7 @@ async fn close_browser(home: &Path) {
 /// `cargo test -p ad-server --test integration mcp:: -- --ignored`. The browser is headless, has a profile
 /// in a temporary folder and only opens a `data:` page.
 #[tokio::test]
-#[ignore = "starts a real headless Chrome; needs the chrome-devtools-mcp package"]
+#[ignore = "starts a real headless browser with a disposable profile"]
 async fn a_task_drives_a_real_headless_chrome() {
     let folder = Folder::new();
     let work = folder.0.join("work");
@@ -631,6 +612,14 @@ async fn a_task_drives_a_real_headless_chrome() {
         json!({ "pageId": 1, "type": "url", "url": "data:text/html,<title>ad-check-page</title>ok" }),
     ));
     script.push(Step::Tool("mcp__chrome__list_pages", json!({})));
+    script.push(Step::Tool(
+        "mcp__chrome__take_snapshot",
+        json!({"pageId":1}),
+    ));
+    script.push(Step::Tool(
+        "mcp__chrome__advanced",
+        json!({"name":"list_network_requests","arguments":{"pageId":1}}),
+    ));
     script.push(Step::Text("開きました"));
     let turn = task(&mut window, &work, "ページを開いて").await;
     let results = script.results.lock().unwrap().last().unwrap().clone();
@@ -642,11 +631,15 @@ async fn a_task_drives_a_real_headless_chrome() {
         tools.contains(&"mcp__chrome__take_snapshot".to_string()),
         "{tools:?}"
     );
-    assert_eq!(results.len(), 2, "{results:?}");
+    assert_eq!(results.len(), 4, "{results:?}");
     assert!(results[1].contains("ad-check-page"), "{results:?}");
+    assert!(results[2].contains("RootWebArea"), "{results:?}");
+    assert!(results[3].contains("Network requests"), "{results:?}");
     running.stop().await.unwrap();
     // The closing browser holds files of its profile for a moment.
-    let profile = folder.paths().home.join("chrome-tool-profile");
+    let profile = ad_browser::Config::new(&folder.paths().home, "auto", true)
+        .unwrap()
+        .profile;
     for _ in 0..100 {
         if !profile.exists() || std::fs::remove_dir_all(&profile).is_ok() {
             break;

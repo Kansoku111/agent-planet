@@ -846,6 +846,9 @@ impl Tasks {
             tracing::warn!("some turns did not stop in time");
         }
         self.ptc.close_all();
+        if let Some(host) = self.builtin_mcp.get() {
+            host.close_browsers().await;
+        }
         self.mcp.shutdown().await;
         self.setup.shutdown();
     }

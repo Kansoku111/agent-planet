@@ -21,9 +21,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "ad-browser"
+version = "0.1.6"
+dependencies = [
+ "ad-core",
+ "anyhow",
+ "base64 0.22.1",
+ "flate2",
+ "futures",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite",
+ "url",
+ "uuid",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "ad-builtin-mcp"
 version = "0.1.6"
 dependencies = [
+ "ad-browser",
  "ad-core",
  "ad-mcp",
  "anyhow",
@@ -42,7 +62,6 @@ dependencies = [
  "serde_json",
  "tokio",
  "tracing",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -246,6 +265,7 @@ name = "ad-server"
 version = "0.1.6"
 dependencies = [
  "ad-agent",
+ "ad-browser",
  "ad-builtin-mcp",
  "ad-claude",
  "ad-codex",
@@ -271,6 +291,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "tempfile",
  "tokio",
  "tokio-tungstenite",
  "tokio-util",

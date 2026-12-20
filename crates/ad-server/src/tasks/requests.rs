@@ -578,6 +578,13 @@ impl Tasks {
             self.edit(id, |entry| *entry = thread);
             return Err(error.context("変更を保存できませんでした"));
         }
+        // A running turn still owns its tabs. It will release them when it stops.
+        if changes.archived == Some(true)
+            && self.live_task(id).is_none()
+            && let Some(host) = self.builtin_mcp.get()
+        {
+            host.close_browser(id).await;
+        }
         // Back to the built-in tools: the engine has nothing more to do.
         if tool_mode == Some(model::NATIVE) {
             self.ptc.close(id);

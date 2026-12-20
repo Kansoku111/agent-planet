@@ -47,6 +47,9 @@ impl Tasks {
             live.cancel.cancel();
             live.finished().await;
         }
+        if let Some(host) = self.builtin_mcp.get() {
+            host.close_browser(id).await;
+        }
         self.ptc.forget(id);
         // Read before deleting, to find the attachments. A damaged conversation can still be
         // deleted; its attachments stay.

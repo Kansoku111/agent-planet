@@ -137,6 +137,12 @@ try {
     if (label === '情報') {
       await until('the installed agy version in Settings', () => evaluate(`[...document.querySelectorAll('.update-row')].some(row => row.innerText.includes('Antigravity（agy）') && row.innerText.includes('1.5.20'))`))
     }
+    if (label === '一般') {
+      const picker = `document.querySelector('.settings-section select:has(option[value="brave"])')`
+      if (await evaluate(`${picker}?.value`) !== 'auto') problems.push('missing automatic browser selection')
+      await evaluate(`${picker}.value='brave'; ${picker}.dispatchEvent(new Event('change',{bubbles:true}))`)
+      await until('Brave selected', () => evaluate(`${picker}?.value==='brave'`))
+    }
     await shot(`settings-${index}`)
     if (label === 'モデル') {
       const [first, second, third] = rpc.hello.catalog.models.filter(model => model.provider === 'openai-codex')

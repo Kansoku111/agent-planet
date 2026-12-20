@@ -365,6 +365,26 @@ impl Default for LocalLlmSettings {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BrowserKind {
+    #[default]
+    Auto,
+    Brave,
+    Chrome,
+    Edge,
+}
+impl BrowserKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Brave => "brave",
+            Self::Chrome => "chrome",
+            Self::Edge => "edge",
+        }
+    }
+}
+
 /// The settings. Field names in the file are camelCase (see the old app's
 /// `DEFAULT_SETTINGS`); [`Settings::default`] has its values.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -394,6 +414,7 @@ pub struct Settings {
     pub provider_visibility: BTreeMap<String, bool>,
     pub browser_tool: bool,
     pub browser_headless: bool,
+    pub browser_kind: BrowserKind,
     pub desktop_tool: bool,
     pub image_tool: bool,
     pub history_tool: bool,
@@ -454,6 +475,7 @@ impl Default for Settings {
             provider_visibility: BTreeMap::new(),
             browser_tool: true,
             browser_headless: false,
+            browser_kind: BrowserKind::Auto,
             desktop_tool: false,
             image_tool: true,
             history_tool: false,
