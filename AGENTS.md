@@ -1,10 +1,10 @@
 # Agent Planet
 
-Agent Desk（F:\Agent-Desk-DSH、Node + dsh）を Rust で作り直すリポジトリ。そのアプリが Agent Planet。画面は旧版の `web/`（React + Vite）を流用し、サーバーとエージェント基盤を Rust で書く。エージェント部分は pi（TypeScript 版 pi-mono の agent-core / coding-agent）の設計を参考に自作する。全体計画と担当範囲は `docs/plan.md`。
+Agent Desk を Rust で作り直したアプリ。React + Vite の画面（`web/`）と Rust のサーバー・エージェント基盤で構成する。計画と担当は `docs/plan.md`。
 
 ## 名前
 
-- アプリ名は Agent Planet（旧名 Agent Desk Pi。作業フォルダは `F:\Agent-Planet`）。単に「Agent Desk」と書くと旧版を指す。
+- アプリ名は Agent Planet（旧名 Agent Desk Pi）。`F:\Agent-Desk-Pi` と `F:\Agent-Planet` は同じ作業ツリー。「Agent Desk」は別の旧版を指す。
 - このアプリ自身のエージェント（通常タスク）は Rpi（Rust pi）、識別子は `rpi`。`dsh` は旧版が使っていた DeepSeek Harness だけを指す（出典・ライセンス表記、旧データの読み込み）。保存済みの `dsh` 系の名前は読み込みで `rpi` 系に直す（設定は `crates/ad-config/src/settings/load.rs` の `rename_dsh`、実行中のチームの保存は `team.rs` の `TeamSettings::from_saved`）。
 - `[Agent Desk …]` の目印、`agent-desk-*` の MCP サーバー名と画面の保存キー、`agent_desk` の名前空間、`AGENT_DESK_TERMINAL_*` などの環境変数、ChatGPT・Codex の接続で送る識別子（`Agent-Desk-SIWC`、`agent_desk` など）、`Agent Desk checkpoint v2` は、保存済みの会話や接続が壊れるので名前を変えない。サンドボックスの SID の種（`agent-desk-pi sandbox`）も同じ。
 
@@ -18,12 +18,13 @@ Agent Desk（F:\Agent-Desk-DSH、Node + dsh）を Rust で作り直すリポジ�
 
 ## 開発と検証
 
-- Rust は Cargo ワークスペース（`crates/*`）。コミットの前に `npm run check` で整形・画面の型・clippy（警告も失敗）・テストをまとめて確かめる。担当クレートだけなら `npm run check -- -p <crate>`（ワークスペース全体の build は統合担当だけ）。並行作業中は `-j 4` を付け、`CARGO_TARGET_DIR` を `node scripts/target-slot.mjs <自分の名前>` が出す枠（`target/w1`〜`target/w4`）にして他の担当とビルドを取り合わない（同じ枠の担当どうしは cargo のロックで順番待ちするだけ）。画面を開く確認（`npm run ui:smoke`、`npm run e2e:*`）は別に動かす。
-- `npm run check` は最初に `target/` を片づける（`scripts/prune-target.mjs`。このチェックアウトの `target/` 直下で5日ビルドしていない置き場を消し、置き場の合計（`release`・`tmp` を除く）が 40GB を超えたら最終書き込みが古い置き場から上限以下になるまで消し（2時間以内に書き込まれた置き場は使用中とみなして残す）、自分の置き場が 20GB を超えたら知らせる。単独では `npm run prune`）。`target/release` と自分の置き場は消さない。
-- ad-server の結合テストは `tests/integration.rs` にまとめた1つのバイナリ（ファイルごとに別だと 1 個 250MB が 27 個できた）。テストファイルを足したらそこにも載せる（載せ忘れはテストが落とす）。プロセス全体の環境変数を変えるテストは `Cargo.toml` で別の `[[test]]` にする（`gp_real_codex`）。1ファイル分は `cargo test -p ad-server --test integration <ファイル名>::`（名前の部分一致なので `tasks::` は `agy_tasks::` も含む）。
-- 並行作業中は `crates/ad-core`・ルート `Cargo.toml` の `[workspace.dependencies]`・`Cargo.lock` を自分で変えず統合担当へ伝える（クレート固有の依存は担当クレートの `Cargo.toml` に書いてよい）。コミットは担当範囲のパスだけ行う（`git add <自分のパス>` のあと `git commit -m "..." -- <自分のパス>`。`index.lock` で失敗したら少し待って再実行する）。
+- コミット前に `npm run check`（整形・画面の型・Node テスト・clippy・Rust テスト）。担当クレートは `-- -p <crate>`、並行時は `-j 4` と `CARGO_TARGET_DIR`（`node scripts/target-slot.mjs <担当名>` の枠）を使う。UI 確認は `npm run ui:smoke` / `e2e:*` で別に行う。全体ビルドは統合担当のみ。
+- `check` は先に `scripts/prune-target.mjs` で未使用のビルド枠を整理する。条件はスクリプト冒頭参照。`target/release` と自分の枠は除外。
+- ad-server 結合テストは `tests/integration.rs` へ登録する。プロセス全体の環境を変える場合のみ `Cargo.toml` の別 `[[test]]` に分ける。
+- 並行作業では `crates/ad-core`・ルートの `[workspace.dependencies]`・`Cargo.lock` は自分で変えず統合担当に依頼する。担当パスだけコミットし、`index.lock` は消さずに待つ。
+- 全体検証の失敗は、単独成功だけで合格にしない。変更前にも同じ失敗があると切り分けられた場合だけ、未解決と明記して担当変更をコミットできる。
 - 自動テストはモデルの実 API を呼ばない。127.0.0.1 の偽サーバーや録画した応答で確かめる（課金や外部依存による不安定さを防ぐため）。
-- アプリ更新の配信を伴う GitHub 更新は、`main` への push だけでは利用者のアプリに届かないため、`Cargo.toml` の版上げ・`node scripts/pack-release.mjs`・GitHub Release 公開まで行う（手順は `docs/operations.md`。push のみ行ったときはアプリ配信は含まれない旨を伝える）。
+- アプリ更新の配信は `app-github-release`（`~/.codex/skills/app-github-release/SKILL.md`）と `docs/operations.md` を参照。全体検証に失敗したまま配信するには、失敗内容を伝えて例外承認を得る。版上げ・`scripts/pack-release.mjs`・正式な GitHub Release が必要。push だけならアプリ配信は含まないと伝える。
 - 旧版 F:\Agent-Desk-DSH は参照専用。そこのファイルを変更しない、そこでサーバーを起動しない、`npm ci` しない。
 
 ## 互換性とデータ
