@@ -338,18 +338,7 @@ async fn a_custom_model_briefs_its_worker_and_sees_what_changed() {
 
 /// The fake claude, which plays agy too.
 fn fake_agy() -> std::path::PathBuf {
-    let test = std::env::current_exe().unwrap();
-    let fake = test
-        .parent()
-        .and_then(std::path::Path::parent)
-        .unwrap()
-        .join("examples")
-        .join(format!(
-            "fake-claude-server{}",
-            std::env::consts::EXE_SUFFIX
-        ));
-    assert!(fake.is_file(), "run `cargo test -p ad-server`");
-    fake
+    common::fake_cli()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

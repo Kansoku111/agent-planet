@@ -5,7 +5,9 @@
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::{Path, PathBuf};
+mod common;
+
+use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -21,21 +23,8 @@ use ad_claude::screen::Size;
 use ad_claude::usage::NoPrices;
 use serde_json::{Value, json};
 
-/// Cargo builds the example beside the tests' folder.
 fn fake_claude() -> PathBuf {
-    let test = std::env::current_exe().unwrap();
-    let fake = test
-        .parent()
-        .and_then(Path::parent)
-        .unwrap()
-        .join("examples")
-        .join("fake-claude.exe");
-    assert!(
-        fake.is_file(),
-        "{} is missing: run `cargo test -p ad-claude` (it builds the examples)",
-        fake.display()
-    );
-    fake
+    common::fake_cli()
 }
 
 struct TestHost {

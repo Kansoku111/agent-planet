@@ -26,6 +26,22 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
+/// Cargo places examples beside the app even when test binaries are nested in build/.
+pub fn fake_cli() -> PathBuf {
+    let fake = Path::new(env!("CARGO_BIN_EXE_ad-server"))
+        .with_file_name("examples")
+        .join(format!(
+            "fake-claude-server{}",
+            std::env::consts::EXE_SUFFIX
+        ));
+    assert!(
+        fake.is_file(),
+        "{} is missing: run `cargo test -p ad-server`",
+        fake.display()
+    );
+    fake
+}
+
 pub const TOKEN: &str = "test-token";
 
 /// A folder removed when the test ends.

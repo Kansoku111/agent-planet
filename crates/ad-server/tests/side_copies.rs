@@ -347,21 +347,8 @@ mod claude_code {
     use super::*;
     use common::claude_options;
 
-    /// Cargo builds the example beside the tests' folder.
     fn fake_claude() -> PathBuf {
-        let test = std::env::current_exe().unwrap();
-        let fake = test
-            .parent()
-            .and_then(Path::parent)
-            .unwrap()
-            .join("examples")
-            .join("fake-claude-server.exe");
-        assert!(
-            fake.is_file(),
-            "{} is missing: run `cargo test -p ad-server` (it builds the examples)",
-            fake.display()
-        );
-        fake
+        common::fake_cli()
     }
 
     async fn start(folder: &Folder, log: &Path) -> (Running, Window) {

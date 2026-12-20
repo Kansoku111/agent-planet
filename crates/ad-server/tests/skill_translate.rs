@@ -18,24 +18,8 @@ const FAKE_CODEX: &str = concat!(
     "/tests/fake/translate-app-server.mjs"
 );
 
-/// Cargo builds the example beside the tests' folder.
 fn fake_claude() -> PathBuf {
-    let test = std::env::current_exe().unwrap();
-    let fake = test
-        .parent()
-        .and_then(Path::parent)
-        .unwrap()
-        .join("examples")
-        .join(format!(
-            "fake-claude-server{}",
-            std::env::consts::EXE_SUFFIX
-        ));
-    assert!(
-        fake.is_file(),
-        "{} is missing: run `cargo test -p ad-server` (it builds the examples)",
-        fake.display()
-    );
-    fake
+    common::fake_cli()
 }
 
 fn codex(folder: &Folder) -> BackendOptions {

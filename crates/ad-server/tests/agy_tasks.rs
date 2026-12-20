@@ -12,22 +12,7 @@ use common::{Folder, TOKEN, Window, claude_options, config, offline, start_confi
 use serde_json::{Value, json};
 
 fn fake_agy() -> PathBuf {
-    let test = std::env::current_exe().unwrap();
-    let fake = test
-        .parent()
-        .and_then(Path::parent)
-        .unwrap()
-        .join("examples")
-        .join(format!(
-            "fake-claude-server{}",
-            std::env::consts::EXE_SUFFIX
-        ));
-    assert!(
-        fake.is_file(),
-        "{} is missing: run `cargo test -p ad-server`",
-        fake.display()
-    );
-    fake
+    common::fake_cli()
 }
 
 async fn start(folder: &Folder) -> (ad_server::server::Running, Window) {

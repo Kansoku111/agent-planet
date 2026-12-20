@@ -1,7 +1,9 @@
 //! AGY tasks against the fake `agy acp` (a real process over pipes). The real agy is never
 //! run: it would use the user's plan.
 
-use std::path::{Path, PathBuf};
+mod common;
+
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -12,19 +14,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 fn fake_agy() -> PathBuf {
-    let test = std::env::current_exe().unwrap();
-    let fake = test
-        .parent()
-        .and_then(Path::parent)
-        .unwrap()
-        .join("examples")
-        .join(format!("fake-claude{}", std::env::consts::EXE_SUFFIX));
-    assert!(
-        fake.is_file(),
-        "{} is missing: run `cargo test -p ad-claude`",
-        fake.display()
-    );
-    fake
+    common::fake_cli()
 }
 
 struct Setup {

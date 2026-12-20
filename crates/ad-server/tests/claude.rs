@@ -14,21 +14,8 @@ use ad_server::server::{self, Running, ServerConfig};
 use common::{Folder, TOKEN, Window, claude_options, offline};
 use serde_json::{Value, json};
 
-/// Cargo builds the example beside the tests' folder.
 fn fake_claude() -> PathBuf {
-    let test = std::env::current_exe().unwrap();
-    let fake = test
-        .parent()
-        .and_then(Path::parent)
-        .unwrap()
-        .join("examples")
-        .join("fake-claude-server.exe");
-    assert!(
-        fake.is_file(),
-        "{} is missing: run `cargo test -p ad-server` (it builds the examples)",
-        fake.display()
-    );
-    fake
+    common::fake_cli()
 }
 
 /// Where the fake writes what it was started with.

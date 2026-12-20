@@ -1232,15 +1232,7 @@ async fn a_restart_reports_the_work_it_cut_off() {
 
 #[cfg(windows)]
 fn fake_claude() -> PathBuf {
-    let test = std::env::current_exe().unwrap();
-    let fake = test
-        .parent()
-        .and_then(Path::parent)
-        .unwrap()
-        .join("examples")
-        .join("fake-claude-server.exe");
-    assert!(fake.is_file(), "{} is missing", fake.display());
-    fake
+    common::fake_cli()
 }
 
 #[cfg(windows)]

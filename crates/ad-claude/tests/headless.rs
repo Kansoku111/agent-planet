@@ -1,7 +1,9 @@
 //! Runs without a terminal against the fake claude (as real processes over pipes), with the
 //! check of the sign-in before them. The real claude is never run.
 
-use std::path::{Path, PathBuf};
+mod common;
+
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,21 +17,8 @@ use ad_claude::usage::NoPrices;
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedReceiver;
 
-/// Cargo builds the example beside the tests' folder.
 fn fake_claude() -> PathBuf {
-    let test = std::env::current_exe().unwrap();
-    let fake = test
-        .parent()
-        .and_then(Path::parent)
-        .unwrap()
-        .join("examples")
-        .join(format!("fake-claude{}", std::env::consts::EXE_SUFFIX));
-    assert!(
-        fake.is_file(),
-        "{} is missing: run `cargo test -p ad-claude` (it builds the examples)",
-        fake.display()
-    );
-    fake
+    common::fake_cli()
 }
 
 struct Setup {

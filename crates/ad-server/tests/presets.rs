@@ -326,15 +326,7 @@ struct Extras {
 
 #[cfg(windows)]
 fn fake_claude() -> PathBuf {
-    let test = std::env::current_exe().unwrap();
-    let fake = test
-        .parent()
-        .and_then(Path::parent)
-        .unwrap()
-        .join("examples")
-        .join("fake-claude-server.exe");
-    assert!(fake.is_file(), "{} is missing", fake.display());
-    fake
+    common::fake_cli()
 }
 
 /// ad-codex's scripted app-server, logging to `log`.
