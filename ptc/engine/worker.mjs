@@ -143,10 +143,49 @@ function traceShell(command, dir) {
   const item = traceInput(op, script, dir)
   if (item) return { item, target }
 }
+// A cell can read and then write before its first result reaches the model.
+// Discover scopes synchronously (including fs.writeFileSync), but leave the
+// contents, budget and deduplication to the host. Never scan the project tree.
+let checkScope
+function scopeCheck({ names, seen, maxBytes }, pending) {
+  const root = process.cwd()
+  const known = new Set(seen.map(readKey))
+  const checked = new Map()
+  return (file, writing = false) => {
+    const name = fileArg(file)
+    if (!name) return
+    const relative = path.relative(root, path.dirname(path.resolve(name)))
+    if (!relative || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) return
+    let folder = '', wait = false
+    for (const component of relative.split(path.sep)) {
+      folder = path.join(folder, component)
+      if (!checked.has(folder)) {
+        let fresh = false
+        try {
+          const dir = path.join(root, folder)
+          if (!fs.lstatSync(dir).isDirectory()) break
+          for (const base of names) {
+            const target = path.join(dir, base)
+            if (known.has(readKey(target))) continue
+            const stat = fs.lstatSync(target, { throwIfNoEntry: false })
+            if (stat?.isFile() && stat.size > 0 && stat.size <= maxBytes) {
+              pending.add(path.join(folder, base))
+              fresh = true
+              break
+            }
+          }
+        } catch { break }
+        checked.set(folder, fresh)
+      }
+      if (checked.get(folder)) wait = true
+    }
+    if (writing && wait) throw new Error('File unchanged. Review the new folder instructions below before retrying this write in another cell.')
+  }
+}
 // The text each file had before the cell's first write to it, for the changes in the reply.
 let changes = null
 const noteWrite = (file) => { if (cellWrites && typeof file === 'string') cellWrites.add(file) }
-const keepBefore = async (file) => { await changes?.keep(file) }
+const keepBefore = async (file) => { checkScope?.(file, true); await changes?.keep(file) }
 const trackedWrite = async (file, text) => { await keepBefore(file); const r = await write(file, text); noteWrite(file); return r }
 const trackedEdit = async (file, oldText, newText, opts) => { await keepBefore(file); const r = await edit(file, oldText, newText, opts); noteWrite(file); return r }
 // The same unchanged file was read whole three or four times in twelve minutes, each print adding
@@ -167,6 +206,7 @@ const wholeRead = (from, count) => Array.isArray(count) || (count === undefined 
 const trackedRead = async (file, from, count) => {
   const trace = indirect(file) && traceInput('read', file)
   const text = await read(file, from, count)
+  checkScope?.(file)
   traceLines(trace, from, count, text)
   if (wholeRead(from, count)) noteReread(file, text)
   return text
@@ -174,6 +214,7 @@ const trackedRead = async (file, from, count) => {
 const trackedView = async (file, from, count) => {
   const trace = indirect(file) && traceInput('view', file)
   const shown = await view(file, from, count)
+  checkScope?.(file)
   traceLines(trace, from, count, shown)
   if (wholeRead(from, count)) noteReread(file, await read(file))
   return shown
@@ -196,6 +237,7 @@ function addNote(text) {
   return true
 }
 function noteFsRead(file, text) {
+  checkScope?.(file)
   const name = fileArg(file)
   if (!cellNotes || !name || !SOURCE_FILE.test(name) || readNotesLeft <= 0) return
   const crlf = usesCrlf(String(text))
@@ -236,6 +278,7 @@ const cellFs = {
   writeFileSync(file, data, options) {
     countOp('fsWrite')
     const name = fileArg(file), crlf = endingsBeforeSync(name, data)
+    checkScope?.(file, true)
     if (name) changes?.keep(name, true)
     fs.writeFileSync(file, data, options)
     if (name) { noteWrite(name); noteEndings(name, crlf, data) }
@@ -303,7 +346,9 @@ function restoreHelpers(notes) {
 let cell = 0
 // The most of a cell's unclipped output that is sent beside the clipped one (UTF-8 bytes).
 const FULL_OUTPUT_LIMIT = 1024 * 1024
-async function run({ id, code, data, recall }) {
+async function run({ id, code, data, recall, instructionWatch }) {
+  const pending = new Set()
+  if (instructionWatch) checkScope = scopeCheck(instructionWatch, pending)
   // Printed between calls (a timer, a rejection noticed after the call returned): shown with this one.
   const late = logs
   logs = late.length ? ['[printed after the previous call returned:]', ...late, '[this call:]'] : []
@@ -343,6 +388,7 @@ async function run({ id, code, data, recall }) {
     if (data === undefined && e instanceof TypeError && /\bdata\b/.test(code) && /undefined/.test(e.message)) notes.add('this call was sent without a data argument, so data is undefined: send the texts as data beside code')
   } finally {
     restoreHelpers(notes)
+    checkScope = null
     cellWrites = null
     changes = null
     cellNotes = null
@@ -375,7 +421,8 @@ async function run({ id, code, data, recall }) {
     archive = full.length <= FULL_OUTPUT_LIMIT && Buffer.byteLength(full, 'utf8') <= FULL_OUTPUT_LIMIT ? { fullOutput: full } : { fullOutputIncomplete: true }
   }
   // ops is always there, {} for a cell that called nothing: a reply without it is one the host could not count.
-  send({ id, ok: !error, output: clip(full), ...archive, ...(sources.length ? { sources } : {}), ...(files.length ? { changes: files } : {}), ops })
+  const scopes = pending.size ? { instructionFiles: [...pending] } : {}
+  send({ id, ok: !error, output: clip(full), ...scopes, ...archive, ...(sources.length ? { sources } : {}), ...(files.length ? { changes: files } : {}), ops })
 }
 
 process.on('unhandledRejection', (e) => { logs.push('[unhandled rejection] ' + (e?.stack ?? e)) })

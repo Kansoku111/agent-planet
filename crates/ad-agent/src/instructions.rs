@@ -10,7 +10,7 @@
 //! - 同じフォルダ (利用者全体向けはまとめて 1 つ) で中身が同じものは 1 回だけ。
 //! - 上限は利用者全体とプロジェクトで別々。超えたら広い方から省き、最も近い
 //!   1 件でも超える場合は切り詰める。
-//! - 作業フォルダより深い所のファイルをツールが読み書きしたら、そこの指示を
+//! - 作業フォルダより深い所のファイルをツールで読んだ後・初めて書く前に、指示を
 //!   [`ProjectInstructions::additions_for`] で足す。
 //!
 //! ファイルの変更や削除は追わない。反映するには読み直す。
@@ -175,9 +175,27 @@ impl ProjectInstructions {
         self.loaded = self.baseline.clone();
     }
 
+    /// Only the names beneath the workspace are shared with the PTC worker.
+    /// Recreate the watch each cell so compaction also resets its write check.
+    pub fn instruction_watch(&self) -> Value {
+        let seen: Vec<_> = self
+            .loaded
+            .paths
+            .iter()
+            .filter_map(|path| relative_to(&self.cwd, path))
+            .filter(|path| path.components().count() > 1)
+            .map(|path| slashed(&path))
+            .collect();
+        serde_json::json!({
+            "names": self.settings.file_names,
+            "maxBytes": self.settings.max_source_bytes,
+            "seen": seen,
+        })
+    }
+
     /// ツールが `touched` を読み書きしたことで新しく当てはまる指示。作業フォルダ
-    /// より深いフォルダのものだけを返し、同じものは 2 回返さない。成功した
-    /// ツール結果の末尾に足すと、次の要求から使われ、再開後も履歴に残る。
+    /// より深いフォルダのものだけを返し、同じものは 2 回返さない。読み取り結果や
+    /// 書き込みを保留した理由に足して、次の要求から利用できるようにする。
     /// 渡した記録は保存しないので、読み直した後は同じものがもう一度付く。
     pub fn additions_for(&mut self, touched: &Path) -> Option<String> {
         let target = normalize(&self.cwd.join(touched));
@@ -186,6 +204,11 @@ impl ProjectInstructions {
         let mut found = Vec::new();
         for part in below.components() {
             directory.push(part);
+            // The target may come from an untrusted worker. Do not follow a
+            // junction/symlink to read instructions outside the task folder.
+            if !std::fs::symlink_metadata(&directory).is_ok_and(|meta| meta.is_dir()) {
+                break;
+            }
             found.extend(self.read_directory(&directory));
         }
         if found.is_empty() {
@@ -227,7 +250,12 @@ impl ProjectInstructions {
         if self.loaded.paths.contains(&path) {
             return None;
         }
-        let metadata = std::fs::metadata(&path).ok()?;
+        let metadata = if relative_to(&self.cwd, &path).is_some_and(|p| p.components().count() > 1)
+        {
+            std::fs::symlink_metadata(&path).ok()?
+        } else {
+            std::fs::metadata(&path).ok()?
+        };
         if !metadata.is_file() || metadata.len() > self.settings.max_source_bytes {
             return None;
         }
@@ -236,6 +264,17 @@ impl ProjectInstructions {
         let text = String::from_utf8_lossy(&bytes);
         let content = text.strip_prefix('\u{feff}').unwrap_or(&text).to_string();
         let trimmed = content.trim();
+        // A Claude import is a pointer to the already loaded file, not an
+        // instruction in its own right (and must not displace it on a small budget).
+        if path.ends_with("CLAUDE.md")
+            && matches!(trimmed, "@AGENTS.md" | "@./AGENTS.md")
+            && self
+                .loaded
+                .paths
+                .contains(&path.with_file_name("AGENTS.md"))
+        {
+            return None;
+        }
         if trimmed.is_empty()
             || !self
                 .loaded
@@ -565,10 +604,29 @@ mod tests {
         assert!(loaded.additions_for(Path::new("api/other.rs")).is_none());
 
         // 要約で消えた分は渡し直し、起点で渡した分は足さない。
+        assert_eq!(loaded.instruction_watch()["seen"], json!(["api/AGENTS.md"]));
         loaded.forget_additions();
+        assert_eq!(loaded.instruction_watch()["seen"], json!([]));
         let again = loaded.additions_for(Path::new("api/other.rs")).unwrap();
         assert_eq!(again, added);
         assert!(!again.contains("Additional instructions from: AGENTS.md"));
+    }
+
+    #[test]
+    fn instruction_regression_import_is_not_a_second_set_of_rules() {
+        let temp = tempfile::tempdir().unwrap();
+        put(temp.path(), "AGENTS.md", &"a".repeat(7700));
+        put(temp.path(), "CLAUDE.md", "@AGENTS.md\n");
+        let loaded = ProjectInstructions::load(
+            temp.path(),
+            InstructionSettings {
+                max_bytes: 8192,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(loaded.sources(), &[temp.path().join("AGENTS.md")]);
+        assert!(!loaded.section().unwrap().contains("@AGENTS.md"));
     }
 
     #[test]

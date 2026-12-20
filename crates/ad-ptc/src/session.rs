@@ -448,6 +448,10 @@ impl Session {
         // Asked once per cell: a host that keeps results offers `recall` and wants the unclipped
         // output; for any other the message is what it always was.
         let recall_on = host.recall_enabled();
+        let watch = host.instruction_watch();
+        if let Some(config) = &watch {
+            message["instructionWatch"] = config.clone();
+        }
         if recall_on {
             message["recall"] = json!(true);
         }
@@ -564,6 +568,16 @@ impl Session {
                                 tail.push_str(&format!(
                                     "\n[{stopped_recalls} recall call(s) were still running when this call returned, and were stopped; await every recall in the call that starts it]"
                                 ));
+                            }
+                        }
+                        // A first write fails before touching the file. Return the
+                        // rules even on error, outside the worker's clipped output.
+                        if watch.is_some() && let Some(files) = message["instructionFiles"].as_array() {
+                            for file in files.iter().filter_map(Value::as_str) {
+                                if let Some(added) = host.instructions_for(file) {
+                                    tail.push('\n');
+                                    tail.push_str(&added);
+                                }
                             }
                         }
                         let text = format!("{head}{}{tail}", message["output"].as_str().unwrap_or_default());

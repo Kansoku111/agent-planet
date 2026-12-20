@@ -375,8 +375,27 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
         })
         .flatten();
     let (asks, mut questions) = mpsc::unbounded_channel();
+    let instructions = match tasks
+        .instructions(&thread.id, &workspace, instruction_budget(local.as_ref()))
+        .await
+    {
+        Ok(instructions) => instructions,
+        Err(error) => {
+            live.notice(
+                "warning",
+                &format!("指示ファイルを読めませんでした: {error:#}"),
+            );
+            None
+        }
+    };
     let mut tools: Vec<Arc<dyn Tool>> = match &ptc_turn {
-        Some(turn) => vec![turn.tool(&tasks, &live, &asks, history_store.clone())],
+        Some(turn) => vec![turn.tool(
+            &tasks,
+            &live,
+            &asks,
+            history_store.clone(),
+            instructions.clone(),
+        )],
         None if basic_tools_on => builtin_tools(&shell)
             .into_iter()
             .map(|tool| match escalation {
@@ -425,19 +444,6 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
         live.notice("warning", &format!("MCP サーバーを使えません: {failure}"));
     }
 
-    let instructions = match tasks
-        .instructions(&thread.id, &workspace, instruction_budget(local.as_ref()))
-        .await
-    {
-        Ok(instructions) => instructions,
-        Err(error) => {
-            live.notice(
-                "warning",
-                &format!("指示ファイルを読めませんでした: {error:#}"),
-            );
-            None
-        }
-    };
     let skills = if skill_catalog_on {
         match tasks.skills(&workspace).await {
             Ok(found) => skills::catalog_prompt(&found),
@@ -1205,6 +1211,26 @@ fn apply_pruned(saved: &mut [Message], replaced: Vec<PrunedResult>) -> anyhow::R
     Ok(())
 }
 
+/// Without a prior read the first mutation must wait until the model has
+/// seen the applicable rules. The same hooks serve local and remote models.
+pub(super) fn check_write(
+    instructions: &Option<Arc<Mutex<ProjectInstructions>>>,
+    call: &ToolCallInfo<'_>,
+) -> Option<ToolDecision> {
+    if !matches!(call.name, "write" | "edit") {
+        return None;
+    }
+    let path = touched_file(call.name, call.arguments)?;
+    let added = instructions
+        .as_ref()?
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .additions_for(Path::new(path))?;
+    Some(ToolDecision::Deny {
+        reason: format!("File unchanged. Review these instructions before retrying.\n{added}"),
+    })
+}
+
 struct TaskHooks {
     owner_prompt: Option<(std::ops::Range<usize>, RefreshPrompt)>,
     history: Option<History>,
@@ -1262,6 +1288,9 @@ impl Hooks for TaskHooks {
         call: &ToolCallInfo<'_>,
         _cancel: &CancellationToken,
     ) -> ToolDecision {
+        if let Some(decision) = check_write(&self.instructions, call) {
+            return decision;
+        }
         let Some(subject) = approval::subject(call.name) else {
             return ToolDecision::Allow;
         };

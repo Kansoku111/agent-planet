@@ -582,6 +582,29 @@ async fn a_task_runs_is_saved_and_continues_after_a_restart() {
 }
 
 #[tokio::test]
+async fn instruction_regression_native_first_write_waits_for_rules() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    std::fs::create_dir_all(work.join("src")).unwrap();
+    std::fs::write(work.join("src/AGENTS.md"), "NATIVE-RULE").unwrap();
+    let write = |file: &str| Step::Tool("write", json!({ "file_path": file, "content": "ok" }));
+    let script = Script::new([
+        write("src/first.txt"),
+        write("src/second.txt"),
+        Step::Text("done"),
+    ]);
+    let (running, mut window) = start(&folder, &script).await;
+    let thread = create(&mut window, &work, "workspace-write", "test").await;
+    window.turn_ended(&thread).await;
+    running.stop().await.unwrap();
+    assert!(!work.join("src/first.txt").exists());
+    assert_eq!(
+        std::fs::read_to_string(work.join("src/second.txt")).unwrap(),
+        "ok"
+    );
+    assert_eq!(script.texts(2).join("\n").matches("NATIVE-RULE").count(), 1);
+}
+#[tokio::test]
 async fn wider_access_needs_approval_for_that_call_only() {
     let folder = Folder::new();
     let work = workspace(&folder);

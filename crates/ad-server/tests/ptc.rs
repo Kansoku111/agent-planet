@@ -272,6 +272,43 @@ async fn asking(window: &mut Window, thread: &str, answered: Option<&str>) -> (V
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn instruction_regression_ptc_returns_nested_rules_before_editing() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    let script = Script::new();
+    let (running, mut window) = start(&folder, &script).await;
+    if !usable(&window) {
+        running.stop().await.unwrap();
+        return;
+    }
+    std::fs::create_dir(work.join("cards")).unwrap();
+    std::fs::write(work.join("cards/AGENTS.md"), "CARD-RULE").unwrap();
+    std::fs::write(work.join("cards/card.txt"), "old").unwrap();
+    script.push([
+        Step::Js(json!({ "code": "await read('cards/card.txt'); await write('cards/card.txt', 'premature')" })),
+        Step::Text("ok"),
+    ]);
+    let thread = create(&mut window, &work, "workspace-write", "check").await;
+    let id = thread["id"].as_str().unwrap();
+    window.turn_ended(id).await;
+    let first = script.last_result();
+    let initial = std::fs::read_to_string(work.join("cards/card.txt")).unwrap();
+    script.push([
+        Step::Js(json!({ "code": "await edit('cards/card.txt', 'old', 'updated')" })),
+        Step::Text("ok"),
+    ]);
+    send(&mut window, id, "continue").await;
+    window.turn_ended(id).await;
+    running.stop().await.unwrap();
+    assert_eq!(initial, "old");
+    assert_eq!(first.matches("CARD-RULE").count(), 1, "{first}");
+    assert!(!script.last_result().contains("CARD-RULE"));
+    assert_eq!(
+        std::fs::read_to_string(work.join("cards/card.txt")).unwrap(),
+        "updated"
+    );
+}
+#[tokio::test(flavor = "multi_thread")]
 async fn a_ptc_task_gets_js_relays_its_commands_and_keeps_its_names() {
     let folder = Folder::new();
     let work = workspace(&folder);

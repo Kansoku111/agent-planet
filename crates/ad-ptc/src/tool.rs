@@ -71,6 +71,16 @@ pub trait Host: Send + Sync {
         text
     }
 
+    /// Optional nested instruction files. The worker delays edits in unseen
+    /// scopes, but only the host reads and renders the actual instructions.
+    fn instruction_watch(&self) -> Option<Value> {
+        None
+    }
+
+    fn instructions_for(&self, _path: &str) -> Option<String> {
+        None
+    }
+
     /// Whether the app keeps the results of earlier tool calls for the cells to ask for. If so,
     /// a cell has `recall` (ptc/engine/PROTOCOL.md), a cell whose output was clipped has the
     /// whole text in the output's `details["archiveText"]` (up to [`ARCHIVE_LIMIT`] bytes; past

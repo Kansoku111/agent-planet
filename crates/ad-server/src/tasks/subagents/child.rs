@@ -729,6 +729,9 @@ impl Hooks for ChildHooks {
         call: &ToolCallInfo<'_>,
         _cancel: &CancellationToken,
     ) -> ToolDecision {
+        if let Some(decision) = run::check_write(&self.instructions, call) {
+            return decision;
+        }
         let Some(subject) = approval::subject(call.name) else {
             return ToolDecision::Allow;
         };

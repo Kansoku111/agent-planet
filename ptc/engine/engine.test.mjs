@@ -68,6 +68,29 @@ test('a request for a wider mode carries the mode and its reason as given', asyn
   assert.equal(call.sandbox_permissions, 'danger-full-access')
   assert.equal(call.justification, 'cache outside the folder')
 })
+test('nested instructions: reads notify once and a first write waits for the host', async () => {
+  const target = path.join(dir, 'rules', 'x.fixture'), rule = path.join('rules', 'AGENTS.md')
+  fs.mkdirSync(path.dirname(target))
+  fs.writeFileSync(path.join(dir, rule), 'child rule')
+  fs.writeFileSync(target, 'original')
+  const cell = (code, seen = []) => {
+    const reply = next()
+    engine.stdin.write(JSON.stringify({ id: ++id, code, data: target, instructionWatch: { names: ['AGENTS.md'], maxBytes: 4096, seen } }) + '\n')
+    return reply
+  }
+  const read = await cell('await Promise.all([view(data), read(data), fs.promises.readFile(data)]); fs.readFileSync(data, "utf8")')
+  assert.deepEqual(read.instructionFiles, [rule])
+  for (const code of ["await write(data, 'x')", "await edit(data, 'original', 'x')", "await editLines(data, 1, 1, 'x')", "fs.writeFileSync(data, 'x')", "await fsp.writeFile(data, 'x')"]) {
+    const blocked = await cell(code)
+    assert.equal(blocked.ok, false)
+    assert.deepEqual(blocked.instructionFiles, [rule])
+    assert.equal(fs.readFileSync(target, 'utf8'), 'original')
+  }
+  const done = await cell("await write(data, 'updated')", [rule])
+  assert.equal(done.ok, true)
+  assert.equal(done.instructionFiles, undefined)
+  assert.equal(fs.readFileSync(target, 'utf8'), 'updated')
+})
 test('files written by a cell land in the working directory', async () => {
   await run('await write("out/x.txt", "hi")')
   assert.equal(fs.readFileSync(path.join(dir, 'out', 'x.txt'), 'utf8'), 'hi')
