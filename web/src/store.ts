@@ -10,6 +10,7 @@ import { shareTurn, withSpeed } from './turn-updates'
 import { notificationRoute, notificationText, type TaskNotification } from './notification'
 import { beginCreateIntent, completeCreateIntent, createIntentFingerprint } from './create-intent'
 import { setDraft } from './drafts'
+import { teamForTask } from './team-side-chat'
 export type { QueuedMessage } from './outbox'
 
 type Route = { view: 'codex'; id: string } | { view: 'agy'; id: string } | { view: 'home' } | { view: 'thread'; id: string } | { view: 'terminal'; id: string } | { view: 'agent'; id: string } | { view: 'preset'; id: string }
@@ -43,7 +44,7 @@ export interface State {
   sideChats: Record<string, { chat: SideChatSummary | null; turns: Turn[] }>
   /** The model picked for each side chat in this window, by `kind:id`. */
   sideChatPicks: Record<string, SideChatPick>
-  /** Whether the side chat shows beside an ordinary task (in place of the subagent panel). */
+  /** Whether the side chat shows in place of the subagent or team panel. */
   sideChatPanel: boolean
   /** Whether 「セッションのデータ」 shows beside the task, in place of the other panels. */
   sessionDataPanel: boolean
@@ -275,11 +276,17 @@ function keepRecord<T>(record: Record<string, T>, keep: Set<string>): Record<str
   return next
 }
 
-function keepSideChats(record: State['sideChats'], keep: Set<string>): State['sideChats'] {
+function keepSideChats(record: State['sideChats'], keep: Set<string>, server: AppState | null, route: Route): State['sideChats'] {
+  const ids = new Set(keep)
+  // A team side chat is keyed by the team's id, which is not the id of the opened task.
+  if (server && route.view !== 'home' && route.view !== 'preset') {
+    const team = teamForTask(server.teams, route.id)
+    if (team) ids.add(team.id)
+  }
   const next: State['sideChats'] = {}
   for (const [key, value] of Object.entries(record)) {
     const id = key.slice(key.indexOf(':') + 1)
-    if (keep.has(id)) next[key] = value
+    if (ids.has(id)) next[key] = value
   }
   return next
 }
@@ -292,7 +299,9 @@ function watchedIds(current: State): string[] {
     const workerId = current.server?.taskPresets?.find((entry) => entry.id === route.id)?.worker?.id
     return workerId && workerId !== route.id ? [route.id, workerId] : [route.id]
   }
-  return [route.id]
+  // Team side-chat turns are addressed by the team's id, which is not an opened task's id.
+  const team = teamForTask(current.server?.teams, route.id)
+  return team ? [route.id, team.id] : [route.id]
 }
 
 /** True while the window has been hidden (minimized, covered, a phone's app in the background)
@@ -372,7 +381,7 @@ function pruneCaches(current: State, pinned: string[]): Partial<State> {
     agyTurns: keepRecord(current.agyTurns, keep),
     codexPermissions: keepRecord(current.codexPermissions, keep),
     subagents: keepRecord(current.subagents, keep),
-    sideChats: keepSideChats(current.sideChats, keep),
+    sideChats: keepSideChats(current.sideChats, keep, current.server, current.route),
   }
 }
 
@@ -641,7 +650,7 @@ function handleFrame(frame: any) {
         agyTurns: keepRecord(current.agyTurns, keep),
         codexPermissions: keepRecord(current.codexPermissions, keep),
         subagents: keepRecord(current.subagents, keep),
-        sideChats: keepSideChats(current.sideChats, keep),
+        sideChats: keepSideChats(current.sideChats, keep, server, route),
       }))
       syncWatch()
       for (const threadId of Object.keys(state.queued)) {
@@ -1092,9 +1101,10 @@ export function openCreatedTask(result: CreatedTask) {
   }
 }
 
-/** Shows or hides the team panel beside a leader or child, and remembers the choice. */
+/** Shows or hides the team panel beside a leader or child, and remembers the choice. Opening it
+ * puts away the side chat and 「セッションのデータ」 for this window only. */
 export function setTeamPanel(open: boolean) {
-  setState({ teamPanel: open, ...(open ? { sessionDataPanel: false } : {}) })
+  setState({ teamPanel: open, ...(open ? { sideChatPanel: false, sessionDataPanel: false } : {}) })
   try {
     localStorage.setItem(TEAM_PANEL_KEY, open ? 'open' : 'closed')
   } catch {}
@@ -1343,7 +1353,8 @@ export function useRemote() {
 
 // ------------------------------------------------------------------ side chats
 
-/** Shows or hides the side chat; it takes the place of the subagent panel while open. */
+/** Shows or hides the side chat; while open it takes the place of the subagent or team panel.
+ * The team panel's remembered choice is kept, so closing returns to it when it was open. */
 export function setSideChatPanel(open: boolean) {
   setState(open ? { sideChatPanel: true, subagentPanel: false, sessionDataPanel: false } : { sideChatPanel: false })
 }

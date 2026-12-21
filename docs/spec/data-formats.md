@@ -96,7 +96,7 @@
 | `defaultToolMode` | `"native"` | 新版で追加。新しいタスクの `toolMode`（最後に選んだ値） |
 | `codexDefaults` | `null` | GP の前回の選択。新版は `custom?`（前回選んだ `custom:<id>`）も持つ |
 | `agyDefaults` | `null` | 新版で追加。AG の前回の選択 `{model, mode, custom?}`（`model` は推論レベルを含む ID、`null` は AGY の既定。`custom` は `custom:<id>`）。チームのリーダーは変えない |
-| `sideChatChoices` | `{}` | 新版で追加。`{thread?, codex?, terminal?, agy?}` それぞれ `{model, effort}`。新しいサイドチャットの最初の選択（その種類で最後に選んだもの） |
+| `sideChatChoices` | `{}` | 新版で追加。`{thread?, team?, codex?, terminal?, agy?}` それぞれ `{model, effort}`。新しいサイドチャットの最初の選択（その種類で最後に選んだもの）。`team` はこのアプリの通常タスク用エージェントのモデル値 |
 | `workspaces` / `hiddenProjects` / `lastWorkspace` | `[]` / `[]` / `null` | 絶対パス。`workspaces` は 30 件まで |
 | `projectNames` / `projectColors` | `{}` / `{}` | キーは絶対パス。色は番号（0〜23）、`-1` は色なし。起動時とプロジェクトが一覧に加わるときに、未割り当てへ使われていない色を割り当てる（全色が使用中なら最も少ない色）。画面は他のプロジェクトの色を選べなくする（全色が使用中なら選べる） |
 | `notifications` | `true` | |
@@ -150,7 +150,7 @@ Thread = {
   score?,                          // UsageScore {points, priced, unpriced}
   team?: {id, childId?, role?},    // チームが持つタスク
   preset?: {runId, browser},
-  sideChatOf?: {kind, id},         // サイドチャット用の内部タスク
+  sideChatOf?: {kind, id},         // サイドチャット用の内部タスク（`team` はチームの ID。新版）
   carryover?: "permission"|"resume-failed",  // 次の送信で会話の要約を引き継ぐ
   restoreNote?, ab?,               // ab は AB の作業用（飛ばす）
   queued?: {id, text, images, error?, at}[]  // 新版: 実行中のターンが終わったら次のターンとして送るフォローアップ。
@@ -305,7 +305,7 @@ Child = { id, name, title, provider, model, effort: string|null,   // 古い保�
 
 ### 3.9 `side-chats.json`
 
-`{chats: {"<kind>:<id>": {kind, id, targetId, cursor, copy, asked, createdAt, copiedWhileRunning?}}}`。`targetId` はサイドチャット側の内部タスク（dsh のタスク、Codex のタスク、または CL・AG 用の `side-chat-agents/` の記録）。
+`{chats: {"<kind>:<id>": {kind, id, targetId, cursor, copy, asked, createdAt, copiedWhileRunning?}}}`。`targetId` はサイドチャット側の内部タスク（`thread`、および新版の `team` は隠れた通常タスク、Codex のタスク、または CL・AG 用の `side-chat-agents/` の記録）。`team` の `id` はチームの ID で、チームを削除するとこの項目と隠れたタスクも消える。
 
 ### 3.10 `task-presets/`
 

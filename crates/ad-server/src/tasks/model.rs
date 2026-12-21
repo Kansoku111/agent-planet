@@ -109,7 +109,8 @@ pub struct Thread {
     pub extra: Map<String, Value>,
 }
 
-/// A task a side chat stands beside: `kind` is `thread`, `codex` or `terminal`.
+/// A task or team a side chat stands beside: `kind` is `thread`, `codex`, `terminal`, `agy` or
+/// `team`. A team's hidden side chat also uses this record, with the team's ID.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SideChatOf {
     pub kind: String,

@@ -1,23 +1,31 @@
-//! Side chats: a read-only conversation beside a task, to ask about it while it works,
-//! without adding to its conversation (the old side-chat.js). Each runs on the task's own
-//! kind of runtime, and starts on the task's model and reasoning level unless the user
+//! Side chats: a read-only conversation beside a task or an agent team, to ask about it while
+//! it works, without adding to its conversation (the old side-chat.js). Each runs on the task's
+//! own kind of runtime, and starts on the task's model and reasoning level unless the user
 //! picks others for it ([`SideChoice`]). A pick changes only the side chat, whose own
 //! conversation keeps it; it stays on that runtime and goes on where it was.
 //!
-//! The side chat of an ordinary task is a hidden task of its own (`Thread::side_chat_of`): it
-//! is read-only, and is neither listed nor notified of. It cannot copy the task's
-//! conversation, so its first question carries an
+//! The side chat of an ordinary task or a team is a hidden ordinary task of its own
+//! (`Thread::side_chat_of`): it is read-only, and is neither listed nor notified of. It cannot
+//! copy the task's conversation, so its first question carries an
 //! excerpt of the finished turns, and every question the task's activity since the last one
 //! (log.rs). It lasts until it is reset or its task is deleted; the task is never changed.
 //!
 //! It gets no MCP servers (as in the old app), no goal, and no tool that writes outside the
 //! task's folder, such as image generation. A request for a wider mode is refused.
 //!
+//! A team side chat (`kind: "team"`, `id`: the team's ID) always runs on this app's own agent,
+//! whichever runtime leads the team. Its context is the team's current status (the leader,
+//! each child's work, progress and reports) and the leader's new conversation; a child's full
+//! conversation is never passed with every question. A read-only `team_conversation` tool,
+//! offered only to a team's hidden side-chat task, reads the leader or one child on demand.
+//! The team's own tasks and conversations are never changed by it.
+//!
 //! Those of GP and CL tasks copy their conversation, which is their runtimes' business
 //! ([`SideEngines`], crate::side_copies). What each has seen of its task is kept here for all
 //! kinds. AG side chats start on a separate read-only conversation with an excerpt (no ACP fork).
 
 mod log;
+mod team;
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -29,19 +37,23 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use self::log::{Cursor, Given};
+pub use self::team::{TeamChatMember, TeamChatSource, TeamChatState};
 use super::model::{Payload, SideChatOf, Thread, Turn, now_ms};
 use super::{Changes, LiveTask, Origin, Tasks, blocking, lock, model};
 
 const MAX_QUESTION: usize = 20_000;
-/// The kinds of task, as the windows and `side-chats.json` name them.
+/// The kinds of task, as the windows and `side-chats.json` name them. `team` stands beside an
+/// agent team (whose id is the team's, not a task's).
 pub(super) const THREAD: &str = "thread";
 pub const CODEX: &str = "codex";
 pub const TERMINAL: &str = "terminal";
 pub const AGY: &str = "agy";
-const KINDS: [&str; 4] = [THREAD, CODEX, TERMINAL, AGY];
+pub const TEAM: &str = "team";
+const KINDS: [&str; 5] = [THREAD, CODEX, TERMINAL, AGY, TEAM];
 pub(super) const REFUSED: &str =
     "サイドチャットは読み取り専用のため、権限が必要な操作は拒否しました。";
 const ORDINARY_ONLY: &str = "サイドチャットは通常のタスクでだけ使えます";
+const TEAM_GONE: &str = "チームが見つかりません";
 const UNAVAILABLE: &str = "この種類のタスクのサイドチャットは使えません";
 const NO_MODEL: &str = "モデルを選択してください";
 
@@ -64,11 +76,24 @@ impl SideChoice {
     }
 }
 
-/// The runtimes for the side chats of GP, CL and AG tasks.
+/// The runtimes behind side chats of ordinary tasks, and the team reader behind a team's.
 pub trait SideEngines: Send + Sync {
     /// The title of the task, if a side chat may stand beside it: one of its own, not part of
     /// something else.
     fn source(&self, kind: &str, id: &str) -> Option<String>;
+    /// The team's title and starting choice, if the team exists.
+    fn team_source(&self, id: &str) -> Option<TeamChatSource>;
+    /// The team's current status and leader conversation, if the team exists.
+    fn team_state<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> BoxFuture<'a, anyhow::Result<Option<TeamChatState>>>;
+    /// One team member's conversation (`"leader"`, a child id, or a unique child name).
+    fn team_member<'a>(
+        &'a self,
+        id: &'a str,
+        member: &'a str,
+    ) -> BoxFuture<'a, anyhow::Result<Option<TeamChatMember>>>;
     /// The task's turns, and whether it is working.
     fn conversation<'a>(
         &'a self,
@@ -191,6 +216,7 @@ fn engine_of(kind: &str) -> &'static str {
         CODEX => "codex",
         TERMINAL => "claude",
         AGY => "agy",
+        // A team side chat always runs on this app's own agent.
         _ => "rpi",
     }
 }
@@ -277,7 +303,7 @@ impl Tasks {
             });
             let orphan = |thread: &Thread| {
                 thread.side_chat_of.as_ref().is_some_and(|of| {
-                    of.kind == THREAD
+                    (of.kind == THREAD || of.kind == TEAM)
                         && entries
                             .get(&key_of(&of.kind, &of.id))
                             .is_none_or(|entry| entry.target_id != thread.id)
@@ -315,11 +341,26 @@ impl Tasks {
             return;
         }
         let (dropped, left) = self.leftover_copies(engines.as_ref());
-        if !dropped && left.is_empty() {
+        // A team side chat is a hidden ordinary task too; its team may have been deleted
+        // (or its record damaged) before this start, so the team engines judge it now that
+        // the app is built.
+        let team_entries: Vec<String> = lock(&self.side.entries)
+            .values()
+            .filter(|entry| entry.kind == TEAM)
+            .map(|entry| entry.id.clone())
+            .collect();
+        let stale_teams: Vec<String> = team_entries
+            .into_iter()
+            .filter(|id| engines.team_source(id).is_none())
+            .collect();
+        if !dropped && left.is_empty() && stale_teams.is_empty() {
             return;
         }
         let tasks = self.clone();
         tokio::spawn(async move {
+            for id in stale_teams {
+                tasks.side_chat_source_removed(TEAM, &id).await;
+            }
             for (kind, target) in left {
                 if let Err(error) = engines.remove(&kind, &target).await {
                     tracing::warn!("cannot remove an old side chat: {error:#}");
@@ -342,7 +383,7 @@ impl Tasks {
         let before = entries.len();
         let mut left = Vec::new();
         entries.retain(|_, entry| {
-            if entry.kind == THREAD || !engines.complete(&entry.kind) {
+            if entry.kind == THREAD || entry.kind == TEAM || !engines.complete(&entry.kind) {
                 return true;
             }
             if engines.target(&entry.kind, &entry.target_id).is_none() {
@@ -380,17 +421,44 @@ impl Tasks {
             .context("サイドチャットを保存できませんでした")
     }
 
-    /// The title of the task a side chat stands beside.
+    /// The title of the task or team a side chat stands beside.
     fn side_source(&self, kind: &str, id: &str) -> anyhow::Result<String> {
         check_kind(kind)?;
         let title = match kind {
+            TEAM => self
+                .side
+                .engines()?
+                .team_source(id)
+                .map(|source| source.title)
+                .context(TEAM_GONE)?,
             THREAD => self
                 .thread(id)
                 .filter(|thread| ordinary(thread) && !lock(&self.removing).contains(id))
-                .map(|thread| thread.title),
-            _ => self.side.engines()?.source(kind, id),
+                .map(|thread| thread.title)
+                .context(ORDINARY_ONLY)?,
+            _ => self
+                .side
+                .engines()?
+                .source(kind, id)
+                .context(ORDINARY_ONLY)?,
         };
-        title.context(ORDINARY_ONLY)
+        Ok(title)
+    }
+
+    /// The team's current status, for a question that starts now.
+    async fn team_state(&self, id: &str) -> anyhow::Result<TeamChatState> {
+        self.side
+            .engines()?
+            .team_state(id)
+            .await?
+            .context(TEAM_GONE)
+    }
+
+    /// The hidden task that is a side chat, offered the team tool only when it is a team's.
+    pub(super) fn side_chat_tool(&self, thread: &Thread) -> Option<Arc<dyn ad_core::Tool>> {
+        let of = thread.side_chat_of.as_ref().filter(|of| of.kind == TEAM)?;
+        let engines = self.side.engines.get()?.clone();
+        Some(team::conversation_tool(engines, of.id.clone()))
     }
 
     /// That task's turns, and whether it is working.
@@ -408,7 +476,7 @@ impl Tasks {
 
     /// The side chat's own conversation; None when it is gone.
     fn target_state(&self, entry: &Entry) -> Option<SideTarget> {
-        if entry.kind != THREAD {
+        if entry.kind != THREAD && entry.kind != TEAM {
             let engines = self.side.engines.get()?;
             return engines.target(&entry.kind, &entry.target_id);
         }
@@ -503,7 +571,7 @@ impl Tasks {
 
     /// The turns of a side chat's own conversation.
     async fn side_turns(&self, entry: &Entry) -> anyhow::Result<Vec<Value>> {
-        if entry.kind == THREAD {
+        if entry.kind == THREAD || entry.kind == TEAM {
             return json_turns(&self.turns_of(&entry.target_id).await?);
         }
         self.side.engines()?.turns(&entry.kind, &entry.target_id)
@@ -544,12 +612,21 @@ impl Tasks {
         if existing.as_ref().is_some_and(|(_, target)| target.running) {
             bail!("サイドチャットが回答中です");
         }
-        let (turns, running) = self.source_conversation(kind, id).await?;
+        // A team's status is read fresh for every question, including the team's current
+        // reports; only the leader's conversation is followed by the cursor.
+        let team = match kind {
+            TEAM => Some(self.team_state(id).await?),
+            _ => None,
+        };
+        let (turns, running) = match &team {
+            Some(team) => (team.leader_turns.clone(), team.running),
+            None => self.source_conversation(kind, id).await?,
+        };
         let created = existing.is_none();
         // A task takes any model it is given and only its turn fails on a bad one, so an
         // ordinary pick is checked first: a refused one changes and makes nothing. The
         // other runtimes check their own.
-        if kind == THREAD
+        if (kind == THREAD || kind == TEAM)
             && let Some(choice) = &choice
         {
             let effort = choice.effort.as_deref().unwrap_or_default();
@@ -579,7 +656,10 @@ impl Tasks {
             (false, false) => Given::Excerpt(&excerpt),
         };
         let (activity, cursor) = log::activity(&turns, &entry.cursor);
-        let context = log::context(&title, running, &activity, given);
+        let context = match &team {
+            Some(team) => team::context(team, &activity, given),
+            None => log::context(&title, running, &activity, given),
+        };
         if let Err(error) = self.ask_side(&entry, text.trim(), context).await {
             if created && let Err(error) = self.drop_side_chat(&key).await {
                 tracing::warn!("cannot remove the side chat: {error:#}");
@@ -605,7 +685,7 @@ impl Tasks {
         text: &str,
         context: String,
     ) -> anyhow::Result<()> {
-        if entry.kind != THREAD {
+        if entry.kind != THREAD && entry.kind != TEAM {
             let engines = self.side.engines()?;
             return engines
                 .ask(&entry.kind, &entry.target_id, text, &context)
@@ -628,7 +708,7 @@ impl Tasks {
         entry: &Entry,
         choice: &SideChoice,
     ) -> anyhow::Result<()> {
-        if entry.kind != THREAD {
+        if entry.kind != THREAD && entry.kind != TEAM {
             let engines = self.side.engines()?;
             return engines
                 .configure(&entry.kind, &entry.target_id, choice)
@@ -653,7 +733,33 @@ impl Tasks {
     ) -> anyhow::Result<Entry> {
         if kind == THREAD {
             let source = self.thread(id).context(ORDINARY_ONLY)?;
-            return self.create_hidden_task(key, &source, turns, choice).await;
+            return self
+                .create_hidden_task(
+                    key,
+                    THREAD,
+                    id,
+                    source.workspace,
+                    source.model,
+                    Some(source.effort),
+                    turns,
+                    choice,
+                )
+                .await;
+        }
+        if kind == TEAM {
+            let source = self.side.engines()?.team_source(id).context(TEAM_GONE)?;
+            return self
+                .create_hidden_task(
+                    key,
+                    TEAM,
+                    id,
+                    source.workspace,
+                    source.model,
+                    source.effort,
+                    turns,
+                    choice,
+                )
+                .await;
         }
         let engines = self.side.engines()?;
         let made = engines.create(kind, id, turns, choice).await?;
@@ -686,31 +792,44 @@ impl Tasks {
         Ok(entry)
     }
 
-    /// The hidden task that is the new side chat of an ordinary task, and its entry.
+    /// The hidden task that is the new side chat of an ordinary task or a team, and its entry.
+    #[allow(clippy::too_many_arguments)]
     async fn create_hidden_task(
         self: &Arc<Self>,
         key: &str,
-        source: &Thread,
+        kind: &str,
+        id: &str,
+        workspace: String,
+        source_model: Option<String>,
+        source_effort: Option<String>,
         turns: &[Value],
         choice: Option<&SideChoice>,
     ) -> anyhow::Result<Entry> {
+        let model = match choice {
+            Some(choice) => choice.model.clone(),
+            None => source_model,
+        };
+        // A task takes any model it is given and only its turn would fail on a bad one: a
+        // missing model is refused before anything is made or saved.
+        let Some(model) = model.filter(|model| !model.is_empty()) else {
+            bail!(NO_MODEL);
+        };
+        let effort = choice
+            .and_then(|choice| choice.effort.clone())
+            .or(source_effort)
+            .unwrap_or_default();
         let now = now_ms();
         let target = uuid::Uuid::new_v4().to_string();
         let of = SideChatOf {
-            kind: THREAD.into(),
-            id: source.id.clone(),
+            kind: kind.into(),
+            id: id.into(),
         };
         let thread = Thread {
             id: target.clone(),
             title: "サイドチャット".into(),
-            workspace: source.workspace.clone(),
-            model: match choice {
-                Some(choice) => choice.model.clone(),
-                None => source.model.clone(),
-            },
-            effort: choice
-                .and_then(|choice| choice.effort.clone())
-                .unwrap_or_else(|| source.effort.clone()),
+            workspace,
+            model: Some(model),
+            effort,
             permission_mode: ad_core::PermissionMode::ReadOnly,
             tool_mode: model::TOOL_MODE.into(),
             session_id: None,
@@ -762,7 +881,7 @@ impl Tasks {
             return Ok(json!({ "chat": null }));
         };
         match kind {
-            THREAD => {
+            THREAD | TEAM => {
                 self.cancel(&entry.target_id);
             }
             _ => self.side.engines()?.stop(kind, &entry.target_id).await?,
@@ -783,7 +902,7 @@ impl Tasks {
         Ok(json!({ "reset": true }))
     }
 
-    /// A task was deleted: its side chat goes with it.
+    /// A task, or a team, was deleted: its side chat goes with it.
     pub async fn side_chat_source_removed(self: &Arc<Self>, kind: &str, id: &str) {
         let key = key_of(kind, id);
         let name = format!("side:{key}");
@@ -804,7 +923,7 @@ impl Tasks {
         };
         let target = &entry.target_id;
         // Only a side chat's own conversation is deleted, whatever the file says.
-        if entry.kind == THREAD {
+        if entry.kind == THREAD || entry.kind == TEAM {
             if self
                 .thread(target)
                 .is_some_and(|thread| belongs(&thread, &entry))

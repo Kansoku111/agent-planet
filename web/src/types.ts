@@ -365,8 +365,8 @@ export interface Turn {
   timing?: TurnTiming
 }
 
-/** The kind of ordinary task a side chat sits beside (server/side-chat.js). */
-export type SideChatKind = 'thread' | 'codex' | 'terminal' | 'agy'
+/** The kind of ordinary task or team a side chat sits beside (server/side-chat.js; `team` is new in Agent Planet). */
+export type SideChatKind = 'thread' | 'codex' | 'terminal' | 'agy' | 'team'
 
 export interface SideChatSummary {
   kind: SideChatKind

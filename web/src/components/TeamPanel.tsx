@@ -97,7 +97,8 @@ export const teamNeedsUser = (team: TeamSummary | undefined) => Boolean(team && 
 
 /** Shows or hides the team panel from either the leader or a child. */
 export function TeamToggle({ team }: { team: TeamSummary | undefined }) {
-  const open = useStore((state) => state.teamPanel)
+  // The side chat takes the team panel's place while it is open; pressing this switches back.
+  const open = useStore((state) => state.teamPanel && !state.sideChatPanel)
   if (!team) return null
   const running = team.children.filter(isActive).length
   return (

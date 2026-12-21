@@ -1,6 +1,9 @@
 //! The runtimes behind the side chats of GP, CL and AG tasks. GP and CL start from a copy of
 //! their conversation. AG starts its own read-only conversation with an excerpt: ACP cannot fork
 //! the original. tasks/side_chat keeps which stands beside which task.
+//!
+//! Team side chats run on this app's own agent, so they are not copies here; this also reads
+//! the team's status and member conversations for them through `App::teams`.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
@@ -22,7 +25,10 @@ use crate::backend::Backend;
 use crate::claude::ClaudeOptions;
 use crate::gp;
 use crate::ops::usage::Usage;
-use crate::tasks::{AGY, CODEX, SideChoice, SideCopy, SideEngines, SideSeen, SideTarget, TERMINAL};
+use crate::tasks::{
+    AGY, CODEX, SideChoice, SideCopy, SideEngines, SideSeen, SideTarget, TERMINAL, TeamChatMember,
+    TeamChatSource, TeamChatState,
+};
 
 /// The records of CL and AG side chats, apart from every other run without a terminal.
 const DIR: &str = "side-chat-agents";
@@ -244,6 +250,31 @@ impl SideCopies {
 }
 
 impl SideEngines for SideCopies {
+    fn team_source(&self, id: &str) -> Option<TeamChatSource> {
+        self.app().ok()?.teams.side_chat_source(id)
+    }
+
+    fn team_state<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> BoxFuture<'a, anyhow::Result<Option<TeamChatState>>> {
+        Box::pin(async move {
+            let app = self.app()?;
+            app.teams.side_chat_state(id).await
+        })
+    }
+
+    fn team_member<'a>(
+        &'a self,
+        id: &'a str,
+        member: &'a str,
+    ) -> BoxFuture<'a, anyhow::Result<Option<TeamChatMember>>> {
+        Box::pin(async move {
+            let app = self.app()?;
+            app.teams.side_chat_member(id, member).await
+        })
+    }
+
     fn source(&self, kind: &str, id: &str) -> Option<String> {
         let app = self.app().ok()?;
         match kind {

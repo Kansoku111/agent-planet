@@ -538,6 +538,10 @@ async fn drive(tasks: Arc<Tasks>, live: Arc<LiveTask>, job: Job) -> anyhow::Resu
         }
     }
     tools.extend(builtin.wrap(mcp.tools));
+    // A team side chat may read the leader or one child on demand; no other kind gets this.
+    if let Some(tool) = tasks.side_chat_tool(&thread) {
+        tools.push(tool);
+    }
     if let Some(policy) = &policy {
         // Before the user's own servers of the same name could take their place.
         tools.retain(|tool| {

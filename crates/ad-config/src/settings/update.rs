@@ -460,7 +460,7 @@ fn task_presets(next: &mut Settings, patch: &Map<String, Value>) -> Result<()> {
 fn side_chat_choices(next: &mut Settings, patch: &Map<String, Value>) -> Result<()> {
     let invalid = "サイドチャットのモデル・推論設定が不正です";
     for (kind, value) in patch {
-        if !["thread", "codex", "terminal", "agy"].contains(&kind.as_str()) {
+        if !["thread", "team", "codex", "terminal", "agy"].contains(&kind.as_str()) {
             return Err(invalid.into());
         }
         let value = record(value, &format!("sideChatChoices.{kind}"))?;
@@ -471,8 +471,8 @@ fn side_chat_choices(next: &mut Settings, patch: &Map<String, Value>) -> Result<
         };
         let model = text("model", 1000)?;
         let choice = SideChatChoice {
-            // Only an ordinary task's side chat takes this app's model values.
-            model: if kind == "thread" {
+            // Only side chats on this app's own agent (`thread`, `team`) take its model values.
+            model: if kind == "thread" || kind == "team" {
                 model.map(|model| current_model_value(&model))
             } else {
                 model

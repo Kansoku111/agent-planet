@@ -388,7 +388,7 @@ eco（削除済み）のチームは、操作系がすべて `RETIRED_ECO` の�
 
 ### 5.7 サイドチャット（`rpc-handlers-side-chat.js`）
 
-`kind` は `thread` / `codex` / `terminal` / `agy`（新版）、`id` はそのタスクの ID。
+`kind` は `thread` / `codex` / `terminal` / `agy`（新版）/ `team`（新版で追加）、`id` はそのタスクの ID（`team` はチームの ID）。
 
 新版では対象のタスクを `taskId` で送る（`{kind, taskId, ...}`）。旧版の `{kind, id}` は、JSON-RPC の要求番号の `id` に上書きされ、旧版の画面からは動かなかったとみられるため。下の表の `id` は旧版の記録。
 
@@ -396,13 +396,15 @@ eco（削除済み）のチームは、操作系がすべて `RETIRED_ECO` の�
 
 `agy` は本編の ACP セッションを複製せず、別の読み取り専用 agy を使う。最初の質問に会話の抜粋、その後は新しい動きを添える。`model` は推論レベルを含んだ agy の ID（`null` は agy の既定）、`effort` は使わない。
 
+`team`（新版で追加）は、チーム全体についての読み取り専用の相談。リーダーの実行方式にかかわらず、このアプリの通常タスク用エージェント（`engine: "rpi"`）の隠れたタスクで動く。最初の質問にはチームの現在の状態（リーダー、各子の担当・状態・最新の報告。上限つき）とリーダーの会話の抜粋、以後はチームの最新状態とリーダーの新しい動きを渡す。子の会話全文は毎回渡さず、必要なときだけ、そのチームの隠れタスクだけに渡す `team_conversation` ツール（`{member: "leader" | 子の ID・一意な名前, turns?}`）で読み取り専用に参照する。相談はリーダーや子の会話・作業に混ぜず、チームを操作するツールは渡さない。チームを削除するとサイドチャットも消える。`sideChat` / `sideChatTurn` の `id` はチームの ID で、`state.watch` の `ids` には閲覧中のタスク ID とあわせてチーム ID も入れる。
+
 新版の `sideChat.send` は、任意の `choice: {model, effort}` でサイドチャットのモデルと推論の深さを選べる。
 
 - その質問から使い、サイドチャット側の会話に保存される。同じ会話が続き、タスクの選択は変わらない。
-- 省くと、既存のサイドチャットは今のまま、新しいサイドチャットはタスクと同じになる。
+- 省くと、既存のサイドチャットは今のまま、新しいサイドチャットは対象と同じになる。`team` の新しいサイドチャットは、リーダーが通常タスクならそのモデル・推論レベル、それ以外は新しい通常タスクの既定（`defaultModel` / `defaultEffort`）で始まる。
 - 使えない値は断り、何も作らず、何も変えない。
-- `thread` と `codex` は `model` が必須。`effort: null` は、`codex` ではモデルの標準、`thread` では今の値（新しいサイドチャットはタスクの値）。`terminal` の `null` は Claude Code の既定。
-- 画面は選んだ時点で設定の `sideChatChoices`（新版で追加）にタスクの種類ごとに保存し、新しいサイドチャット（最初の質問の前と「新しく始める」の後）はどのタスク・ウィンドウでもその種類の最後の選択で始める（`choice` として送る）。保存が無い種類はタスクと同じ。
+- `thread`、`team`、`codex` は `model` が必須。`effort: null` は、`codex` ではモデルの標準、`thread` と `team` では今の値（新しいサイドチャットは上記の開始値）。`terminal` の `null` は Claude Code の既定。
+- 画面は選んだ時点で設定の `sideChatChoices`（新版で追加）にタスクの種類（`thread` / `team` / `codex` / `terminal` / `agy`）ごとに保存し、新しいサイドチャット（最初の質問の前と「新しく始める」の後）はどのタスク・ウィンドウでもその種類の最後の選択で始める（`choice` として送る）。保存が無い種類は対象と同じ。
 
 | メソッド | 引数 | 戻り値 | 行 |
 |---|---|---|---|
@@ -446,7 +448,7 @@ AG の場合、親とのやり取りは元の ACP セッションで行う。親
 |---|---|---|---|
 | `state.get`（画面は未使用。テストが状態を読み直すのに使う） | `{}` | `AppState` | :1029 |
 | `state.ping`（新版。既存 WebSocket の疎通確認） | `{}` | `null` | — |
-| `state.watch`（新版。`turn`・`codexTurn`・`agyTurn`・`agentTurn`・`sideChatTurn`・`subagent` 等の詳細通知を閲覧中タスク ID に絞る。`ids` 省略時は全購読。`subagentItems: false` でサブエージェントの `items` を省く。`saver: true` は省データ（スナップショットを 2 秒に 1 回）。省略時は `true`・`false`） | `{ids?: string[], subagentItems?: boolean, saver?: boolean}` | `null` | — |
+| `state.watch`（新版。`turn`・`codexTurn`・`agyTurn`・`agentTurn`・`sideChatTurn`・`subagent` 等の詳細通知を閲覧中タスク ID に絞る。チームの画面では、チームのサイドチャットの turn を受け取るためチーム ID も含める。`ids` 省略時は全購読。`subagentItems: false` でサブエージェントの `items` を省く。`saver: true` は省データ（スナップショットを 2 秒に 1 回）。省略時は `true`・`false`） | `{ids?: string[], subagentItems?: boolean, saver?: boolean}` | `null` | — |
 | `settings.update` | `{patch}`。検証は `settings.js:141-332`。`customInstructionItems` と `customModels` は、`…Base`（画面が元にした値）が現在値と違えば拒否（別の画面の変更を消さないため）。`modelVisibility` と `providerVisibility` はそれぞれキー単位で併合。新版の `promptPresets` は ID ごとに併合（`{"id": {name, text, workspace, favorite}}`、既存項目の省略フィールドは保持、`"id": null` で削除）。新版の `teamPresets` は名前単位で併合し（`{"名前": {maxChildren, models}}`、`null` で削除）、同じ名前は順番を変えずに上書きする。`teamTags`（☆を付けたタグ）も同様にタグ単位で併合する（`{"タグ": {harness, from?}}`、大文字小文字を区別しない。`from` は名前変更の元） | `{settings}` | :1031 |
 | `app.restart` | `{}` | `null` | :1039 |
 | `remote.set` † | `{enabled}` | `{remoteAccess}` | :1045 |

@@ -3,9 +3,10 @@
 
 mod common;
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use ad_core::{
     AssistantMessage, CancellationToken, ContentBlock, Context, Message, ModelRef, Provider,
@@ -22,6 +23,7 @@ use serde_json::{Value, json};
 const MODEL: &str = r#"["local-llm","scripted"]"#;
 const OTHER: &str = r#"["local-llm","other"]"#;
 const MARK: &str = "[Agent Desk side chat]";
+const TEAM_TOOL: &str = "mcp__agent-team__";
 
 #[derive(Clone)]
 enum Step {
@@ -67,19 +69,70 @@ impl Request {
             .map(text_of)
             .unwrap_or_default()
     }
+
+    /// Every message's text, tool results included.
+    fn all_text(&self) -> String {
+        self.messages
+            .iter()
+            .map(text_of)
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}
+
+/// The leader or a child of an agent team. A child on this app's own agent is named in its
+/// first message, not yet in its system prompt, so both are looked at.
+fn team_agent(system: &str, messages: &[Message]) -> Option<String> {
+    if system.contains("# Agent Planet team: you are the leader") {
+        return Some("lead".into());
+    }
+    let named = |text: &str| {
+        let start = "the child agent \"";
+        let rest = &text[text.find(start)? + start.len()..];
+        Some(rest[..rest.find('"')?].to_string())
+    };
+    if system.contains("# Agent Planet team: you are a child agent") {
+        return messages.iter().find_map(|message| named(&text_of(message)));
+    }
+    if system.contains("# Agent Planet team: you are the child agent") {
+        return named(system);
+    }
+    None
 }
 
 #[derive(Default)]
 struct Script {
     task: Mutex<VecDeque<Step>>,
     side: Mutex<VecDeque<Step>>,
+    /// Steps by a team's leader (`lead`) and children (by name).
+    team: Mutex<HashMap<String, VecDeque<Step>>>,
     task_requests: Mutex<Vec<Request>>,
     side_requests: Mutex<Vec<Request>>,
+    team_requests: Mutex<Vec<(String, Request)>>,
 }
 
 impl Script {
     fn side_requests(&self) -> Vec<Request> {
         self.side_requests.lock().unwrap().clone()
+    }
+
+    fn push_team(&self, agent: &str, steps: impl IntoIterator<Item = Step>) {
+        self.team
+            .lock()
+            .unwrap()
+            .entry(agent.into())
+            .or_default()
+            .extend(steps);
+    }
+
+    fn team_requests(&self, agent: &str) -> Vec<Request> {
+        self.team_requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(who, _)| who == agent)
+            .map(|(_, request)| request.clone())
+            .collect()
     }
 }
 
@@ -117,26 +170,51 @@ impl Provider for Script {
             .messages
             .iter()
             .any(|message| text_of(message).contains(MARK));
-        let (lane, requests) = match side {
-            true => (&self.side, &self.side_requests),
-            false => (&self.task, &self.task_requests),
+        let request = Request {
+            model: model.id.clone(),
+            effort: model.reasoning.clone(),
+            system: context.system_prompt.clone(),
+            tools: context.tools.iter().map(|tool| tool.name.clone()).collect(),
+            messages: context.messages.clone(),
         };
-        let call = {
-            let mut requests = requests.lock().unwrap();
-            requests.push(Request {
-                model: model.id.clone(),
-                effort: model.reasoning.clone(),
-                system: context.system_prompt.clone(),
-                tools: context.tools.iter().map(|tool| tool.name.clone()).collect(),
-                messages: context.messages.clone(),
-            });
-            format!("call-{side}-{}", requests.len())
+        let (call, step) = if side {
+            let mut requests = self.side_requests.lock().unwrap();
+            requests.push(request);
+            let number = requests.len();
+            drop(requests);
+            let step = self
+                .side
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or(Step::Text("（台本の終わり）"));
+            (format!("call-side-{number}"), step)
+        } else if let Some(agent) = team_agent(&context.system_prompt, &context.messages) {
+            let mut requests = self.team_requests.lock().unwrap();
+            requests.push((agent.clone(), request));
+            let number = requests.len();
+            drop(requests);
+            let step = self
+                .team
+                .lock()
+                .unwrap()
+                .get_mut(&agent)
+                .and_then(|lane| lane.pop_front())
+                .unwrap_or(Step::Text("（台本の終わり）"));
+            (format!("call-team-{agent}-{number}"), step)
+        } else {
+            let mut requests = self.task_requests.lock().unwrap();
+            requests.push(request);
+            let number = requests.len();
+            drop(requests);
+            let step = self
+                .task
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or(Step::Text("（台本の終わり）"));
+            (format!("call-task-{number}"), step)
         };
-        let step = lane
-            .lock()
-            .unwrap()
-            .pop_front()
-            .unwrap_or(Step::Text("（台本の終わり）"));
         let events = match step {
             Step::Text(text) => vec![
                 StreamEvent::Start,
@@ -483,6 +561,57 @@ async fn ask_on(window: &mut Window, id: &str, text: &str, model: &str, effort: 
     window.ok("sideChat.send", params).await["chat"].clone()
 }
 
+fn team_of(id: &str) -> Value {
+    json!({ "kind": "team", "taskId": id })
+}
+
+fn team_tool(name: &'static str, arguments: Value) -> Step {
+    let name: &'static str = Box::leak(format!("{TEAM_TOOL}{name}").into_boxed_str());
+    Step::Tool(name, arguments)
+}
+
+async fn ask_team(window: &mut Window, team: &str, text: &str) -> Value {
+    let params = json!({ "kind": "team", "taskId": team, "text": text });
+    window.ok("sideChat.send", params).await["chat"].clone()
+}
+
+async fn eventually<T>(what: &str, mut found: impl FnMut() -> Option<T>) -> T {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Some(value) = found() {
+            return value;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "timed out: {what}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+async fn create_team(window: &mut Window, work: &Path) -> (String, String) {
+    let choices = json!({
+        "leaderProvider": "local",
+        "rpiLeader": { "provider": "local", "model": "scripted", "effort": "medium" },
+        "models": [{ "provider": "local", "model": "scripted", "effort": "medium" }],
+        "toolMode": "native",
+        "maxChildren": 4,
+    });
+    let created = window
+        .ok(
+            "team.create",
+            json!({ "workspace": work.to_string_lossy(), "choices": choices }),
+        )
+        .await;
+    (
+        created["team"]["id"].as_str().unwrap().to_string(),
+        created["thread"]["id"].as_str().unwrap().to_string(),
+    )
+}
+
+async fn tell_leader(window: &mut Window, leader: &str, text: &str) {
+    let params = json!({ "threadId": leader, "messageId": uuid::Uuid::new_v4().to_string(),
+        "text": text, "images": [] });
+    window.ok("thread.send", params).await;
+}
+
 /// The task's own model and level, as a new window is told them.
 async fn task_choice(running: &Running) -> (Value, Value) {
     let window = Window::open(running).await;
@@ -632,5 +761,400 @@ async fn only_ordinary_tasks_have_side_chats() {
             "{method}"
         );
     }
+    running.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_team_side_chat_reads_the_teams_status_and_members_on_demand_without_changing_the_team() {
+    let folder = Folder::new();
+    let work = workspace(&folder);
+    std::fs::write(work.join("beta-only.txt"), "ベータだけの内部メモ\n").unwrap();
+    let script = Arc::new(Script::default());
+    script.push_team(
+        "lead",
+        [
+            team_tool(
+                "spawn",
+                json!({ "name": "alpha", "title": "alpha の仕事", "task": "数を数えて", "provider": "local" }),
+            ),
+            Step::Text("alpha に任せました"),
+            Step::Text("報告を受け取りました"),
+        ],
+    );
+    script.push_team("alpha", [Step::Text("alpha の調査結果: 42")]);
+    let (running, mut window) = start(&folder, &script).await;
+    let (team, leader) = create_team(&mut window, &work).await;
+    tell_leader(&mut window, &leader, "チームで作業して").await;
+
+    // The leader starts alpha; alpha reports; the report starts the leader's next turn.
+    let settled = eventually("the team to settle after alpha's report", || {
+        let now = running.app.teams.summary(&team)?;
+        let quiet = now["delivery"] == "idle"
+            && now["queue"].as_array().is_some_and(Vec::is_empty)
+            && now["children"].as_array().is_some_and(|children| {
+                children.iter().all(|child| {
+                    !matches!(
+                        child["state"].as_str(),
+                        Some("running" | "resuming" | "approval")
+                    )
+                })
+            })
+            && !running.app.tasks.running(&leader)
+            && script.team_requests("lead").len() >= 3;
+        quiet.then_some(now)
+    })
+    .await;
+    assert_eq!(script.team_requests("lead").len(), 3, "{settled}");
+    let alpha = settled["children"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|child| child["name"] == "alpha")
+        .cloned()
+        .unwrap();
+    assert_eq!(alpha["state"], "idle", "{alpha}");
+    let alpha_task = alpha["taskId"].as_str().unwrap().to_string();
+    let leader_before = window.ok("thread.get", json!({ "threadId": leader })).await;
+    let alpha_before = window
+        .ok("thread.get", json!({ "threadId": alpha_task }))
+        .await;
+    assert_eq!(leader_before["turns"].as_array().unwrap().len(), 2);
+    assert_eq!(alpha_before["turns"].as_array().unwrap().len(), 1);
+
+    // The side chat starts empty and runs on this app's own agent with the leader's choice.
+    assert_eq!(
+        window.ok("sideChat.get", team_of(&team)).await,
+        json!({ "chat": null, "turns": [] })
+    );
+    script.side.lock().unwrap().extend([
+        Step::Tool("team_conversation", json!({ "member": "alpha" })),
+        Step::Text("alpha は 42 と報告しています"),
+    ]);
+    let before = window.events.len();
+    let chat = ask_team(&mut window, &team, "チームの状況は？").await;
+    assert_eq!(chat["kind"], "team", "{chat}");
+    assert_eq!(chat["id"], team.as_str(), "{chat}");
+    assert_eq!(chat["engine"], "rpi", "{chat}");
+    assert_eq!(chat["model"], MODEL, "{chat}");
+    assert_eq!(chat["effort"], "medium", "{chat}");
+    let turn = answered(&mut window, &team, "チームの状況は？").await;
+    assert_eq!(turn["status"], "done", "{turn}");
+    assert!(
+        turn["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["text"] == "alpha は 42 と報告しています"),
+        "{turn}"
+    );
+    for frame in &window.events[before..] {
+        let event = frame["event"].as_str().unwrap_or_default();
+        assert!(
+            matches!(event, "sideChat" | "sideChatTurn"),
+            "the side chat must not appear as a task or a team frame: {frame}"
+        );
+        assert_eq!(frame["kind"], "team", "{frame}");
+        assert_eq!(frame["id"], team.as_str(), "{frame}");
+    }
+
+    let requests = script.side_requests();
+    assert_eq!(requests.len(), 2, "a tool call, then the answer");
+    let first = &requests[0];
+    assert_eq!(first.model, "scripted");
+    assert_eq!(first.effort.as_deref(), Some("medium"));
+    assert!(
+        first.tools.contains(&"team_conversation".to_string()),
+        "{:?}",
+        first.tools
+    );
+    assert!(
+        first.tools.contains(&"read".to_string()),
+        "{:?}",
+        first.tools
+    );
+    assert!(
+        !first
+            .tools
+            .iter()
+            .any(|tool| tool == "update_goal" || tool == "get_goal" || tool.starts_with("mcp__")),
+        "{:?}",
+        first.tools
+    );
+    assert!(
+        first.system.contains("Permission mode: read-only"),
+        "{}",
+        first.system
+    );
+    assert!(
+        !first.system.contains("sandbox_permissions"),
+        "{}",
+        first.system
+    );
+    let asked = first.asked();
+    assert!(asked.starts_with(MARK), "{asked}");
+    assert!(asked.contains("beside their agent team"), "{asked}");
+    assert!(
+        asked.contains("while it is still") || asked.contains("while it is idle"),
+        "{asked}"
+    );
+    assert!(asked.contains("<team_status as_of="), "{asked}");
+    let alpha_id = alpha["id"].as_str().unwrap();
+    assert!(
+        asked.contains(&format!("child id \"{alpha_id}\"")),
+        "{asked}"
+    );
+    assert!(asked.contains("name \"alpha\""), "{asked}");
+    assert!(asked.contains("alpha の調査結果: 42"), "{asked}");
+    assert!(asked.contains("<leader_conversation>"), "{asked}");
+    assert!(asked.contains("チームで作業して"), "{asked}");
+    assert!(asked.contains("報告を受け取りました"), "{asked}");
+    // alpha's full conversation is not passed with the question; the tool reads it on demand.
+    assert!(!asked.contains("数を数えて"), "{asked}");
+    assert!(!asked.contains("Conversation of child"), "{asked}");
+    let second = &requests[1];
+    let all = second.all_text();
+    assert!(all.contains("Conversation of child \"alpha\""), "{all}");
+    assert!(all.contains("数を数えて"), "{all}");
+    assert!(all.contains("alpha の調査結果: 42"), "{all}");
+
+    // The leader, the child and the side chat stay separate.
+    let leader_after = window.ok("thread.get", json!({ "threadId": leader })).await;
+    let alpha_after = window
+        .ok("thread.get", json!({ "threadId": alpha_task }))
+        .await;
+    assert_eq!(
+        leader_after["turns"].as_array().unwrap().len(),
+        leader_before["turns"].as_array().unwrap().len()
+    );
+    assert_eq!(
+        alpha_after["turns"].as_array().unwrap().len(),
+        alpha_before["turns"].as_array().unwrap().len()
+    );
+    for conversation in [&leader_after, &alpha_after] {
+        let text = conversation.to_string();
+        assert!(!text.contains("チームの状況は？"), "{text}");
+        assert!(!text.contains("alpha は 42 と報告しています"), "{text}");
+    }
+    let got = window.ok("sideChat.get", team_of(&team)).await;
+    assert_eq!(got["chat"]["kind"], "team");
+    assert_eq!(got["chat"]["engine"], "rpi");
+    assert_eq!(got["turns"].as_array().unwrap().len(), 1);
+    assert_eq!(got["turns"][0]["user"]["text"], "チームの状況は？");
+    let listed = Window::open(&running).await;
+    let ids: Vec<&str> = listed.hello["threads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|thread| thread["id"].as_str())
+        .collect();
+    assert_eq!(ids.len(), 2, "{ids:?}");
+    assert!(
+        ids.contains(&leader.as_str()) && ids.contains(&alpha_task.as_str()),
+        "{ids:?}"
+    );
+
+    // A model and level picked for the team side chat change only the side chat.
+    script
+        .side
+        .lock()
+        .unwrap()
+        .push_back(Step::Text("別モデルで答えます"));
+    let sent = window
+        .ok(
+            "sideChat.send",
+            json!({ "kind": "team", "taskId": team, "text": "別のモデルで",
+                "choice": { "model": OTHER, "effort": "high" } }),
+        )
+        .await;
+    assert_eq!(sent["chat"]["model"], OTHER, "{sent}");
+    assert_eq!(sent["chat"]["effort"], "high", "{sent}");
+    answered(&mut window, &team, "別のモデルで").await;
+    let last = script.side_requests().pop().unwrap();
+    assert_eq!(
+        (last.model.as_str(), last.effort.as_deref()),
+        ("other", Some("high"))
+    );
+    let picked = window.ok("sideChat.get", team_of(&team)).await;
+    assert_eq!(picked["turns"].as_array().unwrap().len(), 2);
+    assert_eq!(picked["chat"]["model"], OTHER);
+    assert_eq!(picked["chat"]["effort"], "high");
+    for id in [&leader, &alpha_task] {
+        let got = window.ok("thread.get", json!({ "threadId": id })).await;
+        assert_eq!(got["thread"]["model"], MODEL, "{got}");
+        assert_eq!(got["thread"]["effort"], "medium", "{got}");
+    }
+    // A refused pick changes nothing and asks no model.
+    let requests_before_refusal = script.side_requests().len();
+    let error = window
+        .request(
+            "sideChat.send",
+            json!({ "kind": "team", "taskId": team, "text": "だめ",
+                "choice": { "model": r#"["local-llm","gone"]"#, "effort": "low" } }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error, r#"このモデルは利用できません: ["local-llm","gone"]"#);
+    assert_eq!(script.side_requests().len(), requests_before_refusal);
+    let still = window.ok("sideChat.get", team_of(&team)).await;
+    assert_eq!(still["turns"].as_array().unwrap().len(), 2);
+    assert_eq!(still["chat"]["model"], OTHER);
+    // The pick is saved under the team kind, and accepted by settings.update.
+    window
+        .ok(
+            "settings.update",
+            json!({ "patch": { "sideChatChoices": { "team": { "model": OTHER, "effort": "high" } } } }),
+        )
+        .await;
+    let state = window.ok("state.get", json!({})).await;
+    assert_eq!(state["settings"]["sideChatChoices"]["team"]["model"], OTHER);
+    assert_eq!(
+        state["settings"]["sideChatChoices"]["team"]["effort"],
+        "high"
+    );
+
+    // The side chat and its own pick survive a restart; the cursor follows the leader.
+    running.stop().await.unwrap();
+    let (running, mut window) = start(&folder, &script).await;
+    let reopened = window.ok("sideChat.get", team_of(&team)).await;
+    assert_eq!(reopened["turns"].as_array().unwrap().len(), 2, "{reopened}");
+    assert_eq!(reopened["chat"]["model"], OTHER, "{reopened}");
+    assert_eq!(reopened["chat"]["effort"], "high", "{reopened}");
+    script
+        .side
+        .lock()
+        .unwrap()
+        .push_back(Step::Text("再起動後です"));
+    ask_team(&mut window, &team, "続きは？").await;
+    answered(&mut window, &team, "続きは？").await;
+    let last = script.side_requests().pop().unwrap();
+    assert_eq!(
+        (last.model.as_str(), last.effort.as_deref()),
+        ("other", Some("high")),
+        "without a new pick the side chat keeps its own choice"
+    );
+    let asked = last.asked();
+    assert!(asked.contains("No new activity"), "{asked}");
+    assert!(asked.contains("<team_status as_of="), "{asked}");
+
+    // While a child is still working the team status is fresh and the side chat still answers.
+    let alpha_requests = script.team_requests("alpha").len();
+    script.push_team(
+        "lead",
+        [
+            team_tool(
+                "spawn",
+                json!({ "name": "beta", "title": "beta の仕事", "task": "待ってください", "provider": "local" }),
+            ),
+            Step::Text("beta に任せました"),
+        ],
+    );
+    script.push_team(
+        "beta",
+        [
+            Step::Tool("read", json!({ "file_path": "beta-only.txt" })),
+            Step::Hang,
+        ],
+    );
+    tell_leader(&mut window, &leader, "beta にも頼んで").await;
+    let working = eventually("beta to be working while the leader waits", || {
+        let now = running.app.teams.summary(&team)?;
+        let beta = now["children"]
+            .as_array()?
+            .iter()
+            .find(|child| child["name"] == "beta")?;
+        (beta["state"] == "running"
+            && !running.app.tasks.running(&leader)
+            && script.team_requests("lead").len() >= 5)
+            .then_some(now)
+    })
+    .await;
+    let beta_task = working["children"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|child| child["name"] == "beta")
+        .unwrap()["taskId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    script
+        .side
+        .lock()
+        .unwrap()
+        .push_back(Step::Text("beta はまだ作業中です"));
+    ask_team(&mut window, &team, "いまの進捗は？").await;
+    let turn = answered(&mut window, &team, "いまの進捗は？").await;
+    assert_eq!(turn["status"], "done", "{turn}");
+    let asked = script.side_requests().pop().unwrap().asked();
+    assert!(asked.contains("name \"beta\""), "{asked}");
+    assert!(asked.contains("state: running"), "{asked}");
+    let now = running.app.teams.summary(&team).unwrap();
+    let beta = now["children"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|child| child["name"] == "beta")
+        .cloned()
+        .unwrap();
+    assert_eq!(beta["state"], "running", "{beta}");
+    assert_eq!(script.team_requests("alpha").len(), alpha_requests);
+    // beta's conversation, including what its read tool returned, was not sent with the question.
+    assert!(!asked.contains("ベータだけの内部メモ"), "{asked}");
+    assert!(!asked.contains("Tool read"), "{asked}");
+
+    // The existing limits remain: only ordinary tasks keep their own side chat, and only
+    // existing teams have a team side chat.
+    for params in [
+        json!({ "kind": "thread", "taskId": leader }),
+        json!({ "kind": "thread", "taskId": alpha_task }),
+        json!({ "kind": "thread", "taskId": beta_task }),
+    ] {
+        let error = window.request("sideChat.get", params).await.unwrap_err();
+        assert_eq!(error, "サイドチャットは通常のタスクでだけ使えます");
+    }
+    for method in ["sideChat.get", "sideChat.stop", "sideChat.reset"] {
+        let error = window
+            .request(method, team_of("missing-team"))
+            .await
+            .unwrap_err();
+        assert_eq!(error, "チームが見つかりません", "{method}");
+    }
+    let error = window
+        .request(
+            "sideChat.send",
+            json!({ "kind": "team", "taskId": "missing-team", "text": "x" }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error, "チームが見つかりません");
+
+    // Deleting the team removes its side chat and its hidden task.
+    let target = side_files(&folder)["chats"][format!("team:{team}")]["targetId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    window.ok("team.stopAll", json!({ "teamId": team })).await;
+    window
+        .ok("thread.remove", json!({ "threadId": leader }))
+        .await;
+    eventually("the team and its side chat to be removed", || {
+        (running.app.teams.summary(&team).is_none()
+            && side_files(&folder) == json!({ "chats": {} }))
+        .then_some(())
+    })
+    .await;
+    assert!(
+        !folder
+            .0
+            .join("home/threads")
+            .join(format!("{target}.json"))
+            .exists(),
+        "the hidden side-chat task stays after its team is gone"
+    );
+    let error = window
+        .request("sideChat.get", team_of(&team))
+        .await
+        .unwrap_err();
+    assert_eq!(error, "チームが見つかりません");
     running.stop().await.unwrap();
 }

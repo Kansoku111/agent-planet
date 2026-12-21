@@ -113,6 +113,7 @@ function Header({ terminal, mode, onMode, onRestart, presetOpen, onPresetToggle 
   const team = useLedTeam(terminal.id)
   const panelTeam = useTeam(terminal.team?.id) ?? team
   const leads = terminal.team?.role === 'leader'
+  const sideChat = panelTeam ? { kind: 'team' as const, id: panelTeam.id } : !terminal.team ? { kind: 'terminal' as const, id: terminal.id } : null
   return (
     <header className="main-header">
       <div className="header-left">
@@ -135,7 +136,7 @@ function Header({ terminal, mode, onMode, onRestart, presetOpen, onPresetToggle 
       <div className="header-right">
         {panelTeam && <TeamToggle team={panelTeam} />}
         <SubagentToggle threadId={terminal.id} />
-        {!panelTeam && !terminal.team && <SideChatToggle kind="terminal" id={terminal.id} />}
+        {sideChat && <SideChatToggle kind={sideChat.kind} id={sideChat.id} />}
         <TaskPresetToggle source={{ kind: 'terminal', id: terminal.id }} open={presetOpen} onToggle={onPresetToggle} />
         <button
           type="button"
@@ -699,6 +700,7 @@ export function TerminalView({ terminalId }: { terminalId: string }) {
   // A task with nothing said yet keeps the field mid-screen, as an Rpi task's new-task screen does.
   const fresh = !terminal.handoffFrom && !screen && composerShown && terminal.activity === 'idle'
     && conversation.loaded && conversation.turns.length === 0 && conversation.omitted === 0 && !conversation.settling
+  const sideChat = team ? { kind: 'team' as const, id: team.id, workspace: team.workspace } : !terminal.team ? { kind: 'terminal' as const, id: terminalId, workspace: terminal.workspace } : null
   return (
     <div className={`thread-view terminal-view${fresh ? ' fresh' : ''}`}>
       <Header terminal={terminal} mode={mode} onMode={chooseMode} onRestart={() => void restart()} presetOpen={presetOpen} onPresetToggle={() => setPresetOpen((open) => !open)} />
@@ -776,7 +778,7 @@ export function TerminalView({ terminalId }: { terminalId: string }) {
         </div>
         {dataOpen ? <SessionDataPanel kind="terminal" id={terminal.id} working={terminal.activity === 'running'} model={terminal.modelInUse ?? terminal.model}
           effort={terminal.effortInUse ?? terminal.effort} score={terminal.score} turns={screen ? undefined : conversation.turns} />
-          : sideOpen && !team && !terminal.team ? <SideChatPanel kind="terminal" id={terminal.id} workspace={terminal.workspace} />
+          : sideOpen && sideChat ? <SideChatPanel key={`${sideChat.kind}:${sideChat.id}`} kind={sideChat.kind} id={sideChat.id} workspace={sideChat.workspace} />
           : team && teamPanel ? <TeamPanel team={team} /> : subagentPanel && <SubagentPanel taskId={terminal.id} workspace={terminal.workspace} />}
         {presetOpen && <TaskPresetRuns source={{ kind: 'terminal', id: terminal.id }} onClose={() => setPresetOpen(false)} />}
       </div>

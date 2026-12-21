@@ -4,6 +4,9 @@
 //! what was told, so that each question adds only what changed, such as a tool call that has
 //! ended since.
 //!
+//! Team side chats use the same excerpt, activity and cursor for the team leader's
+//! conversation, and read another member's conversation on demand through [`transcript`].
+//!
 //! Turns are read as JSON (`Turn` in web/src/types.ts): ordinary, GP and CL tasks share its
 //! shape, which also covers the items only the old app wrote (`plan`).
 
@@ -15,6 +18,8 @@ use serde_json::Value;
 /// The longest log one question carries; older lines go first when there is more.
 const LOG_BUDGET: usize = 40_000;
 const EXCERPT_BUDGET: usize = 24_000;
+/// The longest conversation one `team_conversation` call returns.
+const TRANSCRIPT_BUDGET: usize = 24_000;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Whole {
@@ -99,7 +104,7 @@ fn items(turn: &Value) -> &[Value] {
 }
 
 /// `text`, with how much was cut off when it is longer than `max` characters.
-fn clip(text: &str, max: usize) -> String {
+pub(super) fn clip(text: &str, max: usize) -> String {
     match text.char_indices().nth(max) {
         Some((at, _)) => format!(
             "{}… ({} more characters)",
@@ -242,8 +247,8 @@ pub fn activity(turns: &[Value], cursor: &Cursor) -> (String, Cursor) {
     (within(lines[first..].join("\n"), LOG_BUDGET), next)
 }
 
-/// The end of a log that is too long, from a whole line on.
-fn within(text: String, budget: usize) -> String {
+/// The end of a text that is too long, from a whole line on.
+fn tail_within(text: String, budget: usize, what: &str) -> String {
     let length = text.chars().count();
     if length <= budget {
         return text;
@@ -252,9 +257,49 @@ fn within(text: String, budget: usize) -> String {
     let kept: String = text.chars().skip(left_out).collect();
     let from = kept.find('\n').map_or(0, |at| at + 1);
     format!(
-        "({left_out} earlier characters of activity left out)\n{}",
+        "({left_out} earlier characters of {what} left out)\n{}",
         &kept[from..]
     )
+}
+
+/// The end of a log that is too long, from a whole line on.
+fn within(text: String, budget: usize) -> String {
+    tail_within(text, budget, "activity")
+}
+
+/// One member's conversation as text for `team_conversation`: its latest `max_turns` turns,
+/// with tool calls and results, bounded like a log.
+pub fn transcript(turns: &[Value], max_turns: usize) -> String {
+    let shown = turns.len().min(max_turns.max(1));
+    let mut entries: Vec<String> = Vec::new();
+    for turn in &turns[turns.len() - shown..] {
+        let mut lines = vec![format!(
+            "User: {}",
+            clip(field(&turn["user"], "text"), 4000)
+        )];
+        for item in items(turn) {
+            lines.extend(item_lines(item));
+        }
+        let status = field(turn, "status");
+        if !status.is_empty() && status != "running" {
+            let why = turn["error"]["message"]
+                .as_str()
+                .map(|message| format!(" — {}", clip(message, 300)))
+                .unwrap_or_default();
+            lines.push(format!("(This turn ended: {status}{why})"));
+        }
+        entries.push(lines.join("\n"));
+    }
+    let mut text = entries.join("\n\n");
+    if entries.is_empty() {
+        text = "(No turns in this conversation yet.)".into();
+    } else if shown < turns.len() {
+        text = format!(
+            "(Showing the last {shown} of {} turns.)\n{text}",
+            turns.len()
+        );
+    }
+    tail_within(text, TRANSCRIPT_BUDGET, "conversation")
 }
 
 /// The finished turns as an excerpt: what a side chat without a copy of the conversation
@@ -472,6 +517,68 @@ mod tests {
             "User: 依頼 t1\nAssistant: 分かりました\n(the assistant used 1 tool call in this turn)\n\n\
              User: 依頼 t2\nAssistant: (cancelled)"
         );
+    }
+
+    #[test]
+    fn a_transcript_holds_the_latest_turns_with_tools_and_results() {
+        let turns = vec![
+            turn(
+                "t1",
+                "done",
+                json!([{ "type": "agent", "id": "a", "text": "古い返事" }]),
+            ),
+            turn(
+                "t2",
+                "done",
+                json!([
+                    { "type": "agent", "id": "b", "text": "調べました" },
+                    tool("completed", Some("結果 x")),
+                ]),
+            ),
+            turn("t3", "running", json!([tool("in_progress", None)])),
+        ];
+        let text = transcript(&turns, 2);
+        assert!(
+            text.starts_with("(Showing the last 2 of 3 turns.)"),
+            "{text}"
+        );
+        assert!(!text.contains("古い返事"), "{text}");
+        assert!(text.contains("User: 依頼 t2"), "{text}");
+        assert!(text.contains("Assistant: 調べました"), "{text}");
+        assert!(text.contains("Tool read (completed)"), "{text}");
+        assert!(text.contains("  result: 結果 x"), "{text}");
+        assert!(text.contains("(This turn ended: done)"), "{text}");
+        assert!(
+            text.contains("(This turn ended: done)\n\nUser: 依頼 t3"),
+            "{text}"
+        );
+        assert!(!text.contains("User: 依頼 t1"), "{text}");
+        assert_eq!(transcript(&[], 5), "(No turns in this conversation yet.)");
+    }
+
+    #[test]
+    fn a_long_transcript_keeps_its_end() {
+        let turns: Vec<Value> = (0..10)
+            .map(|index| {
+                turn(
+                    &format!("t{index}"),
+                    "done",
+                    json!([{ "type": "agent", "id": format!("a{index}"), "text": "あ".repeat(4000) }]),
+                )
+            })
+            .collect();
+        let kept = transcript(&turns, 10);
+        assert!(kept.starts_with("("), "{kept}");
+        assert!(
+            kept.contains("earlier characters of conversation left out"),
+            "{kept}"
+        );
+        assert!(
+            kept.chars().count() < TRANSCRIPT_BUDGET + 200,
+            "{}",
+            kept.chars().count()
+        );
+        assert!(kept.contains("依頼 t9"), "the newest turn stays");
     }
 
     #[test]

@@ -99,13 +99,17 @@ export function AgyView({ taskId }: { taskId: string }) {
   }
   // Nothing said yet: the field sits mid-screen, as in a new CL task.
   const fresh = !task.handoffFrom && Boolean(turns) && turns!.length === 0 && !working
+  const sideChat = team ? { kind: 'team' as const, id: team.id, workspace: team.workspace } : !owned ? { kind: 'agy' as const, id: taskId, workspace: task.workspace } : null
   return <div className={`thread-view terminal-view agent-view${fresh ? ' fresh' : ''}`}>
     <AgentTaskHeader mark="AG" markClass="ag-mark" title={task.title} workspace={task.workspace} team={team} leads={task.team?.role === 'leader' || Boolean(team)}
       state={task.pendingApproval ? 'approval' : working ? 'running' : task.status === 'error' ? 'error' : 'idle'}
-      tools={team ? <TeamToggle team={team} /> : !owned && <>
-        <SubagentToggle threadId={taskId} />
-        <SideChatToggle kind="agy" id={taskId} />
-        <TaskPresetToggle source={source} open={presetOpen} onToggle={() => setPresetOpen((open) => !open)} />
+      tools={<>
+        {team && <TeamToggle team={team} />}
+        {team ? <SideChatToggle kind="team" id={team.id} /> : !owned && <>
+          <SubagentToggle threadId={taskId} />
+          <SideChatToggle kind="agy" id={taskId} />
+          <TaskPresetToggle source={source} open={presetOpen} onToggle={() => setPresetOpen((open) => !open)} />
+        </>}
       </>}
       openTask={!owned ? source : undefined}
       onRename={(title) => act('agy.task.update', { taskId, title })}
@@ -138,7 +142,8 @@ export function AgyView({ taskId }: { taskId: string }) {
         ? <StopButton onStop={stop} />
         : <button type="button" className="send-button" title="送信" aria-label="送信" disabled={busy || uploading > 0 || (!text.trim() && !images.length)} onPointerDown={(event) => { event.preventDefault(); ime.confirm() }} onClick={() => void send()}><ArrowUp size={17} /></button>}</div></div>
     </div></div></div></div>{dataOpen ? <SessionDataPanel kind="agy" id={taskId} working={working} model={task.model} usage={task.usage} turns={turns} />
-      : sideOpen && !owned ? <SideChatPanel kind="agy" id={taskId} workspace={task.workspace} /> : team ? teamPanel && <TeamPanel team={team} /> : subagentPanel && <SubagentPanel taskId={taskId} workspace={task.workspace} />}
+      : sideOpen && sideChat ? <SideChatPanel key={`${sideChat.kind}:${sideChat.id}`} kind={sideChat.kind} id={sideChat.id} workspace={sideChat.workspace} />
+      : team ? teamPanel && <TeamPanel team={team} /> : subagentPanel && <SubagentPanel taskId={taskId} workspace={task.workspace} />}
     {!owned && presetOpen && <TaskPresetRuns source={source} onClose={() => setPresetOpen(false)} />}</div>
   </div>
 }

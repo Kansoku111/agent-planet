@@ -4,6 +4,7 @@ import { act, isTouch, setState, teamChildOf, useStore } from '../store'
 import { getDraft, useDraft, useImeField, imeComposing } from '../drafts'
 import { workspaceLabel } from '../util'
 import { StateIcon, stateLabel, TeamPanel, TeamToggle } from './TeamPanel'
+import { SideChatPanel, SideChatToggle } from './SideChat'
 import { OpenInMenu } from './ThreadView'
 import { TurnView } from './TurnView'
 import { useConversationScroll } from './useConversationScroll'
@@ -22,6 +23,7 @@ export function AgentView({ taskId }: { taskId: string }) {
   const turns = useStore((state) => state.agentTurns[taskId])
   const sidebarOpen = useStore((state) => state.sidebarOpen)
   const teamPanel = useStore((state) => state.teamPanel)
+  const sideOpen = useStore((state) => state.sideChatPanel)
   const myPc = useStore((state) => state.server?.app.myPc)
   const names = useStore((state) => state.server?.settings.projectNames)
   const { scroller, stick, showJump, onScroll } = useConversationScroll(taskId, !!team && !!child, turns)
@@ -71,6 +73,7 @@ export function AgentView({ taskId }: { taskId: string }) {
         </div>
         <div className="header-right">
           <TeamToggle team={team} />
+          <SideChatToggle kind="team" id={team.id} />
           {working && (
             <button type="button" className="button ghost" title="この子の作業を止める（リーダーに伝わります）"
               onClick={() => void act('team.stopChild', { teamId: team.id, childId: child.id })}>
@@ -165,7 +168,8 @@ export function AgentView({ taskId }: { taskId: string }) {
             </div>
           </div>
         </div>
-        {teamPanel && <TeamPanel team={team} />}
+        {sideOpen ? <SideChatPanel key={`team:${team.id}`} kind="team" id={team.id} workspace={team.workspace} />
+          : teamPanel && <TeamPanel team={team} />}
       </div>
     </div>
   )

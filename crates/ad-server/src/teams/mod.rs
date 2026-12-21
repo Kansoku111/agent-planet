@@ -21,6 +21,7 @@ pub mod model;
 pub mod prompts;
 mod report;
 mod resume;
+mod side_chat;
 mod terminal;
 mod tools;
 mod user;
@@ -793,6 +794,10 @@ impl Teams {
             self.remove_leader(id, retired.kind, &retired.id).await;
         }
         self.remove_leader(id, team.leader_kind, &team.leader_id)
+            .await;
+        // The team's side chat is not a task of the team's; it goes with the team.
+        app.tasks
+            .side_chat_source_removed(crate::tasks::TEAM, id)
             .await;
         let folder = self.team_folder(id);
         if folder.is_dir()

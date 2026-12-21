@@ -60,7 +60,8 @@ use model::{
 };
 use run::{Ending, Job};
 pub use side_chat::{
-    AGY, CODEX, SideChoice, SideCopy, SideEngines, SideSeen, SideTarget, TERMINAL,
+    AGY, CODEX, SideChoice, SideCopy, SideEngines, SideSeen, SideTarget, TEAM, TERMINAL,
+    TeamChatMember, TeamChatSource, TeamChatState,
 };
 use store::{CUT_OFF, Store};
 use transcript::Recorder;

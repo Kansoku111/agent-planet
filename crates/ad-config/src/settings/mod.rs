@@ -402,8 +402,8 @@ pub struct Settings {
     pub default_tool_mode: ToolMode,
     pub codex_defaults: Option<CodexDefaults>,
     pub agy_defaults: Option<AgyDefaults>,
-    /// What a new side chat starts on, by the kind of its task (`thread`, `codex`,
-    /// `terminal`): the last pick, since each kind has its own models.
+    /// What a new side chat starts on, by the kind of its task (`thread`, `team`, `codex`,
+    /// `terminal`, `agy`): the last pick, since each kind has its own models.
     pub side_chat_choices: BTreeMap<String, SideChatChoice>,
     pub workspaces: Vec<String>,
     pub hidden_projects: Vec<String>,

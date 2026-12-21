@@ -3,7 +3,9 @@
 // menu → the parent writes the brief → the worker writes a file → the typed check runs → the
 // result is returned to the parent → the same model gives an independent opinion in a new
 // session; then start a team in the same folder → the leader spawns a
-// child → the child's report reaches the leader. No real model is called.
+// child → the child's report reaches the leader → the team's side chat replaces the team panel,
+// reads the child's conversation only through team_conversation, and switches back. No real
+// model is called.
 //
 //   npm run build && cargo build -p ad-server && node scripts/e2e-team.mjs
 //
@@ -31,6 +33,7 @@ const textOf = (message) => typeof message?.content === 'string'
 
 /** Who is asking, by what only their requests carry. */
 function agentOf(messages) {
+  if (messages.some((message) => textOf(message).includes('[Agent Desk side chat]'))) return 'side'
   const system = messages.filter((message) => message.role === 'system').map(textOf).join('\n')
   if (system.includes('# Agent Planet team: you are the leader')) return 'leader'
   if (system.includes('You are the worker for a human-started task preset')) return 'worker'
@@ -45,6 +48,10 @@ function plan(messages) {
   const agent = agentOf(messages)
   const last = messages.at(-1)
   const asked = textOf(last)
+  if (agent === 'side') {
+    if (last.role === 'tool') return { text: 'alpha は 3 件と報告していました。' }
+    return { tool: { name: 'team_conversation', arguments: { member: 'alpha' } } }
+  }
   if (agent === 'child') return { text: '子の報告: 3 件でした。' }
   if (agent === 'worker') {
     const input = messages.map(textOf).join('\n')
@@ -305,6 +312,41 @@ try {
   const heard = requests.filter((body) => agentOf(body.messages) === 'leader').map((body) => textOf(body.messages.at(-1)))
   check(heard.some((text) => text.includes('子の報告: 3 件でした。')), 'the leader did not get the report')
 
+  // The team's side chat: it replaces the team panel on the right, asks about the whole team,
+  // reads alpha's conversation only through team_conversation, and leaves the main chat alone.
+  await until('the team panel', () => exists('.team-panel'))
+  await press('button[aria-label="サイドチャット"]')
+  await until('the team side chat', () => exists('.side-chat-panel'))
+  await until('the team panel to give way to the side chat', async () => !await exists('.team-panel'))
+  check(await evaluate(`document.querySelector('textarea[aria-label="サイドチャットへのメッセージ"]')?.placeholder === 'このチームについて質問…'`), 'the side chat is not the team one')
+  check(await evaluate(`document.querySelector('.side-chat-panel')?.innerText.includes('${MODEL}')`), 'the side chat has no model choice')
+  await shot('8-team-side-chat')
+  await type('textarea[aria-label="サイドチャットへのメッセージ"]', 'チームの状況は？')
+  await until('the team side chat send button', () => exists('.side-chat-panel button[aria-label="送信"]:not([disabled])'))
+  await press('.side-chat-panel button[aria-label="送信"]')
+  await see('alpha は 3 件と報告していました。')
+  await until('the team side chat to finish', async () => !await exists('.side-chat-panel button[aria-label="停止"]'))
+  await shot('9-team-side-chat-answer')
+  const sideRequests = requests.filter((body) => agentOf(body.messages) === 'side')
+  check(sideRequests.length === 2, `the side chat did not call its tool once and answer: ${sideRequests.length}`)
+  const sideTools = (sideRequests[0]?.tools ?? []).map((tool) => tool.function?.name)
+  check(sideTools.includes('team_conversation'), `the side chat was not offered team_conversation: ${sideTools}`)
+  check(!sideTools.some((name) => name.startsWith('mcp__agent-team__')), `the side chat was offered team tools: ${sideTools}`)
+  const sideAsked = (sideRequests[0]?.messages ?? []).filter((message) => message.role === 'user').map(textOf).join('\n')
+  check(sideAsked.includes('<team_status') && sideAsked.includes('e2e の子の仕事'), 'the team status was not in the question')
+  check(sideAsked.includes('<leader_conversation>') && sideAsked.includes('チームの結果をまとめました。'), 'the leader conversation was not in the question')
+  check(!sideAsked.includes('数を数えてください'), 'the child conversation was sent with the question instead of read on demand')
+  const sideRead = (sideRequests[1]?.messages ?? []).map(textOf).join('\n')
+  check(sideRead.includes('Conversation of child "alpha"') && sideRead.includes('数を数えてください'), 'team_conversation did not read alpha on demand')
+  const undisturbed = requests.filter((body) => ['leader', 'child'].includes(agentOf(body.messages)))
+  check(undisturbed.every((body) => !body.messages.some((message) => textOf(message).includes('チームの状況は？'))), 'the team conversations received the side-chat question')
+  await press('button[aria-label="チームのパネルを開く"]')
+  await until('the team panel to return', () => exists('.team-panel'))
+  await until('the side chat to close', async () => !await exists('.side-chat-panel'))
+  const mainText = await evaluate(`document.querySelector('.thread-view')?.innerText ?? ''`)
+  check(!mainText.includes('チームの状況は？') && !mainText.includes('alpha は 3 件と報告していました。'), 'the side chat was mixed into the leader conversation')
+  await shot('10-team-side-chat-switched-back')
+
   for (const failure of rpc.refused) problems.push(`request refused: ${failure}`)
   console.log(`requests answered: ${[...rpc.called].filter(Boolean).sort().join(', ')}`)
   console.log(`model requests: ${requests.length}`)
@@ -329,4 +371,4 @@ if (problems.length) {
   console.error(`FAILED (${problems.length})\n- ${problems.join('\n- ')}`)
   process.exit(1)
 }
-console.log('ok: handoff, delegate, check, diff, return to the parent, same-model review, team start, spawn and report all worked')
+console.log('ok: handoff, delegate, check, diff, return to the parent, same-model review, team start, spawn, report and team side chat all worked')

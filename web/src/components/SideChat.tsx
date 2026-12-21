@@ -13,7 +13,7 @@ import { ClaudeAuthConsent } from './ClaudeAuthConsent'
 import type { AuthConsentState } from '../team-auth-consent'
 import { useConversationScroll } from './useConversationScroll'
 
-/** Opens or closes the side chat beside an ordinary task. */
+/** Opens or closes the side chat beside an ordinary task or an agent team. */
 export function SideChatToggle({ kind, id }: { kind: SideChatKind; id: string }) {
   const open = useStore((state) => state.sideChatPanel)
   const running = useStore((state) => Boolean(state.sideChats[`${kind}:${id}`]?.chat?.running))
@@ -54,7 +54,10 @@ function SideChatModel({ kind, shown, onPick }: { kind: SideChatKind; shown: Sid
   </>
 }
 
-/** A read-only chat about the task beside it: it sees the task's conversation and what it is doing now. */
+/** A side chat on this app's own agent: an ordinary task's, or a team's (always this agent). */
+const rpiSideChat = (kind: SideChatKind) => kind === 'thread' || kind === 'team'
+
+/** A read-only chat about the task or team beside it: it sees what the task or team is doing now. */
 export const SideChatPanel = memo(function SideChatPanel({ kind, id, workspace }: { kind: SideChatKind; id: string; workspace: string }) {
   const key = `${kind}:${id}`
   const entry = useStore((state) => state.sideChats[key])
@@ -67,8 +70,24 @@ export const SideChatPanel = memo(function SideChatPanel({ kind, id, workspace }
   const [auth, setAuth] = useState<AuthConsentState>({ ready: false })
   const [authRevision, setAuthRevision] = useState(0)
   useEffect(() => { void loadSideChat(kind, id) }, [kind, id])
-  const own = useStore((state) => (kind === 'thread' ? state.server?.threads : kind === 'codex' ? state.server?.codexTasks : kind === 'agy' ? state.server?.agyTasks : state.server?.terminals)
-    ?.find((task) => task.id === id))
+  const own = useStore((state) => {
+    // A team side chat runs on this app's own agent: its leader's choice when that is an
+    // ordinary task, otherwise the default for a new ordinary task. The server uses the same
+    // fallback when a question comes without a choice.
+    if (kind === 'team') {
+      const server = state.server
+      if (!server) return undefined
+      const team = server.teams?.find((entry) => entry.id === id)
+      if (!team) return undefined
+      const leader = team.leaderKind === 'thread' ? server.threads.find((entry) => entry.id === team.leaderId) : undefined
+      return {
+        model: leader?.model ?? server.settings.defaultModel ?? null,
+        effort: leader?.effort || server.settings.defaultEffort || null,
+      }
+    }
+    return (kind === 'thread' ? state.server?.threads : kind === 'codex' ? state.server?.codexTasks : kind === 'agy' ? state.server?.agyTasks : state.server?.terminals)
+      ?.find((task) => task.id === id)
+  })
   const pick = useStore((state) => state.sideChatPicks[key])
   const remembered = useStore((state) => state.server?.settings.sideChatChoices?.[kind])
   // What the next question takes with it: a pick not sent yet, or, with no side chat (before the
@@ -78,10 +97,10 @@ export const SideChatPanel = memo(function SideChatPanel({ kind, id, workspace }
   const carried = pick?.pending ? pick.choice : fresh ? (remembered ?? pick?.choice) : undefined
   const current: SideChatChoice = carried ?? entry?.chat ?? { model: own?.model ?? null, effort: own && 'effort' in own ? own.effort ?? null : null }
   // A fresh chat should not silently use a provider the user hid, or switch to another one.
-  const filtered = useStore((state) => kind === 'thread' && (fresh || pick?.pending) && state.server && isProviderFiltered(state.server, current.model))
+  const filtered = useStore((state) => rpiSideChat(kind) && (fresh || pick?.pending) && state.server && isProviderFiltered(state.server, current.model))
   const shown = filtered ? { model: null, effort: null } : current
   const offline = useStore((state) => state.server && localUnavailable(state.server, current.model))
-  const ready = !offline && (!claude || auth.ready) && (kind !== 'thread' || Boolean(entry)) && !filtered
+  const ready = !offline && (!claude || auth.ready) && (!rpiSideChat(kind) || Boolean(entry)) && !filtered
   const turns = entry?.turns ?? []
   const { scroller, stick, showJump, onScroll } = useConversationScroll(draftKey, Boolean(entry), turns)
   const running = Boolean(entry?.chat?.running) || turns.at(-1)?.status === 'running'
@@ -145,7 +164,7 @@ export const SideChatPanel = memo(function SideChatPanel({ kind, id, workspace }
           </button>
         )}
         <div className="composer side-chat-composer">
-          <textarea {...ime.fieldProps} rows={2} value={text} aria-label="サイドチャットへのメッセージ" placeholder="このタスクについて質問…"
+          <textarea {...ime.fieldProps} rows={2} value={text} aria-label="サイドチャットへのメッセージ" placeholder={kind === 'team' ? 'このチームについて質問…' : 'このタスクについて質問…'}
             onChange={(event) => setText(event.target.value)}
             onKeyDown={(event) => {
               if (imeComposing(event)) return

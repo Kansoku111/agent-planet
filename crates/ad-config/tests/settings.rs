@@ -150,6 +150,7 @@ fn updates_are_saved_and_read_back() {
                 "reviewRpi": {"model": r#"["openai-codex","gpt-6-luna"]"#, "effort": "high"}},
             "tmChildHarness": "短く",
             "sideChatChoices": {"thread": {"model": r#"["deepseek-official","deepseek-v4-pro"]"#, "effort": "high"},
+                "team": {"model": r#"["deepseek-official","deepseek-v4-pro"]"#, "effort": "low"},
                 "terminal": {"model": "opus", "effort": null}, "agy": {"model": "gemini-4-neon-high", "effort": null}},
             "unknownKey": 1,
         }))
@@ -221,6 +222,11 @@ fn updates_are_saved_and_read_back() {
         side["thread"].model.as_deref(),
         Some(r#"["deepseek","deepseek-v4-pro"]"#)
     );
+    assert_eq!(
+        side["team"].model.as_deref(),
+        Some(r#"["deepseek","deepseek-v4-pro"]"#)
+    );
+    assert_eq!(side["team"].effort.as_deref(), Some("low"));
     assert_eq!(side["terminal"].model.as_deref(), Some("opus"));
     assert_eq!(side["terminal"].effort, None);
     assert_eq!(side["agy"].model.as_deref(), Some("gemini-4-neon-high"));

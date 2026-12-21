@@ -5,6 +5,7 @@ import {
 } from 'lucide-react'
 import { act, isNarrow, setSessionDataPanel, setState, setSubagentPanel, toast, useRemote, useStore } from '../store'
 import type { TaskPresetSource, ThreadSummary, Turn } from '../types'
+import { sideChatForThread } from '../team-side-chat'
 import { copyText, workspaceLabel } from '../util'
 import { Composer } from './Composer'
 import { TaskPresetRuns, TaskPresetToggle } from './TaskPresets'
@@ -94,10 +95,8 @@ export function OpenInMenu({ workspace, task, session }: { workspace: string; ta
   </>
 }
 
-/** Side chats are for ordinary tasks only, not a team's or a delegated one. */
-function sideChatTask(thread: ThreadSummary, team: unknown) {
-  return !team && !thread.team && !thread.ab && !thread.preset
-}
+/** A team's side chat covers the whole team; an ordinary task keeps its own; delegated tasks have none. */
+const sideChatTarget = sideChatForThread
 
 /** Estimated API cost of the task's turns up to and including each turn, or null where none was billed yet. */
 function costsUpTo(turns: Turn[]) {
@@ -145,6 +144,7 @@ const Header = memo(function Header({ thread, presetOpen, onPresetToggle }: { th
   }
   const team = useLedTeam(thread.id)
   const panelTeam = useTeam(thread.team?.id) ?? team
+  const sideChat = sideChatTarget(thread, panelTeam)
   return (
     <header className="main-header">
       <div className="header-left">
@@ -170,7 +170,7 @@ const Header = memo(function Header({ thread, presetOpen, onPresetToggle }: { th
         {panelTeam && <TeamToggle team={panelTeam} />}
         <TaskPresetToggle source={{ kind: 'thread', id: thread.id }} open={presetOpen} onToggle={onPresetToggle} />
         <SubagentToggle threadId={thread.id} />
-        {sideChatTask(thread, panelTeam) && <SideChatToggle kind="thread" id={thread.id} />}
+        {sideChat && <SideChatToggle kind={sideChat.kind} id={sideChat.id} />}
         <OpenInMenu workspace={thread.workspace} session task={!panelTeam && !thread.ab && !thread.preset ? { kind: 'thread', id: thread.id } : undefined} />
         <Dropdown
           placement="bottom"
@@ -231,6 +231,7 @@ export function ThreadView({ threadId }: { threadId: string }) {
   }, [threadId])
 
   if (!thread) return <div className="main-empty">タスクが見つかりません</div>
+  const sideChat = sideChatTarget(thread, panelTeam)
   const costs = turns ? costsUpTo(turns) : []
   const scores = turns ? scoresUpTo(turns) : []
   return (
@@ -279,7 +280,7 @@ export function ThreadView({ threadId }: { threadId: string }) {
         </div>
         {dataOpen ? <SessionDataPanel kind="thread" id={thread.id} working={thread.status === 'running'} model={thread.model} effort={thread.effort}
           usage={thread.usage} score={scores.at(-1) ?? thread.score} turns={turns} />
-          : sideOpen && sideChatTask(thread, panelTeam) ? <SideChatPanel kind="thread" id={thread.id} workspace={thread.workspace} />
+          : sideOpen && sideChat ? <SideChatPanel key={`${sideChat.kind}:${sideChat.id}`} kind={sideChat.kind} id={sideChat.id} workspace={sideChat.workspace} />
           : panelTeam && teamPanel ? <TeamPanel team={panelTeam} /> : panelOpen && <SubagentPanel taskId={thread.id} workspace={thread.workspace} />}
         {presetOpen && <TaskPresetRuns source={{ kind: 'thread', id: thread.id }} onClose={() => setPresetOpen(false)} />}
       </div>
